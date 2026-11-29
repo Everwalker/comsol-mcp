@@ -8,7 +8,7 @@
   "candidate_status": "LATEST_PUBLIC_DEVELOPMENT_SOURCE; T10_SOFTWARE_CHILDREN_DONE; T10_NATIVE_UNKNOWN_FROZEN; T30_INTEGRATED_PARTIAL; NATIVE_AND_FINAL_NOT_ACCEPTED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "接收当前只读审查结果，核对三个遗留测试失败及独立软件缺口；仅在不违反明确拒绝和历史 UNKNOWN 围栏的前提下开展可执行验证。",
+  "next_action": "保留 T30 非单调细化及 T37/T38 发布后注册的静态风险，在不触及明确拒绝和历史 UNKNOWN 的独立范围继续推进；三个遗留测试仍需真实 traceback 才能归因。",
   "independent_review": {
     "status": "NOT_RUN",
     "verdict": "NOT_ACCEPTED",
@@ -1792,6 +1792,19 @@
       "base_commit": "d0249b0c19141e7d6aaec6f444cd10f43186db2f",
       "verification": "gh run list --repo Everwalker/comsol-mcp --branch work/new-session-20261126 --limit 20 returned an empty array; git ls-files for .github/workflows at the same checkout returned no tracked workflow files. No workflow, test, install or COMSOL process was triggered.",
       "remaining": "The empty response provides no CI test result and does not establish the state of other branches or external checks. It does not remove the current test-environment refusal, fix the reported failures, or qualify the product. Read-only source investigations were still pending when checked."
+    },
+    {
+      "id": "20261129-qwen-readonly-source-triage",
+      "scope": "Preliminary source triage of T30.c and T37/T38; not the required independent product acceptance",
+      "base_commit": "82db08671492e324d0a13754a04b456940408e7d",
+      "source_binding": "A scoped git diff reported no changes from the review base to the then-current HEAD for the four reviewed production files and four named test files. This check did not include the historically fenced T20 guard.",
+      "findings": [
+        "T30.c: _g3_w20_validation.ConvergenceStudy rejects sequences in which no refinement axis ever decreases, but its source does not reject a mesh axis that first decreases and then increases. The registered convergence resolver checks unique settings and matching provenance but does not establish monotonic refinement. A standalone built-in Python boolean check of mesh sizes 0.02, 0.01, 0.015 and falling synthetic errors confirmed the conditions' truth values; it did not import or execute project code. Whether the registered production route can return PASS in a real case is not established. The appropriate handling of mixed-axis or domain-sensitivity studies requires a bounded contract decision before any general rejection is implemented.",
+        "T37/T38: model.package passes its admitted root identity to final publication, but its subsequent register_project_artifact call has no corresponding identity argument and re-resolves the project root by path; project_root_identity hashes the resolved name rather than the directory object. A root-name swap between publication and registration is a conditional integrity risk, not a reproduced exploit. Checking identity once before path-based work would not by itself close later check-to-use races.",
+        "The three previously reported export/managed-model failures remain unclassified: the source-only investigator could not identify their first failing assertions without tracebacks. Its suggestion to run tests using a historical environment was not executed and is not evidence of present authorization or a passing test."
+      ],
+      "trace_scope": "Initial visible excerpts show recursive tests/source searches beyond the narrow file scopes supplied to the reviewers; preview output is truncated. Subsequent action review refused both raw matching-line output and an aggregate read of the three raw delegation logs, so no further log access was attempted. The complete traces and compliance therefore remain unverified; the source conclusions above were checked independently only to the stated static scope. The dispatcher identified the child model as Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S; max effort was configured but actual served effort was not independently attested.",
+      "remaining": "The reviewers reported no tests, edits, MCP or COMSOL execution, but complete traces could not be verified; the main agent ran no project-code test, fix, installation, MCP or COMSOL execution for this triage. Do not replay historical UNKNOWN work, the two denied log reads, the denied environment setup or the denied runtime-installation probe through alternate tools or paths. All applicable platform checks, migration tasks and final independent acceptance remain open."
     }
   ]
 }
