@@ -1,14 +1,14 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-11-26",
+  "updated_local_date": "2026-11-29",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
   "candidate_status": "LATEST_PUBLIC_DEVELOPMENT_SOURCE; T10_SOFTWARE_CHILDREN_DONE; T10_NATIVE_UNKNOWN_FROZEN; T30_INTEGRATED_PARTIAL; NATIVE_AND_FINAL_NOT_ACCEPTED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "等待本地 Qwen 查明三个 export 和 managed-model 测试失败。",
+  "next_action": "接收当前只读审查结果，核对三个遗留测试失败及独立软件缺口；仅在不违反明确拒绝和历史 UNKNOWN 围栏的前提下开展可执行验证。",
   "independent_review": {
     "status": "NOT_RUN",
     "verdict": "NOT_ACCEPTED",
@@ -1761,6 +1761,17 @@
       ],
       "verification": "Qwen reports 255 synthetic tests passed on CPython 3.14.7, including the 5 new controls and existing API/D2 controls. Main agent reviewed the diff and ran the 5 new controls on CPython 3.10.20: 5 passed. No COMSOL or real Worker was contacted.",
       "remaining": "A false callability claim was corrected; this does not broaden invocation or establish native receiver behavior. Actual 6.3/6.4 build-specific API metadata, real public MCP flow and full T15 acceptance remain open."
+    },
+    {
+      "id": "20261129-independent-source-restoration",
+      "scope": "New-session source recovery and read-only prerequisite checks; not product acceptance",
+      "base_commit": "82db08671492e324d0a13754a04b456940408e7d",
+      "base_tree": "85b0907463dc8e7112fad4d720880d1696435d56",
+      "workspace": "/Volumes/SSD/Comsol-MCP/comsol-mcp-continuation-20261129",
+      "finding": "The specified work/new-session-20261126 remote branch pointed at this base commit, which was 256 commits ahead and zero behind main. A new checkout was created without resetting or stashing the older dirty workspace. Initial status inspection used ordinary git status before a later action review prohibited its optional index refresh; an index-stat refresh in the older workspace therefore cannot be excluded.",
+      "verification": "The checkout initially reported a clean tracked/untracked status against the named branch. The existing read-only navigator, explicitly pointed at this CURRENT.json, reported 15 completed scheduling records of 79, 14 ready, 49 waiting and T10 blocked; these figures do not represent accepted product coverage. CPython 3.14.7 parsed 186 production Python files as syntax only. No tests, MCP transport, COMSOL execution or native acceptance were established by these checks.",
+      "tool_boundaries": "Action review denied executing the two probed interpreters in other checkouts and denied ordinary git status that may refresh the index (receipt 3e820daf2cac4ccdad165a86749e5496). A later action review denied the proposed new scratch virtual environment and dependency installation (receipt efa0380e8fd54f4eb569d485f92e8d8e); neither denied command ran. Do not retry or recreate those effects through another path, helper, agent or tool. Subsequent status inspections must use --no-optional-locks. The system Homebrew Python 3.14.7 and 3.12.13 were inspected without using either denied cross-checkout interpreter; neither had pytest, mcp, mph, jpype or jsonschema in its isolated system path.",
+      "remaining": "The three reported export/managed-model failures have not yet been reproduced or fixed in this session. T10 and the historical Windows metadata UNKNOWN remain fenced. All applicable native targets, two-family migration and independent final acceptance remain unverified. Three current subagents were dispatched for read-only, non-native source investigation only."
     }
   ]
 }
