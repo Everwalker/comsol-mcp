@@ -1785,6 +1785,13 @@
       ],
       "verification": "A read-only CPython 3.14.7 standard-library check initially found the required current-ledger link missing from all 3 pages (exit 1); after the edits all 3 had it and 36 checked local links resolved (exit 0). git diff --check passed for the three documentation files. This did not import project code, run the application test suite, build or install a distribution, or exercise MCP/COMSOL.",
       "remaining": "This is navigation/documentation repair only. It does not resolve the three reported test failures, qualify a candidate, change any U01-U12 status, or satisfy platform, migration or independent-review requirements. Existing execution refusals and historical UNKNOWN fences remain in force."
+    },
+    {
+      "id": "20261129-existing-ci-evidence-check",
+      "scope": "Read-only check for existing GitHub Actions evidence on the continuation branch",
+      "base_commit": "d0249b0c19141e7d6aaec6f444cd10f43186db2f",
+      "verification": "gh run list --repo Everwalker/comsol-mcp --branch work/new-session-20261126 --limit 20 returned an empty array; git ls-files for .github/workflows at the same checkout returned no tracked workflow files. No workflow, test, install or COMSOL process was triggered.",
+      "remaining": "The empty response provides no CI test result and does not establish the state of other branches or external checks. It does not remove the current test-environment refusal, fix the reported failures, or qualify the product. Read-only source investigations were still pending when checked."
     }
   ]
 }
