@@ -1,5 +1,7 @@
 # Current handoff — U01–U12 continuation (2026-11-07)
 
+> **Historical handoff:** The current continuation is governed by [MASTER_GOAL.md](../new_session_continuation_20261126/MASTER_GOAL.md) and its sole writable [state/CURRENT.json](../new_session_continuation_20261126/state/CURRENT.json). The dated entries below retain their original candidate-specific scope and do not override that ledger or establish current product acceptance.
+
 ## Latest synchronization preparation — 2026-11-21 CST
 
 - **T30 Qwen review received and parent-adjudicated:** caller-supplied PASS propagation is confirmed by direct synthetic test and source. Parent narrows the review: the destination fallback is not proved production-unreachable, `validate.report` does not presently receive the suggested managed context, and the old `p08` test checks non-PASS statuses rather than PASS. The child used shell/Python commands and broader searches despite its no-execution brief; visible outputs are read-oriented but truncated. No accepted independent candidate review, live-model evidence or product fix follows. [Adjudication](evidence/full/T30-qwen-report-review-parent-20261121.md).

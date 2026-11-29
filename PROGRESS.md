@@ -1,5 +1,7 @@
 # Current progress — U01–U12 continuation
 
+> **Current continuation:** The sole writable task ledger is [state/CURRENT.json](docs/new_session_continuation_20261126/state/CURRENT.json), governed by the [current master goal](docs/new_session_continuation_20261126/MASTER_GOAL.md). The entries below are dated historical observations bound to their named candidates; older HOLD, detached or running labels do not supersede the current ledger. The ledger does not itself certify product acceptance.
+
 ## Latest synchronization preparation — 2026-11-21 CST
 
 T30 Qwen review returned and was parent-adjudicated: caller PASS propagation is source-supported, but the file-root fallback is not proved unreachable and the proposed managed-context injection does not currently include `validate.report`. The child ran shell/Python commands and broader searches contrary to its brief; truncated trace previews limit scope claims. Detached candidate-v2 is not independently reviewed or integrated. [Evidence](docs/universal_mcp_execution/evidence/full/T30-qwen-report-review-parent-20261121.md).

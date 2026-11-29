@@ -1773,6 +1773,18 @@
       "tool_boundaries": "Action review denied executing the two probed interpreters in other checkouts and denied ordinary git status that may refresh the index (receipt 3e820daf2cac4ccdad165a86749e5496). A later action review denied the proposed new scratch virtual environment and dependency installation (receipt efa0380e8fd54f4eb569d485f92e8d8e). A further action review denied importing/executing _runtime_installation.py for a malformed-version probe (receipt 48e6692e555a4a0385100765a5200a1e). None of those denied commands ran. Do not retry or recreate the denied effects through another path, helper, agent or tool. Subsequent status inspections must use --no-optional-locks. The system Homebrew Python 3.14.7 and 3.12.13 were inspected without using either denied cross-checkout interpreter; neither had pytest, mcp, mph, jpype or jsonschema in its isolated system path.",
       "static_follow_up": "T41 static inspection: _version_observation converts version components supplied by bundle metadata with int(); a malformed component appears able to raise ValueError instead of producing UNKNOWN. A standalone built-in Python check confirmed only that int('beta') raises ValueError; the repository module and public route were not executed. The issue is not a reproduced product failure and no fix or test has been applied.",
       "remaining": "The three reported export/managed-model failures have not yet been reproduced or fixed in this session. T10 and the historical Windows metadata UNKNOWN remain fenced. All applicable native targets, two-family migration and independent final acceptance remain unverified. Three current subagents were dispatched for read-only, non-native source investigation only."
+    },
+    {
+      "id": "20261129-documentation-status-pointer-alignment",
+      "scope": "T01.a / current-source and continuation navigation; documentation only",
+      "base_commit": "c99aaa0db85df44e184e306b25f3ffaecb50ad04",
+      "finding": "README pointed current status at PROGRESS.md, whose latest dated text predates the current ledger and describes earlier T10/T30 candidates. The older handoff also presented dated observations without a current-ledger pointer. Their historical statements remain intact and are not rewritten as current evidence.",
+      "changes": [
+        "README.md now points Chinese and English readers to the current master goal and sole writable ledger, distinguishes the development HEAD from release acceptance, and labels earlier progress/handoff pages as historical.",
+        "PROGRESS.md and docs/universal_mcp_execution/CURRENT_HANDOFF.md now identify their historical scope and link to the current continuation."
+      ],
+      "verification": "A read-only CPython 3.14.7 standard-library check initially found the required current-ledger link missing from all 3 pages (exit 1); after the edits all 3 had it and 36 checked local links resolved (exit 0). git diff --check passed for the three documentation files. This did not import project code, run the application test suite, build or install a distribution, or exercise MCP/COMSOL.",
+      "remaining": "This is navigation/documentation repair only. It does not resolve the three reported test failures, qualify a candidate, change any U01-U12 status, or satisfy platform, migration or independent-review requirements. Existing execution refusals and historical UNKNOWN fences remain in force."
     }
   ]
 }
