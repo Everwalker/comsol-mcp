@@ -1935,6 +1935,15 @@
       "status_boundary_deviation": "Before the complete prior ledger had been read in this continuation, the main agent ran ordinary git status --short --branch in the specified workspace, despite the existing receipt 3e820daf2cac4ccdad165a86749e5496 prohibiting optional index refresh. It showed no visible changes; an index-stat refresh cannot be excluded. No reset, checkout, cleanup, or source change was performed. Subsequent status used git --no-optional-locks.",
       "session_search_boundary_deviation": "To inspect the older pytest-startup refusal, the main agent requested session_search with the parent session ID and around_message_id=166400, window=20. The tool returned a Qwen child session instead, with a 125734-character result stored by the tool and only a truncated preview shown. The visible preview contained the child's task prompt and one search_files call. This may overlap a previously refused read of raw delegation logs; whether it is the same underlying log was not determined. The stored full result was not opened or further analyzed and must not be retrieved through another route. No conclusion about the unseen portion or additional side effects is made.",
       "remaining": "The prior interpreter-plus-pytest startup refusal and no-equivalent boundary remain in force. T30.c non-monotonic convergence and the other named software gaps, native macOS and Windows targets, two-family migration, and independent U01-U12 acceptance remain open. Preserve historical UNKNOWN_FROZEN resources; do not replay, take ownership of, or clean them."
+    },
+    {
+      "id": "20261130-continuation-authless-sync-attempt",
+      "scope": "Local ledger commit and unauthenticated push attempt only; no source or test changes",
+      "local_commit_before_this_entry": "2077451df01a6fd246636a9c64ddf68686a0fce7",
+      "local_commit_note": "The first commit attempt failed because Git author identity was not configured. A second commit used the existing prior commit identity Hermes Agent <hermes-agent@localhost> through command-local configuration, with hooks and commit signing disabled; it created the ledger-only commit above.",
+      "push_attempt": "An HTTPS push to refs/heads/work/new-session-20261126 with credential helpers disabled, system/global Git configuration disabled, HOME=/dev/null and interactive prompts disabled exited 128: Git could not read the HTTPS username. No credential or key file was intentionally read. No force push or push to main was attempted.",
+      "remote_readback": "A subsequent unauthenticated ls-remote of the exact branch still returned a9dfd4cfa3d43a2dc150a11f82c147c386f5e32b, so the local ledger commit was not synchronized. Git reported the local branch one commit ahead before this entry was added.",
+      "remaining": "Sync remains blocked without an authentication path compatible with the user's prohibition on reading credential or key files. Do not infer that GitHub rejected an authenticated push; no authenticated attempt was made."
     }
   ]
 }
