@@ -834,6 +834,8 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
             provenance_fields={"source_model_ref": context["model_ref"],
                                "source_revision": context["source_revision"],
                                "include_solution": include_solution},
+            project_root_binding=admitted_root_binding,
+            expected_project_identity=expected_project_identity,
         )
         registered = True
         stage = "registered"

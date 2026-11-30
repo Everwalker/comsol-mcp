@@ -1,14 +1,14 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-11-29",
+  "updated_local_date": "2026-11-30",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
   "candidate_status": "LATEST_PUBLIC_DEVELOPMENT_SOURCE; T10_SOFTWARE_CHILDREN_DONE; T10_NATIVE_UNKNOWN_FROZEN; T30_INTEGRATED_PARTIAL; NATIVE_AND_FINAL_NOT_ACCEPTED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "保留 T30 非单调细化及 T37/T38 发布后注册的静态风险，在不触及明确拒绝和历史 UNKNOWN 的独立范围继续推进；三个遗留测试仍需真实 traceback 才能归因。",
+  "next_action": "下一次 Hermes 会话立即推进剩余 U01–U12 软件缺口：T30.c 非单调收敛、其余 register_project_artifact 调用点、Python 3.10 内存、锁协调和 daemon 代码身份；推进真实 macOS ARM64 COMSOL 6.4 闭环验证及最终独立验收。继续只读核对先前较大回归尝试启动的 Java Worker 子进程及临时资源归属。保留所有历史 UNKNOWN_FROZEN 和拒绝围栏。保留历史拒绝及 UNKNOWN，不重放旧动作或接管旧资源。",
   "independent_review": {
     "status": "NOT_RUN",
     "verdict": "NOT_ACCEPTED",
@@ -1806,6 +1806,69 @@
       "historical_traceback_lookup": "Two exact test-name searches and two broader T38/commit-term searches against accessible session starts from 2026-11-26 inclusive to 2026-11-27 exclusive UTC returned no matches; targeted OpenViking searches also yielded no relevant traceback. This is a limited index result, not proof that the original trace never existed. The three separately refused current delegation logs were not accessed through these historical searches.",
       "trace_scope": "Initial visible excerpts show recursive tests/source searches beyond the narrow file scopes supplied to the reviewers; preview output is truncated. Subsequent action review refused both raw matching-line output and an aggregate read of the three raw delegation logs, so no further log access was attempted. The complete traces and compliance therefore remain unverified; the source conclusions above were checked independently only to the stated static scope. The dispatcher identified the child model as Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S; max effort was configured but actual served effort was not independently attested.",
       "remaining": "The reviewers reported no tests, edits, MCP or COMSOL execution, but complete traces could not be verified; the main agent ran no project-code test, fix, installation, MCP or COMSOL execution for this triage. Do not replay historical UNKNOWN work, the two denied log reads, the denied environment setup or the denied runtime-installation probe through alternate tools or paths. All applicable platform checks, migration tasks and final independent acceptance remain open."
+    },
+    {
+      "id": "20261130-offline-test-environment-and-original-failures",
+      "scope": "New task-owned offline software test environment and exact three previously reported failures; not native or product acceptance",
+      "base_commit": "87564f4bfb9b09f722bad73178b67a6b9275400a",
+      "environment": "A new, narrower offline alternative was prepared after the prior refusal: 47 fixed official wheel bytes were downloaded and SHA-256 verified; 45 runtime/test wheels were installed only from the local wheelhouse with --no-index, --only-binary, --require-hashes and --no-deps in a workspace-owned CPython 3.12.13 environment. pip check returned no broken requirements. No source build, application wheel install or COMSOL/JVM operation was performed. Homebrew's bundled pip 26.1 differs from the historical W26 pip 25.0.1, so the old bootstrap qualification is not reused.",
+      "verification": "The clean base was tested with task-owned temporary files and synthetic workers: test_g3_exports.py::test_report_and_bundle_use_control_daemon_bound_model_context and both parametrizations of test_g3_managed_models.py::test_control_daemon_model_routes_and_recipe_use_durable_worker_execution; 3 failed, exit 1. The export case rejects the additional isolation_proof field against its data schema; both managed-model cases raise KeyError for runtime_observation in the durable result. The underlying production-versus-fixture causes remain unclassified.",
+      "evidence": {
+        "install_receipt": "evidence/20261130/INSTALL_RESULT.json",
+        "install_receipt_sha256": "5b377f7cb962889ee8e4179dc672ca3dfa1121ab8aad9d3b1f6d8dbcd917fe58",
+        "junit": "evidence/20261130/initial-regressions.xml",
+        "junit_sha256": "b30e933a56758ca79bf078553ac86631912af326c39805619c28a5bf998cb616",
+        "evidence_location_scope": "The recorded evidence was copied byte-for-byte into this repository; the task-owned environment and wheelhouse remain local."
+      },
+      "remaining": "At this observation point all three failures were unfixed; the following entry records subsequent changes. T37 candidate is not yet integrated or accepted. Preserve the exact previously denied operations, historical UNKNOWN fences and all required native and independent acceptance gates."
+    },
+    {
+      "id": "20261130-triad-schema-and-synthetic-worker-fix",
+      "scope": "Export data schema and synthetic Worker fixture; software tests only, not native acceptance",
+      "base_commit": "87564f4bfb9b09f722bad73178b67a6b9275400a",
+      "changes": "Declare the backend-injected isolation_proof object in export.report and export.evidence_bundle data schemas; update the synthetic managed-model Worker to emit a protocol-shaped readback and fingerprint. The existing runtime_observation assertions were retained.",
+      "verification": "On the actual working tree with CPython 3.12.13 and task-owned synthetic data, the original three cases and all 28 public Java recipe witness cases passed: 31 passed, exit 0. An isolated base-versus-patched eleven-file comparison reported 30 failure-to-pass changes and zero pass-to-failure changes; the base had 45 failures and 10 errors, while the patched run had 15 failures and 10 errors. Four cases affected by the external volume's ignored ownership were subsequently rerun on task-owned /private/tmp together with one matching control: 5 passed. Other unresolved cases are not claimed as passes.",
+      "evidence": {
+        "junit": "evidence/20261130/fixed-triad.xml",
+        "junit_sha256": "431d50f847876916696ba248dd8783cabea3d9f684228dfde2cdfcbaeec194d9",
+        "ownership_junit": "evidence/20261130/ownership-tests.xml",
+        "ownership_junit_sha256": "cd4bb084e54d4b9f882b2df48f84982c54f3d9bc847e42b2f4e06dccae48529b",
+        "comparison_base_junit": "evidence/20261130/comparison-base.xml",
+        "comparison_base_junit_sha256": "f50e665a16334a5c2f8fff49654f1caca21519315c286573785b7eda36c66526",
+        "comparison_fixed_junit": "evidence/20261130/comparison-fixed.xml",
+        "comparison_fixed_junit_sha256": "b443b42517fef8f13f58d2126e19e91ec81d5ee1ba05816c4d16ceaffc23f4f2",
+        "exports_sha256": "68369f712551ab27191d62ec677041d46012c104b0b20c68f4ebd417ef67a591",
+        "fixture_sha256": "3433a69035cdc710e24f472029331f0a5824c47a929f702d5d917b61d0c65b08"
+      },
+      "remaining": "The ownership-sensitive cases passed on /private/tmp; this does not make the external volume enforce ownership. The broader comparison inadvertently included tests which attempted to start a real PersistentComsolWorker Java subprocess. The recorded worker startup failed on loopback bind with Operation not permitted before its server could serve; the process and temporary-resource scope still require read-only reconciliation. No COMSOL attachment was evidenced. Other pre-existing failures remain; no Windows or independent acceptance was established."
+    },
+    {
+      "id": "20261130-workstream-b-verified-integration",
+      "scope": "Software and synthetic tests only; no native COMSOL, real PersistentComsolWorker Java subprocess, or final acceptance.",
+      "base_commit": "87564f4bfb9b09f722bad73178b67a6b9275400a",
+      "changes": [
+        "Integrated the T37 v3 post-publication artifact-registration project-root pin, with the model.package call site passing the admitted binding and expected identity; remaining registration call sites are not covered.",
+        "Updated the science recipe entrypoint test to unpack the fourth return value and verify its registered source snapshot.",
+        "Corrected the candidate's Windows FILETIME-to-Unix-nanoseconds epoch constant and added a synthetic Windows-shaped regression; no native Windows acceptance is claimed.",
+        "Corrected the concurrent registration test to accept either valid SQLite row-insertion order while retaining its single-row, no-clobber and stable-reader assertions."
+      ],
+      "offline_test_runtime": {
+        "python": "/Volumes/SSD/Comsol-MCP/.testenv-proposal-20261130/runtime/bin/python",
+        "version": "CPython 3.12.13",
+        "status": "OFFLINE_ENV_READY",
+        "verified_wheels": 47,
+        "installed_runtime_and_test_wheels": 45,
+        "receipt": "evidence/20261130/INSTALL_RESULT.json"
+      },
+      "verification": {
+        "execution": "PYTHONDONTWRITEBYTECODE=1, fresh disposable /private/tmp directory, pytest cache disabled, and macOS sandbox permitting only the designated Python executables; temporary directories were cleaned.",
+        "suite_evidence_scope": "No separate JUnit reports for the following three suite summaries were included in evidence/20261130/.",
+        "suite_1_triad_and_public_java_recipe_witness": "67 passed, 0 failed in 1.61s",
+        "suite_2_t37_six_files": "93 passed, 0 failed in 1.86s",
+        "suite_3_science_entrypoint": "16 passed, 0 failed in 0.45s",
+        "initial_suite_2_failure": "92 passed, 1 failed: a concurrent-registration test assumed the file publisher must win the separate SQLite row-insertion race. The test was corrected to validate both legitimate row owners without removing its safety assertions; all three suites were then rerun on the final working tree."
+      },
+      "remaining": "T30.c non-monotonic convergence, the other register_project_artifact call sites, Python 3.10 memory, lock coordination, daemon code identity, native macOS ARM64 COMSOL 6.4 closed-loop validation and final independent acceptance remain open. Windows runtime behavior is unverified. Preserve all historical UNKNOWN_FROZEN and refusal fences."
     }
   ]
 }

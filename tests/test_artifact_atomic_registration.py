@@ -73,7 +73,13 @@ def test_publication_window_is_single_link_and_stable_for_actual_concurrent_read
         assert errors==([] if same_metadata else ['ARTIFACT_REGISTRATION_CONFLICT'])
         assert target.read_bytes()==raw and target.stat().st_nlink==1
         assert len(stores[0].list_metadata('artifacts'))==1
-        if same_metadata:assert sum(v['reused'] for v in results.values())==1
+        if same_metadata:
+            # The single row may be recorded by either thread: the observer never
+            # creates the destination file and always reports reuse, while the
+            # publisher reports reuse only when the sibling's row won the race.
+            row_owner=stores[0].list_metadata('artifacts')[0]['provenance']['request_id']
+            assert results['observer']['reused'] is True
+            assert (results['publisher']['reused'],row_owner) in ((False,'artifact-publisher'),(True,'artifact-observer'))
     finally:
         reader_pinned.set();cleanup_done.set()
         for thread in (publisher,observer):

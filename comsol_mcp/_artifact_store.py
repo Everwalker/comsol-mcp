@@ -295,6 +295,155 @@ def _hash_regular_artifact(path: Path) -> tuple[str, dict[str, int]]:
     }
     return digest.hexdigest(), identity
 
+def _pinned_record_identity(binding: Any, identity: tuple[int, ...]) -> dict[str, int]:
+    """Project a bound-read identity tuple into the record's file_identity shape.
+
+    The shape follows the handle API that produced the tuple, exactly as
+    _capture_project_artifact_identity chose it: a bound POSIX read yields
+    _file_identity (dev, inode, size, mtime_ns, ctime_ns) and a native Windows
+    bound read yields full_fingerprint order (volume, file_id, size, created,
+    changed, written, links).  Both reduce to the schema-v2 record fields, so a
+    pinned registration records the same fields an unpinned one does, and the
+    same-size content-change attributes that _assert_pinned_artifact_stable
+    compares are the ones carried here.
+    """
+    if getattr(binding, "_api", None) is not None:
+        device, inode, size, _created, _changed, written, _links = identity
+        return {"device": int(device), "inode": int(inode), "size": int(size),
+                "mtime_ns": (int(written) - 116_444_736_000_000_000) * 100}
+    device, inode, size, mtime_ns, _ctime_ns = identity
+    return {"device": int(device), "inode": int(inode), "size": int(size), "mtime_ns": int(mtime_ns)}
+
+
+def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str]) -> Iterator[bytes]:
+    """Stream one project file from a handle opened under the bound root object.
+
+    The handle is opened beneath the already-open project root (native no-reparse
+    chain on Windows, directory-descriptor chain on POSIX) and is closed when the
+    generator is exhausted or closed, so no later pathname lookup can substitute a
+    same-named directory.  The caller also closes the generator on failure.
+    """
+    api = getattr(binding, "_api", None)
+    if api is not None:
+        with _open_bound_project_artifact_windows(binding, relative_parts) as (handle, fingerprint):
+            remaining = int(fingerprint[1])
+            while remaining > 0:
+                block = api.read_chunk(handle, min(1024 * 1024, remaining))
+                if not block:
+                    break
+                if len(block) > remaining:
+                    raise _contract_error("ARTIFACT_CHANGED", "pinned registration stream exceeded its fingerprinted size")
+                remaining -= len(block)
+                yield block
+            if remaining:
+                raise _contract_error("ARTIFACT_CHANGED", "pinned registration stream ended before its fingerprinted size")
+        return
+    with _open_bound_project_artifact(binding, relative_parts) as (fd, _before, _parent_fd, _name):
+        while True:
+            block = os.read(fd, 1024 * 1024)
+            if not block:
+                return
+            yield block
+
+
+def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[str]) -> None:
+    """Create missing project-relative directories from the bound root object.
+
+    Each component is opened, and created when absent, relative to an already open
+    directory object, so a project root name replaced after the binding never
+    receives the new directory.  Every opened component is re-identified before the
+    next one is descended; nothing here trusts a pathname.
+    """
+    api = getattr(binding, "_api", None)
+    if api is not None:
+        from ._windows_parameter_publish import _component
+
+        root_handle = binding._handles[-1]
+        if tuple(api.info(root_handle, directory=True)[0]) != tuple(binding.identity):
+            raise _contract_error("ACCESS_VIOLATION", "bound Windows project root identity changed")
+        current = root_handle
+        opened: list[object] = []
+        try:
+            for component in relative_parts:
+                _component(component)
+                try:
+                    child = api.open_child_directory(current, component)
+                except FileNotFoundError:
+                    api.create_child_directory(current, component)
+                    child = api.open_child_directory(current, component)
+                opened.append(child)
+                identity = tuple(api.full_identity(child, directory=True))
+                if tuple(api.relative_full_identity(current, component, directory=True)) != identity:
+                    raise _contract_error("ACCESS_VIOLATION", "registered artifact directory changed while opening")
+                current = child
+        finally:
+            for handle in reversed(opened):
+                try:
+                    api.close(handle)
+                except Exception:
+                    pass
+        return
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    descriptors: list[int] = [os.dup(binding._fd)]
+    try:
+        opened_root = os.fstat(descriptors[0])
+        if (int(opened_root.st_dev), int(opened_root.st_ino)) != tuple(binding.identity):
+            raise _contract_error("ACCESS_VIOLATION", "bound project root object changed")
+        current = descriptors[0]
+        for component in relative_parts:
+            try:
+                child = os.open(component, dir_flags, dir_fd=current)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(component, mode=0o700, dir_fd=current)
+                except FileExistsError:
+                    pass
+                except OSError as exc:
+                    raise _contract_error(
+                        "ACCESS_VIOLATION", "registered artifact directory could not be created under the pinned project root",
+                    ) from exc
+                child = os.open(component, dir_flags, dir_fd=current)
+            descriptors.append(child)
+            opened_child = os.fstat(child)
+            named = os.stat(component, dir_fd=current, follow_symlinks=False)
+            if (not stat.S_ISDIR(opened_child.st_mode) or not stat.S_ISDIR(named.st_mode)
+                    or (opened_child.st_dev, opened_child.st_ino) != (named.st_dev, named.st_ino)):
+                raise _contract_error("ACCESS_VIOLATION", "registered artifact directory changed while opening")
+            current = child
+    finally:
+        for fd in reversed(descriptors):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+
+
+def _pinned_registered_destination(binding: Any, root: Path, digest: str,
+                                   relative_parts: Sequence[str], record: Any) -> Path:
+    """Return a registered artifact path only after a bound-root read proves it.
+
+    The reuse branch otherwise resolves by pathname, so a same-named directory
+    that replaced the admitted root can serve a moved or hard-linked copy of the
+    registered inode and the call would hand back a path inside that substitute.
+    Reading the registered name beneath the admitted root object instead proves
+    digest, size and file identity at use time; the bound open also re-anchors the
+    root name before and after the stream, so a substituted root is refused.
+    """
+    record_identity, registered_digest = _capture_project_artifact_identity(binding, tuple(relative_parts))
+    if registered_digest != digest:
+        raise _contract_error("ARTIFACT_HASH_MISMATCH", "registered artifact bytes no longer match artifact_id")
+    observed = _pinned_record_identity(binding, record_identity)
+    recorded = record.get("file_identity") if isinstance(record, Mapping) else None
+    if isinstance(recorded, Mapping) and any(recorded.get(key) != observed[key]
+                                             for key in ("device", "inode", "size", "mtime_ns")):
+        raise _contract_error("ARTIFACT_IDENTITY_MISMATCH", "registered artifact file identity changed")
+    anchored = Path(root)
+    for part in relative_parts:
+        anchored = anchored / part
+    return anchored
+
 
 def register_project_artifact(
     project_root: str | Path,
@@ -311,6 +460,8 @@ def register_project_artifact(
     artifact_type: str | None = None,
     format_version: str | None = None,
     provenance_fields: Mapping[str, Any] | None = None,
+    project_root_binding: Any | None = None,
+    expected_project_identity: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
     """Copy and register a project-local ordinary file without widening access."""
     if not isinstance(project_id, str) or not project_id.strip():
@@ -337,6 +488,15 @@ def register_project_artifact(
             raise ValueError("oversized provenance")
     except (TypeError, ValueError, UnicodeEncodeError) as exc:
         raise _contract_error("INVALID_REQUEST", "provenance_fields must be bounded JSON data") from exc
+    pinned = project_root_binding is not None or expected_project_identity is not None
+    if pinned and (project_root_binding is None or expected_project_identity is None):
+        raise _contract_error("INVALID_REQUEST", "pinned artifact registration requires both the bound project root and its identity")
+    if expected_project_identity is not None and (
+            not isinstance(expected_project_identity, tuple) or not expected_project_identity
+            or any(isinstance(part, bool) or not isinstance(part, int) for part in expected_project_identity)):
+        raise _contract_error("INVALID_REQUEST", "expected_project_identity must be a non-empty tuple of integers")
+    if pinned and not _bound_project_artifact_read_supported(project_root_binding):
+        raise _contract_error("ACCESS_VIOLATION", "pinned artifact registration requires a live bound project root")
     source_lexical = Path(source_relative_path)
     if source_lexical.is_absolute() or any(part == ".." for part in source_lexical.parts):
         raise _contract_error("ACCESS_VIOLATION", "artifact.register accepts only project-relative paths without traversal")
@@ -349,7 +509,20 @@ def register_project_artifact(
     if not source.is_file():
         raise _contract_error("ARTIFACT_NOT_FOUND", "project-local source is not an existing regular file")
     _assert_no_symlink_components(source, field="artifact.register source")
-    digest, source_identity = _hash_regular_artifact(source)
+    source_relative_parts = tuple(source.relative_to(root).parts)
+    if pinned:
+        # The admitted root object, not a pathname, serves the source read: the
+        # admitted identity is compared against the live bound root, and the bytes
+        # are digested from a handle opened beneath that open directory object, so
+        # the identity check happens at use time and covers the bytes actually
+        # registered.  _file_identity (POSIX) or the Windows fingerprint detects a
+        # same-size in-place rewrite during the stream.
+        if tuple(project_root_binding.identity) != tuple(expected_project_identity):
+            raise _contract_error("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "bound project root identity differs from the admitted root")
+        source_file_identity, digest = _capture_project_artifact_identity(project_root_binding, source_relative_parts)
+        source_identity = _pinned_record_identity(project_root_binding, source_file_identity)
+    else:
+        digest, source_identity = _hash_regular_artifact(source)
     suffix = source.suffix.lower()
     if suffix and not re.fullmatch(r"\.[a-z0-9]{1,16}", suffix):
         raise _contract_error("INVALID_REQUEST", "artifact suffix is outside the supported safe filename vocabulary")
@@ -379,68 +552,110 @@ def register_project_artifact(
         provenance = existing.get("provenance")
         if not isinstance(provenance, Mapping) or provenance.get("source_project_relative_path") != source_relative_path:
             raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "this digest was registered from a different project path")
-        resolved = resolve_registered_artifact(
-            root, operation_store, digest, project_id=project_id,
-            current_host_identity=host_identity, current_engine_host_identity=engine_host_identity,
-            current_server_instance_id="",
-        )
-        return {**dict(existing), "resolved_path": resolved["path"], "reused": True}
+        if pinned:
+            resolved_path = _pinned_registered_destination(
+                project_root_binding, root, digest, tuple(destination.relative_to(root).parts), existing)
+        else:
+            resolved = resolve_registered_artifact(
+                root, operation_store, digest, project_id=project_id,
+                current_host_identity=host_identity, current_engine_host_identity=engine_host_identity,
+                current_server_instance_id="",
+            )
+            resolved_path = resolved["path"]
+        return {**dict(existing), "resolved_path": resolved_path, "reused": True}
 
-    # Check before mkdir as well: if an attacker replaced an ancestor with a
-    # symlink, recursive mkdir could otherwise create a directory outside the
-    # project before the later post-create check rejected the path.
-    _assert_no_symlink_components(destination.parent, field="registered artifact directory")
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _assert_no_symlink_components(destination.parent, field="registered artifact directory")
-    created_destination = False
-    if destination.exists():
-        existing_digest, destination_identity = _hash_regular_artifact(destination)
-        if existing_digest != digest:
-            raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "content-addressed destination exists with different bytes")
-    else:
-        fd, temp_name = tempfile.mkstemp(prefix=f".{digest}.", suffix=".partial", dir=str(destination.parent))
-        temp_path = Path(temp_name)
+    if pinned:
+        # The destination is created and committed under the same open root
+        # object that served the source read.  Missing directories are created
+        # descriptor-relative from the bound root, so a project root name
+        # replaced after admission never receives them, and the exclusive
+        # commit re-checks the admitted root identity immediately before and
+        # after the final name is linked.
+        _ensure_pinned_registered_directory(project_root_binding, ("g2_artifacts", "registered"))
+        created_destination = False
+        stream = _pinned_artifact_blocks(project_root_binding, source_relative_parts)
         try:
-            output = os.fdopen(fd, "wb", closefd=True)
-            source_handle, source_before = _open_pinned_artifact(source)
-            copied = hashlib.sha256()
-            try:
-                with output:
-                    while True:
-                        chunk = source_handle.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        copied.update(chunk)
-                        output.write(chunk)
-                    output.flush()
-                    os.fsync(output.fileno())
-                _assert_pinned_artifact_stable(source, source_before, os.fstat(source_handle.fileno()))
-            finally:
-                source_handle.close()
-            if copied.hexdigest() != digest:
-                raise _contract_error("ARTIFACT_CHANGED", "project source changed between hash and copy")
-            _assert_no_symlink_components(destination.parent, field="registered artifact directory")
-            try:
-                # Publish complete single-link bytes once. A hard-link followed
-                # by temp unlink changes ctime while another registrar may own
-                # a pinned read of the published inode.
-                _rename_no_clobber(temp_path, destination)
-            except FileExistsError:
-                raced_digest, _ = _hash_regular_artifact(destination)
-                if raced_digest != digest:
-                    raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "content-addressed destination appeared with different bytes")
-            except OSError as exc:
-                # No placeholder/replace fallback: readers must never observe
-                # a partial destination when atomic exclusive rename is absent.
-                raise _contract_error("ACCESS_VIOLATION", "atomic no-clobber artifact publication is unavailable") from exc
-            else:
-                created_destination = True
+            _publish_project_chunks_no_clobber(
+                root, relative_destination.as_posix(), stream,
+                expected_sha256=digest, expected_size=int(source_identity["size"]),
+                expected_project_identity=tuple(expected_project_identity),
+            )
+            created_destination = True
+        except ExecutionContractError as exc:
+            if exc.code != "DESTINATION_EXISTS":
+                raise
+            # The exclusive commit is the race arbiter.  A name that already
+            # exists is accepted only after it is re-read through the bound
+            # root object and its digest matches, so a substituted destination
+            # behind the same content-addressed name cannot be adopted.
+            _existing_identity, existing_digest = _capture_project_artifact_identity(
+                project_root_binding, tuple(destination.relative_to(root).parts))
+            if existing_digest != digest:
+                raise _contract_error(
+                    "ARTIFACT_REGISTRATION_CONFLICT",
+                    "content-addressed destination exists with different bytes",
+                ) from exc
         finally:
+            stream.close()
+        registered_identity, registered_digest = _capture_project_artifact_identity(
+            project_root_binding, tuple(destination.relative_to(root).parts))
+        destination_identity = _pinned_record_identity(project_root_binding, registered_identity)
+    else:
+        # Check before mkdir as well: if an attacker replaced an ancestor with a
+        # symlink, recursive mkdir could otherwise create a directory outside the
+        # project before the later post-create check rejected the path.
+        _assert_no_symlink_components(destination.parent, field="registered artifact directory")
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _assert_no_symlink_components(destination.parent, field="registered artifact directory")
+        created_destination = False
+        if destination.exists():
+            existing_digest, destination_identity = _hash_regular_artifact(destination)
+            if existing_digest != digest:
+                raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "content-addressed destination exists with different bytes")
+        else:
+            fd, temp_name = tempfile.mkstemp(prefix=f".{digest}.", suffix=".partial", dir=str(destination.parent))
+            temp_path = Path(temp_name)
             try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-    registered_digest, destination_identity = _hash_regular_artifact(destination)
+                output = os.fdopen(fd, "wb", closefd=True)
+                source_handle, source_before = _open_pinned_artifact(source)
+                copied = hashlib.sha256()
+                try:
+                    with output:
+                        while True:
+                            chunk = source_handle.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            copied.update(chunk)
+                            output.write(chunk)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    _assert_pinned_artifact_stable(source, source_before, os.fstat(source_handle.fileno()))
+                finally:
+                    source_handle.close()
+                if copied.hexdigest() != digest:
+                    raise _contract_error("ARTIFACT_CHANGED", "project source changed between hash and copy")
+                _assert_no_symlink_components(destination.parent, field="registered artifact directory")
+                try:
+                    # Publish complete single-link bytes once. A hard-link followed
+                    # by temp unlink changes ctime while another registrar may own
+                    # a pinned read of the published inode.
+                    _rename_no_clobber(temp_path, destination)
+                except FileExistsError:
+                    raced_digest, _ = _hash_regular_artifact(destination)
+                    if raced_digest != digest:
+                        raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "content-addressed destination appeared with different bytes")
+                except OSError as exc:
+                    # No placeholder/replace fallback: readers must never observe
+                    # a partial destination when atomic exclusive rename is absent.
+                    raise _contract_error("ACCESS_VIOLATION", "atomic no-clobber artifact publication is unavailable") from exc
+                else:
+                    created_destination = True
+            finally:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        registered_digest, destination_identity = _hash_regular_artifact(destination)
     if registered_digest != digest:
         raise _contract_error("ARTIFACT_HASH_MISMATCH", "published project artifact failed digest readback")
     if destination_identity["size"] != source_identity["size"]:
@@ -497,12 +712,17 @@ def register_project_artifact(
         prior_provenance = prior.get("provenance")
         if not isinstance(prior_provenance, Mapping) or prior_provenance.get("source_project_relative_path") != source_relative_path:
             raise _contract_error("ARTIFACT_REGISTRATION_CONFLICT", "this digest was concurrently registered from a different project path")
-        resolved = resolve_registered_artifact(
-            root, operation_store, digest, project_id=project_id,
-            current_host_identity=host_identity, current_engine_host_identity=engine_host_identity,
-            current_server_instance_id="",
-        )
-        return {**dict(prior), "resolved_path": resolved["path"], "reused": True}
+        if pinned:
+            resolved_path = _pinned_registered_destination(
+                project_root_binding, root, digest, tuple(destination.relative_to(root).parts), prior)
+        else:
+            resolved = resolve_registered_artifact(
+                root, operation_store, digest, project_id=project_id,
+                current_host_identity=host_identity, current_engine_host_identity=engine_host_identity,
+                current_server_instance_id="",
+            )
+            resolved_path = resolved["path"]
+        return {**dict(prior), "resolved_path": resolved_path, "reused": True}
     return {**record, "resolved_path": destination, "reused": not created_destination}
 
 
