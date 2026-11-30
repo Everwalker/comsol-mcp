@@ -71,6 +71,10 @@ DATA_SCHEMAS = {
             "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "size_bytes": {"type": "integer", "minimum": 1},
             "artifact_registration": _REGISTRATION_SCHEMA, "report": {"type": "object"},
+            # _managed_backend injects the isolation gate proof into data for every
+            # non-READ catalogue effect; export.report is FILE_WRITE, so the published
+            # schema must describe the field production actually returns.
+            "isolation_proof": {"type": "object"},
             "scratch_cleanup_verified": {"type": "boolean"}, "safe_retry": {"const": False},
         }, "additionalProperties": False,
     },
@@ -91,6 +95,7 @@ DATA_SCHEMAS = {
             "size_bytes": {"type": "integer", "minimum": 1},
             "artifact_registration": _REGISTRATION_SCHEMA, "manifest": {"type": "object"},
             "portability_status": {"const": "UNVERIFIED"},
+            "isolation_proof": {"type": "object"},
             "scratch_cleanup_verified": {"type": "boolean"}, "safe_retry": {"const": False},
         }, "additionalProperties": False,
     },

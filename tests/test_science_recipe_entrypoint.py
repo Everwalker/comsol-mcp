@@ -13,8 +13,11 @@ def test_actual_multiclass_scientific_source_requires_explicit_identity(env,name
     raw=(ROOT/'tools/java'/f'{name}.java').read_bytes();source=_register_source(env,raw)
     with pytest.raises(Exception) as implicit:models._resolve_recipe_source(env['context'],source['artifact_id'])
     assert getattr(implicit.value,'code',None)=='INVALID_REQUEST'
-    resolved,record,description=models._resolve_recipe_source(env['context'],source['artifact_id'],name)
+    resolved,record,description,snapshot=models._resolve_recipe_source(env['context'],source['artifact_id'],name)
     assert description['entrypoint']==name and description['source_sha256']==source['sha256']
+    # The fourth element is the pinned source snapshot the recipe path later
+    # ships to the Worker; it must carry exactly the registered bytes.
+    assert snapshot.sha256==source['sha256'] and snapshot.path.name==f"{source['sha256']}.java"
     assert not env['worker'].executions
 
 @pytest.mark.parametrize('entrypoint',['doesNotExist','only','Missing#run','X;exit()','../Foo',''])

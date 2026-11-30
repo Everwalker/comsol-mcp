@@ -156,8 +156,11 @@ class _Worker:
         if tag not in self.models:
             raise KeyError(tag)
         value = self.models[tag]
-        return {"model_tag": tag, "fingerprint": f"fp:{tag}:{value._path}:{value._label}",
-                "external_event_counter": 0}
+        # PersistentComsolWorker.java:646 mints the fingerprint as a sha256 digest; the
+        # host projects it only when it matches [A-Za-z0-9._:-], so a raw path inside the
+        # fixture token is not a protocol-shaped snapshot.
+        digest = hashlib.sha256(f"{tag}\u0000{value._path}\u0000{value._label}".encode("utf-8")).hexdigest()
+        return {"model_tag": tag, "fingerprint": digest, "external_event_counter": 0}
 
     backend_snapshot = model_snapshot
 
@@ -192,11 +195,14 @@ class _Worker:
             self._active_event_callback({"phase": "submitted", **event})
         reply = {"ok": True, "status": "SUCCEEDED", "type": "code_execute", "request_id": request_id,
                 "result": {"executed": True, "model_tag": tag,
-                "source_sha256": digest, "entrypoint": entrypoint, "answer": 42,
+                "source_sha256": digest, "entrypoint": entrypoint,
                 "worker_build_id": "persistent-comsol-worker/source-snapshot-v2",
-                "worker_instance_id": self.instance_id}, "_source_binding_verified": True}
-        if hasattr(self, "synthetic_readback"):
-            reply["result"]["readback"] = self.synthetic_readback
+                "worker_instance_id": self.instance_id,
+                # worker_java/PersistentComsolWorker.java:703-705 returns the Java value
+                # under "readback" and no sibling payload key; the synthetic Worker must
+                # reproduce that protocol shape or the host cannot observe the receipt.
+                "readback": getattr(self, "synthetic_readback", {"value": 42})},
+                "_source_binding_verified": True}
         if callable(self._active_event_callback):
             from comsol_mcp._java_worker import _redact
             self._active_event_callback({"phase": "observed", "status": "SUCCEEDED", "reply": _redact(reply), **event})
