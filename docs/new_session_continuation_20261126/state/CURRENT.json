@@ -8,7 +8,7 @@
   "candidate_status": "LATEST_PUBLIC_DEVELOPMENT_SOURCE; T10_SOFTWARE_CHILDREN_DONE; T10_NATIVE_UNKNOWN_FROZEN; T30_INTEGRATED_PARTIAL; NATIVE_AND_FINAL_NOT_ACCEPTED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "下一次 Hermes 会话立即推进剩余 U01–U12 软件缺口：T30.c 非单调收敛、其余 register_project_artifact 调用点、Python 3.10 内存、锁协调和 daemon 代码身份；推进真实 macOS ARM64 COMSOL 6.4 闭环验证及最终独立验收。继续只读核对先前较大回归尝试启动的 Java Worker 子进程及临时资源归属。保留所有历史 UNKNOWN_FROZEN 和拒绝围栏。保留历史拒绝及 UNKNOWN，不重放旧动作或接管旧资源。",
+  "next_action": "继续按原顺序推进 T30.c 非单调收敛、其余 artifact 登记根锚定、Python 3.10 内存、锁协调及 daemon 代码身份，再推进匹配授权下的原生闭环、适用目标和独立验收。2026-11-30 本次解释器启动并导入 pytest 的探针遭动作审查拒绝；不得重放被拒命令或通过其他入口取得同一效果。先继续不涉及该效果的独立只读工作；测试、代码变更和原生步骤须分别满足真实前置与既有拒绝围栏。继续保留历史 UNKNOWN_FROZEN、不接管旧资源。",
   "independent_review": {
     "status": "NOT_RUN",
     "verdict": "NOT_ACCEPTED",
@@ -1869,6 +1869,17 @@
         "initial_suite_2_failure": "92 passed, 1 failed: a concurrent-registration test assumed the file publisher must win the separate SQLite row-insertion race. The test was corrected to validate both legitimate row owners without removing its safety assertions; all three suites were then rerun on the final working tree."
       },
       "remaining": "T30.c non-monotonic convergence, the other register_project_artifact call sites, Python 3.10 memory, lock coordination, daemon code identity, native macOS ARM64 COMSOL 6.4 closed-loop validation and final independent acceptance remain open. Windows runtime behavior is unverified. Preserve all historical UNKNOWN_FROZEN and refusal fences."
+    },
+    {
+      "id": "20261130-continuation-probe-refusal-and-baseline",
+      "scope": "New-session source/metadata inspection only; no pytest, project import, native Worker or COMSOL execution",
+      "base_commit": "a3fd1b1b3ea751cc3c0d1a1ac8acce563afaba74",
+      "baseline_observation": "git reported work/new-session-20261126 at the stated base with the local origin tracking ref equal and no visible changes before this ledger update. This is not a fresh remote read.",
+      "refusal": "Action review denied launching /Volumes/SSD/Comsol-MCP/.testenv-proposal-20261130/runtime/bin/python and importing pytest with the continuation checkout as working directory; receipt bede9d75fbbd454a803ab673392ca561. The denied command did not run. Do not retry it or reproduce the same effect through a different tool, path, model, helper or agent. The reviewer specified a genuinely safer alternative: read installed package metadata using a trusted runtime isolated from project and environment startup code.",
+      "safer_alternative": "Read the installed pytest distribution METADATA without importing pytest or starting the proposal interpreter: Name pytest, Version 9.1.1, path /Volumes/SSD/Comsol-MCP/.testenv-proposal-20261130/runtime/lib/python3.12/site-packages/pytest-9.1.1.dist-info/METADATA. This does not verify imports, interpreter provenance, pytest execution, or the project.",
+      "prior_boundary_deviation": "Before the prior refusal in this ledger was fully read, the main agent ran ordinary git status --short --branch as the first part of a read-only baseline command in the authorized continuation workspace. The existing 2026-11-29 receipt 3e820daf2cac4ccdad165a86749e5496 had prohibited ordinary status because it may refresh the index. The command completed and showed no working-tree changes; an index-stat refresh cannot be excluded. No reset, checkout, cleanup or source change was performed. Subsequent status used git --no-optional-locks. Do not repeat ordinary status.",
+      "process_observation": "A process snapshot requested PID, PPID, start time and executable name only; no executable name containing java or comsol was returned. This does not establish the identity or fate of the earlier attempted Worker or its temporary resources; no old resource was accessed, terminated or cleaned.",
+      "remaining": "No new software behavior, native chain, release or independent acceptance was verified. The precise denied startup/import effect remains fenced; independent read-only source analysis may continue. Previous T10 and Windows UNKNOWN_FROZEN boundaries remain unchanged."
     }
   ]
 }
