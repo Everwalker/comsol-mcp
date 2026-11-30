@@ -1917,6 +1917,14 @@
       "build_input_observation": "pyproject.toml specifies setuptools>=68 and wheel as build-backend requirements. The existing task wheelhouse contains setuptools-80.9.0-py3-none-any.whl and wheel-0.48.0-py3-none-any.whl, also named in wheel_inputs.json. The proposal runtime's python3.12 site-packages directory showed no setuptools or wheel dist-info directories; metadata inventory alone cannot rule out unrecorded modules. No wheel build, installation, environment modification or dependency import was performed. The older denied environment-setup effect must not be recreated through a different path.",
       "model_lookup_scope": "Two focused OpenViking searches did not identify a verified local service ID or supported delegation route for omlx inkling 2 mini. The earlier credential-free HTTP 401 remains inconclusive; no credential use was attempted after the refusal, no model route changed, and no new subagent was launched.",
       "remaining": "This is preparation, not a product fix, pytest execution, release build, COMSOL run, or independent acceptance. The source remains unqualified and all previously recorded refusal/UNKNOWN fences remain in effect."
+    },
+    {
+      "id": "20261130-sqlite-octet-length-in-memory-control",
+      "scope": "Independent SQLite in-memory expression comparison; no project import, pytest, project files, native Worker or COMSOL",
+      "runtime": "CPython 3.14.9 from the trusted tool kernel; SQLite 3.53.1; not the requested Python 3.10 runtime",
+      "method": "For each fresh :memory: database with PRAGMA encoding UTF-8 or UTF-16le, create a table and insert synthetic ASCII text, CJK/emoji text, text containing an embedded NUL, BLOB, NULL and integer; SELECT typeof(val), length(CAST(val AS BLOB)), octet_length(val) and assert equality for every row.",
+      "result": "PASS for all six values in each of two database encodings; UTF-8 byte lengths were 3,7,5,3,NULL,5 and UTF-16le byte lengths were 6,6,6,3,NULL,10 in the stated case order.",
+      "limitations": "This checks expression-result parity for the listed in-memory values on one newer SQLite build only. It does not run product code, establish Python 3.10 SQLite support, test legacy file snapshots or pagination, verify any database authorization, measure C memory/RSS, or close T35. No source/test files were changed and the prior refusal remains in force."
     }
   ]
 }
