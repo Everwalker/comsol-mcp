@@ -35,9 +35,24 @@ from ._g3_common import (
     require_int,
     require_mapping,
     require_string,
+    tag_list,
 )
 
 from ._plot_render_binding import normalize_plot_render_binding
+
+
+def _existing_node(container: Any, tag: str, kind: str) -> Any:
+    """Check the engine's list before asking COMSOL for a tagged child."""
+    # Getter-only Python test doubles predate the list interface. RemoteJava
+    # exposes tags dynamically, so an unsuccessful native probe never falls
+    # back to a blind get.
+    if not callable(getattr(container, "tags", None)):
+        return _call(container, "get", tag)
+    members = tag_list(container)
+    if tag not in members:
+        raise node_not_found(f"{kind} {tag!r} not found; the engine reports {kind}={members}")
+    return _call(container, "get", tag)
+
 
 def _resolve_tag(target: Any) -> str:
     if isinstance(target, str):
@@ -397,10 +412,7 @@ def plot_feature_create(worker: Any, model_tag: str, arguments: Mapping[str, Any
 
     model = bound_model(worker, model_tag)
     results = _call(model, "result")
-    try:
-        pg = _call(results, "get", group_tag)
-    except Exception as exc:
-        raise node_not_found(f"plot group {group_tag!r} not found: {exc}") from exc
+    pg = _existing_node(results, group_tag, "plot group")
 
     feat_list = _call(pg, "feature")
     feat = _call(feat_list, "create", tag, type_id)
@@ -433,25 +445,16 @@ def plot_update(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     model = bound_model(worker, model_tag)
     results = _call(model, "result")
 
-    try:
-        pg = _call(results, "get", pg_tag)
-    except Exception as exc:
-        raise node_not_found(f"plot group {pg_tag!r} not found: {exc}") from exc
+    pg = _existing_node(results, pg_tag, "plot group")
 
     if subfeat_tag:
         feat_list = _call(pg, "feature")
-        try:
-            feat_node = _call(feat_list, "get", feat_tag)
-            subfeat_list = _call(feat_node, "feature")
-            target_node = _call(subfeat_list, "get", subfeat_tag)
-        except Exception as exc:
-            raise node_not_found(f"plot subfeature {subfeat_tag!r} under {feat_tag!r} in {pg_tag!r} not found: {exc}") from exc
+        feat_node = _existing_node(feat_list, feat_tag, "plot feature")
+        subfeat_list = _call(feat_node, "feature")
+        target_node = _existing_node(subfeat_list, subfeat_tag, "plot subfeature")
     elif feat_tag:
         feat_list = _call(pg, "feature")
-        try:
-            target_node = _call(feat_list, "get", feat_tag)
-        except Exception as exc:
-            raise node_not_found(f"plot feature {feat_tag!r} under {pg_tag!r} not found: {exc}") from exc
+        target_node = _existing_node(feat_list, feat_tag, "plot feature")
     else:
         target_node = pg
 
@@ -559,10 +562,7 @@ def plot_render(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     model = bound_model(worker, model_tag)
     results = _call(model, "result")
 
-    try:
-        pg = _call(results, "get", pg_tag)
-    except Exception as exc:
-        raise node_not_found(f"plot group {pg_tag!r} not found: {exc}") from exc
+    pg = _existing_node(results, pg_tag, "plot group")
 
     available_dset_tags: list[str] = []
     try:
@@ -1102,10 +1102,7 @@ def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         return {"views": view_items, "total_count": len(view_items)}
 
     if action == "inspect":
-        try:
-            v = _call(views, "get", view_tag)
-        except Exception as exc:
-            raise node_not_found(f"view {view_tag!r} not found: {exc}") from exc
+        v = _existing_node(views, view_tag, "view")
         props = _read_properties(v)
         return {"view": view_tag, "view_tag": view_tag, "properties": props}
 
@@ -1119,10 +1116,7 @@ def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         return {"view": view_tag, "view_tag": view_tag, "created": True, "definition": definition}
 
     if action == "update":
-        try:
-            v = _call(views, "get", view_tag)
-        except Exception as exc:
-            raise node_not_found(f"view {view_tag!r} not found: {exc}") from exc
+        v = _existing_node(views, view_tag, "view")
         props = definition.get("properties") or definition
         if isinstance(props, Mapping) and props:
             _apply_properties(v, props)
@@ -1220,10 +1214,7 @@ def export_update(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
     results = _call(model, "result")
     export_list_node = _call(results, "export")
 
-    try:
-        exp = _call(export_list_node, "get", tag)
-    except Exception as exc:
-        raise node_not_found(f"export node {tag!r} not found: {exc}") from exc
+    exp = _existing_node(export_list_node, tag, "export node")
 
     props = definition.get("properties") if isinstance(definition, Mapping) and "properties" in definition else definition
     if isinstance(props, Mapping) and props:
@@ -1256,10 +1247,7 @@ def export_run(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
     results = _call(model, "result")
     export_list_node = _call(results, "export")
 
-    try:
-        exp = _call(export_list_node, "get", tag)
-    except Exception as exc:
-        raise node_not_found(f"export node {tag!r} not found: {exc}") from exc
+    exp = _existing_node(export_list_node, tag, "export node")
 
     # Attempt to read configured destination
     filename = None

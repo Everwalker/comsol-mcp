@@ -2032,6 +2032,73 @@ def test_chain_a_column_contract_survives_the_drivers_case_insensitive_lookup(tm
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", ["empty", "solved", "legacy", "malformed", "refused", "unknown", "solnums_unknown"])
+@pytest.mark.parametrize("step_type", ["Stationary", "Transient"])
+def test_dataset_solution_indices_checks_empty_solver_before_solution_info(tmp_path, mode, step_type):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError, RemoteJava
+    from comsol_mcp._managed_backend import ManagedBackend
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    tree = build_tree(solver_values=[1.0], solver_parameter_units={}, solver_outer_solnums=[],
+                      study_steps=(("step1", step_type),))
+    info = tree.solver.solution_info
+    calls = []
+
+    def get_all(args):
+        calls.append(("getSolnums", args))
+        if mode == "empty":
+            raise AssertionError("empty solver must never call getSolnums")
+        if mode == "solnums_unknown":
+            raise JavaWorkerError("unresolved getSolnums", reply={"status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}})
+        return [[1, 1]]
+
+    info.getSolnums = get_all
+    info.getSolnum = lambda outer, strict: [1]
+
+    def transport(body, **_kwargs):
+        calls.append((body["method"], body.get("args", [])))
+        reply = {"request_id": body["request_id"], "type": body["type"]}
+        if mode in {"refused", "unknown"}:
+            return {**reply, "ok": False, "status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
+                "execution_state_unknown": mode == "unknown"}}
+        return {**reply, "ok": True, "status": "SUCCEEDED",
+                "result": {"empty": True, "solved": False, "malformed": "false", "solnums_unknown": False}[mode]}
+
+    if mode != "legacy":
+        remote = RemoteJava(_persistent_worker_with_stub(tmp_path, transport), "solver", 71, "SolverSequence")
+        tree.solver.isEmpty = lambda: remote.isEmpty()
+    run = lambda: ManagedBackend._dispatch_with_witness(
+        "dataset.solution_indices",
+        lambda: results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"}), effect="inspect")
+    if mode in {"unknown", "solnums_unknown"}:
+        with pytest.raises((ExecutionContractError, JavaWorkerError)) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value)
+        if mode == "solnums_unknown":
+            assert ("getSolnums", []) in calls
+    else:
+        data = run()["data"]
+        if mode == "empty":
+            assert data["solution_count"] == 0
+            assert data["unsolved"] is True and data["solution_empty"] is True
+            assert data["inner_indices"] == data["outer_indices"] == data["read_errors"] == []
+            assert ("getSolutioninfo", ()) not in tree.solver.calls
+        elif mode in {"refused", "malformed"}:
+            assert data["solution_count"] is None and data["solution_empty"] is None
+            assert data["read_errors"][0]["method"] == "isEmpty"
+            assert ("getSolutioninfo", ()) not in tree.solver.calls
+        else:
+            assert ("getSolutioninfo", ()) in tree.solver.calls
+            assert ("getSolnums", []) in calls
+            assert data["solnum_pairs"] == [{"outer": 1, "inner": 1, "solnum": 1}]
+    if mode not in {"solved", "legacy", "solnums_unknown"}:
+        assert not any(method == "getSolnums" for method, _ in calls)
+        assert ("getSolutioninfo", ()) not in tree.solver.calls
+
+
 def test_solver_sequence_complex_parameter_observation_is_supplemental_and_typed() -> None:
     tree = build_tree(
         solver_parameter_names=("freq", "lambda"),

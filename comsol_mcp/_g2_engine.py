@@ -1464,6 +1464,13 @@ def property_set(worker: Any, model_tag: str, path: Mapping[str, Any], propertie
                  *, path_guard: Any | None = None,
                  on_probe_error: Callable[[Exception, str], None] | None = None) -> dict[str, Any]:
     node = resolve_node_path(_model(worker, model_tag), path)
+    return _property_set_resolved(node, path, properties, path_guard=path_guard, on_probe_error=on_probe_error)
+
+
+def _property_set_resolved(node: Any, path: Mapping[str, Any], properties: list[dict[str, Any]],
+                           *, path_guard: Any | None = None,
+                           on_probe_error: Callable[[Exception, str], None] | None = None) -> dict[str, Any]:
+    """Apply the same property checks to an already verified internal node."""
     node_type_id = (
         _actual_node_type_id_for_file_property(node)
         if any(isinstance(item, Mapping) and item.get("name") == "filename" for item in properties)

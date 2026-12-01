@@ -162,9 +162,11 @@ from ._g3_common import (
     apply_local_selection,
     call_probe,
     definition_properties,
+    describe_engine_failure,
     measure_selection,
     node_not_found,
     operation_arguments,
+    optional_property_available,
     probe_state_unknown,
     property_definition,
     property_read_rows,
@@ -1164,7 +1166,7 @@ def _feature_report(sequence: Any, tag: str, *, properties: Sequence[str] = ()) 
         },
     }
     if properties:
-        row["property_values"] = property_read_rows(node, list(properties))
+        row["property_values"] = property_read_rows(node, list(properties), guard_optional=True, strict_unknown=True)
     return row
 
 
@@ -2092,7 +2094,16 @@ def geometry_import(worker: Any, model_tag: str, arguments: Mapping[str, Any], *
                 # file. It is deliberately not part of the write definition:
                 # only read it after the geometry sequence has built.
                 import_node = _feature_node(sequence, args["tag"])
-                type_probe = call_probe(import_node, "getString", "type")
+                try:
+                    present = optional_property_available(import_node, "type")
+                except Exception as exc:
+                    if _worker_failure_unknown(exc):
+                        raise
+                    type_probe = {"ok": False, "value": None, "error": describe_engine_failure(exc, "hasProperty")}
+                else:
+                    type_probe = (call_probe(import_node, "getString", "type") if present else
+                                  {"ok": False, "value": None, "error": {
+                                      "code": "PROPERTY_NOT_FOUND", "message": "Import.type is not present"}})
                 result["import_type_probe"] = {
                     "status": "READ" if type_probe["ok"] else "READ_FAILED",
                     "method": "getString",
@@ -2107,12 +2118,12 @@ def geometry_import(worker: Any, model_tag: str, arguments: Mapping[str, Any], *
                     result["ok"] = False
                     result["status"] = (
                         "EXECUTION_STATE_UNKNOWN"
-                        if probe_error.get("code") == "EXECUTION_STATE_UNKNOWN"
+                        if probe_state_unknown(type_probe) or probe_error.get("code") == "EXECUTION_STATE_UNKNOWN"
                         else "PARTIAL_FAILURE"
                     )
                     result["execution_state_unknown"] = (
                         result.get("execution_state_unknown", False)
-                        or probe_error.get("code") == "EXECUTION_STATE_UNKNOWN"
+                        or probe_state_unknown(type_probe) or probe_error.get("code") == "EXECUTION_STATE_UNKNOWN"
                     )
                     result["partial_change"] = True
                     result.setdefault("failed", []).append({
@@ -2912,7 +2923,7 @@ def definition_coordinate_manage(worker: Any, model_tag: str, arguments: Mapping
                 "tag": tag,
                 "type_id": _node_kind(node),
                 "properties": (
-                    {name: row for name, row in property_read_rows(node, names).items()}
+                    {name: row for name, row in property_read_rows(node, names, guard_optional=True, strict_unknown=True).items()}
                 ),
                 "property_names": _engine_properties(node),
                 "property_source": "engine_property_enumeration",
@@ -3906,7 +3917,7 @@ def definition_coupling_manage(worker: Any, model_tag: str, arguments: Mapping[s
                 "type_id": _node_kind(node),
                 "selection": selected,
                 "properties": (
-                    property_read_rows(node, names) if names else {}
+                    property_read_rows(node, names, guard_optional=True, strict_unknown=True) if names else {}
                 ),
                 "property_names": _engine_properties(node),
                 "property_source": "engine_property_enumeration",

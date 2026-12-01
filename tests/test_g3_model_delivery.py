@@ -764,6 +764,77 @@ def test_dependencies_hashes_bound_saved_mph_and_all_scoped_function_cad_inputs(
     daemon.close()
 
 
+@pytest.mark.parametrize("mode", ["absent", "malformed", "refused", "unknown"])
+def test_dependencies_step_optional_properties_are_probed_before_getters(tmp_path, monkeypatch, mode):
+    from comsol_mcp import _g3_w13
+    from comsol_mcp._execution_contract import ExecutionContractError
+    from comsol_mcp._java_worker import JavaWorkerError
+    from tests.test_g3_w13 import FList, FNode, function_model, function_node, worker_for
+
+    step = function_node("hf1", type_id="Step")
+    step.arrays["function_names"] = ["root.comp1.ht.hf1.heaviside"]
+    calls = []
+
+    def has_property(name):
+        calls.append(("hasProperty", name))
+        if name == "baseline" and mode == "malformed":
+            return "false"
+        if name == "baseline" and mode in {"refused", "unknown"}:
+            raise JavaWorkerError("probe failed", reply={"status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
+                "execution_state_unknown": mode == "unknown"}})
+        return False
+
+    def forbidden_getter(name):
+        calls.append(("getString", name))
+        raise JavaWorkerError("Unknown_property", reply={"status": "FAILED", "failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}})
+
+    step.hasProperty, step.getString = has_property, forbidden_getter
+    features = FList()
+    features.items["hf1"] = step
+    physics = FNode(tag="ht", collections={"feature": features})
+    physics_list = FList()
+    physics_list.items["ht"] = physics
+    model, component = function_model()
+    component.collections["physics"] = physics_list
+    path = {"segments": [{"collection": "component", "tag": "comp1"},
+                         {"collection": "physics", "tag": "ht"},
+                         {"collection": "feature", "tag": "hf1"}]}
+    monkeypatch.setattr(delivery, "_resource_inventory", lambda *_: [])
+    monkeypatch.setattr(delivery, "_model_component_details", lambda *_: ([{"tag": "comp1", "geometries": []}], []))
+    monkeypatch.setattr(_g3_w13, "function_list", lambda _w, _m, args: {
+        "functions": [{"tag": "hf1", "type_id": "Step", "path": path}] if args else []})
+    context = {"project_root": str(tmp_path), "project_id": "project", "model_ref": {}}
+
+    if mode == "unknown":
+        with pytest.raises(ExecutionContractError) as raised:
+            delivery._dependencies_report(worker_for(model), "Model", context, verify_hashes=False)
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert calls[-1] == ("hasProperty", "baseline")
+    else:
+        report = delivery._dependencies_report(worker_for(model), "Model", context, verify_hashes=False)
+        assert report["coverage"]["functions"] == ("PASS_SCOPED" if mode == "absent" else "PARTIAL")
+        assert report["file_references"] == []
+    assert ("hasProperty", "baseline") in calls
+    assert not any(method == "getString" for method, _ in calls)
+
+
+def test_geometry_dependency_filename_uses_mapping_returned_by_inspect(tmp_path, monkeypatch):
+    from comsol_mcp import _g3_w14
+
+    def inspect(_worker, _tag, args):
+        if "feature_properties" not in args:
+            return {"features": [{"tag": "imp1", "type_id": "Import"}]}
+        return {"features": [{"tag": "imp1", "property_values": {
+            "filename": {"value": str(tmp_path / "part.step"), "error": None}}}]}
+
+    monkeypatch.setattr(_g3_w14, "geometry_inspect", inspect)
+    refs, errors = delivery._feature_filename_refs(None, "Model", [{"tag": "comp1", "geometries": ["geom1"]}])
+    assert errors == []
+    assert refs[0]["source_path"] == str(tmp_path / "part.step")
+
+
 def test_dependencies_without_hash_request_does_not_open_saved_or_project_files(tmp_path, monkeypatch):
     daemon, worker, _service, project, _workspace, ref, _install_root = _environment(tmp_path)
     from comsol_mcp import _g3_w13

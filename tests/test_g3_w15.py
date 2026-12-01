@@ -1407,6 +1407,16 @@ class TestMaterialInspect:
 
 
 class TestMaterialSetProperties:
+    def test_implicit_default_group_reuses_its_verified_handle(self):
+        model = build_model()
+        material = model.components["comp1"].material_list.items["mat1"]
+        assert "def" not in material.group_list.tags()
+        result = w15.material_set_properties(worker_for(model), "Model", {
+            "path": MATERIAL_PATH, "group": "def", "properties": {"density": "7850[kg/m^3]"},
+        })
+        assert result["status"] == "APPLIED"
+        assert material.calls.count(("propertyGroup", ("def",))) == 1
+
     def test_temperature_dependent_expressions_round_trip_as_text(self):
         group = def_group(value_types={
             "thermalconductivity": "String",

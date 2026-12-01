@@ -482,12 +482,16 @@ def _seed_envelope_change(envelope: Mapping[str, Any]) -> bool:
 
 
 def _property_write(node_path: Mapping[str, Any], worker: Any, model_tag: str,
-                    payload: list[dict[str, Any]]) -> dict[str, Any]:
+                    payload: list[dict[str, Any]], *, resolved_node: Any = None) -> dict[str, Any]:
     """Run the G2 property-set discipline and normalise its envelope (W13 shape)."""
     if not payload:
         return {"applied": [], "failed": [], "not_executed": [], "execution_state_unknown": False,
                 "readback_values": {}, "engine_error": None}
-    result = property_set(worker, model_tag, node_path, payload)
+    if resolved_node is None:
+        result = property_set(worker, model_tag, node_path, payload)
+    else:
+        from ._g2_engine import _property_set_resolved
+        result = _property_set_resolved(resolved_node, node_path, payload)
     data = result.get("data") if isinstance(result, Mapping) else None
     data = data if isinstance(data, Mapping) else {}
     applied = list(data.get("applied") or [])
@@ -1682,7 +1686,7 @@ def material_create(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
             payload = _property_payload(group_node, properties, label=f"definition.properties[{group}]",
                                         documented=_def_group_documented(str(group)), records=tensor_records)
             envelope = _property_write(path_with_segment(path, "propertyGroup", str(group)),
-                                       worker, model_tag, payload)
+                                       worker, model_tag, payload, resolved_node=group_node)
             applied.append({
                 "action": "set_properties",
                 "group": str(group),
@@ -1841,7 +1845,7 @@ def material_set_properties(worker: Any, model_tag: str, arguments: Mapping[str,
     payload = _property_payload(group_node, properties, label=f"properties[{group}]",
                                 documented=_def_group_documented(group), records=tensor_records)
     group_path = path_with_segment(canonical, "propertyGroup", group)
-    envelope = _property_write(group_path, worker, model_tag, payload)
+    envelope = _property_write(group_path, worker, model_tag, payload, resolved_node=group_node)
     _material_tensor_readback_checks(tensor_records, envelope)
 
     applied = [{
@@ -1951,7 +1955,7 @@ def material_group_manage(worker: Any, model_tag: str, arguments: Mapping[str, A
                                                 documented=_def_group_documented(group),
                                                 records=group_tensor_records)
                     envelope = _property_write(path_with_segment(canonical, "propertyGroup", group),
-                                               worker, model_tag, payload)
+                                               worker, model_tag, payload, resolved_node=group_node)
                     _material_tensor_readback_checks(group_tensor_records, envelope)
                     applied.append({"action": "create.set_properties", "properties": envelope["applied"],
                                     "readback_values": envelope["readback_values"],
@@ -2116,7 +2120,7 @@ def material_group_manage(worker: Any, model_tag: str, arguments: Mapping[str, A
 
             if payload is not None:
                 envelope = _property_write(path_with_segment(canonical, "propertyGroup", group),
-                                           worker, model_tag, payload)
+                                           worker, model_tag, payload, resolved_node=group_node)
                 _material_tensor_readback_checks(tensor_records, envelope)
                 recorded["properties"] = envelope["applied"]
                 recorded["readback_values"] = envelope["readback_values"]

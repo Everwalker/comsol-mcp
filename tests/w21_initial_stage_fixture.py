@@ -209,6 +209,7 @@ def build_initial_stage_fixture(
                 elif method == "get" and args == ["sol1"]: result = handle("solver-sol1", "SolverSequence")
             elif receiver == "solver-sol1":
                 if method == "study": result = "std1"
+                elif method == "isEmpty": result = not state["solved"]
                 elif method == "isAttached": result = True
                 elif method == "getSize": result = [9, 1]
                 elif method == "getSizeMulti": result = [1, 1]

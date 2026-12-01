@@ -2969,6 +2969,40 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
 
     sol_node = _call(sol_list, "get", solution_tag) if hasattr(sol_list, "get") else _call(model, "sol", solution_tag)
 
+    # A SolverSequence can exist without a stored solution.  In that state
+    # SolutionInfo.getSolnums([]) raises in COMSOL 6.4, so prove emptiness
+    # before attempting any solution metadata.  Older local doubles without
+    # isEmpty retain the existing SolutionInfo route.
+    if callable(getattr(sol_node, "isEmpty", None)):
+        empty_probe = call_probe(sol_node, "isEmpty", include_engine_failure_details=True)
+        empty_error = empty_probe.get("error")
+        if isinstance(empty_error, Mapping) and empty_error.get("execution_state_unknown") is True:
+            raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "SolverSequence.isEmpty() is unresolved",
+                                         stage="post_dispatch")
+        empty_value = empty_probe.get("value")
+        if not empty_probe.get("ok") or type(empty_value) is not bool or empty_value:
+            empty_confirmed = empty_probe.get("ok") and empty_value is True
+            errors = [] if empty_confirmed else [
+                {"method": "isEmpty", **(dict(empty_error) if isinstance(empty_error, Mapping) else {
+                    "code": "ENGINE_CALL_FAILED", "message": "isEmpty() did not return a boolean"})}
+            ]
+            result = {
+                "dataset": tag, "solution": solution_tag, "study": None,
+                "binding_complete": False, "binding_source": "SolverSequence.isEmpty()",
+                "axis_metadata_complete": False, "pair_mapping_complete": False,
+                "axis_metadata_source": "not read: solution is empty" if empty_confirmed else "not read: solution state unavailable",
+                "time_values": [], "time_axis_source": "not read",
+                "inner_indices": [], "outer_indices": [], "level_names": [],
+                "parameters": {}, "parameters_complete": False, "parameters_source": "not read",
+                "solution_count": 0 if empty_confirmed else None, "solnum_pairs": [],
+                "unsolved": True if empty_confirmed else None,
+                "solution_empty": True if empty_confirmed else None,
+                "read_errors": errors, "dataset_binding": dict(dataset_binding),
+            }
+            if initial_stage_context:
+                result["w21_initial_stage_dataset"] = initial_dataset_metadata(solution_tag)
+            return result
+
     # §4: every metadata read below is either used or *reported*.  A failed read
     # is never converted into a value: the earlier revision fabricated
     # ``outer_indices = [1]`` and reported ``binding_complete = True`` while its

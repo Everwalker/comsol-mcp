@@ -1233,7 +1233,10 @@ def _function_inspect_payload(
             "type_properties_verified": False,
             "note": None if type_id else "the node type could not be read",
         }
-    values = property_read_rows(node, sorted(allowed))
+    from ._g3_common import optional_property_available
+
+    present = [name for name in sorted(allowed) if optional_property_available(node, name)]
+    values = property_read_rows(node, present, strict_unknown=True)
     return {
         "properties": values,
         # The documented-label view of the same settings, so a caller can assert
@@ -1252,7 +1255,7 @@ def _function_inspect_payload(
             name: {"kind": row.get("kind"), "shape_rank": row.get("shape_rank"),
                    "value_type": row.get("value_type"), "allowed_values": row.get("allowed_values")}
             for name, row in _metadata_rows(
-                node, sorted(allowed), on_probe_error=on_probe_error,
+                node, present, on_probe_error=on_probe_error,
             ).items()
         },
         "type_properties_verified": True,
@@ -1419,7 +1422,8 @@ def function_data_import(worker: Any, model_tag: str, arguments: Mapping[str, An
             import_result = {"ok": False, "error": {"code": exc.code, "message": str(exc)}}
 
     readback = property_read_rows(node, ["filename", "struct", "nargs", "dseparator", "source", "argunit",
-                                        "fununit", "funcs", "filecolumns", "fileheaders"])
+                                        "fununit", "funcs", "filecolumns", "fileheaders"],
+                                  guard_optional=True, strict_unknown=True)
     names = call_probe(node, "functionNames")
     result: dict[str, Any] = {
         "path": path,
@@ -1484,7 +1488,13 @@ def function_data_reload(worker: Any, model_tag: str, arguments: Mapping[str, An
             "API_UNSUPPORTED",
             f"function.data_reload is implemented for {sorted(_FUNCTION_DATA_IMPORT_TYPES)}; node type is {type_id!r}",
         )
-    before = property_read_rows(node, ["filename", "struct", "nargs", "dseparator", "source"])
+    try:
+        before = property_read_rows(node, ["filename", "struct", "nargs", "dseparator", "source"],
+                                    guard_optional=True, strict_unknown=True)
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
+        raise PreWriteRefusal("ENGINE_CALL_FAILED", "function property existence/readback failed before reload") from exc
     filename = before.get("filename", {}).get("value")
     if not isinstance(filename, str) or not filename:
         raise ExecutionContractError(
@@ -1508,7 +1518,8 @@ def function_data_reload(worker: Any, model_tag: str, arguments: Mapping[str, An
         refresh_result = {"ok": True}
     except ExecutionContractError as exc:
         refresh_result = {"ok": False, "error": {"code": exc.code, "message": str(exc)}}
-    after = property_read_rows(node, ["filename", "struct", "nargs", "dseparator", "source", "filecolumns", "fileheaders"])
+    after = property_read_rows(node, ["filename", "struct", "nargs", "dseparator", "source", "filecolumns", "fileheaders"],
+                               guard_optional=True, strict_unknown=True)
     names = call_probe(node, "functionNames")
     return {
         "path": path,

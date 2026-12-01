@@ -12,8 +12,8 @@ import pytest
 from comsol_mcp._g3_ops import dispatch
 from comsol_mcp import _g3_results as results
 from comsol_mcp._execution_contract import ExecutionContractError
-from test_g3_results import _dispatch_public_result_evaluate, _raw_eval_stationary_fixture
-from test_g3_w17 import FList, FWiredTree
+from tests.test_g3_results import _dispatch_public_result_evaluate, _raw_eval_stationary_fixture
+from tests.test_g3_w17 import FList, FWiredTree
 
 
 EXPRESSION = "unfamiliar_output_field"

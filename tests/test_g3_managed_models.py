@@ -35,7 +35,8 @@ def test_dependencies_geometry_inventory_uses_strict_model_entity_getter(tmp_pat
     from comsol_mcp import _g3_model_delivery as delivery, _g3_w13
     from tests import test_g3_w14 as geom_fixture
 
-    feature = geom_fixture.feature_node("imp1", "Import")
+    feature = geom_fixture.feature_node("imp1", "Import", value_types={"filename": "String"},
+                                        values={"filename": ""})
     geom = geom_fixture.geometry("geom1", features={"imp1": feature})
     worker, model, _component = geom_fixture.world(geometries={"geom1": geom})
     model.java = model

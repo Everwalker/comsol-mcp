@@ -9,6 +9,7 @@ safe to run before a write enters the engine queue.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import math
 from typing import Any, Callable, Mapping, Sequence
 
@@ -360,6 +361,7 @@ def resolve_node_path(model: Any, path: Mapping[str, Any] | NodePath) -> Any:
 
 def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath) -> tuple[Any, dict[str, Any]]:
     """Resolve a NodePath and return the canonical path that was actually used."""
+    from ._g2_engine import _worker_failure_unknown
     parsed = path if isinstance(path, NodePath) else NodePath.from_wire(path)
     current = model
     used: list[dict[str, Any]] = []
@@ -370,6 +372,8 @@ def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath)
             except ExecutionContractError:
                 raise
             except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 raise _error("NODE_NOT_FOUND", f"could not resolve node path accessor {segment.accessor}") from exc
             used.append({"accessor": segment.accessor})
         else:
@@ -378,19 +382,27 @@ def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath)
                 method = getattr(current, collection)
             except Exception as exc:
                 raise _error("NODE_NOT_FOUND", f"the current node has no {collection!r} collection") from exc
+            members = _collection_tags(current, collection)
+            if members is not None and tag not in members:
+                raise _error(
+                    "NODE_NOT_FOUND",
+                    f"could not resolve node path segment {collection}:{tag}; "
+                    f"the engine reports {collection}={members} for this node",
+                )
             try:
                 current = method(tag)
             except ExecutionContractError:
                 raise
             except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 # A tag that the bound model does not carry is always refused;
                 # the refusal names the members the engine actually reports so
                 # the caller can address the real tree instead of guessing.
-                members = _collection_tags(current, collection)
                 raise _error(
                     "NODE_NOT_FOUND",
                     f"could not resolve node path segment {collection}:{tag}"
-                    + (f"; the engine reports {collection}={members} for this node" if members else ""),
+                    + (f"; the engine reports {collection}={members} for this node" if members is not None else ""),
                 ) from exc
             used.append({"collection": collection, "tag": tag})
         if current is None:
@@ -398,20 +410,39 @@ def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath)
     return current, {"segments": used if parsed.segments else []}
 
 
-def _collection_tags(node: Any, collection: str) -> list[str]:
-    """Read the member tags the engine reports for ``node.<collection>()``."""
+def _collection_tags(node: Any, collection: str) -> list[str] | None:
+    """Read tags before a tagged accessor; None is for legacy local doubles."""
+    from ._g2_engine import _worker_failure_unknown
+
+    method = getattr(node, collection)
+    # Some old Python doubles only implement collection(tag), with no list
+    # overload.  Detect that signature without dispatching a failed call.
     try:
-        container = getattr(node, collection)()
-    except Exception:
-        return []
-    if container is None:
-        return []
+        signature = inspect.signature(method)
+    except (TypeError, ValueError):
+        signature = None
+    if signature is not None:
+        try:
+            signature.bind()
+        except TypeError:
+            return None
     try:
-        raw = container.tags()
-    except Exception:
-        return []
+        container = method()
+        tags = getattr(container, "tags", None)
+        if not callable(tags):
+            # RemoteJava exposes its callable methods dynamically.  This
+            # branch supports only local doubles without a list interface.
+            from ._java_worker import RemoteJava
+            if not isinstance(node, RemoteJava) and container is not None:
+                return None
+            raise ValueError("collection does not expose tags()")
+        raw = tags()
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
+        raise _error("ENGINE_CALL_FAILED", f"could not read {collection} collection tags") from exc
     if not isinstance(raw, (list, tuple)) or not all(isinstance(item, str) for item in raw):
-        return []
+        raise _error("ENGINE_CALL_FAILED", f"{collection}.tags() did not return a string list")
     return [str(item) for item in raw]
 
 

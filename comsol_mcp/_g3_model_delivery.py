@@ -310,6 +310,14 @@ def _feature_filename_refs(
                     row = next((candidate for candidate in details.get("features", [])
                                 if isinstance(candidate, Mapping) and candidate.get("tag") == tag), {})
                     values = row.get("property_values") if isinstance(row, Mapping) else None
+                    if isinstance(values, Mapping):
+                        filename = values.get("filename")
+                        if not isinstance(filename, Mapping) or filename.get("error"):
+                            errors.append(f"geometry:{component}/{geom}/{tag}:filename_unreadable")
+                        values = [{"property": name, **value} for name, value in values.items()
+                                  if isinstance(value, Mapping)]
+                    elif not isinstance(values, list):
+                        errors.append(f"geometry:{component}/{geom}/{tag}:filename_unreadable")
                     if isinstance(values, list):
                         for value in values:
                             if isinstance(value, Mapping) and value.get("property") == "filename":
@@ -378,6 +386,10 @@ def _dependencies_report(worker: Any, model_tag: str, context: Mapping[str, Any]
                     errors.append(f"function:{scope_name}:{row['tag']}:properties_unverified")
                     continue
                 kind = str(inspected.get("type_id") or row["type_id"])
+                properties = inspected.get("properties")
+                filename = properties.get("filename") if isinstance(properties, Mapping) else None
+                if isinstance(filename, Mapping) and filename.get("error"):
+                    errors.append(f"function:{scope_name}:{row['tag']}:filename_unreadable")
                 for raw in _path_values_from_function(inspected):
                     file_refs.append({"kind": "function_data", "tag": row["tag"],
                                       "function_type": kind, "source_path": raw})

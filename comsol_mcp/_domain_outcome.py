@@ -289,7 +289,7 @@ def is_mutation_call(method: str, args: Sequence[Any] = (), command: str = "call
         return command != "call" or len(args) != 0
 
     # Only the confirmed overloads are reads; unknown signatures stay closed.
-    if method in {"getFileResourceInventory", "varnames"}:
+    if method in {"getFileResourceInventory", "varnames", "isEmpty"}:
         return command != "call" or len(args) != 0
     if method == "getAllowedPropertyValues":
         return command != "call" or not (len(args) == 1 and type(args[0]) is str)

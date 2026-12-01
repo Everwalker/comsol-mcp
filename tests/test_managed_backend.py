@@ -10,6 +10,165 @@ from comsol_mcp._managed_backend import ManagedBackend, EXTERNAL_CHANGE_DETECTIO
 from comsol_mcp._operation_store import OperationStore
 
 
+@pytest.mark.parametrize("target", ["component", "dataset"])
+@pytest.mark.parametrize("mode", ["missing", "empty", "malformed", "refused", "unknown"])
+def test_node_inspect_checks_remote_collection_before_tagged_lookup(tmp_path, target, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+    missing = "no_such_component" if target == "component" else "no_such_dataset"
+
+    def handle(name):
+        return {"$worker_handle": name, "generation": 71, "java_type": "ModelEntityList"}
+
+    def transport(body, **_kwargs):
+        kind, receiver, method, args = (body.get("type"), body.get("handle"),
+                                        body.get("method"), body.get("args", []))
+        calls.append((kind, receiver, method, args))
+        reply = {"request_id": body["request_id"], "type": kind}
+        if kind == "model":
+            value = handle("model")
+        elif (receiver, method, args) == ("model", "result", []):
+            value = handle("result")
+        elif (receiver, method) in {("model", "component"), ("result", "dataset")} and args == []:
+            value = handle("collection")
+        elif (receiver, method) == ("collection", "tags"):
+            if mode in {"refused", "unknown"}:
+                return {**reply, "ok": False, "status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
+                    "execution_state_unknown": mode == "unknown"}}
+            value = {"missing": ["existing"], "empty": [], "malformed": "not-a-list"}[mode]
+        else:
+            raise AssertionError(f"blind tagged lookup or unexpected call: {calls[-1]}")
+        return {**reply, "ok": True, "status": "SUCCEEDED", "result": value}
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    backend = object.__new__(ManagedBackend)
+    backend.worker = worker
+    segments = ([{"collection": "component", "tag": missing}] if target == "component" else
+                [{"accessor": "result"}, {"collection": "dataset", "tag": missing}])
+    run = lambda: backend._dispatch_with_witness(
+        "node.inspect", lambda: backend._run_g2_action(
+            "node.inspect", "Model", {"path": {"segments": segments}}, "job"), effect="inspect")
+
+    if mode == "unknown":
+        with pytest.raises(JavaWorkerError) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value)
+        assert calls[-1][1:3] == ("collection", "tags")
+    else:
+        envelope = run()
+        assert envelope["success"] is False
+        assert envelope["error"]["code"] == ("NODE_NOT_FOUND" if mode in {"missing", "empty"} else "ENGINE_CALL_FAILED")
+        assert envelope["error"]["stage"] == "validation"
+        if mode in {"missing", "empty"}:
+            assert f"the engine reports {target}=" in envelope["error"]["message"]
+        witness = envelope["data"]["witness"]
+        assert witness["mutation_issued"] is False and witness.get("unknown_worker_replies", 0) == 0
+    assert not any(method == target and args == [missing] for _, _, method, args in calls)
+
+
+def test_node_inspect_stops_on_unknown_remote_accessor(tmp_path):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+    def transport(body, **_kwargs):
+        calls.append(body)
+        reply = {"request_id": body["request_id"], "type": body["type"]}
+        if body["type"] == "model":
+            return {**reply, "ok": True, "status": "SUCCEEDED", "result": {
+                "$worker_handle": "model", "generation": 71, "java_type": "Model"}}
+        assert body["method"] == "result"
+        return {**reply, "ok": False, "status": "FAILED", "failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}}
+
+    backend = object.__new__(ManagedBackend)
+    backend.worker = _persistent_worker_with_stub(tmp_path, transport)
+    with pytest.raises((JavaWorkerError, ExecutionContractError)) as raised:
+        backend._dispatch_with_witness("node.inspect", lambda: backend._run_g2_action(
+            "node.inspect", "Model", {"path": {"segments": [
+                {"accessor": "result"}, {"collection": "dataset", "tag": "missing"}]}}, "job"),
+            effect="inspect")
+    assert _worker_failure_unknown(raised.value)
+    assert [body.get("method") for body in calls] == [None, "result"]
+
+
+@pytest.mark.parametrize("operation", ["dataset.inspect", "study.inspect", "plot.view_manage", "plot.update"])
+@pytest.mark.parametrize("fault", ["missing", "unknown"])
+def test_g3_inspectors_refuse_missing_remote_children_before_get(tmp_path, operation, fault):
+    from comsol_mcp import _g3_results, _g3_w16, _g3_w18
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+    missing = "no_such_child"
+
+    def handle(name):
+        return {"$worker_handle": name, "generation": 71, "java_type": "Feature"}
+
+    def transport(body, **_kwargs):
+        kind, receiver, method, args = (body.get("type"), body.get("handle"),
+                                        body.get("method"), body.get("args", []))
+        calls.append((kind, receiver, method, args))
+        reply = {"request_id": body["request_id"], "type": kind}
+        if kind == "model":
+            value = handle("model")
+        elif (receiver, method) == ("model", "result"):
+            value = handle("result")
+        elif (receiver, method) in {("model", "view"), ("model", "study"),
+                                    ("result", "dataset"), ("plot", "feature")} and args == []:
+            value = handle("children")
+        elif (receiver, method) == ("result", "tags") and operation == "plot.update":
+            value = ["pg1"]
+        elif (receiver, method, args) == ("result", "get", ["pg1"]):
+            value = handle("plot")
+        elif (receiver, method) == ("children", "tags"):
+            if fault == "unknown":
+                return {**reply, "ok": False, "status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}}
+            value = []
+        else:
+            raise AssertionError(f"unexpected or blind child get: {calls[-1]}")
+        return {**reply, "ok": True, "status": "SUCCEEDED", "result": value}
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    path = {"segments": [{"accessor": "result"}, {"collection": "dataset", "tag": missing}]}
+    callbacks = {
+        "dataset.inspect": lambda: _g3_results.dataset_inspect(worker, "Model", {"path": path}),
+        "study.inspect": lambda: _g3_w16.study_inspect(worker, "Model", {"path": {
+            "segments": [{"collection": "study", "tag": missing}]}}),
+        "plot.view_manage": lambda: _g3_w18.plot_view_manage(worker, "Model", {"action": "inspect", "path": missing}),
+        "plot.update": lambda: _g3_w18.plot_update(worker, "Model", {"path": f"pg1/{missing}", "properties": {}}),
+    }
+    run = lambda: ManagedBackend._dispatch_with_witness(operation, callbacks[operation], effect="inspect")
+    if fault == "unknown":
+        with pytest.raises((JavaWorkerError, ExecutionContractError)) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value)
+        assert calls[-1][1:3] == ("children", "tags")
+    elif operation == "plot.view_manage":
+        # The existing witness conservatively treats view() as a mutation.
+        # The missing child is not dispatched, but its refusal remains UNKNOWN
+        # until that separate classification is explicitly authorized.
+        with pytest.raises(ExecutionContractError) as raised:
+            run()
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.details["cause_code"] == "NODE_NOT_FOUND"
+        assert raised.value.details["witness"]["mutation_method"] == "view"
+        assert raised.value.details["witness"].get("unknown_worker_replies", 0) == 0
+    else:
+        envelope = run()
+        assert envelope["success"] is False and envelope["error"]["code"] == "NODE_NOT_FOUND"
+        assert envelope["error"]["stage"] == "validation"
+        assert envelope["data"]["witness"].get("unknown_worker_replies", 0) == 0
+    assert not any(method == "get" and args == [missing] for _, _, method, args in calls)
+
+
 def test_managed_worker_handle_remains_valid_after_extraneous_task_generation(tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace

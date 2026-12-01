@@ -2075,10 +2075,14 @@ def definition_properties(node: Any, definition: Mapping[str, Any], allowed: Ite
     return payload
 
 
-def property_read_rows(node: Any, names: Sequence[str], *, strict_unknown: bool = False) -> dict[str, Any]:
+def property_read_rows(node: Any, names: Sequence[str], *, strict_unknown: bool = False,
+                       guard_optional: bool = False) -> dict[str, Any]:
     """Read a bounded set of property values, reporting per-name failures."""
     out: dict[str, Any] = {}
     for name in names:
+        if guard_optional and not optional_property_available(node, name):
+            out[name] = {"value": None, "error": {"code": "PROPERTY_NOT_FOUND", "message": "property is not present"}}
+            continue
         probe = call_probe(node, "getString", name)
         if strict_unknown and probe_state_unknown(probe):
             raise ExecutionContractError(

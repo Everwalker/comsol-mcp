@@ -574,7 +574,7 @@ def test_study_computation_metadata_getters_are_read_only(method):
 
 
 @pytest.mark.parametrize("method,args", [
-    ("getFileResourceInventory", ()), ("varnames", ()),
+    ("getFileResourceInventory", ()), ("varnames", ()), ("isEmpty", ()),
     ("getAllowedPropertyValues", ("filename",)),
 ])
 def test_dependency_inventory_only_classifies_confirmed_getter_signatures(method, args):

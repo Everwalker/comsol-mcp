@@ -1452,6 +1452,49 @@ class TestFunctionInspect:
                      {"path": {"segments": [{"collection": "func", "tag": "nope"}]}})
 
 
+@pytest.mark.parametrize("mode", ["absent_optional", "malformed", "refused", "unknown"])
+def test_function_reload_checks_optional_properties_before_reading(tmp_path, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    filename = tmp_path / "data.txt"
+    filename.write_text("synthetic data")
+    node = function_node(values={"filename": str(filename)}, value_types={"filename": "String"})
+    calls = []
+
+    def has_property(name):
+        calls.append(("hasProperty", name))
+        if name == "filename" and mode == "malformed": return "true"
+        if name == "filename" and mode in {"refused", "unknown"}:
+            raise JavaWorkerError("probe failed", reply={"status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
+                "execution_state_unknown": mode == "unknown"}})
+        return name == "filename"
+
+    def get_string(name):
+        calls.append(("getString", name))
+        if name != "filename":
+            raise AssertionError("absent optional property was read")
+        return str(filename)
+
+    node.hasProperty, node.getString = has_property, get_string
+    model, _ = function_model({"int1": node})
+    args = {"path": {"segments": [{"collection": "func", "tag": "int1"}]}}
+    if mode == "absent_optional":
+        result = w13.function_data_reload(worker_for(model), "Model", args)
+        assert result["status"] == "APPLIED"
+        assert result["readback_before"]["struct"]["error"]["code"] == "PROPERTY_NOT_FOUND"
+        assert ("refresh", ()) in node.calls
+    else:
+        with pytest.raises((ExecutionContractError, JavaWorkerError)) as raised:
+            w13.function_data_reload(worker_for(model), "Model", args)
+        assert _worker_failure_unknown(raised.value) is (mode == "unknown")
+        if mode != "unknown":
+            assert raised.value.stage == "validation"
+        assert not any(method in {"getString", "refresh"} for method, _ in node.calls + calls)
+    assert not any(method == "getString" and name != "filename" for method, name in calls)
+
+
 class TestFunctionUpdate:
     def test_updates_a_documented_property(self):
         node = function_node(values={"funcname": "f"}, value_types=dict(INTERPOLATION_META),

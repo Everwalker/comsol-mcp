@@ -62,6 +62,55 @@ class FakeEngineError(RuntimeError):
         self.failure = {"code": code, "message": message}
 
 
+@pytest.mark.parametrize("mode", ["absent", "properties_only", "getter_only", "malformed", "properties_malformed", "refused", "unknown", "getter_unknown"])
+def test_geometry_inspect_optional_filename_guards_getters(monkeypatch, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    calls = []
+
+    class Feature:
+        def getType(self): return "Import"
+        def isActive(self): return True
+        def label(self): return "import"
+        def getString(self, name):
+            calls.append(("getString", name))
+            if mode == "getter_unknown":
+                raise JavaWorkerError("unresolved getter", reply={"status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}})
+            return "part.step"
+        def getDouble(self, name):
+            calls.append(("getDouble", name))
+            return 1.0
+
+    feature = Feature()
+    if mode not in {"getter_only"}:
+        feature.properties = lambda: "malformed" if mode == "properties_malformed" else []
+    if mode not in {"properties_only", "properties_malformed", "getter_only"}:
+        def has_property(name):
+            calls.append(("hasProperty", name))
+            if mode == "malformed": return "false"
+            if mode in {"refused", "unknown"}:
+                raise JavaWorkerError("probe failed", reply={"status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
+                    "execution_state_unknown": mode == "unknown"}})
+            return mode == "getter_unknown"
+        feature.hasProperty = has_property
+    monkeypatch.setattr(w14, "_feature_node", lambda *_: feature)
+    if mode in {"malformed", "properties_malformed", "refused", "unknown", "getter_unknown"}:
+        with pytest.raises((ExecutionContractError, JavaWorkerError)) as raised:
+            w14._feature_report(None, "imp1", properties=["filename"])
+        assert _worker_failure_unknown(raised.value) is (mode in {"unknown", "getter_unknown"})
+    else:
+        report = w14._feature_report(None, "imp1", properties=["filename"])
+        if mode == "getter_only":
+            assert report["property_values"]["filename"]["value"] == "part.step"
+        else:
+            assert report["property_values"]["filename"]["error"]["code"] == "PROPERTY_NOT_FOUND"
+    assert (("getString", "filename") in calls) is (mode in {"getter_only", "getter_unknown"})
+    assert not any(method == "getDouble" for method, _ in calls)
+
+
 def _rejected(method: str) -> FakeEngineError:
     return FakeEngineError(f"SecurityException: METHOD_REJECTED ({method})", code="METHOD_REJECTED")
 
@@ -1992,6 +2041,26 @@ class TestImport:
         assert not [call for call in feature.calls if call[0] == "set" and call[1][0] == "type"]
         assert events.index(("run", ())) < events.index(("getString", ("type",)))
         assert geom.run_log == [()]
+
+    def test_import_type_absent_does_not_call_getter_after_build(self):
+        geom = geometry("geom1")
+        holder = {}
+
+        def factory(tag, *args):
+            node = FNode(tag=tag, type_id=str(args[0]),
+                         value_types={"filename": "String"}, values={"filename": ""})
+            holder["node"] = node
+            return node
+
+        geom.feature_list.factory = factory
+        worker, _, _ = world(geometries={"geom1": geom})
+        result = call("geometry.import", worker, {
+            "geometry": geom_path("geom1"), "tag": "imp1", "artifact_id": "/tmp/a.dxf",
+            "options": {"build": True},
+        })
+        assert result["status"] == "PARTIAL_FAILURE"
+        assert result["import_type_probe"]["error"]["code"] == "PROPERTY_NOT_FOUND"
+        assert ("getString", ("type",)) not in holder["node"].calls
 
     def test_import_type_readback_error_fails_after_successful_build(self):
         geom = geometry("geom1")
