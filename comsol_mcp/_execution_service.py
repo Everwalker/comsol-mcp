@@ -113,6 +113,41 @@ def _merge_callback_cause_details(details: dict[str, Any], original_details: Map
 _WRAPPED_CAUSE_CLAIMS_KEY = "_legacy_wrapped_cause_claims"
 _WRAPPED_CAUSE_CLAIMS_TOKEN = object()
 
+_EXCEPTION_EXECUTION_EVIDENCE_KEY = "_bound_exception_execution_evidence"
+_EXCEPTION_EXECUTION_EVIDENCE_TOKEN = object()
+
+
+class _ExceptionExecutionEvidence:
+    """In-process evidence captured from the finished, persisted write ticket."""
+
+    __slots__ = ("service", "exception", "execution")
+
+    def __init__(self, token: object, service: Any, exception: BaseException, execution: dict[str, Any]) -> None:
+        if token is not _EXCEPTION_EXECUTION_EVIDENCE_TOKEN:
+            raise TypeError("execution evidence is issued by the execution service")
+        self.service = service
+        self.exception = exception
+        self.execution = execution
+
+
+def exception_execution_evidence(exc: BaseException, service: Any, requested_ref: Any) -> dict[str, Any] | None:
+    """Return only the original service's still-matching bound ledger evidence."""
+    carrier = getattr(exc, _EXCEPTION_EXECUTION_EVIDENCE_KEY, None)
+    if (type(carrier) is not _ExceptionExecutionEvidence or carrier.exception is not exc
+            or carrier.service is not service or not isinstance(requested_ref, Mapping)
+            or carrier.execution.get("model_ref") != dict(requested_ref)):
+        return None
+    try:
+        from ._execution_contract import model_ref_from_mapping
+        ref = model_ref_from_mapping(requested_ref)
+        current = service._metadata(ref)["execution"]
+        state = service.ledger._state_for(ref)
+    except (ExecutionContractError, TypeError, ValueError, AttributeError):
+        return None
+    if current != carrier.execution or state.active_operation_id is not None:
+        return None
+    return dict(current)
+
 
 class _WrappedCauseClaims:
     """Sealed in-process record of a wrapped callback's lower cause claims."""
@@ -595,10 +630,10 @@ class ExecutionService:
             # exception: its type, code and details are the only evidence of what
             # the callback actually hit, and that evidence has to survive into
             # the job record.
-            self.ledger.finish(ticket, outcome="unknown", changed=True)
             if isinstance(exc, ExecutionContractError) and exc.code == "EXECUTION_STATE_UNKNOWN":
                 # Already the fail-closed state, carrying its own evidence
                 # (dispatch stage, witness, cause).
+                self._record_unknown_exception(ticket, exc)
                 raise
             original_details = getattr(exc, "details", None)
             details: dict[str, Any] = {"cause_type": type(exc).__name__, "cause_message": str(exc)}
@@ -630,6 +665,7 @@ class ExecutionService:
                     effective_code, effective_stage = exc.code, exc.stage
                 setattr(wrapped, _WRAPPED_CAUSE_CLAIMS_KEY, _WrappedCauseClaims(
                     _WRAPPED_CAUSE_CLAIMS_TOKEN, exc, effective_code, effective_stage))
+            self._record_unknown_exception(ticket, wrapped)
             raise wrapped from exc
         # T13 bound write: a callback that already declared an unresolved engine
         # state must not be followed by a fresh model snapshot.  That snapshot
@@ -753,10 +789,12 @@ class ExecutionService:
                 self.on_state_change({"state": "unknown", "model_ref": model_ref.as_dict(),
                                       "operation_id": ticket.operation_id, "revision": self.ledger._models[model_ref.model_tag].revision,
                                       "dirty": True, "reason": "terminal_model_close_readback_unverified"})
-                raise ExecutionContractError(
+                failure = ExecutionContractError(
                     "EXECUTION_STATE_UNKNOWN", "model.close lacks exact terminal removal readback",
                     stage="post_dispatch", details={"safe_retry": False},
                 )
+                self._attach_exception_execution(failure, model_ref)
+                raise failure
             finished = self.ledger.finish(ticket, outcome="succeeded", changed=True, fingerprint=None)
             self.ledger.retire_model(model_ref)
             state_change = {
@@ -802,10 +840,11 @@ class ExecutionService:
         try:
             after = self._snapshot(model_ref.model_tag)
         except Exception as exc:
-            self.ledger.finish(ticket, outcome="unknown", changed=True)
-            raise ExecutionContractError(
+            failure = ExecutionContractError(
                 "EXECUTION_STATE_UNKNOWN", "post-execution snapshot is unavailable"
-            ).with_cause(exc) from exc
+            ).with_cause(exc)
+            self._record_unknown_exception(ticket, failure)
+            raise failure from exc
         self.ledger.observe_engine_state(
             model_ref,
             external_event_counter=after["external_event_counter"], fingerprint=after["fingerprint"],
@@ -922,6 +961,23 @@ class ExecutionService:
             )
             snapshot["fingerprint_components_status"] = "AVAILABLE_V1"
         return snapshot
+
+    def _record_unknown_exception(self, ticket: Any, exc: ExecutionContractError) -> None:
+        self.ledger.finish(ticket, outcome="unknown", changed=True)
+        try:
+            self._emit("unknown", ticket.model_ref, operation_id=ticket.operation_id)
+        except Exception as persist_exc:
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "unknown model state could not be persisted",
+                stage="post_dispatch", details={"cause_code": exc.code,
+                    "cause_message": str(exc), "persistence_error_type": type(persist_exc).__name__},
+            ) from persist_exc
+        self._attach_exception_execution(exc, ticket.model_ref)
+
+    def _attach_exception_execution(self, exc: ExecutionContractError, model_ref: ModelRef) -> None:
+        execution = self._metadata(model_ref)["execution"]
+        setattr(exc, _EXCEPTION_EXECUTION_EVIDENCE_KEY, _ExceptionExecutionEvidence(
+            _EXCEPTION_EXECUTION_EVIDENCE_TOKEN, self, exc, execution))
 
     def _metadata(self, model_ref: ModelRef) -> dict[str, Any]:
         state = self.ledger._state_for(model_ref)

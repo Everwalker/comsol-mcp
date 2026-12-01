@@ -706,27 +706,25 @@ def _worker_failure_unknown(exc: BaseException) -> bool:
     ``execution_state_unknown=true`` when the engine may have started the
     operation.  Callers must preserve that bit even when a later readback is
     readable; the readback describes the observation, not whether the failed
-    operation completed.  This helper only consumes structured fields (or the
-    explicit ``EXECUTION_STATE_UNKNOWN`` code), never exception class names or
-    human-readable messages.
+    operation completed.  A Worker timeout or an exception without a
+    structured failure code is also unresolved. Human-readable messages do
+    not determine the outcome.
     """
+    from ._java_worker import JavaWorkerError, JavaWorkerTimeout, _structured_worker_unknown
+
     seen: set[int] = set()
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
-        if getattr(cause, "code", None) == "EXECUTION_STATE_UNKNOWN":
+        if (isinstance(cause, JavaWorkerTimeout)
+                or (isinstance(cause, JavaWorkerError)
+                    and (not isinstance(cause.failure.get("code"), str)
+                         or not cause.failure.get("code")))
+                or _structured_worker_unknown({
+            name: getattr(cause, name, None) for name in (
+                "code", "execution_state_unknown", "engine_state_unknown", "failure", "reply", "details")
+        })):
             return True
-        if getattr(cause, "execution_state_unknown", None) is True:
-            return True
-        for name in ("failure", "reply", "details"):
-            value = getattr(cause, name, None)
-            if isinstance(value, Mapping):
-                if value.get("execution_state_unknown") is True:
-                    return True
-                if value.get("engine_state_unknown") is True:
-                    return True
-                if value.get("code") == "EXECUTION_STATE_UNKNOWN":
-                    return True
         cause = cause.__cause__
     return False
 

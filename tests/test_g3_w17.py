@@ -1636,7 +1636,8 @@ def test_result_at_points_rejects_aggregate_getreal_for_multiple_points(
     binding_calls = []
 
     def single_pair_binding(_model: Any, solution_tag: str, *,
-                            _skip_empty_outer_tuple_diagnostic: bool = False) -> dict[str, Any]:
+                            _skip_empty_outer_tuple_diagnostic: bool = False,
+                            _empty_outer_singleton_witness: Any = None) -> dict[str, Any]:
         binding_calls.append((solution_tag, _skip_empty_outer_tuple_diagnostic))
         return binding
 
@@ -1688,7 +1689,7 @@ def test_result_at_points_does_not_accept_wrong_or_unavailable_axes(
         assert exc_info.value.code == "INVALID_REQUEST"
         assert "outer index 99 out of range" in str(exc_info.value)
     else:
-        assert exc_info.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+        assert exc_info.value.code == "ENGINE_CALL_FAILED"
         assert numeric_reads == []
     assert tree.numerical_list.tags() == []
 

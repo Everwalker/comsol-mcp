@@ -60,9 +60,17 @@ _D2_SUCCESS_ENVELOPE_FIELDS = frozenset({
 })
 
 
-def _structured_true(value: Mapping[str, Any], name: str) -> bool:
-    """Read one explicit boolean from a decoded worker mapping."""
-    return isinstance(value, Mapping) and value.get(name) is True
+def _structured_worker_unknown(value: Any) -> bool:
+    """Find the Worker's structured uncertainty signals, including nested details."""
+    if isinstance(value, Mapping):
+        return (any(value.get(key) is True for key in (
+            "execution_state_unknown", "engine_state_unknown", "outcome_unknown",
+            "timeout", "unobserved", "serialization_failed"))
+            or value.get("code") in ("EXECUTION_STATE_UNKNOWN", "UNKNOWN", "WORKER_UNRESPONSIVE",
+                                     "RPC_TIMEOUT", "OUTCOME_UNKNOWN", "SERIALIZATION_FAILED")
+            or value.get("status") == "UNKNOWN"
+            or any(_structured_worker_unknown(child) for child in value.values()))
+    return isinstance(value, (list, tuple)) and any(_structured_worker_unknown(child) for child in value)
 
 
 class JavaWorkerError(RuntimeError):
@@ -76,9 +84,7 @@ class JavaWorkerError(RuntimeError):
         self.reply: dict[str, Any] = dict(reply) if isinstance(reply, Mapping) else {}
         failure = self.reply.get("failure")
         self.failure: dict[str, Any] = dict(failure) if isinstance(failure, Mapping) else {}
-        self.execution_state_unknown = _structured_true(
-            self.reply, "execution_state_unknown"
-        ) or _structured_true(self.failure, "execution_state_unknown")
+        self.execution_state_unknown = _structured_worker_unknown(self.reply)
 
 
 def _raise_without_exception_context(error: BaseException) -> None:
@@ -1709,6 +1715,8 @@ class PersistentJavaWorker:
         if not source_binding_required:
             ephemeral_audit = before_submit(self, kind, body)
             self._emit_request_event("submitted", request_id=identifier, kind=kind, payload=body)
+        from ._domain_outcome import current_witness
+        dispatch_witness = current_witness()
         def mark_dispatched() -> None:
             nonlocal ephemeral_audit
             ephemeral_audit = before_submit(self, kind, body)
@@ -1719,9 +1727,13 @@ class PersistentJavaWorker:
                                   before_dispatch=mark_dispatched if source_binding_required else None,
                                   predispatch_context=_predispatch_context)
         except JavaWorkerTimeout as exc:
+            if dispatch_witness is not None:
+                dispatch_witness.unknown_worker_replies += 1
             self._emit_request_event("unknown", request_id=identifier, kind=kind, payload=body, status="UNKNOWN", error=str(exc))
             raise
         except JavaWorkerError as exc:
+            if dispatch_witness is not None:
+                dispatch_witness.unknown_worker_replies += 1
             trusted_local_refusal = (
                 source_binding_required and kind == "code_execute"
                 and _local_predispatch_error_matches_call(
@@ -1763,6 +1775,26 @@ class PersistentJavaWorker:
             self._emit_request_event("unresponsive", request_id=identifier, kind=kind,
                                      payload=body, status="UNKNOWN", **event_fields)
             raise
+        except BaseException:
+            if dispatch_witness is not None:
+                dispatch_witness.unknown_worker_replies += 1
+            raise
+        failure = reply.get("failure") if isinstance(reply, Mapping) else None
+        unresolved_reply = (
+            not isinstance(reply, Mapping)
+            or reply.get("request_id") != identifier
+            or reply.get("type") != kind
+            or reply.get("status") not in ("SUCCEEDED", "FAILED")
+            or (reply.get("status") == "SUCCEEDED" and reply.get("ok") is not True)
+            or (reply.get("status") == "FAILED" and (
+                reply.get("ok") is not False or not isinstance(failure, Mapping)
+                or not isinstance(failure.get("code"), str) or not failure.get("code")
+            ))
+            or _structured_worker_unknown({key: reply.get(key) for key in (
+                "failure", "execution_state_unknown", "engine_state_unknown", "code")})
+        )
+        if dispatch_witness is not None and unresolved_reply:
+            dispatch_witness.unknown_worker_replies += 1
         if source_binding_required and kind == "code_execute" and not _source_failure_proves_no_model_dispatch(reply):
             # The Worker has returned a correlated response on the same
             # capability-checked connection. Record potential model mutation
@@ -1772,9 +1804,17 @@ class PersistentJavaWorker:
             record_engine_method(str(body.get("entrypoint") or "execute_java"),
                                  body.get("tag"), body.get("source_artifact"),
                                  command="code_execute", receiver="trusted_java")
-        self._emit_request_event("observed", request_id=identifier, kind=kind, payload=body, status=reply.get("status", ""), reply=_redact(reply))
+        self._emit_request_event("observed", request_id=identifier, kind=kind, payload=body,
+                                 status=reply.get("status", "") if isinstance(reply, Mapping) else "",
+                                 reply=_redact(reply))
         if ephemeral_audit is not None:
             after_submit(ephemeral_audit, self, reply)
+        if unresolved_reply and kind == "call":
+            from ._g2_engine import _active_unknown_dispatch_attempt
+            if _active_unknown_dispatch_attempt() is not None:
+                uncertain_reply = dict(reply) if isinstance(reply, Mapping) else {}
+                uncertain_reply["execution_state_unknown"] = True
+                raise JavaWorkerError("Worker call returned an unresolved reply", reply=uncertain_reply)
         return reply
 
     def health(self, *, timeout_s: float = 1.0) -> dict[str, Any]:
@@ -2178,7 +2218,10 @@ class RemoteJava:
     def _call(self, method: str, *args: Any, request_id: str | None = None,
               queue_timeout_s: float | None = None, rpc_timeout_s: float | None = None) -> Any:
         if self._generation != self._worker.generation:
-            raise JavaWorkerError("STALE_WORKER_HANDLE")
+            raise JavaWorkerError("STALE_WORKER_HANDLE", reply={
+                "status": "FAILED", "code": "STALE_WORKER_HANDLE",
+                "failure": {"code": "STALE_WORKER_HANDLE"},
+            })
         # C01 dispatch witness: record the method actually dispatched to the
         # worker so the managed backend can prove whether a mutation-class call
         # was issued, instead of trusting an exception class name.  The import is

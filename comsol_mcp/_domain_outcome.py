@@ -347,6 +347,7 @@ class DispatchWitness:
     methods: list[str] = field(default_factory=list)
     first_mutation: str | None = None
     dispatches: list[dict[str, Any]] = field(default_factory=list)
+    unknown_worker_replies: int = 0
 
     def record(self, method: str, *args: Any, command: str = "call", receiver: Any = None) -> None:
         if not isinstance(method, str) or not method:
@@ -372,13 +373,16 @@ class DispatchWitness:
         return len(self.methods)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "engine_calls": self.call_count,
             "mutation_method": self.first_mutation,
             "mutation_issued": self.mutation_issued,
             "methods": sorted(set(self.methods)),
             "dispatches": self.dispatches,
         }
+        if self.unknown_worker_replies:
+            result["unknown_worker_replies"] = self.unknown_worker_replies
+        return result
 
 
 _WITNESS: contextvars.ContextVar[DispatchWitness | None] = contextvars.ContextVar(

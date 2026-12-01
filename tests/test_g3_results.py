@@ -2625,6 +2625,149 @@ def test_result_evaluate_stationary_singleton_survives_rejected_empty_outer_diag
     assert tree.numerical.items == {}
 
 
+def test_result_at_points_stationary_singleton_skips_rejected_empty_outer_diagnostic(monkeypatch) -> None:
+    tree = _stationary_count_tree(1)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+    def rejected(*args):
+        info._guard("getSolnums", args)
+        raise _UnknownSolutionFlError()
+    info.getSolnums = rejected
+    tree.numerical.factory = lambda tag, kind: FInterp(
+        tag, kind, complex_=False, props={"data": None, "expr": [], "unit": [], "coord": None})
+    def coordinates(self, values):
+        self._guard("setInterpolationCoordinates", (values,))
+        self.coords, self.values = values, [[[300.0]]]
+    monkeypatch.setattr(FInterp, "setInterpolationCoordinates", coordinates, raising=False)
+    monkeypatch.setattr(FInterp, "getCoordinates", lambda self: self.coords, raising=False)
+    result = results.result_at_points(tree.worker, "Model", {
+        "points": [[0.005, 0.0]], "coordinate_unit": "m",
+        "spec": {"expressions": ["T"], "solution": {"dataset": "dset1", "solution": "sol1"}},
+    })
+    assert result["status"]["ok"] is True, result["status"]
+    assert result["solution_axes"]["numeric_count_observation"]["numeric_solution_count"] == 1
+    assert result["solution_axes"]["pair_mapping_complete"] is False
+    assert "getSolnums" not in info.methods()
+    assert result["cleanup"]["removed"] is True
+
+
+@pytest.mark.parametrize("operation", ["points", "evaluate"])
+@pytest.mark.parametrize("selector", [1, "first"])
+def test_stationary_explicit_axes_refuse_before_mutation_without_empty_diagnostic(operation, selector) -> None:
+    tree = _stationary_count_tree(1)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+    def rejected(*args):
+        info._guard("getSolnums", args)
+        raise _UnknownSolutionFlError()
+    info.getSolnums = rejected
+    body = _t07_stationary_aggregate_body()
+    body["spec"]["solution"].update(outer=selector, inner=selector)
+    if operation == "points":
+        body = {"points": [[0.005, 0.0]], "spec": {
+            "expressions": ["T"], "solution": body["spec"]["solution"]}}
+    with pytest.raises(PreWriteRefusal) as raised:
+        (results.result_at_points if operation == "points" else results.result_evaluate)(tree.worker, "Model", body)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert raised.value.stage == "validation"
+    assert "getSolnums" not in info.methods()
+    assert "create" not in tree.numerical.methods()
+
+
+@pytest.mark.parametrize("operation", ["points", "evaluate"])
+def test_stationary_axis_unknown_read_is_not_masked_by_refusal(operation) -> None:
+    tree = _stationary_count_tree(1)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: [1]
+    def unknown_outer():
+        info._guard("getOuterSolnum", ())
+        raise _UnknownSolutionFlError()
+    info.getOuterSolnum = unknown_outer
+    body = _t07_stationary_aggregate_body()
+    body["spec"]["solution"].update(outer=1, inner=1)
+    if operation == "points":
+        body = {"points": [[0.005, 0.0]], "spec": {
+            "expressions": ["T"], "solution": body["spec"]["solution"]}}
+    with pytest.raises(_UnknownSolutionFlError):
+        (results.result_at_points if operation == "points" else results.result_evaluate)(tree.worker, "Model", body)
+    assert "create" not in tree.numerical.methods()
+
+
+@pytest.mark.parametrize("operation", ["points", "evaluate"])
+@pytest.mark.parametrize("reply_mode", ["nested_unknown", "malformed", "timeout", "transport_error"])
+def test_nested_worker_unknown_latches_before_any_further_result_call(operation, reply_mode) -> None:
+    from comsol_mcp._g2_engine import _UNKNOWN_DISPATCH_RETAINED, _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerTimeout, PersistentJavaWorker, RemoteJava
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = _stationary_count_tree(1)
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._generation = 1
+    worker._known_requests = {}
+    worker._emit_request_event = lambda *args, **kwargs: None
+    calls = []
+    lengths_at_unknown = []
+
+    def request(body, **kwargs):
+        calls.append(body["method"])
+        lengths_at_unknown.append([len(entity.calls) for entity in tree.entities])
+        if reply_mode == "timeout":
+            raise JavaWorkerTimeout("request timed out")
+        if reply_mode == "transport_error":
+            raise JavaWorkerError("transport failed without a reply")
+        if reply_mode == "malformed":
+            return {"request_id": body["request_id"], "type": body["type"],
+                    "ok": True, "status": "FAILED", "result": []}
+        return {"request_id": body["request_id"], "type": body["type"],
+                "ok": False, "status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED", "details": {"execution_state_unknown": True}}}
+
+    worker._request = request
+    remote = RemoteJava(worker, "info", 1)
+    info = tree.solver.solution_info
+    for method in ("getOuterSolnum", "getSolnum", "getSolnums", "getPNames", "getPvals", "getUnits", "getLevelNames"):
+        setattr(info, method, lambda *args, method=method: remote._call(method, *args))
+    body = _t07_stationary_aggregate_body()
+    if operation == "points":
+        body = {"points": [[0.005, 0.0]], "coordinate_unit": "m", "spec": {
+            "expressions": ["T"], "solution": {"dataset": "dset1", "solution": "sol1"}}}
+    before = len(_UNKNOWN_DISPATCH_RETAINED)
+    with pytest.raises(JavaWorkerError) as raised:
+        ManagedBackend._dispatch_with_witness(
+            "result.at_points" if operation == "points" else "result.evaluate",
+            lambda: (results.result_at_points if operation == "points" else results.result_evaluate)(
+                tree.worker, "Model", body), effect="evaluate")
+    if reply_mode != "timeout":
+        assert raised.value.execution_state_unknown is True
+    assert _worker_failure_unknown(raised.value)
+    assert len(_UNKNOWN_DISPATCH_RETAINED) == before + 1
+    assert _UNKNOWN_DISPATCH_RETAINED[-1].first_unknown is raised.value
+    assert _UNKNOWN_DISPATCH_RETAINED[-1].first_call["method"] == "getOuterSolnum"
+    assert calls == ["getOuterSolnum"]
+    assert [len(entity.calls) for entity in tree.entities] == lengths_at_unknown[0]
+    assert not {"create", "remove"} & tree.numerical.methods()
+
+
+def test_strict_result_does_not_turn_failed_axis_diagnostic_into_refusal(monkeypatch) -> None:
+    tree = _stationary_count_tree(1)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: [1]
+
+    def failed_diagnostic(*args):
+        info._guard("getSolnums", args)
+        raise FakeEngineError("optional axis diagnostic failed")
+
+    info.getSolnums = failed_diagnostic
+    monkeypatch.setattr(results, "_single_stored_solution_count_observation",
+                        lambda *args, **kwargs: {"status": "UNVERIFIED"})
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(tree.worker, "Model", _t07_stationary_aggregate_body(),
+                                strict_metric_evidence=True)
+    assert raised.value.code == "ENGINE_CALL_FAILED"
+    assert not isinstance(raised.value, PreWriteRefusal)
+    assert not {"create", "remove"} & tree.numerical.methods()
+
+
 def test_result_evaluate_first_unknown_at_native_read_still_latches_fence() -> None:
     """The diagnostic skip must not weaken the fence at an actual payload read."""
     tree = _stationary_count_tree(1)

@@ -4591,31 +4591,26 @@ def _result_solution_binding(model: Any, solution_tag: Any, *,
             raise ExecutionContractError("NODE_NOT_FOUND", f"solution {solution_tag!r} is not present in model.sol()")
         sol_node = _call(sol_list, "get", solution_tag)
         info = _call(sol_node, "getSolutioninfo")
-        dispatch_info = _fence_native_receiver(info)
-        if not callable(getattr(dispatch_info, "getSolnum", None)):
-            return None
-        from ._ephemeral_result_ticket import current_scope
-        scope = current_scope()
-        if scope is None:
-            return SolutionBinding.resolve_solution_info(dispatch_info,
-                _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic,
-                _empty_outer_singleton_witness=_empty_outer_singleton_witness)
-        with scope.supplemental_solution_info(info) as handled:
-            # The ticket's supplemental phase tolerates only the narrow
-            # resolver-getter allowlist; witness getters are required-phase
-            # count/identity RPCs and must never be labeled supplemental.
-            # While a ticket scope is active the lazy witness is therefore
-            # not honored, and the diagnostic keeps its existing in-phase
-            # allowlist and failure semantics.  (Today the scope binds only
-            # to _BUILTIN_RESULT_AT_POINTS, which passes the static flag.)
-            binding = SolutionBinding.resolve_solution_info(dispatch_info,
-                _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic)
-            handled.append(binding)
-            return binding
     except ExecutionContractError as exc:
         if exc.code in {"API_UNSUPPORTED", "NODE_NOT_FOUND"}:
             return None
         raise
+    dispatch_info = _fence_native_receiver(info)
+    if not callable(getattr(dispatch_info, "getSolnum", None)):
+        return None
+    from ._ephemeral_result_ticket import current_scope
+    scope = current_scope()
+    if scope is None:
+        return SolutionBinding.resolve_solution_info(dispatch_info,
+            _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic,
+            _empty_outer_singleton_witness=_empty_outer_singleton_witness)
+    with scope.supplemental_solution_info(info) as handled:
+        # Witness getters are required-phase count/identity RPCs, not
+        # supplemental SolutionInfo probes.
+        binding = SolutionBinding.resolve_solution_info(dispatch_info,
+            _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic)
+        handled.append(binding)
+        return binding
 
 
 def _single_stored_solution_count_observation(
@@ -5914,14 +5909,14 @@ def _result_evaluate_body(
             and witness.get("solution_axes_pair_mapping_complete") is False
         )
 
+    explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
     solution_binding = _result_solution_binding(
         model,
         solution_tag,
-        _empty_outer_singleton_witness=(
-            _empty_outer_singleton_witness
-            if solution_spec.get("outer") is None and solution_spec.get("inner") is None
-            else None
-        ),
+        # An observed empty outer axis cannot substantiate an explicit tuple.
+        # Do not issue the known-failing empty diagnostic just to refuse it.
+        _skip_empty_outer_tuple_diagnostic=explicit_axes,
+        _empty_outer_singleton_witness=None if explicit_axes else _empty_outer_singleton_witness,
     )
     pair_mapping_complete = (
         isinstance(solution_binding, Mapping)
@@ -5937,7 +5932,12 @@ def _result_evaluate_body(
             )
         if (not isinstance(solution_binding, Mapping) or solution_binding.get("pair_mapping_complete") is not True
                 or not solution_binding.get("solnum_pairs")):
-            raise ExecutionContractError(
+            if (isinstance(solution_binding, Mapping) and any(
+                isinstance(error, Mapping) and error.get("engine_read_failed") is True
+                for error in solution_binding.get("read_errors", [])
+            )):
+                raise ExecutionContractError("ENGINE_CALL_FAILED", "SolutionInfo axis diagnostic failed")
+            raise PreWriteRefusal(
                 "SOLUTION_AXIS_METADATA_UNAVAILABLE",
                 "strict metric evaluation requires exact native (outer, inner, solnum) metadata",
             )
@@ -5959,7 +5959,7 @@ def _result_evaluate_body(
             and pair.get("inner") == requested_inner
         ]
         if len(matching_pairs) != 1:
-            raise ExecutionContractError(
+            raise PreWriteRefusal(
                 "SOLUTION_AXIS_METADATA_UNAVAILABLE",
                 "strict W21 field readback must resolve exactly one requested outer/inner tuple",
             )
@@ -5967,7 +5967,7 @@ def _result_evaluate_body(
         if (isinstance(strict_pair.get("solnum"), bool)
                 or not isinstance(strict_pair.get("solnum"), int)
                 or strict_pair["solnum"] < 1):
-            raise ExecutionContractError(
+            raise PreWriteRefusal(
                 "SOLUTION_AXIS_METADATA_UNAVAILABLE",
                 "strict W21 field readback has no valid Solnum for the requested tuple",
             )
@@ -5980,14 +5980,14 @@ def _result_evaluate_body(
         strict_binding["outer_count"] = 1
         solution_binding = strict_binding
     if solution_spec.get("outer") is not None and not solution_binding:
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "SOLUTION_AXIS_METADATA_UNAVAILABLE",
             "outer selection requires SolutionInfo.getSolnum(outer, strict) metadata",
         )
     if not pair_mapping_complete and (
         solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
     ):
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "SOLUTION_AXIS_METADATA_UNAVAILABLE",
             "outer/inner selection requires a complete real SolutionInfo pair mapping",
         )
@@ -6003,7 +6003,7 @@ def _result_evaluate_body(
         requested_selection = spec["selection"]
         if (context.get("component") != requested_selection.get("component")
                 or context.get("geometry") != requested_selection.get("geometry")):
-            raise ExecutionContractError(
+            raise PreWriteRefusal(
                 "INVALID_SELECTION",
                 "metric selection component/geometry must match the dataset's resolved native component/geometry",
             )
@@ -9229,9 +9229,9 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         from ._g3_common import validate_selection_spec
         point_selection = validate_selection_spec(point_selection, allowed_kinds={"named", "explicit"})
         if not all(k in point_selection for k in ("component", "geometry", "entity_dimension")):
-            raise ExecutionContractError("INVALID_SELECTION", "point selection requires component/geometry/dimension")
+            raise PreWriteRefusal("INVALID_SELECTION", "point selection requires component/geometry/dimension")
         if spec.get("entity_dim") is not None and (type(spec["entity_dim"]) is not int or spec["entity_dim"] != point_selection["entity_dimension"]):
-            raise ExecutionContractError("INVALID_SELECTION", "point selection and entity_dim differ")
+            raise PreWriteRefusal("INVALID_SELECTION", "point selection and entity_dim differ")
     complex_mode = spec.get("complex_mode", "real")
     if complex_mode not in COMPLEX_MODES:
         raise ExecutionContractError("API_UNSUPPORTED", f"complex_mode {complex_mode!r} is not supported")
@@ -9281,7 +9281,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         and isinstance(dataset_binding.get("error"), Mapping)
         and dataset_binding["error"].get("code") == "SOLUTION_MISMATCH"
     ):
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "SOLUTION_MISMATCH",
             str(dataset_binding["error"].get("message", "requested solution does not match dataset")),
             details={"dataset_binding": dict(dataset_binding)},
@@ -9289,7 +9289,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     ctx = _coordinate_context(model, dset_node, errs, dataset_binding=dataset_binding)
     sdim = ctx.get("space_dimension")
     if sdim is not None and dim != sdim:
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "DIMENSION_MISMATCH",
             f"Point space dimension {dim} does not match model space dimension {sdim}",
         )
@@ -9299,9 +9299,9 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         or _string_or_none(dset_node, "solution", errs)
         or _string_or_none(dset_node, "data", errs)
     )
-    # Only the current sealed owned builtin point ticket may omit a redundant
-    # empty-outer convenience diagnostic. No request JSON or cached inventory
-    # certifies this: the original independent witness runs on this live model.
+    # A sealed owned point ticket verifies the count outside the supplemental
+    # resolver phase. Without a ticket, the same witness runs lazily only after
+    # an empty outer axis is observed; request JSON is never the witness.
     from ._ephemeral_result_ticket import current_scope
     point_scope = current_scope()
     single_solution_count_observation: dict[str, Any] | None = None
@@ -9325,12 +9325,61 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             and type(single_solution_count_observation.get("numeric_solution_count")) is int
             and 1 <= single_solution_count_observation["numeric_solution_count"] <= 4096
             and single_solution_count_observation.get("solution_axes_pair_mapping_complete") is False)
-    solution_binding = _result_solution_binding(model, solution_tag,
-        _skip_empty_outer_tuple_diagnostic=skip_empty_tuple_diagnostic)
+    explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
+
+    def _empty_outer_count_witness() -> bool:
+        nonlocal single_solution_count_observation
+        if single_solution_count_observation is None:
+            single_solution_count_observation = _single_stored_solution_count_observation(
+                model, dataset_binding, solution_tag)
+        observation = single_solution_count_observation
+        return (
+            observation.get("status") in {
+                "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT",
+                "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
+                "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
+            }
+            and observation.get("witness_kind") in {
+                "attached_parametric_frequency_singleton",
+                "attached_stationary_count_only_singleton",
+                "attached_stationary_count_only",
+            }
+            and type(observation.get("numeric_solution_count")) is int
+            and 1 <= observation["numeric_solution_count"] <= 4096
+            and observation.get("solution_axes_pair_mapping_complete") is False
+        )
+
+    # For a user-owned model, first observe whether the outer axis is empty
+    # without issuing the optional tuple diagnostic.  The count witness must
+    # run outside the ticket's supplemental phase; if it verifies the
+    # stationary singleton, invalidate the unchanged-revision ticket rather
+    # than extending the existing owned-model certification to this case.
+    user_owned_probe = (
+        point_scope is not None and point_scope.entered and point_scope.binding.intact()
+        and point_scope.service.ledger.model_ownership.get(model_tag) == "user_owned"
+        and not explicit_axes
+    )
+    binding_options = {"_skip_empty_outer_tuple_diagnostic":
+                       skip_empty_tuple_diagnostic or explicit_axes or user_owned_probe}
+    if point_scope is None and not explicit_axes:
+        binding_options["_empty_outer_singleton_witness"] = _empty_outer_count_witness
+    solution_binding = _result_solution_binding(model, solution_tag, **binding_options)
+    skipped_empty_axis = (isinstance(solution_binding, Mapping) and any(
+        isinstance(error, Mapping) and error.get("method") == "getOuterSolnum"
+        and error.get("message") == "observed empty outer axis; optional tuple diagnostic skipped for verified private singleton read"
+        for error in solution_binding.get("read_errors", [])
+    ))
+    if user_owned_probe and skipped_empty_axis:
+        if (_empty_outer_count_witness() and single_solution_count_observation.get("status")
+                == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"):
+            point_scope.invalid = True
+        else:
+            # Preserve the original tuple diagnostic for every other case.
+            solution_binding = _result_solution_binding(model, solution_tag)
     pair_mapping_complete = (isinstance(solution_binding, Mapping)
                              and solution_binding.get("pair_mapping_complete") is True)
-    if (solution_spec.get("outer") is not None or solution_spec.get("inner") is not None) and not pair_mapping_complete:
-        raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", "explicit outer/inner selection requires complete SolutionInfo mapping")
+    if explicit_axes and not pair_mapping_complete:
+        raise PreWriteRefusal("SOLUTION_AXIS_METADATA_UNAVAILABLE", "explicit outer/inner selection requires complete SolutionInfo mapping")
     if not pair_mapping_complete and single_solution_count_observation is None:
         single_solution_count_observation = _single_stored_solution_count_observation(
             model, dataset_binding, solution_tag)
@@ -9382,7 +9431,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     point_selection_expected = None
     if point_selection is not None:
         if ctx.get("component") != point_selection["component"] or ctx.get("geometry") != point_selection["geometry"]:
-            raise ExecutionContractError("SELECTION_DATASET_MISMATCH", "point selection component/geometry differs from dataset")
+            raise PreWriteRefusal("SELECTION_DATASET_MISMATCH", "point selection component/geometry differs from dataset")
         from ._g3_common import resolve_selection_entities
         point_selection_expected = resolve_selection_entities(worker, model_tag, point_selection, _component_final_entity=True)
     point_selection_evidence = {}
@@ -9736,7 +9785,8 @@ def result_at_points(worker, model_tag, arguments):
     scope = current_scope()
     if scope is not None:
         scope.enter_builtin(worker, model_tag, arguments, _BUILTIN_RESULT_AT_POINTS)
-    data = _ORIGINAL_RESULT_AT_POINTS(worker, model_tag, arguments)
+    with result_unknown_dispatch_scope(worker, model_tag, arguments):
+        data = _ORIGINAL_RESULT_AT_POINTS(worker, model_tag, arguments)
     if scope is not None:
         scope.finish_builtin(data)
     return data

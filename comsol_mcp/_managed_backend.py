@@ -3476,8 +3476,8 @@ class ManagedBackend:
         every later operation.
 
         The proof is never the exception class name alone: the refusal must
-        declare the explicit ``validation`` stage *and* the dispatch witness must
-        have seen no mutation-class engine method during this callback.  Any
+        declare the explicit ``validation`` stage, and the dispatch witness must
+        have seen no mutation-class method or unresolved Worker reply.  Any
         other exception keeps the conservative fail-closed classification.
         """
 
@@ -3497,11 +3497,12 @@ class ManagedBackend:
 
         A domain function either returns its ``data`` mapping (success or a
         post-dispatch outcome the mapping itself declares) or raises.  The raise
-        is only treated as a pre-write refusal when both proofs hold:
+        is only treated as a pre-write refusal when all proofs hold:
 
         * the raise declared the explicit validation stage
           (``ExecutionContractError.stage == "validation"``), and
-        * the witness saw no mutation-class engine call during the callback.
+        * the witness saw no mutation-class engine call during the callback; and
+        * every observed Worker reply was terminal and unambiguous.
 
         Everything else is re-raised so the shared write-ticket path records the
         fail-closed ``EXECUTION_STATE_UNKNOWN`` (the callback may have changed the
@@ -3512,9 +3513,9 @@ class ManagedBackend:
             try:
                 data = call()
             except (PreWriteRefusal, ExecutionContractError) as exc:
-                if exc.stage == "validation" and not witness.mutation_issued:
-                    # Both proofs hold: an explicit validation stage and a
-                    # witness that saw no mutation-class engine call.
+                if (exc.stage == "validation" and exc.code not in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN"}
+                        and not witness.mutation_issued and not witness.unknown_worker_replies):
+                    # The validation stage and dispatch witness agree.
                     return _refusal_envelope(operation, exc, witness, effect=effect)
                 # A raise that cannot prove "nothing was dispatched" must keep
                 # the fail-closed state, with the cause preserved for evidence.
@@ -3530,7 +3531,9 @@ class ManagedBackend:
                 if exc.code == "EXECUTION_STATE_UNKNOWN":
                     exc.details = details
                     raise
-                reason = ("the callback declared the validation stage but had already issued an "
+                reason = ("the callback declared the validation stage but had an unresolved Worker reply"
+                          if unproven and witness.unknown_worker_replies else
+                          "the callback declared the validation stage but had already issued an "
                           "engine mutation" if unproven else "the callback did not declare a "
                           "pre-dispatch stage")
                 raise ExecutionContractError(
@@ -3539,6 +3542,12 @@ class ManagedBackend:
                     "cannot be shown to be unchanged",
                     stage="post_dispatch", details=details,
                 ) from exc
+            if witness.unknown_worker_replies:
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    f"{operation} returned after an unresolved Worker reply",
+                    stage="post_dispatch", details={"witness": witness.as_dict()},
+                )
             if not isinstance(data, Mapping):
                 raise ExecutionContractError(
                     "EXECUTION_STATE_UNKNOWN",

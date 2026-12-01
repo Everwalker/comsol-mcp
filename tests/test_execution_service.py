@@ -135,3 +135,41 @@ def test_post_snapshot_failure_releases_ticket_and_marks_unknown(tmp_path):
     # reporting ENGINE_BUSY forever.
     with pytest.raises(ExecutionContractError, match="external|fingerprint"):
         value.ledger.begin_write("set_parameters", {}, _ref(mapping), 1, fingerprint="one")
+
+
+def test_callback_exception_persists_bound_unknown_state_and_evidence(tmp_path):
+    from comsol_mcp._execution_service import exception_execution_evidence
+
+    value, _adapter, mapping = service(tmp_path)
+    events = []
+    value.on_state_change = events.append
+    def callback(_args):
+        raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "worker reply ambiguous")
+    with pytest.raises(ExecutionContractError) as raised:
+        value.execute_legacy("set_parameters", callback, {}, model_ref=_ref(mapping), expected_revision=0)
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    evidence = exception_execution_evidence(raised.value, value, mapping)
+    assert (evidence["model_ref"], evidence["revision"], evidence["dirty"]) == (mapping, 1, True)
+    assert events[-1]["state"] == "unknown"
+    assert events[-1]["revision"] == 1 and events[-1]["dirty"] is True
+    state = value.ledger._state_for(_ref(mapping))
+    assert state.active_operation_id is None and state.fingerprint is None
+    assert exception_execution_evidence(raised.value, value, {**mapping, "model_tag": "other"}) is None
+
+
+def test_unknown_state_persistence_failure_does_not_fabricate_evidence(tmp_path):
+    from comsol_mcp._execution_service import exception_execution_evidence
+
+    value, _adapter, mapping = service(tmp_path)
+    def persist(event):
+        if event["state"] == "unknown":
+            raise OSError("synthetic persistence failure")
+    value.on_state_change = persist
+    def callback(_args):
+        raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "ambiguous reply")
+    with pytest.raises(ExecutionContractError) as raised:
+        value.execute_legacy("set_parameters", callback, {}, model_ref=_ref(mapping), expected_revision=0)
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.details["persistence_error_type"] == "OSError"
+    assert exception_execution_evidence(raised.value, value, mapping) is None
+    assert value.ledger._state_for(_ref(mapping)).dirty is True

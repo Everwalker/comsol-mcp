@@ -198,6 +198,62 @@ def test_solution_info_empty_outer_metadata_does_not_invent_two_axes() -> None:
     assert binding["read_errors"]
 
 
+@pytest.mark.parametrize("method", ["getOuterSolnum", "getSolnums", "getSolnum", "getPNames", "getPvals", "getUnits", "getLevelNames"])
+@pytest.mark.parametrize("failure", ["nested_unknown", "timeout", "ambiguous", "failed_read"])
+def test_solution_info_getter_failure_stops_before_next_getter(method, failure) -> None:
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerTimeout
+
+    calls = []
+    error = (JavaWorkerTimeout("request timed out") if failure == "timeout" else
+             JavaWorkerError("worker reply absent") if failure == "ambiguous" else
+             JavaWorkerError("getter failed", reply={"request_id": "r", "type": "call", "status": "FAILED",
+                 "ok": False, "failure": {"code": "ENGINE_CALL_FAILED",
+                 "details": {"execution_state_unknown": failure == "nested_unknown"}}}))
+
+    class Info:
+        def __getattr__(self, name):
+            def read(*args):
+                calls.append(name)
+                if name == method:
+                    raise error
+                if name == "getOuterSolnum":
+                    return [] if method == "getSolnums" else [1]
+                if name == "getSolnum":
+                    return [1]
+                if name == "getLevelNames":
+                    return []
+                return [[]]
+            return read
+
+    if method == "getSolnums" and failure == "failed_read":
+        binding = SolutionBinding.resolve_solution_info(Info())
+        assert any(row.get("method") == method and row.get("engine_read_failed") is True
+                   for row in binding["read_errors"])
+        return
+    with pytest.raises(type(error)) as raised:
+        SolutionBinding.resolve_solution_info(Info())
+    assert raised.value is error and calls[-1] == method
+    assert _worker_failure_unknown(error) is (failure != "failed_read")
+
+
+def test_dataset_chain_does_not_swallow_ambiguous_worker_failure() -> None:
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    calls = []
+    class Dataset:
+        def getString(self, prop):
+            calls.append(prop)
+            raise JavaWorkerError("worker reply absent")
+    class Container:
+        def tags(self): return ["dset1"]
+        def get(self, tag): return Dataset()
+
+    with pytest.raises(JavaWorkerError):
+        SolutionBinding.resolve_dataset_chain(Container(), "dset1")
+    assert calls == ["data"]
+
+
 def test_repeated_inner_numbers_are_scoped_by_outer() -> None:
     info = _SolutionInfo()
     binding = SolutionBinding.resolve_solution_info(info, outer_indices=[1, 2])

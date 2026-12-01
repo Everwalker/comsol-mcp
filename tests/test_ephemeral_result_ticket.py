@@ -96,6 +96,60 @@ def test_actual_public_builtin_ticket_preserves_revision_for_consecutive_units(t
     finally:daemon.close()
 
 
+@pytest.mark.parametrize('ownership,unverified', [
+    ('mcp_owned', False), ('user_owned', False), ('user_owned', True)])
+def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(tmp_path, monkeypatch, ownership, unverified):
+    from tests.test_g3_results import _stationary_count_tree, _UnknownSolutionFlError, FInterp
+
+    daemon, service, ref, project, sdk, _tree, _nodes, _args = _public(tmp_path, monkeypatch)
+    tree = _stationary_count_tree(1)
+    tree.model.collections['func'] = FList()
+    for component in tree.components.items.values():
+        component.collections['func'] = FList()
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard('getSolnum', (outer, strict)) or [1]
+    def rejected(*args):
+        info._guard('getSolnums', args)
+        raise _UnknownSolutionFlError()
+    info.getSolnums = rejected
+    tree.numerical.factory = lambda tag, kind: FInterp(
+        tag, kind, complex_=False, props={'data': None, 'expr': [], 'unit': ['K'], 'coord': None})
+    def coordinates(self, values):
+        self._guard('setInterpolationCoordinates', (values,))
+        self.coords, self.values = values, [[[300.0]]]
+    monkeypatch.setattr(FInterp, 'setInterpolationCoordinates', coordinates, raising=False)
+    monkeypatch.setattr(FInterp, 'getCoordinates', lambda self: self.coords, raising=False)
+    sdk.tree = tree
+    service.ledger.model_ownership['Model'] = ownership
+    if unverified:
+        tree.solver.props['getNU'] = 2
+        def unknown_diagnostic(body):
+            if body.get('method') == 'getSolnums':
+                return {'ok': False, 'status': 'FAILED', 'type': body['type'], 'request_id': body['request_id'],
+                        'failure': {'code': 'ENGINE_CALL_FAILED', 'execution_state_unknown': True}}
+            return None
+        sdk.inject = unknown_diagnostic
+    args = {'points': [{'x': 0.005, 'y': 0.0}], 'coordinate_unit': 'm', 'frame': 'spatial',
+            'spec': {'expressions': ['T'], 'units': ['K'], 'complex_mode': 'real',
+                     'solution': {'dataset': 'dset1', 'solution': 'sol1'}}}
+    try:
+        result = _call(daemon, ref, project, args, 'stationary-'+ownership, 0)
+        if unverified:
+            assert result['success'] is False and result['error']['code'] == 'EXECUTION_STATE_UNKNOWN'
+            assert any(call.get('method') == 'getSolnums' for call in sdk.calls)
+            assert not any(call.get('method') == 'getData' for call in sdk.calls)
+            return
+        assert result['success'], result
+        assert result['data']['solution_axes']['numeric_count_observation']['numeric_solution_count'] == 1
+        assert result['data']['solution_axes']['pair_mapping_complete'] is False
+        assert not any(call.get('method') == 'getSolnums' for call in sdk.calls)
+        if ownership == 'user_owned':
+            assert sdk.scope.invalid is True
+            assert service.ledger._models['Model'].revision == 1
+    finally:
+        daemon.close()
+
+
 def _failed(body,status='FAILED'):
     return {'ok':False,'status':status,'type':body['type'],'request_id':body['request_id'],
             'failure':{'code':'ENGINE_CALL_FAILED','message':'synthetic native boundary refusal'},'result':None}

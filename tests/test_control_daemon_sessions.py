@@ -1718,6 +1718,164 @@ def test_session_recover_records_model_quiescence_proof_without_rewriting_unknow
         daemon.close()
 
 
+def _fix8_session_model(tmp_path, monkeypatch):
+    from comsol_mcp._managed_backend import ManagedBackend
+    # The session Worker is synthetic; its OS isolation and external-function
+    # inventory are outside this regression's ledger/dispatch boundary.
+    monkeypatch.setattr(ManagedBackend, "_require_g2_isolation", lambda self: {"status": "SYNTHETIC"})
+    monkeypatch.setattr(ManagedBackend, "_require_external_execution_authority", lambda *args, **kwargs: None)
+    worker = _ObservedLifecycleWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker, monkeypatch=monkeypatch)
+    connected = daemon.dispatch(_connect_request(project_id, "fix8-connect"))
+    assert connected["success"] is True, connected
+    session_id = connected["data"]["session_id"]
+    context = daemon.session_registry.get(project_id, session_id)
+    model_ref = context.service.bind_model("Model", ownership="mcp_owned")["execution"]["model_ref"]
+    context.backend._bind_model_project(model_ref, project_id)
+    context.backend.persist()
+    return daemon, worker, project_id, session_id, context, model_ref
+
+
+def _fix8_points_request(project_id, session_id, model_ref, key):
+    return {"operation": "operation_call", "arguments": {"operation_id": "result.at_points", "arguments": {
+        "points": [{"x": 0.005, "y": 0.0}], "coordinate_unit": "m", "frame": "spatial", "spec": {"expressions": ["T"],
+            "solution": {"dataset": "dset1", "solution": "sol1", "outer": "first", "inner": "first"}}}},
+        "execution": {"project_id": project_id, "session_id": session_id, "model_ref": model_ref,
+                      "expected_revision": 0, "request_id": key, "idempotency_key": key,
+                      "rpc_timeout_s": 5}}
+
+
+def test_fix8_axis_refusal_is_failed_and_session_disconnects(tmp_path, monkeypatch):
+    from tests import test_g3_results as result_fixtures
+
+    daemon, worker, project_id, session_id, context, model_ref = _fix8_session_model(tmp_path, monkeypatch)
+    tree = result_fixtures._stationary_count_tree(1)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: [1]
+    info.getSolnums = lambda *args: (_ for _ in ()).throw(result_fixtures._UnknownSolutionFlError())
+    worker.model = lambda tag: tree.model
+    try:
+        result = daemon.dispatch(_fix8_points_request(project_id, session_id, model_ref, "fix8-refusal"))
+        assert result["success"] is False, result
+        assert result["error"]["code"] == "SOLUTION_AXIS_METADATA_UNAVAILABLE", result["error"]["message"]
+        assert result["error"]["message"] == "explicit outer/inner selection requires complete SolutionInfo mapping"
+        job = daemon.store.job(result["execution"]["job_id"])
+        assert job["status"] == "FAILED"
+        assert result["execution"]["revision"] == 0 and result["execution"]["dirty"] is False
+        assert "create" not in tree.numerical.methods()
+        disconnected = daemon.dispatch(_session_mutation_request(
+            "session.disconnect", project_id, session_id, "fix8-disconnect"))
+        assert disconnected["success"] is True, disconnected
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("failure", ["stale_handle", "failed_getter"])
+def test_fix8b2_failed_axis_read_remains_unknown_through_daemon(tmp_path, monkeypatch, failure):
+    from comsol_mcp._java_worker import PersistentJavaWorker, RemoteJava
+    from tests import test_g3_results as result_fixtures
+
+    daemon, worker, project_id, session_id, context, model_ref = _fix8_session_model(tmp_path, monkeypatch)
+    tree = result_fixtures._stationary_count_tree(1)
+    remote_worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    remote_worker._generation = 1
+    remote_worker._known_requests = {}
+    remote_worker._emit_request_event = lambda *args, **kwargs: None
+    remote = RemoteJava(remote_worker, "solution-info", 1)
+    calls = []
+
+    def request(body, **kwargs):
+        calls.append(body["method"])
+        return {"request_id": body["request_id"], "type": body["type"],
+                "ok": False, "status": "FAILED", "failure": {"code": "ENGINE_CALL_FAILED"}}
+
+    remote_worker._request = request
+    if failure == "stale_handle":
+        remote_worker._generation = 2
+    info = tree.solver.solution_info
+    for method in ("getOuterSolnum", "getSolnum", "getLevelNames"):
+        setattr(info, method, lambda *args, method=method: remote._call(method, *args))
+    worker.model = lambda tag: tree.model
+    before_snapshots = worker.backend_snapshot_calls
+    try:
+        result = daemon.dispatch(_fix8_points_request(project_id, session_id, model_ref, "fix8b2-" + failure))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"]["code"] != "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+        assert daemon.store.job(result["execution"]["job_id"])["status"] == "UNKNOWN"
+        assert result["execution"]["revision"] == 1 and result["execution"]["dirty"] is True
+        assert worker.backend_snapshot_calls == before_snapshots + 1  # pre-dispatch only
+        assert calls == ([] if failure == "stale_handle" else ["getOuterSolnum"])
+        assert not {"create", "remove"} & tree.numerical.methods()
+    finally:
+        daemon.close()
+
+
+def test_fix8b2_axis_refusal_post_snapshot_detects_changed_worker_epoch(tmp_path, monkeypatch):
+    from tests import test_g3_results as result_fixtures
+
+    daemon, worker, project_id, session_id, context, model_ref = _fix8_session_model(tmp_path, monkeypatch)
+    tree = result_fixtures._stationary_count_tree(1)
+    tree.solver.solution_info.getSolnum = lambda outer, strict: [1]
+    worker.model = lambda tag: tree.model
+    original_snapshot = worker.backend_snapshot
+    before_snapshots = worker.backend_snapshot_calls
+
+    def changed_post_snapshot(tag):
+        if worker.backend_snapshot_calls == before_snapshots + 1:
+            worker.metadata["generation"] += 1
+        return original_snapshot(tag)
+
+    worker.backend_snapshot = changed_post_snapshot
+    try:
+        result = daemon.dispatch(_fix8_points_request(project_id, session_id, model_ref, "fix8b2-epoch"))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert daemon.store.job(result["execution"]["job_id"])["status"] == "UNKNOWN"
+        assert result["execution"]["revision"] == 1 and result["execution"]["dirty"] is True
+        assert worker.backend_snapshot_calls == before_snapshots + 2
+        assert not {"create", "remove"} & tree.numerical.methods()
+    finally:
+        daemon.close()
+
+
+def test_fix8_unknown_exception_preserves_model_evidence_for_recovery(tmp_path, monkeypatch):
+    from comsol_mcp._g3_ops import DISPATCH
+
+    daemon, worker, project_id, session_id, context, model_ref = _fix8_session_model(tmp_path, monkeypatch)
+    request_id = "fix8-original-worker-read"
+    def ambiguous_callback(_worker, _model_tag, _body):
+        worker.event_callback({"phase": "submitted", "request_id": request_id,
+            "operation_id": worker.current_operation_id, "kind": "call", "request_hash": "fix8-read-hash",
+            "metadata": {"method": "getOuterSolnum"}})
+        worker.request_status[request_id] = {"ok": True, "request_id": request_id,
+            "type": "call", "status": "SUCCEEDED", "result": []}
+        raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "fixture Worker wait expired")
+    monkeypatch.setitem(DISPATCH, "result.at_points", ambiguous_callback)
+    try:
+        result = daemon.dispatch(_fix8_points_request(project_id, session_id, model_ref, "fix8-unknown"))
+        assert result["success"] is False, result
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN", result["error"]["message"]
+        assert result["error"]["safe_retry"] is False
+        assert result["execution"]["model_ref"] == model_ref
+        assert result["execution"]["revision"] == 1 and result["execution"]["dirty"] is True
+        job = daemon.store.job(result["execution"]["job_id"])
+        assert job["status"] == job["operation"]["status"] == "UNKNOWN"
+        assert job["result"] == job["operation"]["result"] == result
+        state = daemon.store.get_metadata("sessions", session_id)["models"]["Model"]
+        assert state["ref"] == model_ref and state["revision"] == 1 and state["dirty"] is True
+        assert state["active_operation_id"] is None and state["fingerprint"] is None
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix8-recover"))
+        assert recovered["success"] is True, recovered
+        unresolved = recovered["data"]["unresolved_items"]
+        assert all(item.get("reason") != "ORIGINAL_MODEL_EXECUTION_EVIDENCE_MISSING" for item in unresolved)
+        assert any(item.get("reason") == "DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE" for item in unresolved)
+        assert daemon.store.job(job["job_id"])["status"] == "UNKNOWN"
+    finally:
+        daemon.close()
+
+
 def test_session_recover_classifies_connect_only_with_exact_live_context_and_peer(tmp_path, monkeypatch):
     worker = _ObservedLifecycleWorker()
     daemon, project_id = _connect_daemon(tmp_path, worker, monkeypatch=monkeypatch)

@@ -56,6 +56,9 @@ def _invoke(node: Any, method: str, *args: Any) -> Any:
     except ExecutionContractError:
         raise
     except Exception as exc:
+        from ._g2_engine import _worker_failure_unknown
+        if _worker_failure_unknown(exc):
+            raise
         raise ExecutionContractError(
             "SOLUTION_METADATA_ERROR",
             f"{method}() failed: {type(exc).__name__}: {str(exc)[:500]}",
@@ -96,11 +99,15 @@ class SolutionBinding:
     @staticmethod
     def resolve_dataset_chain(dset_container: Any, start_tag: str, max_depth: int = 16) -> list[str]:
         """Traverse upstream dataset references and reject reference cycles."""
+        from ._g2_engine import _worker_failure_unknown
+
         if not isinstance(start_tag, str) or not start_tag:
             raise ExecutionContractError("INVALID_REQUEST", "dataset tag must be a non-empty string")
         try:
             tags = set(str(tag) for tag in _as_list(_invoke(dset_container, "tags"), what="dataset tags"))
         except ExecutionContractError as exc:
+            if _worker_failure_unknown(exc):
+                raise
             raise ExecutionContractError("DATASET_BINDING_INCOMPLETE", "dataset tag collection could not be read") from exc
         chain: list[str] = [start_tag]
         visited: set[str] = {start_tag}
@@ -109,6 +116,8 @@ class SolutionBinding:
             try:
                 node = _invoke(dset_container, "get", current)
             except ExecutionContractError as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 raise ExecutionContractError("DATASET_BINDING_INCOMPLETE", f"dataset {current!r} could not be read") from exc
             upstream: str | None = None
             getter = getattr(node, "getString", None)
@@ -119,7 +128,9 @@ class SolutionBinding:
                     break
                 try:
                     value = getter(prop)
-                except Exception:
+                except Exception as exc:
+                    if _worker_failure_unknown(exc):
+                        raise
                     continue
                 if isinstance(value, str) and value and (not tags or value in tags):
                     upstream = value
@@ -150,11 +161,8 @@ class SolutionBinding:
         if not callable(getter):
             errors.append({"method": "getOuterSolnum", "code": "API_UNSUPPORTED", "message": "outer labels are unavailable"})
             return [], errors
-        try:
-            raw = getter()
-        except Exception as exc:
-            errors.append({"method": "getOuterSolnum", "code": "SOLUTION_METADATA_ERROR", "message": str(exc)[:500]})
-            return [], errors
+        # A failed engine read is not evidence that the axis is absent.
+        raw = getter()
         if raw is None:
             errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "engine returned no outer labels"})
             return [], errors
@@ -182,6 +190,17 @@ class SolutionBinding:
             if callable(get_all):
                 try:
                     raw_pairs = get_all([])
+                except Exception as exc:
+                    from ._g2_engine import _worker_failure_code, _worker_failure_unknown
+                    if _worker_failure_unknown(exc) or _worker_failure_code(exc) == "STALE_WORKER_HANDLE":
+                        raise
+                    # A terminal rejection of this optional diagnostic can be
+                    # retained for count-only callers; it is not proof of an
+                    # absent axis for a strict selection.
+                    diagnostic_errors.append({"method": "getSolnums", "code": "SOLUTION_METADATA_ERROR",
+                                              "message": str(exc)[:500], "engine_read_failed": True})
+                    raw_pairs = []
+                try:
                     parsed: list[int] = []
                     for row in _as_list(raw_pairs, what="getSolnums([])"):
                         if not _sequence(row) or len(row) < 2:
@@ -193,12 +212,7 @@ class SolutionBinding:
                             parsed.append(outer)
                     if parsed:
                         return parsed, errors
-                except Exception as exc:
-                    # COMSOL 6.4 can reject getSolnums([]) for a perfectly
-                    # valid single stationary/transient solution.  Keep this
-                    # as a diagnostic only while the strict per-outer route
-                    # is still being attempted; a successful fallback must
-                    # not be reported as an incomplete binding.
+                except ExecutionContractError as exc:
                     diagnostic_errors.append({"method": "getSolnums", "code": "SOLUTION_METADATA_ERROR", "message": str(exc)[:500]})
             # An empty getOuterSolnum() is an observed no-outer-axis state in
             # COMSOL 6.4 (SolutionInfo API doc7709/chunk23066).  A strict
@@ -243,11 +257,8 @@ class SolutionBinding:
             errors.append({"method": "getSolnum", "code": "API_UNSUPPORTED", "message": "per-outer solution mapping is unavailable"})
         if labels and callable(get_solnum):
             for outer in labels:
+                raw_solnums = get_solnum(outer, bool(strict))
                 try:
-                    try:
-                        raw_solnums = get_solnum(outer, bool(strict))
-                    except TypeError:
-                        raise ExecutionContractError("API_UNSUPPORTED", "getSolnum(outer, strict) is required")
                     solnums = _normalise_ints(raw_solnums, what=f"getSolnum({outer}, strict)")
                     if not solnums:
                         raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", f"outer {outer} has no inner solutions")
@@ -281,8 +292,8 @@ class SolutionBinding:
             if not callable(fn):
                 errors.append({"method": method, "code": "API_UNSUPPORTED", "message": f"{method}(int[][]) is unavailable"})
                 return
+            result = fn(pair_arg)
             try:
-                result = fn(pair_arg)
                 rows = list(result) if _sequence(result) else [result]
                 if len(rows) != len(pair_arg):
                     if len(pair_arg) == 1:
@@ -306,8 +317,9 @@ class SolutionBinding:
         level_names: list[str] = []
         get_levels = getattr(solution_info, "getLevelNames", None)
         if callable(get_levels):
+            raw_levels = get_levels()
             try:
-                level_names = [str(item) for item in _as_list(get_levels(), what="getLevelNames()")]
+                level_names = [str(item) for item in _as_list(raw_levels, what="getLevelNames()")]
             except Exception as exc:
                 errors.append({"method": "getLevelNames", "code": "SOLUTION_METADATA_ERROR", "message": str(exc)[:500]})
 

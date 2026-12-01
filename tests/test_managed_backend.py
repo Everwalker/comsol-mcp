@@ -21,6 +21,65 @@ class EmptyInventoryModel:
     def tags(self): return []
 
 
+@pytest.mark.parametrize("reply_kind", ["terminal", "unknown", "nested-unknown", "running", "timeout", "malformed", "mismatch"])
+def test_validation_refusal_requires_terminal_worker_reads(monkeypatch, reply_kind):
+    from comsol_mcp._execution_contract import PreWriteRefusal
+    from comsol_mcp._java_worker import JavaWorkerTimeout, PersistentJavaWorker
+
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._known_requests = {}
+    monkeypatch.setattr(worker, "_emit_request_event", lambda *args, **kwargs: None)
+    def request(body, **kwargs):
+        if reply_kind == "timeout":
+            raise JavaWorkerTimeout("timeout", reply={"status": "UNKNOWN", "execution_state_unknown": True})
+        reply = {"request_id": body["request_id"], "type": body["type"], "ok": True,
+                 "status": "RUNNING" if reply_kind == "running" else "SUCCEEDED", "result": []}
+        if reply_kind == "unknown":
+            reply.update(ok=False, status="FAILED", failure={"code": "ENGINE_CALL_FAILED", "execution_state_unknown": True})
+        elif reply_kind == "nested-unknown":
+            reply.update(ok=False, status="FAILED", failure={"code": "ENGINE_CALL_FAILED",
+                         "details": {"execution_state_unknown": True}})
+        elif reply_kind == "malformed":
+            reply.pop("ok")
+        elif reply_kind == "mismatch":
+            reply["request_id"] = "different-request"
+        return reply
+    monkeypatch.setattr(worker, "_request", request)
+    def callback():
+        try:
+            worker.submit("call", {"method": "getOuterSolnum", "args": []})
+        except JavaWorkerTimeout:
+            pass  # exercise a swallowed ambiguous read before the validation error
+        raise PreWriteRefusal("SOLUTION_AXIS_METADATA_UNAVAILABLE", "axis unavailable")
+    if reply_kind == "terminal":
+        result = ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")
+        assert result["success"] is False
+        assert result["error"]["code"] == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+        assert result["error"]["message"] == "axis unavailable"
+    else:
+        with pytest.raises(ExecutionContractError) as raised:
+            ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.details["witness"]["unknown_worker_replies"] == 1
+
+
+def test_success_shaped_callback_cannot_hide_unresolved_worker_reply(monkeypatch):
+    from comsol_mcp._java_worker import PersistentJavaWorker
+
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._known_requests = {}
+    monkeypatch.setattr(worker, "_emit_request_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "_request", lambda body, **kwargs: {
+        "request_id": body["request_id"], "type": body["type"], "status": "RUNNING", "ok": True})
+    def callback():
+        worker.submit("call", {"method": "getOuterSolnum", "args": []})
+        return {"status": {"ok": True}}
+    with pytest.raises(ExecutionContractError) as raised:
+        ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.details["witness"]["unknown_worker_replies"] == 1
+
+
 def test_external_change_capability_is_explicitly_scope_limited(tmp_path):
     backend = ManagedBackend(tmp_path, OperationStore(tmp_path / "operations.sqlite3"))
     try:

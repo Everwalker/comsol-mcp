@@ -13565,6 +13565,10 @@ class ControlDaemon:
                 result.setdefault("data", {})["requires_model_reconciliation"] = True
         except ExecutionContractError as exc:
             result = self._exception(exc)
+            from ._execution_service import exception_execution_evidence
+            bound_execution = exception_execution_evidence(exc, self.backend.service, execution.get("model_ref"))
+            if bound_execution is not None:
+                result["execution"] = bound_execution
             if exc.code == "EXECUTION_STATE_UNKNOWN":
                 status = "UNKNOWN"
                 if exc.details.get("failure_class") == "TRACE_WRITE_FAILURE":
