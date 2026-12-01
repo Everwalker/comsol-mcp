@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._g2_engine import _worker_failure_unknown
+from ._g3_common import optional_property_available
 
 
 _DERIVED_TYPES = frozenset({
@@ -80,17 +81,25 @@ def _tags(node: Any, path: str, errors: list[dict[str, Any]]) -> list[str] | Non
 def _properties(node: Any) -> set[str] | None:
     ok, raw, _detail = _call(node, "properties")
     if not ok:
-        # The targeted getter remains authoritative for wrappers without
-        # properties(); a failed targeted getter is recorded by _string.
         return None
-    if not isinstance(raw, (list, tuple)) or not all(isinstance(item, str) for item in raw):
-        return set()
+    if not isinstance(raw, (list, tuple)) or not all(isinstance(item, str) and item for item in raw):
+        return None
     return {str(item) for item in raw}
 
 
 def _string(node: Any, name: str, path: str, errors: list[dict[str, Any]], *, required: bool) -> str | None:
     names = _properties(node)
-    if names is not None and name not in names:
+    try:
+        available = (name in names if names is not None
+                     else optional_property_available(node, name))
+    except Exception as exc:  # noqa: BLE001 - preserve property-discovery failure
+        if _unknown_worker_failure(exc):
+            raise
+        code = getattr(exc, "code", None) or "ENGINE_READ_FAILED"
+        _add(errors, _err(code, f"property {name!r} existence could not be read: {exc}",
+                          f"{path}.{name}"))
+        return None
+    if not available:
         if required:
             _add(errors, _err("PROPERTY_MISSING", f"required property {name!r} is not published", f"{path}.{name}"))
         return None

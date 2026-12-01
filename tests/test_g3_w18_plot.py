@@ -238,6 +238,83 @@ def test_plot_lifecycle(tmp_path: Path) -> None:
     assert DISPATCH["plot.list"](worker, "m1", {})["total_count"] == 0
 
 
+def test_plot_list_checks_optional_dataset_property_and_preserves_unknown(tmp_path: Path) -> None:
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    worker = MockWorker(tmp_path)
+    plot = worker._model._result.create("pg1", "PlotGroup2D")
+    calls: list[tuple[str, str]] = []
+
+    def has_property(name: str) -> bool:
+        calls.append(("hasProperty", name))
+        return name in plot.props
+
+    def get_string(name: str) -> str:
+        calls.append(("getString", name))
+        if name not in plot.props:
+            raise JavaWorkerError("Unknown property", reply={"status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+            }})
+        return str(plot.props[name])
+
+    plot.hasProperty = has_property
+    plot.getString = get_string
+    assert w18.plot_list(worker, "m1", {})["plot_groups"][0]["dataset"] == ""
+    assert calls == [("hasProperty", "data")]
+
+    plot.props["data"] = "dset1"
+    calls.clear()
+    assert w18.plot_list(worker, "m1", {})["plot_groups"][0]["dataset"] == "dset1"
+    assert calls == [("hasProperty", "data"), ("getString", "data")]
+
+    def unresolved(name: str) -> bool:
+        calls.append(("hasProperty", name))
+        raise JavaWorkerError("unresolved probe", reply={"status": "FAILED", "failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+        }})
+
+    plot.hasProperty = unresolved
+    calls.clear()
+    with pytest.raises(ExecutionContractError) as raised:
+        w18.plot_list(worker, "m1", {})
+    assert _worker_failure_unknown(raised.value)
+    assert calls == [("hasProperty", "data")]
+
+
+@pytest.mark.parametrize("probe_result", ["refused", "malformed"])
+def test_plot_list_reports_failed_dataset_existence_probe(tmp_path: Path, probe_result: str) -> None:
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    worker = MockWorker(tmp_path)
+    plot = worker._model._result.create("pg1", "PlotGroup2D")
+    plot.props["data"] = "dset1"
+    calls: list[tuple[str, str]] = []
+
+    def has_property(name: str):
+        calls.append(("hasProperty", name))
+        if probe_result == "refused":
+            raise ExecutionContractError("METHOD_REJECTED", "existence check refused")
+        return "false"
+
+    def get_string(name: str) -> str:
+        calls.append(("getString", name))
+        return "dset1"
+
+    plot.hasProperty = has_property
+    plot.getString = get_string
+    envelope = ManagedBackend._dispatch_with_witness(
+        "plot.list", lambda: w18.plot_list(worker, "m1", {}), effect="inspect",
+    )
+    data = envelope["data"]
+    assert data["plot_groups"][0]["dataset"] == ""
+    assert data["incomplete"] is True
+    assert data["dataset_metadata_complete"] is False
+    assert data["read_errors"][0]["tag"] == "pg1"
+    assert data["read_errors"][0]["property"] == "data"
+    assert calls == [("hasProperty", "data")]
+
+
 def test_plot_render_and_mcp_image_return(tmp_path: Path) -> None:
     worker = MockWorker(tmp_path)
     DISPATCH["plot.group_create"](worker, "m1", {"tag": "pg_render", "dimension": 2})

@@ -840,6 +840,29 @@ def node_type(node: Any) -> str | None:
     return str(value) if value is not None else None
 
 
+def optional_property_available(node: Any, name: str) -> bool:
+    """Check property existence before using a type-specific getter.
+
+    Real worker receivers expose ``hasProperty``.  Lightweight local doubles
+    may instead expose ``properties()``, or only their legacy getters.  A
+    failed or malformed native existence check is never treated as absence.
+    """
+    if callable(getattr(node, "hasProperty", None)):
+        value = _call(node, "hasProperty", name)
+        if type(value) is not bool:
+            raise ExecutionContractError("ENGINE_CALL_FAILED", "hasProperty() did not return a boolean")
+        return value
+    if callable(getattr(node, "properties", None)):
+        names = _call(node, "properties")
+        if not isinstance(names, (list, tuple)) or not all(isinstance(item, str) and item for item in names):
+            raise ExecutionContractError("ENGINE_CALL_FAILED", "properties() did not return a string list")
+        return name in names
+    # Getter-only local test doubles predate native property introspection.
+    # RemoteJava exposes hasProperty dynamically, so production cannot reach
+    # this compatibility branch after an unsuccessful native probe.
+    return True
+
+
 def call_probe(node: Any, method: str, *args: Any,
                include_engine_failure_details: bool = False) -> dict[str, Any]:
     """Call an optional accessor, reporting - never hiding - a failure.

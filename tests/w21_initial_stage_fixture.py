@@ -79,6 +79,7 @@ def build_initial_stage_fixture(
     typed_array_properties = {
         "probes", "disabledvariables", "disabledcoordinatesystems", "disabledpair",
     }
+    study_time_properties = typed_array_properties | {"tlist", "tunit"}
     state: dict[str, Any] = {
         "solved": False, "numerical": {}, "selection": {},
         "measure_selection": {"geometry": None, "dimension": None, "entities": []},
@@ -160,14 +161,22 @@ def build_initial_stage_fixture(
             elif receiver == "study-time":
                 if method in {"type", "getType"}: result = "Transient"
                 elif method == "label": result = "Time Dependent"
-                elif method == "properties": result = sorted(typed_array_properties)
+                elif method == "properties": result = sorted(study_time_properties)
+                elif method == "hasProperty" and len(args) == 1:
+                    result = args[0] in study_time_properties
                 elif method == "getEntryKeys": result = []
                 elif method == "getValueType" and args and args[0] in typed_array_properties:
                     result = "StringArray"
-                elif method == "getAllowedPropertyValues" and args and args[0] in typed_array_properties:
+                elif method == "getValueType" and args and args[0] in {"tlist", "tunit"}:
+                    result = "String"
+                elif method == "getAllowedPropertyValues" and args and args[0] in study_time_properties:
                     result = None
                 elif method == "getStringArray" and args and args[0] in typed_array_properties:
                     result = [f"fixture-{args[0]}"]
+                elif method == "getString" and args == ["tlist"]:
+                    result = "range(0,1,1)"
+                elif method == "getString" and args == ["tunit"]:
+                    result = "s"
                 elif method == "getString" and args and args[0] in typed_array_properties:
                     failure_reply = {
                         "code": "ENGINE_CALL_FAILED",

@@ -5,9 +5,12 @@ from typing import Any
 
 import pytest
 
-from comsol_mcp._dataset_binding import resolve_dataset_binding
-from comsol_mcp._execution_contract import ExecutionContractError
-from comsol_mcp._g3_results import _coordinate_context
+from comsol_mcp._dataset_binding import _string, resolve_dataset_binding
+from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal
+from comsol_mcp._g3_results import (
+    _coordinate_context, _dataset_property_inventory, _dataset_reference_value,
+    _validate_dataset_component_refs,
+)
 
 
 class Geometry:
@@ -254,3 +257,107 @@ def test_requested_solution_cannot_fill_missing_dataset_solution_property() -> N
     assert result["binding_complete"] is False
     assert result["solution"] is None
     assert result["error"]["code"] == "SOLUTION_NOT_FOUND"
+
+
+class UnreliableInventoryNode(Node):
+    def __init__(self, inventory_mode: str) -> None:
+        super().__init__("CutPoint2D", {"data": "dset1"})
+        self.inventory_mode = inventory_mode
+        self.getter_calls: list[str] = []
+        self.existence_calls: list[str] = []
+
+    def properties(self):
+        if self.inventory_mode == "refused":
+            raise ExecutionContractError("METHOD_REJECTED", "inventory rejected")
+        if self.inventory_mode == "none":
+            return None
+        if self.inventory_mode == "mixed":
+            return ["data", 7]
+        if self.inventory_mode == "empty_name":
+            return ["data", ""]
+        return "data"
+
+    def hasProperty(self, name: str) -> bool:
+        self.existence_calls.append(name)
+        return name in self.values
+
+    def getString(self, name: str) -> str:
+        self.getter_calls.append(name)
+        return super().getString(name)
+
+
+@pytest.mark.parametrize("inventory_mode", ["refused", "none", "mixed", "empty_name", "malformed"])
+def test_cutpoint_binding_probes_existence_when_inventory_unavailable(inventory_mode: str) -> None:
+    node = UnreliableInventoryNode(inventory_mode)
+    result = resolve_dataset_binding(_model(extra={"cut1": node}), "cut1")
+    assert result["binding_complete"] is True
+    assert result["dataset_chain"] == ["dset1", "cut1"]
+    assert {"solution", "geom"} <= set(node.existence_calls)
+    assert node.getter_calls == ["data"]
+
+
+@pytest.mark.parametrize("inventory_mode", ["refused", "none", "mixed", "empty_name", "malformed"])
+def test_dataset_reference_probes_existence_when_inventory_unavailable(inventory_mode: str) -> None:
+    node = UnreliableInventoryNode(inventory_mode)
+    inventory = _dataset_property_inventory(node)
+    assert inventory is None
+    for name in ("solution", "geom"):
+        assert _dataset_reference_value(node, name, required=True, node_type="CutPoint2D",
+                                        property_inventory=inventory, tag="cut1") is None
+    _validate_dataset_component_refs(_model(), {}, existing_node=node)
+    assert {"solution", "comp", "geom"} <= set(node.existence_calls)
+    assert node.getter_calls == []
+
+
+@pytest.mark.parametrize("probe_result", ["refused", "malformed", "unknown"])
+def test_failed_dataset_existence_probe_never_dispatches_getter(probe_result: str) -> None:
+    node = UnreliableInventoryNode("refused")
+
+    def probe(name: str):
+        node.existence_calls.append(name)
+        if probe_result == "malformed":
+            return "false"
+        if probe_result == "unknown":
+            raise ExecutionContractError("ENGINE_CALL_FAILED", "unresolved probe",
+                                         details={"execution_state_unknown": True})
+        raise ExecutionContractError("METHOD_REJECTED", "existence probe rejected")
+
+    node.hasProperty = probe
+    if probe_result == "unknown":
+        with pytest.raises(ExecutionContractError) as caught:
+            _string(node, "geom", "dataset:cut1", [], required=False)
+        assert caught.value.details["execution_state_unknown"] is True
+        with pytest.raises(ExecutionContractError) as caught:
+            _dataset_reference_value(node, "geom", node_type="CutPoint2D")
+        assert caught.value.details["execution_state_unknown"] is True
+    else:
+        errors: list[dict[str, Any]] = []
+        assert _string(node, "geom", "dataset:cut1", errors, required=False) is None
+        assert errors and errors[0]["path"] == "dataset:cut1.geom"
+        with pytest.raises(PreWriteRefusal) as caught:
+            _dataset_reference_value(node, "geom", node_type="CutPoint2D")
+        assert caught.value.code == "DATASET_REFERENCE_UNREADABLE"
+    assert node.getter_calls == []
+
+
+@pytest.mark.parametrize("inventory_mode", ["refused", "none", "empty_name", "malformed"])
+def test_failed_inventory_without_existence_probe_is_not_getter_only(inventory_mode: str) -> None:
+    node = UnreliableInventoryNode(inventory_mode)
+    node.hasProperty = None
+    errors: list[dict[str, Any]] = []
+    assert _string(node, "geom", "dataset:cut1", errors, required=False) is None
+    assert errors
+    with pytest.raises(PreWriteRefusal) as caught:
+        _dataset_reference_value(node, "geom", node_type="CutPoint2D")
+    assert caught.value.code == "DATASET_REFERENCE_UNREADABLE"
+    assert node.getter_calls == []
+
+
+def test_getter_only_legacy_dataset_double_remains_supported() -> None:
+    class GetterOnly:
+        def getString(self, name: str) -> str:
+            return {"geom": "geom1"}[name]
+
+    node = GetterOnly()
+    assert _string(node, "geom", "dataset:cut1", [], required=False) == "geom1"
+    assert _dataset_reference_value(node, "geom", node_type="CutPoint2D") == "geom1"

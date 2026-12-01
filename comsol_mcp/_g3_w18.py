@@ -30,6 +30,7 @@ from ._g2_engine import _call, _worker_failure_unknown
 from ._g3_common import (
     bound_model,
     node_not_found,
+    optional_property_available,
     require_bool,
     require_int,
     require_mapping,
@@ -223,13 +224,17 @@ def _read_properties(node: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     try:
         prop_names = list(_call(node, "properties") or [])
-    except Exception:
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
         prop_names = []
     for prop in prop_names[:25]:
         try:
             val = _call(node, "getString", prop)
             out[prop] = val
-        except Exception:
+        except Exception as exc:
+            if _worker_failure_unknown(exc):
+                raise
             pass
     return out
 
@@ -244,6 +249,7 @@ def plot_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict
     results = _call(model, "result")
     tags = list(_call(results, "tags") or [])
     plot_groups: list[dict[str, Any]] = []
+    read_errors: list[dict[str, Any]] = []
 
     for tag in tags:
         try:
@@ -253,25 +259,36 @@ def plot_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict
                 try:
                     if not _call(pg, "isPlotGroup"):
                         continue
-                except Exception:
+                except Exception as exc:
+                    if _worker_failure_unknown(exc):
+                        raise
                     pass
 
             pg_type = ""
             try:
                 pg_type = str(_call(pg, "getType") or "")
-            except Exception:
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 pass
 
             dataset_tag = ""
             try:
-                dataset_tag = str(_call(pg, "getString", "data") or "")
-            except Exception:
-                pass
+                if optional_property_available(pg, "data"):
+                    dataset_tag = str(_call(pg, "getString", "data") or "")
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
+                read_errors.append({"tag": tag, "property": "data",
+                                    "code": getattr(exc, "code", "ENGINE_CALL_FAILED"),
+                                    "message": str(exc)[:500]})
 
             label = ""
             try:
                 label = str(_call(pg, "label") or "")
-            except Exception:
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 pass
 
             features: list[dict[str, Any]] = []
@@ -283,7 +300,9 @@ def plot_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict
                     f_type = ""
                     try:
                         f_type = str(_call(feat, "getType") or "")
-                    except Exception:
+                    except Exception as exc:
+                        if _worker_failure_unknown(exc):
+                            raise
                         pass
                     f_props = _read_properties(feat)
                     features.append({
@@ -291,7 +310,9 @@ def plot_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict
                         "type_id": f_type,
                         "properties": f_props,
                     })
-            except Exception:
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 pass
 
             plot_groups.append({
@@ -301,12 +322,17 @@ def plot_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict
                 "dataset": dataset_tag,
                 "features": features,
             })
-        except Exception:
+        except Exception as exc:
+            if _worker_failure_unknown(exc):
+                raise
             continue
 
     return {
         "plot_groups": plot_groups,
         "total_count": len(plot_groups),
+        "read_errors": read_errors,
+        "dataset_metadata_complete": not read_errors,
+        "incomplete": bool(read_errors),
     }
 
 
@@ -1069,7 +1095,9 @@ def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                 v = _call(views, "get", v_tag)
                 props = _read_properties(v)
                 view_items.append({"tag": v_tag, "properties": props})
-            except Exception:
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 view_items.append({"tag": v_tag})
         return {"views": view_items, "total_count": len(view_items)}
 
@@ -1128,7 +1156,9 @@ def export_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
             t_id = ""
             try:
                 t_id = str(_call(exp, "getType") or "")
-            except Exception:
+            except Exception as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 pass
             props = _read_properties(exp)
             items.append({
@@ -1136,7 +1166,9 @@ def export_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
                 "type_id": t_id,
                 "properties": props,
             })
-        except Exception:
+        except Exception as exc:
+            if _worker_failure_unknown(exc):
+                raise
             continue
 
     return {

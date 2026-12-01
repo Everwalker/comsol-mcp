@@ -547,6 +547,385 @@ def build_tree(*, times: Sequence[float] | None = None, feature_times: Any = Non
     return tree
 
 
+def test_dataset_list_properties_inventory_guards_missing_derived_fields():
+    tree = build_tree()
+    cut = FNode(tag="cpt1", type_id="CutPoint2D", props={"data": "dset1"})
+    tree.datasets.items["cpt1"] = cut
+
+    listed = results.dataset_list(FWorker(tree.model), "Model", {})
+
+    assert listed["count"] == 2
+    assert listed["datasets"][1]["solution"] == "dset1"
+    assert listed["datasets"][1]["component"] is None
+    assert listed["datasets"][1]["geometry"] is None
+    assert ("properties", ()) in cut.calls
+    assert ("getString", ("solution",)) not in cut.calls
+    assert ("getString", ("geom",)) not in cut.calls
+
+
+def test_dataset_list_stops_when_has_property_worker_state_is_unknown():
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree()
+    node = tree.datasets.items["dset1"]
+    failure = JavaWorkerError("unresolved hasProperty", reply={"status": "FAILED", "failure": {
+        "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+    }})
+
+    def unresolved(name):
+        node._guard("hasProperty", (name,))
+        raise failure
+
+    node.hasProperty = unresolved
+    with pytest.raises(ExecutionContractError) as raised:
+        ManagedBackend._dispatch_with_witness(
+            "dataset.list", lambda: results.dataset_list(FWorker(tree.model), "Model", {}), effect="inspect",
+        )
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert _worker_failure_unknown(raised.value)
+    assert node.calls[-1] == ("hasProperty", ("solution",))
+    assert not any(method == "getString" for method, _ in node.calls)
+
+
+@pytest.mark.parametrize("mode", ["refused", "malformed", "absent", "unknown"])
+def test_managed_dataset_list_property_existence_outcomes(tmp_path, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._managed_backend import ManagedBackend
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+
+    def handle(name):
+        return {"$worker_handle": name, "generation": 71, "java_type": "Feature"}
+
+    def transport(body, **_kwargs):
+        kind, receiver, method, args = (body.get("type"), body.get("handle"),
+                                        body.get("method"), body.get("args", []))
+        calls.append((kind, receiver, method, args))
+        reply = {"request_id": body["request_id"], "type": kind}
+        if kind == "model":
+            value = handle("model")
+        elif (receiver, method) == ("model", "result"):
+            value = handle("result")
+        elif (receiver, method) == ("result", "dataset"):
+            value = handle("datasets")
+        elif (receiver, method) == ("datasets", "tags"):
+            value = ["cut1"]
+        elif (receiver, method) == ("datasets", "get"):
+            value = handle("cut1")
+        elif (receiver, method) == ("cut1", "getType"):
+            value = "CutPoint2D"
+        elif (receiver, method) == ("cut1", "hasProperty"):
+            if args == ["solution"] and mode in {"refused", "unknown"}:
+                unknown = mode == "unknown"
+                return {**reply, "status": "FAILED", "ok": False,
+                        "execution_state_unknown": unknown,
+                        "failure": {"code": "ENGINE_CALL_FAILED" if unknown else "METHOD_REJECTED",
+                                    "message": "synthetic terminal refusal",
+                                    "execution_state_unknown": unknown}}
+            value = "false" if args == ["solution"] and mode == "malformed" else False
+        else:
+            raise AssertionError((kind, receiver, method, args))
+        return {**reply, "status": "SUCCEEDED", "ok": True, "result": value}
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    run = lambda: ManagedBackend._dispatch_with_witness(
+        "dataset.list", lambda: results.dataset_list(worker, "Model", {}), effect="inspect",
+    )
+    if mode == "unknown":
+        with pytest.raises(ExecutionContractError) as raised:
+            run()
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert _worker_failure_unknown(raised.value)
+        assert raised.value.details["witness"]["unknown_worker_replies"] == 1
+        assert calls[-1][2:] == ("hasProperty", ["solution"])
+    else:
+        data = run()["data"]
+        assert set(data) == {"datasets", "count", "tags", "read_errors"}
+        assert data["count"] == 1 and data["datasets"][0]["solution"] is None
+        if mode == "absent":
+            assert data["read_errors"] == []
+        else:
+            assert len(data["read_errors"]) == 1
+            error = data["read_errors"][0]
+            assert (error["tag"], error["method"], error["property"]) == ("cut1", "hasProperty", "solution")
+            assert error["code"] == ("METHOD_REJECTED" if mode == "refused" else "ENGINE_CALL_FAILED")
+    assert not any(method == "getString" for _, _, method, _ in calls)
+
+
+@pytest.mark.parametrize("target", ["tlist", "t"])
+@pytest.mark.parametrize("mode", ["refused", "malformed", "unknown"])
+def test_time_property_existence_failure_is_reported_without_getter(target, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    tree = build_tree(study_steps=(("time", "Transient"),))
+    node = (tree.studies.items["std1"].collections["feature"].items["time"]
+            if target == "tlist" else FNode(tag="num1", type_id="Interp"))
+
+    def has_property(name):
+        node._guard("hasProperty", (name,))
+        if name != target:
+            return name in node.props
+        if mode == "unknown":
+            raise JavaWorkerError("unresolved", reply={"status": "FAILED", "failure": {
+                "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}})
+        if mode == "refused":
+            raise _refusal()
+        return "false"
+
+    node.hasProperty = has_property
+    errors = []
+    run = (lambda: results._study_steps(tree.model, "std1", errors)) if target == "tlist" else (
+        lambda: results._resolve_solution_axis(tree.model, node, {"solution": "sol1"}, 1, errors))
+    if mode == "unknown":
+        with pytest.raises(Exception) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value)
+    else:
+        value = run()
+        error = next(item for item in errors if item.get("property") == target)
+        assert error["method"] == "hasProperty"
+        if target == "tlist":
+            assert value[0][0]["declared_output_times_error"] == error
+        else:
+            assert value["feature_times"] is None
+    assert ("getDoubleArray", (target,)) not in node.calls
+
+
+def test_numerical_list_exposes_failed_property_existence_check():
+    tree = build_tree()
+    node = FNode(tag="num1", type_id="Eval")
+    node.hasProperty = lambda name: (_ for _ in ()).throw(_refusal()) if name == "expr" else False
+    tree.numerical.items["num1"] = node
+
+    listed = results.result_numerical_manage(tree.worker, "Model", {"action": "list"})
+
+    assert listed["readback"]["readable"] is False
+    assert [(error["tag"], error["property"]) for error in listed["read_errors"]] == [("num1", "expr")]
+    assert not any(method == "getString" for method, _ in node.calls)
+
+
+@pytest.mark.parametrize("operation", ["sample_path", "evaluate"])
+def test_unreadable_solution_fallback_is_a_recorded_prewrite_refusal(monkeypatch, operation):
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree()
+    node = tree.datasets.items["dset1"]
+    node.hasProperty = lambda name: (_ for _ in ()).throw(_refusal())
+    monkeypatch.setattr(results, "_resolve_dataset_binding", lambda *args, **kwargs: {
+        "binding_complete": True, "dataset_type": "Solution", "solution": None,
+    })
+    if operation == "sample_path":
+        call = lambda: results.sample_path(tree.worker, "Model", arguments(solution=None))
+    else:
+        call = lambda: results.result_evaluate(tree.worker, "Model", {"spec": {
+            "expressions": ["T"], "solution": {"dataset": "dset1"},
+        }})
+    envelope = ManagedBackend._dispatch_with_witness(operation, call, effect="project_write")
+    assert envelope["error"]["code"] == "DATASET_REFERENCE_UNREADABLE"
+    assert envelope["error"]["details"]["read_errors"][0]["property"] == "solution"
+    assert not any(method == "getString" for method, _ in node.calls)
+    assert tree.numerical.items == {}
+
+
+def test_evaluate_missing_solution_fallback_is_a_prewrite_refusal(monkeypatch):
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree()
+    node = tree.datasets.items["dset1"]
+    node.hasProperty = lambda name: False
+    binding = {"binding_complete": True, "dataset_type": "Solution", "solution": None}
+    monkeypatch.setattr(results, "_resolve_dataset_binding", lambda *args, **kwargs: binding)
+
+    envelope = ManagedBackend._dispatch_with_witness(
+        "result.evaluate", lambda: results.result_evaluate(tree.worker, "Model", {"spec": {
+            "expressions": ["T"], "solution": {"dataset": "dset1"},
+        }}), effect="project_write",
+    )
+    assert envelope["error"]["code"] == "DATASET_BINDING_INCOMPLETE"
+    assert envelope["error"]["stage"] == "validation"
+    assert envelope["error"]["details"]["dataset_binding"] == binding
+    assert envelope["data"]["witness"]["mutation_issued"] is False
+    assert ("getString", ("solution",)) not in node.calls
+    assert tree.numerical.items == {}
+
+
+@pytest.mark.parametrize("solution", [None, "sol1"])
+def test_sample_path_does_not_probe_missing_derived_solution(solution):
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    class StrictCut(FNode):
+        def hasProperty(self, name):
+            self._guard("hasProperty", (name,))
+            return name in self.props
+
+        def getString(self, name):
+            self._guard("getString", (name,))
+            if name not in self.props:
+                raise JavaWorkerError("Unknown property", reply={"status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+                }})
+            return self.props[name]
+
+    tree = build_tree()
+    cut = StrictCut(tag="cut1", type_id="CutPoint2D", props={"data": "missing"})
+    tree.datasets.items["cut1"] = cut
+    payload = arguments(samples=3, solution=solution)
+    payload["spec"]["dataset"] = "cut1"
+    with pytest.raises(PreWriteRefusal) as raised:
+        call_sample(tree, payload)
+    assert raised.value.code == ("INVALID_REQUEST" if solution is None else "DATASET_BINDING_INCOMPLETE")
+    assert raised.value.stage == "validation"
+    binding = raised.value.details["dataset_binding"]
+    assert binding["binding_complete"] is False
+    assert binding["dataset_edges"] == [{"property": "data", "from": "cut1", "to": "missing"}]
+    assert any(error["code"] == "DATASET_REFERENCE_MISSING" for error in binding["read_errors"])
+    assert ("hasProperty", ("solution",)) in cut.calls
+    assert ("getString", ("solution",)) not in cut.calls
+
+
+@pytest.mark.parametrize("inventory", ["dangling", "empty"])
+@pytest.mark.parametrize("solution", [None, "sol1"])
+@pytest.mark.parametrize("mode", ["absent", "refused", "malformed", "unknown"])
+def test_managed_sample_path_missing_solution_witness(tmp_path, inventory, solution, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._managed_backend import ManagedBackend
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+
+    def handle(name):
+        return {"$worker_handle": name, "generation": 71, "java_type": "Feature"}
+
+    def transport(body, **_kwargs):
+        kind, receiver, method, args = (body.get("type"), body.get("handle"),
+                                        body.get("method"), body.get("args", []))
+        calls.append((kind, receiver, method, args))
+        reply = {"request_id": body["request_id"], "type": kind}
+        if kind == "model":
+            value = handle("model")
+        elif (receiver, method) == ("model", "result"):
+            value = handle("result")
+        elif (receiver, method) == ("result", "dataset"):
+            value = handle("datasets")
+        elif (receiver, method) == ("datasets", "tags"):
+            value = ["cut1"]
+        elif (receiver, method) == ("datasets", "get") and args == ["cut1"]:
+            value = handle("cut1")
+        elif (receiver, method) == ("model", "sol"):
+            value = handle("sols")
+        elif (receiver, method) == ("sols", "tags"):
+            value = ["sol1"]
+        elif (receiver, method) == ("model", "modelNode"):
+            value = handle("modelnodes")
+        elif (receiver, method) == ("modelnodes", "tags"):
+            value = []
+        elif (receiver, method) == ("cut1", "getType"):
+            value = "CutPoint2D"
+        elif (receiver, method) == ("cut1", "properties"):
+            value = ["data"] if inventory == "dangling" else []
+        elif (receiver, method) == ("cut1", "getString") and args == ["data"]:
+            value = "missing_dataset"
+        elif (receiver, method) == ("cut1", "hasProperty") and args == ["solution"]:
+            if mode in {"refused", "unknown"}:
+                unknown = mode == "unknown"
+                return {**reply, "status": "FAILED", "ok": False,
+                        "execution_state_unknown": unknown,
+                        "failure": {"code": "ENGINE_CALL_FAILED" if unknown else "METHOD_REJECTED",
+                                    "message": "synthetic solution property check",
+                                    "execution_state_unknown": unknown}}
+            value = "false" if mode == "malformed" else False
+        else:
+            raise AssertionError((kind, receiver, method, args))
+        return {**reply, "status": "SUCCEEDED", "ok": True, "result": value}
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    run = lambda: ManagedBackend._dispatch_with_witness(
+        "result.sample_path", lambda: results.sample_path(
+            worker, "Model", arguments(dataset="cut1", solution=solution)), effect="project_write",
+    )
+    if mode == "unknown":
+        with pytest.raises(ExecutionContractError) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value)
+        assert raised.value.details["witness"]["unknown_worker_replies"] == 1
+        assert calls[-1][2:] == ("hasProperty", ["solution"])
+    else:
+        envelope = run()
+        error = envelope["error"]
+        expected = ("DATASET_BINDING_INCOMPLETE" if solution else
+                    "INVALID_REQUEST" if mode == "absent" else "DATASET_REFERENCE_UNREADABLE")
+        assert envelope["success"] is False and error["code"] == expected
+        assert error["stage"] == "validation"
+        witness = envelope["data"]["witness"]
+        assert witness["mutation_issued"] is False and witness.get("unknown_worker_replies", 0) == 0
+        binding = error["details"]["dataset_binding"]
+        assert binding["dataset"] == "cut1" and binding["binding_complete"] is False
+        assert any(item["code"] in {"DATASET_REFERENCE_MISSING", "PROPERTY_MISSING"}
+                   for item in binding["read_errors"])
+        if inventory == "dangling":
+            assert binding["dataset_edges"] == [{"property": "data", "from": "cut1", "to": "missing_dataset"}]
+        if mode in {"refused", "malformed"}:
+            assert error["details"]["read_errors"][0]["property"] == "solution"
+    assert not any(method == "getString" and args == ["solution"] for _, _, method, args in calls)
+    assert not any(method in {"create", "set", "remove"} for _, _, method, _ in calls)
+
+
+@pytest.mark.parametrize("operation", ["evaluate", "at_points"])
+@pytest.mark.parametrize("inventory", ["dangling", "empty"])
+@pytest.mark.parametrize("solution", [None, "sol1"])
+def test_managed_evaluation_refuses_incomplete_derived_binding(operation, inventory, solution):
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree()
+    cut = FNode(tag="cut1", type_id="CutPoint2D",
+                props={"data": "missing_dataset"} if inventory == "dangling" else {})
+    tree.datasets.items["cut1"] = cut
+    spec = {"expressions": ["T"], "solution": {"dataset": "cut1", "solution": solution}}
+    call = (lambda: results.result_evaluate(tree.worker, "Model", {"spec": spec})) if operation == "evaluate" else (
+        lambda: results.result_at_points(tree.worker, "Model", {"spec": spec, "points": [[0.0, 0.0]]}))
+    envelope = ManagedBackend._dispatch_with_witness(f"result.{operation}", call, effect="project_write")
+    error = envelope["error"]
+    assert error["code"] == "DATASET_BINDING_INCOMPLETE" and error["stage"] == "validation"
+    binding = error["details"]["dataset_binding"]
+    assert binding["binding_complete"] is False and binding["read_errors"]
+    assert envelope["data"]["witness"]["mutation_issued"] is False
+    assert ("getString", ("solution",)) not in cut.calls
+    assert tree.numerical.items == {}
+
+
+def test_solution_axis_skips_missing_numerical_time_property():
+    tree = build_tree()
+    feature = FNode(tag="num1", type_id="Interp", props={})
+    axis = results._resolve_solution_axis(tree.model, feature, {"solution": "sol1"}, 1, [])
+    assert axis["feature_times"] is None
+    assert ("properties", ()) in feature.calls
+    assert ("getDoubleArray", ("t",)) not in feature.calls
+
+
+@pytest.mark.parametrize("method", ["getType", "properties", "getString"])
+def test_dataset_graph_readers_preserve_unknown_worker_failure(method):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    failure = JavaWorkerError("unresolved graph read", reply={"status": "FAILED", "failure": {
+        "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+    }})
+    node = FNode(type_id="CutPoint2D", props={"data": "dset1"}, raises={method: failure})
+    readers = {
+        "getType": lambda: results._dataset_node_type(node),
+        "properties": lambda: results._dataset_property_inventory(node),
+        "getString": lambda: results._dataset_reference_value(node, "data", required=True),
+    }
+    with pytest.raises(ExecutionContractError) as raised:
+        readers[method]()
+    assert _worker_failure_unknown(raised.value)
+    assert node.calls[-1][0] == method
+
+
 def test_fake_function_inventory_is_explicit_and_missing_inventory_fails_closed():
     from comsol_mcp._managed_backend import ManagedBackend
 

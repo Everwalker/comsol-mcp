@@ -100,6 +100,7 @@ class SolutionBinding:
     def resolve_dataset_chain(dset_container: Any, start_tag: str, max_depth: int = 16) -> list[str]:
         """Traverse upstream dataset references and reject reference cycles."""
         from ._g2_engine import _worker_failure_unknown
+        from ._g3_common import optional_property_available
 
         if not isinstance(start_tag, str) or not start_tag:
             raise ExecutionContractError("INVALID_REQUEST", "dataset tag must be a non-empty string")
@@ -126,6 +127,8 @@ class SolutionBinding:
             for prop in ("data", "dataset", "solution"):
                 if not callable(getter):
                     break
+                if not optional_property_available(node, prop):
+                    continue
                 try:
                     value = getter(prop)
                 except Exception as exc:

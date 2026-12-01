@@ -153,6 +153,7 @@ from ._g3_common import (
     geometry_length_unit,
     geometry_sdim,
     node_not_found,
+    optional_property_available,
     operation_arguments,
     reject_unknown_keys,
     require_entity_id_array,
@@ -631,7 +632,34 @@ def _record(node: Any, method: str, *args: Any, errors: list[dict[str, Any]]) ->
     return None
 
 
-def _string_or_none(node: Any, property_name: str, errors: list[dict[str, Any]]) -> str | None:
+def _optional_property_or_record(node: Any, property_name: str, errors: list[dict[str, Any]],
+                                 *, tag: str | None = None) -> bool:
+    method = "hasProperty"
+    try:
+        if not callable(getattr(node, method, None)):
+            method = "properties"
+        return optional_property_available(node, property_name)
+    except Exception as exc:  # noqa: BLE001 - report determinate property-read failures
+        if _worker_failure_unknown(exc) or error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+            raise
+        entry = {
+            "method": method,
+            "property": property_name,
+            "code": _worker_failure_code(exc) or error_code_of(exc),
+            "message": str(exc)[:600],
+            "allowlist_entry_required": method if allowlist_rejected(exc) else None,
+        }
+        if tag is not None:
+            entry["tag"] = tag
+        if entry not in errors:
+            errors.append(entry)
+        return False
+
+
+def _string_or_none(node: Any, property_name: str, errors: list[dict[str, Any]],
+                    *, tag: str | None = None) -> str | None:
+    if not _optional_property_or_record(node, property_name, errors, tag=tag):
+        return None
     value = _record(node, "getString", property_name, errors=errors)
     return value if isinstance(value, str) and value else None
 
@@ -1218,12 +1246,13 @@ def _coordinate_context(
                 detail if isinstance(detail, Mapping) else None,
             )
             raise node_not_found(
-                missing.get("message", detail_message) if isinstance(missing, Mapping) else detail_message
+                missing.get("message", detail_message) if isinstance(missing, Mapping) else detail_message,
+                details={"dataset_binding": dict(dataset_binding), "read_errors": list(errors)},
             )
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "DATASET_BINDING_INCOMPLETE",
             f"dataset binding is incomplete for type {binding_type!r}: {detail_message}",
-            details={"dataset_binding": dict(dataset_binding)},
+            details={"dataset_binding": dict(dataset_binding), "read_errors": list(errors)},
         )
     component = None
     geometry = None
@@ -1231,7 +1260,7 @@ def _coordinate_context(
         component = dataset_binding.get("component")
         geometry = dataset_binding.get("geometry")
         if not component or not geometry:
-            raise ExecutionContractError(
+            raise PreWriteRefusal(
                 "DATASET_BINDING_INCOMPLETE",
                 "complete dataset binding did not publish component and geometry",
                 details={"dataset_binding": dict(dataset_binding)},
@@ -1240,7 +1269,7 @@ def _coordinate_context(
         # Callers that do not have a resolver witness cannot safely infer the
         # spatial owner from direct properties.  Keep this explicit so a
         # future adapter cannot accidentally reintroduce the old fallback.
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "DATASET_BINDING_UNAVAILABLE",
             "dataset binding resolver did not return a read-only binding witness",
         )
@@ -1398,7 +1427,10 @@ def _study_steps(model: Any, study_tag: str, errors: list[dict[str, Any]]) -> tu
         # legitimately not a double array, so its refusal is reported with the
         # step instead of being mixed into the caller's hard failures.
         declared_probe: list[dict[str, Any]] = []
-        declared = _record(step, "getDoubleArray", "tlist", errors=declared_probe)
+        declared_available = _optional_property_or_record(step, "tlist", declared_probe, tag=step_tag)
+        errors.extend(entry for entry in declared_probe if entry not in errors)
+        declared = (_record(step, "getDoubleArray", "tlist", errors=declared_probe)
+                    if declared_available else None)
         steps.append({
             "tag": step_tag,
             "type": str(step_type) if isinstance(step_type, str) else None,
@@ -1463,7 +1495,11 @@ def _resolve_solution_axis(model: Any, feature: Any, request: Mapping[str, Any],
         )
     solution_node = _call(model, "sol", solution_tag)
 
-    feature_times = _axis_values(_record(feature, "getDoubleArray", "t", errors=errors), solution_count)
+    feature_times = _axis_values(
+        _record(feature, "getDoubleArray", "t", errors=errors)
+        if _optional_property_or_record(feature, "t", errors) else None,
+        solution_count,
+    )
     solver_values = _axis_values(_record(solution_node, "getPVals", errors=errors), solution_count)
     axis["feature_times"] = feature_times
     axis["solver_values"] = solver_values
@@ -1912,19 +1948,27 @@ def sample_path(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
         else _string_or_none(dataset_node, "solution", read_errors)
     )
     if request["solution"] and dataset_solution and request["solution"] != dataset_solution:
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "INVALID_REQUEST",
             f"spec.solution {request['solution']!r} does not match dataset {request['dataset']!r}'s "
             f"solution {dataset_solution!r}",
+            details={"dataset_binding": dataset_binding},
         )
     if request["solution"] is None and dataset_solution:
         request["solution"] = dataset_solution
     solution_tag = request.get("solution")
     if solution_tag is None:
-        raise ExecutionContractError(
+        if read_errors:
+            raise PreWriteRefusal(
+                "DATASET_REFERENCE_UNREADABLE",
+                f"the dataset {request['dataset']!r} solution property could not be read",
+                details={"dataset_binding": dataset_binding, "read_errors": read_errors},
+            )
+        raise PreWriteRefusal(
             "INVALID_REQUEST",
             f"the dataset {request['dataset']!r} does not publish a 'solution' property and spec.solution "
             f"was not provided; the stored solution axis cannot be resolved",
+            details={"dataset_binding": dataset_binding, "read_errors": read_errors},
         )
     context = _coordinate_context(model, dataset_node, read_errors, dataset_binding=dataset_binding)
     _check_point_dimension(request, context)
@@ -2068,6 +2112,8 @@ def _dataset_node_type(node: Any, *, tag: str | None = None) -> str:
     try:
         value = _call(node, "getType")
     except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
         raise PreWriteRefusal(
             "DATASET_TYPE_UNREADABLE",
             f"dataset {tag or '<unknown>'!r} type could not be read before reference validation",
@@ -2086,16 +2132,18 @@ def _dataset_property_inventory(node: Any) -> set[str] | None:
     """Return the native property names, or ``None`` when that inventory failed.
 
     An inventory that names no property is evidence that the property is
-    absent.  An unavailable inventory is different: required edge getters are
-    then attempted and any failure is surfaced as a validation refusal.
+    absent. An unavailable inventory requires a separate existence check.
     """
     try:
         raw = _call(node, "properties")
-    except Exception:
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
         return None
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, Mapping)):
+    if (not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, Mapping))
+            or not all(isinstance(item, str) and item for item in raw)):
         return None
-    return {str(item) for item in raw if isinstance(item, str) and item}
+    return set(raw)
 
 
 def _dataset_reference_value(node: Any, property_name: str, *, required: bool = False,
@@ -2105,12 +2153,24 @@ def _dataset_reference_value(node: Any, property_name: str, *, required: bool = 
                              tag: str | None = None) -> str | None:
     """Read one dataset reference with an explicit absent-vs-unreadable boundary.
 
-    ``properties()`` saying that a name is absent is a clean optional-property
-    result.  If the inventory is unavailable, a required graph edge must still
-    be read; a getter exception is never converted into ``None``.  This keeps a
-    failed native read from being mistaken for a leaf dataset.
+    ``properties()`` or ``hasProperty()`` saying a name is absent is a clean
+    optional-property result. Failed existence checks refuse validation rather
+    than dispatching a blind getter.
     """
-    if property_inventory is not None and property_name not in property_inventory:
+    try:
+        available = (property_name in property_inventory if property_inventory is not None
+                     else optional_property_available(node, property_name))
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
+        raise PreWriteRefusal(
+            "DATASET_REFERENCE_UNREADABLE",
+            f"dataset reference {property_name!r} on {tag or '<unknown>'!r} "
+            "could not be checked for existence",
+            details={"tag": tag, "type_id": node_type, "property": property_name,
+                     "cause_code": error_code_of(exc), "cause_message": str(exc)[:500]},
+        ) from exc
+    if not available:
         if required_edge:
             raise PreWriteRefusal(
                 "DATASET_REFERENCE_MISSING",
@@ -2121,6 +2181,8 @@ def _dataset_reference_value(node: Any, property_name: str, *, required: bool = 
     try:
         value = _call(node, "getString", property_name)
     except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
         if required or required_edge:
             raise PreWriteRefusal(
                 "DATASET_REFERENCE_UNREADABLE",
@@ -2450,9 +2512,10 @@ def dataset_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
     for tag in tags:
         dset = _call(container, "get", tag)
         type_id = _node_type(dset, errors)
-        sol = _string_or_none(dset, "solution", errors) or _string_or_none(dset, "data", errors)
-        comp = _string_or_none(dset, "comp", errors)
-        geom = _string_or_none(dset, "geom", errors)
+        sol = (_string_or_none(dset, "solution", errors, tag=tag)
+               or _string_or_none(dset, "data", errors, tag=tag))
+        comp = _string_or_none(dset, "comp", errors, tag=tag)
+        geom = _string_or_none(dset, "geom", errors, tag=tag)
 
         if type_filter and type_id != type_filter:
             continue
@@ -5870,7 +5933,7 @@ def _result_evaluate_body(
         and isinstance(dataset_binding.get("error"), Mapping)
         and dataset_binding["error"].get("code") == "SOLUTION_MISMATCH"
     ):
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "SOLUTION_MISMATCH",
             str(dataset_binding["error"].get("message", "requested solution does not match dataset")),
             details={"dataset_binding": dict(dataset_binding)},
@@ -5903,11 +5966,23 @@ def _result_evaluate_body(
             "use result.at_points or a supported spatial aggregate",
             details={"dataset": dataset_tag, "dataset_type": "Join", "mutation_issued": False},
         )
-    solution_tag = (
-        solution_spec.get("solution")
-        or (dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None)
-        or _string_or_none(dset_node, "solution", [])
-    )
+    solution_tag = (solution_spec.get("solution")
+                    or (dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None))
+    if not solution_tag:
+        reference_errors: list[dict[str, Any]] = []
+        solution_tag = _string_or_none(dset_node, "solution", reference_errors, tag=str(dataset_tag))
+        if reference_errors:
+            raise PreWriteRefusal(
+                "DATASET_REFERENCE_UNREADABLE",
+                f"dataset {dataset_tag!r} solution property could not be read",
+                details={"dataset_binding": dataset_binding, "read_errors": reference_errors},
+            )
+        if not solution_tag:
+            raise PreWriteRefusal(
+                "DATASET_BINDING_INCOMPLETE",
+                f"dataset {dataset_tag!r} did not resolve to a solution",
+                details={"dataset_binding": dataset_binding, "read_errors": reference_errors},
+            )
     # The R9/T07 actual worker transcripts show COMSOL 6.4 publishing an empty
     # outer axis for the attached stationary sequence and rejecting the
     # redundant empty-outer getSolnums([]) diagnostic with FlException
@@ -10358,14 +10433,16 @@ def result_numerical_manage(worker: Any, model_tag: str, arguments: Mapping[str,
 
     if action == "list":
         features: list[dict[str, Any]] = []
+        read_errors: list[dict[str, Any]] = []
         for tag in tags:
             node = _call(numerical_list, "get", tag)
-            features.append({"tag": tag, "type_id": _node_type(node, []),
-                             "expr": _string_or_none(node, "expr", []),
-                             "dataset": _string_or_none(node, "data", []),
+            features.append({"tag": tag, "type_id": _node_type(node, read_errors),
+                             "expr": _string_or_none(node, "expr", read_errors, tag=tag),
+                             "dataset": _string_or_none(node, "data", read_errors, tag=tag),
                              "path": _result_path("numerical", tag)})
         return {"action": "list", "features": features, "count": len(features), "tags": tags,
-                "readback": {"readable": True, "source": "engine.tags/get"}}
+                "read_errors": read_errors,
+                "readback": {"readable": not read_errors, "source": "engine.tags/get"}}
 
     if action == "create":
         if prevalidated_create is not None:

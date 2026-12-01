@@ -10,6 +10,7 @@ from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefus
 from comsol_mcp._g3_results import (
     dataset_create,
     dataset_inspect,
+    dataset_list,
     dataset_solution_indices,
     dataset_update,
     result_evaluate,
@@ -19,6 +20,81 @@ from comsol_mcp._g3_results import (
 )
 
 from tests.test_g3_w17 import FNode, FNumericalFeature, FTableFeature, FWiredTree, FakeEngineError
+
+
+class _StrictPropertyNode(FNode):
+    """ModelEntity double: an unknown property poisons the Worker reply."""
+
+    def hasProperty(self, name: str) -> bool:
+        self._guard("hasProperty", (name,))
+        return name in self.props
+
+    def getString(self, name: str) -> Any:
+        self._guard("getString", (name,))
+        if name not in self.props:
+            from comsol_mcp._java_worker import JavaWorkerError
+            raise JavaWorkerError("FlException: Unknown property", reply={
+                "status": "FAILED", "failure": {
+                    "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+                },
+            })
+        return self.props[name]
+
+
+def test_dataset_list_checks_properties_for_solution_and_derived_types() -> None:
+    tree = FWiredTree()
+    tree.dataset_list.items["dset1"] = _StrictPropertyNode(
+        tag="dset1", type_id="Solution", props={"solution": "sol1", "comp": "comp1", "geom": "geom1"},
+    )
+    types = ("CutPoint2D", "CutLine2D", "CutPlane", "CutPoint3D", "Surface", "Edge2D", "Join")
+    for index, type_id in enumerate(types):
+        props = {"data": "dset1"}
+        if type_id == "CutLine2D":
+            props["comp"] = "comp1"
+        tree.dataset_list.items[f"derived{index}"] = _StrictPropertyNode(
+            tag=f"derived{index}", type_id=type_id, props=props,
+        )
+
+    listed = dataset_list(tree.worker, "Model", {})
+    assert set(listed) == {"datasets", "count", "tags", "read_errors"}
+    assert listed["count"] == 1 + len(types)
+    assert listed["read_errors"] == []
+    assert listed["datasets"][0]["solution"] == "sol1"
+    for row in listed["datasets"][1:]:
+        assert set(row) == {"tag", "type_id", "solution", "component", "geometry", "path"}
+        assert row["solution"] == "dset1"
+        assert row["geometry"] is None
+        node = tree.dataset_list.items[row["tag"]]
+        assert ("hasProperty", ("solution",)) in node.calls
+        assert ("getString", ("solution",)) not in node.calls
+        assert ("getString", ("geom",)) not in node.calls
+        assert ("getString", ("data",)) in node.calls
+    assert listed["datasets"][2]["component"] == "comp1"
+
+
+def test_numerical_list_checks_optional_properties() -> None:
+    tree = FWiredTree()
+    node = _StrictPropertyNode(tag="num1", type_id="Other", props={"data": "dset1"})
+    tree.numerical_list.items["num1"] = node
+    listed = result_numerical_manage(tree.worker, "Model", {"action": "list"})
+    assert listed["features"][0]["expr"] is None
+    assert listed["features"][0]["dataset"] == "dset1"
+    assert ("hasProperty", ("expr",)) in node.calls
+    assert ("getString", ("expr",)) not in node.calls
+    assert ("getString", ("data",)) in node.calls
+
+
+def test_dataset_chain_never_guesses_missing_reference_properties() -> None:
+    from comsol_mcp._solution_binding import SolutionBinding
+
+    tree = FWiredTree()
+    root = _StrictPropertyNode(tag="dset1", type_id="Solution", props={"solution": "sol1"})
+    cut = _StrictPropertyNode(tag="cut1", type_id="CutPoint2D", props={"data": "dset1"})
+    tree.dataset_list.items.update({"dset1": root, "cut1": cut})
+    assert SolutionBinding.resolve_dataset_chain(tree.dataset_list, "cut1") == ["cut1", "dset1"]
+    assert ("getString", ("data",)) not in root.calls
+    assert ("getString", ("dataset",)) not in root.calls
+    assert ("getString", ("solution",)) in root.calls
 
 
 def _path(collection: str, tag: str) -> dict[str, list[dict[str, str]]]:

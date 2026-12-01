@@ -776,6 +776,25 @@ def test_initial_acceptance_requires_failed_status_for_known_tlist_terminal(tmp_
         value["daemon"].close()
 
 
+def test_study_time_fixture_property_inventory_matches_existence_probe(tmp_path):
+    from comsol_mcp._java_worker import RemoteJava
+
+    value = build_initial_stage_fixture(tmp_path, runner_profile=True)
+    try:
+        assert value["defined"]["success"] is True
+        assert value["result"]["success"] is True
+        worker = value["worker"]
+        study_time = RemoteJava(worker, "study-time", worker.generation)
+        expected = {"tlist", "tunit", "probes", "disabledvariables",
+                    "disabledcoordinatesystems", "disabledpair"}
+        names = study_time.properties()
+        assert set(names) == expected
+        for name in expected | {"not_a_property"}:
+            assert study_time.hasProperty(name) is (name in names)
+    finally:
+        value["daemon"].close()
+
+
 @pytest.mark.parametrize("fault", [
     "tlist_timeout", "tlist_request_id_mismatch", "tlist_unknown", "tlist_unrelated_failure",
 ])
