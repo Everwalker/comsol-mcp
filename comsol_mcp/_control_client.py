@@ -366,6 +366,21 @@ def _not_submitted(exc, execution):
 
 def dispatch(operation: str, arguments: dict, execution: dict) -> dict:
     execution = dict(execution)
+    desktop_args = None
+    if isinstance(operation, str) and isinstance(arguments, dict):
+        if operation.startswith("desktop."):
+            desktop_args = arguments
+        elif operation in {"registry_call", "operation_call"}:
+            inner_operation = arguments.get("operation_id")
+            inner_arguments = arguments.get("arguments")
+            if (isinstance(inner_operation, str) and inner_operation.startswith("desktop.")
+                    and isinstance(inner_arguments, dict)):
+                desktop_args = inner_arguments
+    if desktop_args is not None:
+        for field in ("request_id", "idempotency_key"):
+            value = desktop_args.get(field)
+            if isinstance(value, str) and value:
+                execution.setdefault(field, value)
     execution.setdefault("request_id", str(uuid4()))
     execution.setdefault("idempotency_key", str(uuid4()))
     rpc_timeout = execution.get("rpc_timeout_s", 30.0)

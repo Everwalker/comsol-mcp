@@ -23,6 +23,7 @@ import secrets
 import sqlite3
 from socketserver import TCPServer
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -306,6 +307,219 @@ try {
   exit 2
 }
 """
+
+
+def _darwin_process_census() -> dict[int, tuple[int, str]]:
+    """Read stable births and executable paths, never process arguments."""
+    import ctypes
+    from ._platform_process import _darwin_process_identity
+
+    if os.geteuid() != 0:
+        raise RuntimeError("PROCESS_CENSUS_PRIVILEGE_INSUFFICIENT")
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    list_pids = libproc.proc_listallpids
+    list_pids.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    list_pids.restype = ctypes.c_int
+    pid_path = libproc.proc_pidpath
+    pid_path.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+    pid_path.restype = ctypes.c_int
+    count = list_pids(None, 0)
+    if count <= 0:
+        raise RuntimeError("PROCESS_CENSUS_UNAVAILABLE")
+    capacity = count + 256
+    pids = (ctypes.c_int * capacity)()
+    observed = list_pids(pids, ctypes.sizeof(pids))
+    if observed <= 0 or observed >= capacity:
+        raise RuntimeError("PROCESS_CENSUS_INCOMPLETE")
+    result = {}
+    for pid in pids[:observed]:
+        if pid == 0:  # kernel task, not a userspace process
+            continue
+        if pid < 0 or pid in result:
+            raise RuntimeError("PROCESS_CENSUS_MALFORMED")
+        before = _darwin_process_identity(pid)
+        buf = ctypes.create_string_buffer(4096)
+        length = pid_path(pid, buf, len(buf))
+        second_buf = ctypes.create_string_buffer(4096)
+        second_length = pid_path(pid, second_buf, len(second_buf))
+        after = _darwin_process_identity(pid)
+        if (before != after or before.get("alive") is not True
+                or type(before.get("start_epoch_ms")) is not int
+                or before["start_epoch_ms"] <= 0 or length <= 0 or length >= len(buf)
+                or length != len(buf.value) or second_length != length or second_buf.value != buf.value):
+            raise RuntimeError("PROCESS_IDENTITY_UNAVAILABLE")
+        try:
+            executable = os.fsdecode(buf.value)
+        except (TypeError, ValueError):
+            raise RuntimeError("PROCESS_PATH_MALFORMED") from None
+        if not os.path.isabs(executable):
+            raise RuntimeError("PROCESS_PATH_MALFORMED")
+        result[pid] = (before["start_epoch_ms"], os.path.realpath(executable))
+    return result
+
+
+def _darwin_listener_census() -> set[tuple[int, str, int, str]]:
+    """Cross-check all lsof owners against the kernel TCP listener listing."""
+    from ._session_server import _split_address_port
+
+    def endpoint(family: str, address: str, port: str) -> tuple[str, int, str]:
+        try:
+            number = int(port)
+            if not 1 <= number <= 65535:
+                raise ValueError
+            if address == "*":
+                address = "0.0.0.0" if family == "IPv4" else "::"
+            parsed = ipaddress.ip_address(address.strip("[]"))
+            if parsed.version != (4 if family == "IPv4" else 6):
+                raise ValueError
+            return parsed.compressed, number, family
+        except (TypeError, ValueError):
+            raise RuntimeError("LISTENER_CENSUS_MALFORMED") from None
+
+    try:
+        listed = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpftn"],
+                                capture_output=True, text=True, check=False, timeout=10)
+        kernel = subprocess.run(["/usr/sbin/netstat", "-anl", "-p", "tcp"],
+                                capture_output=True, text=True, check=False, timeout=10)
+    except Exception:
+        raise RuntimeError("LISTENER_CENSUS_UNAVAILABLE") from None
+    if (listed.returncode not in (0, 1) or kernel.returncode != 0
+            or not isinstance(listed.stderr, str) or not isinstance(kernel.stderr, str)
+            or listed.stderr or kernel.stderr or not isinstance(listed.stdout, str)
+            or not isinstance(kernel.stdout, str)
+            or (listed.stdout and not listed.stdout.endswith("\n"))
+            or not kernel.stdout.endswith("\n")):
+        raise RuntimeError("LISTENER_CENSUS_INCOMPLETE")
+    rows = set()
+    pid = None
+    pid_has_row = False
+    family = None
+    pending = False
+    for line in listed.stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit() and not pending:
+            if pid is not None and not pid_has_row:
+                raise RuntimeError("LISTENER_CENSUS_INCOMPLETE")
+            pid = int(line[1:])
+            pid_has_row = False
+            if pid <= 0:
+                raise RuntimeError("LISTENER_OWNER_UNRESOLVED")
+        elif line.startswith("f") and pid is not None and not pending and line[1:]:
+            pending, family = True, None
+        elif line in {"tIPv4", "tIPv6"} and pending and family is None:
+            family = line[1:]
+        elif line.startswith("n") and pending and family:
+            try:
+                address, port = _split_address_port(line[1:])
+                socket = endpoint(family, address, port)
+            except ValueError:
+                raise RuntimeError("LISTENER_CENSUS_MALFORMED") from None
+            row = (pid, *socket)
+            if row in rows:
+                raise RuntimeError("LISTENER_CENSUS_AMBIGUOUS")
+            rows.add(row)
+            pid_has_row = True
+            pending = False
+        else:
+            raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+    if pending or (pid is not None and not pid_has_row) or (listed.returncode == 1 and rows):
+        raise RuntimeError("LISTENER_CENSUS_INCOMPLETE")
+    kernel_lines = kernel.stdout.splitlines()
+    if (len(kernel_lines) < 2 or not kernel_lines[0].startswith("Active Internet connections")
+            or kernel_lines[1].split() != ["Proto", "Recv-Q", "Send-Q", "Local", "Address",
+                                          "Foreign", "Address", "(state)"]
+            or (listed.returncode == 0 and not rows)):
+        raise RuntimeError("LISTENER_CENSUS_INCOMPLETE")
+    kernel_rows = set()
+    tcp_states = {
+        "LISTEN", "ESTABLISHED", "SYN_SENT", "SYN_RCVD", "FIN_WAIT_1", "FIN_WAIT_2",
+        "CLOSE_WAIT", "CLOSING", "LAST_ACK", "TIME_WAIT", "CLOSED", "BOUND",
+    }
+    for line in kernel_lines[2:]:
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 6:
+            raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+        proto, recv_q, send_q, local, foreign, state = parts
+        if (proto not in {"tcp4", "tcp6", "tcp46"} or state not in tcp_states
+                or not recv_q.isascii() or not recv_q.isdecimal()
+                or not send_q.isascii() or not send_q.isdecimal()):
+            raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+        addresses = []
+        for raw in (local, foreign):
+            address, separator, port = raw.rpartition(".")
+            if (not separator or not address or not port
+                    or (port != "*" and (not port.isascii() or not port.isdecimal()
+                                          or len(port) > 5 or int(port) > 65535))):
+                raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+            version = None
+            if address != "*":
+                try:
+                    version = ipaddress.ip_address(address).version
+                except ValueError:
+                    raise RuntimeError("LISTENER_CENSUS_MALFORMED") from None
+                if (proto == "tcp4" and version != 4) or (proto == "tcp6" and version != 6):
+                    raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+            addresses.append((address, port, version))
+        if state != "LISTEN":
+            continue
+        address, port, version = addresses[0]
+        family = "IPv4" if proto == "tcp4" or version == 4 else "IPv6"
+        item = endpoint(family, address, port)
+        if item in kernel_rows:
+            raise RuntimeError("LISTENER_CENSUS_AMBIGUOUS")
+        kernel_rows.add(item)
+    if len(rows) != len(kernel_rows) or {row[1:] for row in rows} != kernel_rows:
+        raise RuntimeError("LISTENER_OWNER_UNRESOLVED")
+    return rows
+
+
+def _darwin_session_start_census(task_root: Path, installation_root: Path, jdk_root: Path) -> dict[str, Any]:
+    """Require two identical process/listener views; retain only bounded counts."""
+    first = _darwin_process_census()
+    if (not isinstance(first, dict) or not first
+            or any(type(pid) is not int or pid <= 0 or not isinstance(value, tuple)
+                   or len(value) != 2 or type(value[0]) is not int or value[0] <= 0
+                   or not isinstance(value[1], str) or not os.path.isabs(value[1])
+                   for pid, value in first.items())):
+        raise RuntimeError("PROCESS_CENSUS_MALFORMED")
+    listeners = _darwin_listener_census()
+    if (not isinstance(listeners, set)
+            or any(not isinstance(row, tuple) or len(row) != 4 or type(row[0]) is not int
+                   or row[0] <= 0 or not isinstance(row[1], str) or type(row[2]) is not int
+                   or not 1 <= row[2] <= 65535 or row[3] not in {"IPv4", "IPv6"}
+                   for row in listeners)):
+        raise RuntimeError("LISTENER_CENSUS_MALFORMED")
+    if listeners != _darwin_listener_census() or first != _darwin_process_census():
+        raise RuntimeError("PROCESS_OR_LISTENER_CENSUS_UNSTABLE")
+    roots = (str(task_root), str(installation_root), str(jdk_root))
+    task_pids, engine_pids, unresolved_pids = set(), set(), set()
+    for pid, (_birth, executable) in first.items():
+        def under(root):
+            return executable == root or executable.startswith(root + os.sep)
+        if under(roots[0]):
+            task_pids.add(pid)
+        if under(roots[1]) or under(roots[2]):
+            engine_pids.add(pid)
+        # An executable outside those trees can still run a task script or load
+        # task code. Without reading arguments or proving its ancestry it is
+        # not safe to classify it as unrelated. The current control process is
+        # already guarded by the singleton and its own birth recheck.
+        if pid != os.getpid() and pid not in task_pids | engine_pids:
+            unresolved_pids.add(pid)
+    if any(pid not in first for pid, *_ in listeners):
+        raise RuntimeError("LISTENER_OWNER_UNRESOLVED")
+    return {
+        "observed_at_utc": _utc_millis(),
+        "process_inventory": {"status": "COMPLETE", "candidate_count": len(task_pids | engine_pids | unresolved_pids),
+                              "unresolved_candidate_count": len(unresolved_pids),
+                              "task_owned_match_count": len(task_pids),
+                              "canonical_engine_match_count": len(engine_pids)},
+        "listener_inventory": {"status": "COMPLETE", "rows_scanned": len(listeners),
+                               "owner_query_unresolved_count": 0,
+                               "task_owned_match_count": sum(pid in task_pids for pid, *_ in listeners),
+                               "canonical_engine_match_count": sum(pid in engine_pids for pid, *_ in listeners)},
+    }
 
 
 class WorkerRetirementRefused(RuntimeError):
@@ -4639,6 +4853,8 @@ class ControlDaemon:
 
         routed = dict(arguments)
         for field in ("project_id", "idempotency_key", "request_id"):
+            if operation == "desktop.status" and field == "idempotency_key":
+                continue
             if field not in execution:
                 continue
             if (field in routed and routed[field] != execution[field]
@@ -8562,8 +8778,8 @@ class ControlDaemon:
     def _session_start_probe_roots(self, runtime_id: str, project_id: str,
                                    session_id: str) -> tuple[Path, Path, Path]:
         """Resolve only the existing task-owned and canonical install roots, read-only."""
-        if os.name != "nt":
-            raise RuntimeError("current-host COMSOL process inventory is supported only on Windows")
+        if os.name != "nt" and sys.platform != "darwin":
+            raise RuntimeError("current-host COMSOL process inventory is unsupported on this platform")
         from ._runtime_installation import inspect_installation
 
         row = inspect_installation(runtime_id).get("installation")
@@ -8588,7 +8804,8 @@ class ControlDaemon:
         for candidate in java_candidates:
             try:
                 home = candidate.resolve(strict=True)
-                if home.is_dir() and (home / "bin" / "java.exe").is_file():
+                java_name = "java.exe" if os.name == "nt" else "java"
+                if home.is_dir() and (home / "bin" / java_name).is_file():
                     java_homes.append(home)
             except OSError:
                 continue
@@ -8615,10 +8832,12 @@ class ControlDaemon:
 
     def _observe_session_start_quiescence(self, runtime_id: str, project_id: str,
                                           session_id: str) -> dict[str, Any]:
-        """Read all Windows processes and TCP listener owners without persisting paths."""
+        """Read current-host processes and TCP listener owners without persisting paths."""
         task_root, installation_root, jdk_root = self._session_start_probe_roots(
             runtime_id, project_id, session_id,
         )
+        if os.name != "nt" and sys.platform == "darwin":
+            return _darwin_session_start_census(task_root, installation_root, jdk_root)
         configuration = base64.b64encode(json.dumps({
             "task_owned_root": str(task_root),
             "installation_root": str(installation_root),
@@ -8705,9 +8924,11 @@ class ControlDaemon:
                 unresolved += 1
             elif observed_birth in expected_births:
                 live += 1
-            # A different observed creation time means the numeric PID was
-            # reused; the all-process path inventory still checks that new
-            # process against task, COMSOL, and JDK roots.
+            elif sys.platform == "darwin" and os.name != "nt":
+                # Do not accept a recycled startup PID as proof of absence.
+                unresolved += 1
+            # On Windows the all-process path inventory also checks a reused
+            # PID against task, COMSOL, and JDK roots.
         return {
             "startup_pid_count": len(identities),
             "startup_pid_live_count": live,

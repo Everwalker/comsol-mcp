@@ -3,14 +3,16 @@
 Drives the real public MCP tool names through the real GatewayRegistry, the
 real ControlDaemon durable dispatch/validate path, and the real durable
 OperationStore, with only the platform adapter and worker replaced by the
-isolated software fixtures.  No Desktop, COMSOL, worker process, Java, socket,
-or platform/native control call is executed; green here proves the software
+isolated software fixtures.  Some tests use an owned HTTP loopback listener.
+No Desktop, COMSOL, worker process, Java, or platform/native control call is
+executed; green here proves the software
 route shape, never native acceptance.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 from pathlib import Path
 
 import pytest
@@ -46,6 +48,138 @@ def route(tmp_path):
         yield harness, server._tool_manager._tools
     finally:
         harness.close()
+
+
+@pytest.fixture
+def http_route(tmp_path, monkeypatch):
+    """Exercise the production HTTP handler without discovering another daemon."""
+    from comsol_mcp import _control_client, _control_daemon, _g2_tools
+
+    harness = Harness(tmp_path)
+    servers = []
+    ready = threading.Event()
+    errors = []
+    original_server = _control_daemon.ThreadingHTTPServer
+
+    def make_server(*args, **kwargs):
+        listener = original_server(*args, **kwargs)
+        servers.append(listener)
+        ready.set()
+        return listener
+
+    monkeypatch.setattr(_control_daemon, "ThreadingHTTPServer", make_server)
+
+    def serve():
+        try:
+            _control_daemon._serve_control_listener(harness.daemon.home, harness.daemon,
+                                                    "dummy-test-token", None, None, None)
+        except BaseException as exc:
+            errors.append(exc)
+            ready.set()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(5) and servers and not errors
+        endpoint = {"port": servers[0].server_port, "token": "dummy-test-token"}
+        monkeypatch.setattr(_control_client, "ensure_control", lambda: endpoint)
+        server = FastMCP("t45-http-route")
+        registry = GatewayRegistry(server, _control_client.dispatch)
+        register_desktop(registry)
+        registry.add_tool(_g2_tools.registry_call)
+        registry.add_tool(_g2_tools.operation_call)
+        yield harness, server._tool_manager._tools
+    finally:
+        if servers:
+            servers[0].shutdown()
+            servers[0].server_close()
+        thread.join(timeout=5)
+        harness.close()
+        assert not thread.is_alive() and not errors
+
+
+def test_http_status_and_nested_routes_preserve_strict_body(http_route, monkeypatch):
+    from comsol_mcp import _control_client
+
+    harness, tools = http_route
+    seen = []
+    original = harness.daemon.desktop.dispatch
+
+    def record(operation, arguments):
+        seen.append((operation, dict(arguments)))
+        return original(operation, arguments)
+
+    monkeypatch.setattr(harness.daemon.desktop, "dispatch", record)
+    for execution in (None, {"request_id": "body-request"}):
+        result = _call(tools, "desktop_status", project_id="p", request_id="body-request",
+                       **({} if execution is None else {"execution": execution}))
+        assert result.structuredContent["success"] is True
+        assert result.structuredContent["data"]["windows"]
+        assert seen[-1][1]["request_id"] == "body-request"
+        assert "idempotency_key" not in seen[-1][1]
+    for outer in ("registry_call", "operation_call"):
+        result = _call(tools, outer, operation_id="desktop.status",
+                       arguments={"project_id": "p", "request_id": "nested-request"})
+        assert result.structuredContent["success"] is True
+        assert seen[-1][1]["request_id"] == "nested-request"
+    rejected = _control_client.dispatch("desktop.status", {
+        "project_id": "p", "idempotency_key": "unexpected"}, {})
+    assert rejected["error"]["code"] == "INVALID_REQUEST"
+    assert "unexpected" in rejected["error"]["message"]
+    assert harness.daemon.store.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("desktop_bind", {"model_ref": "model-ref"}),
+    ("desktop_show_model", {"model_ref": "model-ref"}),
+    ("desktop_select_node", {"path": {"segments": [{"collection": "geom", "tag": "1"}]}}),
+    ("desktop_capture", {"region": "graphics"}),
+    ("desktop_action", {"action": {"action_id": "unknown"}}),
+    ("desktop_shell_execute", {"source_artifact": "artifact", "expected_model_ref": "model-ref"}),
+    ("desktop_migrate_standalone", {"target_session_id": "target", "save_policy": {
+        "mode": "save_copy", "destination_path": "/tmp/fixture-copy.mph", "overwrite": False}}),
+])
+def test_http_seven_keyed_routes_reach_coordinator_gates(http_route, name, arguments):
+    _harness, tools = http_route
+    result = _call(tools, name, project_id="p", idempotency_key="key-" + name,
+                   request_id="request-" + name, window_ref="dw_forged_handle", **arguments)
+    assert not result.structuredContent["success"]
+    assert _error_code(result) in {"WINDOW_HANDLE_EXPIRED", "PERMISSION_REQUIRED", "MODEL_BINDING_UNKNOWN"}
+
+
+def test_http_nested_key_replay_conflict_and_explicit_mismatch(http_route):
+    harness, tools = http_route
+    arguments = {"project_id": "p", "idempotency_key": "nested-key", "request_id": "nested-id",
+                 "window_ref": "dw_forged_handle", "model_ref": "model-ref"}
+    first = _call(tools, "operation_call", operation_id="desktop.bind", arguments=arguments)
+    replay = _call(tools, "registry_call", operation_id="desktop.bind", arguments=arguments)
+    assert _error_code(first) == _error_code(replay) == "WINDOW_HANDLE_EXPIRED"
+    assert harness.daemon.store.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 1
+    conflict = _call(tools, "registry_call", operation_id="desktop.bind",
+                     arguments={**arguments, "model_ref": "different"})
+    assert _error_code(conflict) == "IDEMPOTENCY_CONFLICT"
+    for execution in ({"idempotency_key": "different"}, {"request_id": "different"},
+                      {"project_id": "different"}):
+        mismatch = _call(tools, "desktop_bind", **arguments, execution=execution)
+        assert _error_code(mismatch) == "INVALID_REQUEST"
+    assert harness.daemon.store.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 1
+
+
+def test_http_successful_migration_replay_has_no_second_effect(http_route):
+    harness, tools = http_route
+    window, _ = _fresh_window(harness, tools)
+    arguments = {"project_id": "p", "idempotency_key": "http-copy-key", "request_id": "http-copy-request",
+                 "window_ref": window, "target_session_id": "target", "save_policy": {
+                     "mode": "save_copy", "destination_path": str(harness.root / "http-copy.mph"),
+                     "overwrite": False}}
+    first = _call(tools, "desktop_migrate_standalone", **arguments)
+    assert first.structuredContent["success"] is True, first.structuredContent
+    calls = list(harness.worker.trace)
+    replay = _call(tools, "operation_call", operation_id="desktop.migrate_standalone", arguments=arguments)
+    assert replay.structuredContent["success"] is True, replay.structuredContent
+    assert replay.structuredContent["data"]["target_model_ref"] == first.structuredContent["data"]["target_model_ref"]
+    assert harness.worker.trace == calls
+    assert harness.daemon.store.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 1
 
 
 def _fresh_window(harness, tools):

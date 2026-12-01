@@ -2868,6 +2868,260 @@ def _empty_host_start_quiescence() -> dict:
     }
 
 
+@pytest.fixture
+def darwin_start_census(monkeypatch, tmp_path):
+    from comsol_mcp import _control_daemon as module
+
+    if sys.platform != "darwin":
+        pytest.skip("Darwin recovery routing")
+    roots = (tmp_path / "task", tmp_path / "comsol", tmp_path / "jdk")
+    for root in roots:
+        root.mkdir()
+    processes = {os.getpid(): (123456, "/usr/libexec/synthetic-control-process")}
+    listeners = set()
+    monkeypatch.setattr(module, "_darwin_process_census", lambda: dict(processes))
+    monkeypatch.setattr(module, "_darwin_listener_census", lambda: set(listeners))
+    return module, roots, processes, listeners
+
+
+def test_darwin_probe_roots_accept_java_without_exe(tmp_path, monkeypatch):
+    from comsol_mcp import _control_daemon as module, _runtime_installation
+
+    if sys.platform != "darwin":
+        pytest.skip("Darwin recovery routing")
+    daemon = _daemon(tmp_path)
+    try:
+        installation, java = tmp_path / "installation", tmp_path / "jdk"
+        installation.mkdir()
+        (java / "bin").mkdir(parents=True)
+        (java / "bin" / "java").touch()
+        state = tmp_path / "state"
+        owned = session_state_directory(state, "p", "s") / "owned-server"
+        owned.mkdir(parents=True)
+        monkeypatch.setenv("COMSOL_JAVA_HOME", str(java))
+        monkeypatch.setattr(_runtime_installation, "inspect_installation", lambda _runtime: {
+            "installation": {"runtime_id": "runtime", "metadata_only": True, "root": str(installation)},
+        })
+        monkeypatch.setattr(module, "runtime_state_root", lambda *_a, **_kw: state)
+        assert daemon._session_start_probe_roots("runtime", "p", "s") == (
+            owned.resolve(), installation.resolve(), java.resolve())
+        (java / "bin" / "java").unlink()
+        (java / "bin" / "java.exe").touch()
+        with pytest.raises(RuntimeError, match="Java home"):
+            daemon._session_start_probe_roots("runtime", "p", "s")
+    finally:
+        daemon.close()
+
+
+def test_darwin_complete_census_recovers_without_replaying_unknown(tmp_path, monkeypatch, darwin_start_census):
+    _module, roots, _processes, _listeners = darwin_start_census
+    daemon = _daemon(tmp_path)
+    try:
+        project_id = _create_project(daemon, "darwin-start-positive")["project_id"]
+        session_id = "darwin-start-positive"
+        source = _interrupted_session_start(daemon, project_id, session_id)
+        monkeypatch.setattr(daemon, "_session_start_probe_roots", lambda *_args: roots)
+        result = daemon.dispatch(_session_mutation_request("session.recover", project_id, session_id, "darwin-recover"))
+        data = result["data"]
+        assert data["recovery_status"] == "PARTIAL_HISTORICAL_UNKNOWN_RETAINED"
+        assert data["replayed_requests"] == 0 and data["new_worker_created"] is False
+        assert data["resolved_jobs"][0]["quiescence_resolution"] == "PROVEN_AND_AUDITED"
+        after = daemon.store.job(source["job_id"])
+        assert after["status"] == after["operation"]["status"] == "UNKNOWN"
+        assert after["result"]["data"]["server_birth_observed"] == "UNKNOWN"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("case", ["live", "reused"])
+def test_darwin_recovery_refuses_live_or_reused_recorded_birth(tmp_path, monkeypatch, darwin_start_census, case):
+    module, roots, processes, _listeners = darwin_start_census
+    daemon = _daemon(tmp_path)
+    try:
+        project_id = _create_project(daemon, "darwin-start-birth")["project_id"]
+        session_id = "darwin-start-birth"
+        source = _interrupted_session_start(daemon, project_id, session_id)
+        pid, birth = 39001, 1790641470225
+        daemon.store.add_event(source["job_id"], "SessionServerStartupObservation", {
+            "schema": "COMSOL_OWNED_SERVER_STARTUP_DIAGNOSTIC_V1", "event": "BIRTH_OBSERVED",
+            "observed_at_utc": "2026-09-29T03:30:00.000Z", "project_id": project_id,
+            "session_id": session_id, "runtime_id": "fixture-runtime", "pid": pid,
+            "birth": f"start_epoch_ms:{birth}", "exit_code": None, "exception_type": None,
+            "errno": None, "winerror": None, "error_category": None,
+            "request_id": source["request_id"], "idempotency_key": source["idempotency_key"],
+            "request_hash": source["request_hash"], "operation_id": source["operation_id"],
+            "job_id": source["job_id"],
+        })
+        observed_birth = birth if case == "live" else birth + 1000
+        processes[pid] = (observed_birth, "/usr/libexec/synthetic-system-process")
+        real_identity = module.process_identity
+        monkeypatch.setattr(module, "process_identity", lambda p: (
+            {"alive": True, "start_epoch_ms": observed_birth} if p == pid else real_identity(p)))
+        monkeypatch.setattr(daemon, "_session_start_probe_roots", lambda *_args: roots)
+        data = daemon.dispatch(_session_mutation_request("session.recover", project_id, session_id, "birth-recover"))["data"]
+        assert data["resolved_jobs"] == []
+        inventory = data["request_observations"][0]["process_inventory"]
+        assert inventory["startup_pid_live_count" if case == "live" else "startup_pid_unresolved_count"] == 1
+        assert daemon.store.job(source["job_id"])["status"] == "UNKNOWN"
+        assert daemon.store.session_lifecycle_recovery_resolution(source["job_id"]) is None
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("case", ["listener", "inaccessible", "partial", "unstable", "owner", "unclassified"])
+def test_darwin_incomplete_or_active_census_keeps_unknown(tmp_path, monkeypatch, darwin_start_census, case):
+    module, roots, processes, listeners = darwin_start_census
+    daemon = _daemon(tmp_path)
+    try:
+        project_id = _create_project(daemon, "darwin-start-negative")["project_id"]
+        session_id = "darwin-start-negative"
+        source = _interrupted_session_start(daemon, project_id, session_id)
+        monkeypatch.setattr(daemon, "_session_start_probe_roots", lambda *_args: roots)
+        if case == "listener":
+            processes[812] = (123456, str(roots[0] / "bin" / "comsol"))
+            listeners.add((812, "127.0.0.1", 2046, "IPv4"))
+        elif case == "inaccessible":
+            def denied():
+                raise PermissionError("synthetic denial")
+            monkeypatch.setattr(module, "_darwin_process_census", denied)
+        elif case == "partial":
+            monkeypatch.setattr(module, "_darwin_process_census", lambda: {812: (None, "/usr/bin/java")})
+        elif case == "unstable":
+            snapshots = iter([dict(processes), {os.getpid(): (123457, "/usr/libexec/synthetic-control-process")}])
+            monkeypatch.setattr(module, "_darwin_process_census", lambda: next(snapshots))
+        elif case == "owner":
+            listeners.add((999, "127.0.0.1", 2046, "IPv4"))
+        else:
+            # An arbitrary executable can load task code: no command-line
+            # inspection means it cannot be silently declared unrelated.
+            processes[812] = (123456, "/usr/libexec/other-executable")
+        data = daemon.dispatch(_session_mutation_request("session.recover", project_id, session_id, "negative-recover"))["data"]
+        assert data["recovery_status"] == "PARTIAL_UNRESOLVED"
+        assert data["resolved_jobs"] == [] and data["replayed_requests"] == 0
+        if case == "listener":
+            assert data["request_observations"][0]["listener_inventory"]["task_owned_match_count"] == 1
+        assert daemon.store.job(source["job_id"])["status"] == "UNKNOWN"
+        assert daemon.store.session_lifecycle_recovery_resolution(source["job_id"]) is None
+    finally:
+        daemon.close()
+
+
+def test_darwin_listener_probe_checks_kernel_and_owner_completeness(monkeypatch):
+    from comsol_mcp import _control_daemon as module
+
+    header = "Active Internet connections (including servers)\nProto Recv-Q Send-Q Local Address Foreign Address (state)\n"
+    def run(*args, **_kwargs):
+        if args[0][0].endswith("lsof"):
+            return SimpleNamespace(returncode=0, stderr="", stdout="p812\nf9\ntIPv4\nn127.0.0.1:2046\n")
+        return SimpleNamespace(returncode=0, stderr="", stdout=header + "tcp4 0 0 127.0.0.1.2046 *.* LISTEN\n")
+    monkeypatch.setattr(module.subprocess, "run", run)
+    assert module._darwin_listener_census() == {(812, "127.0.0.1", 2046, "IPv4")}
+    monkeypatch.setattr(module.subprocess, "run", lambda *_a, **_kw: SimpleNamespace(returncode=0, stderr="", stdout=""))
+    with pytest.raises(RuntimeError, match="INCOMPLETE"):
+        module._darwin_listener_census()
+
+    for lsof_output, netstat_output in (
+        ("p812\nf9\ntIPv4\nn127.0.0.1:2046", header + "tcp4 0 0 127.0.0.1.2046 *.* LISTEN\n"),
+        ("", "Active Internet connections (including servers)\nProto truncated\n"),
+        ("p812\nf9\ntIPv4\nn127.0.0.1:2046\n", header),
+        ("p812\nf9\ntIPv4\n", header),
+    ):
+        def partial(args, **_kwargs):
+            if args[0].endswith("lsof"):
+                return SimpleNamespace(returncode=0 if lsof_output else 1, stderr="", stdout=lsof_output)
+            return SimpleNamespace(returncode=0, stderr="", stdout=netstat_output)
+        monkeypatch.setattr(module.subprocess, "run", partial)
+        with pytest.raises(RuntimeError):
+            module._darwin_listener_census()
+
+
+def _mock_darwin_listener_commands(monkeypatch, netstat_rows, *, lsof_output=""):
+    from comsol_mcp import _control_daemon as module
+
+    header = "Active Internet connections (including servers)\nProto Recv-Q Send-Q Local Address Foreign Address (state)\n"
+
+    def run(args, **_kwargs):
+        if args[0].endswith("lsof"):
+            return SimpleNamespace(returncode=0 if lsof_output else 1, stderr="", stdout=lsof_output)
+        assert args == ["/usr/sbin/netstat", "-anl", "-p", "tcp"]
+        return SimpleNamespace(returncode=0, stderr="", stdout=header + netstat_rows)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return module
+
+
+@pytest.mark.parametrize("row", [
+    "tc\n",
+    "tcp4 0 0 127.0.0.1.2046 *.* LISTE\n",
+    "udp4 0 0 127.0.0.1.2046 *.* LISTEN\n",
+    "tcp4 0 0 127.0.0.1.2046 *.*\n",
+    "tcp4 bad 0 127.0.0.1.2046 *.* ESTABLISHED\n",
+    "tcp4 0 0 invalid.2046 *.* ESTABLISHED\n",
+    "tcp4 0 0 127.0.0.1.2046 *.* ESTABLISHED extra\n",
+])
+def test_darwin_listener_census_rejects_malformed_netstat_rows(monkeypatch, tmp_path, row):
+    module = _mock_darwin_listener_commands(monkeypatch, row)
+    monkeypatch.setattr(module, "_darwin_process_census", lambda: {os.getpid(): (123456, "/usr/bin/python")})
+    with pytest.raises(RuntimeError, match="LISTENER_CENSUS_(INCOMPLETE|MALFORMED)"):
+        module._darwin_listener_census()
+    with pytest.raises(RuntimeError, match="LISTENER_CENSUS_(INCOMPLETE|MALFORMED)"):
+        module._darwin_session_start_census(tmp_path, tmp_path, tmp_path)
+
+
+def test_darwin_listener_census_accepts_valid_non_listening_states(monkeypatch, tmp_path):
+    states = (
+        "ESTABLISHED", "SYN_SENT", "SYN_RCVD", "FIN_WAIT_1", "FIN_WAIT_2", "CLOSE_WAIT",
+        "CLOSING", "LAST_ACK", "TIME_WAIT", "CLOSED", "BOUND",
+    )
+    rows = "".join(f"tcp4 0 0 127.0.0.1.2046 127.0.0.1.4000 {state}\n" for state in states)
+    rows += "tcp6 0 0 2001:db8:1:2:3:4:5:6.2046 ::1.4000 ESTABLISHED\n"
+    rows += "tcp46 0 0 *.2046 *.* CLOSED\n"
+    module = _mock_darwin_listener_commands(monkeypatch, rows)
+    monkeypatch.setattr(module, "_darwin_process_census", lambda: {os.getpid(): (123456, "/usr/bin/python")})
+    assert module._darwin_listener_census() == set()
+    inventory = module._darwin_session_start_census(tmp_path, tmp_path, tmp_path)["listener_inventory"]
+    assert inventory["status"] == "COMPLETE" and inventory["rows_scanned"] == 0
+
+
+def test_darwin_listener_census_recognizes_dual_stack_listener(monkeypatch):
+    module = _mock_darwin_listener_commands(
+        monkeypatch, "tcp46 0 0 *.8770 *.* LISTEN\n", lsof_output="p812\nf9\ntIPv6\nn*:8770\n",
+    )
+    assert module._darwin_listener_census() == {(812, "::", 8770, "IPv6")}
+
+
+def test_darwin_recovery_rejects_truncated_netstat_state(tmp_path, monkeypatch):
+    from comsol_mcp import _control_daemon as module
+
+    if sys.platform != "darwin":
+        pytest.skip("Darwin recovery routing")
+    daemon = _daemon(tmp_path)
+    try:
+        project_id = _create_project(daemon, "darwin-truncated-state")["project_id"]
+        session_id = "darwin-truncated-state"
+        source = _interrupted_session_start(daemon, project_id, session_id)
+        roots = (tmp_path / "task", tmp_path / "comsol", tmp_path / "jdk")
+        monkeypatch.setattr(daemon, "_session_start_probe_roots", lambda *_args: roots)
+        monkeypatch.setattr(module, "_darwin_process_census", lambda: {os.getpid(): (123456, "/usr/bin/python")})
+        _mock_darwin_listener_commands(monkeypatch, "tcp4 0 0 127.0.0.1.2046 *.* LISTE\n")
+        result = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "recover-truncated-state",
+        ))
+        assert result["success"] is True, result
+        data = result["data"]
+        assert data["recovery_status"] == "PARTIAL_UNRESOLVED"
+        assert data["resolved_jobs"] == [] and data["replayed_requests"] == 0
+        assert data["new_worker_created"] is False
+        assert daemon.session_lifecycle.get(project_id, session_id)["state"] == "UNKNOWN"
+        after = daemon.store.job(source["job_id"])
+        assert after["status"] == after["operation"]["status"] == "UNKNOWN"
+        assert after["result"]["data"]["server_birth_observed"] == "UNKNOWN"
+        assert daemon.store.session_lifecycle_recovery_resolution(source["job_id"]) is None
+        assert daemon._job_quiescence_proven(after) is False
+    finally:
+        daemon.close()
+
+
 def _managed_failed_connect_fixture(tmp_path: Path, monkeypatch, *, worker=None):
     """Create the production connect row against a prior exact owned start, without COMSOL."""
     from comsol_mcp._execution_contract import canonical_request_hash
