@@ -50,6 +50,13 @@ from ._session_context import (
 )
 
 
+@dataclass(frozen=True)
+class _ArtifactLocalStage:
+    """An in-process registration receipt, never a Worker wire event."""
+    stage: str
+    facts: dict[str, Any]
+
+
 _T18_WORKER_FAILURE_CODES = frozenset({
     "COMPILE_ERROR", "COMPILE_UNAVAILABLE", "TRUSTED_CODE_REJECTED",
     "SOURCE_HASH_REQUIRED", "SOURCE_HASH_MISMATCH", "SOURCE_SNAPSHOT_REQUIRED",
@@ -795,7 +802,31 @@ class ManagedBackend:
         finally:
             self._project_root_binding_context.reset(binding_token)
             self._project_root_context.reset(token)
-            close_binding_releasing(binding, primary_error)
+            receipt = getattr(binding, "_artifact_local_stage_receipt", None)
+            interrupted = primary_error is not None and not isinstance(primary_error, Exception)
+            try:
+                close_error = close_binding_releasing(binding, primary_error)
+            except BaseException as exc:
+                if receipt is not None:
+                    receipt("ROOT_RELEASE_UNCONFIRMED")
+                if interrupted:
+                    raise primary_error from exc
+                if receipt is None or not isinstance(exc, Exception):
+                    raise
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN", "artifact registration project-root release is unconfirmed",
+                    details={"engine_dispatched": False, "cleanup_status": "UNCONFIRMED"},
+                    stage="post_dispatch",
+                ) from exc
+            if receipt is not None:
+                released = close_error is None and getattr(binding, "_release_error", None) is None
+                receipt("ROOT_RELEASE_CONFIRMED" if released else "ROOT_RELEASE_UNCONFIRMED")
+                if not released and not interrupted:
+                    raise ExecutionContractError(
+                        "EXECUTION_STATE_UNKNOWN", "artifact registration project-root release is unconfirmed",
+                        details={"engine_dispatched": False, "cleanup_status": "UNCONFIRMED"},
+                        stage="post_dispatch",
+                    ) from primary_error
 
     @staticmethod
     def _model_project_key(model_ref):
@@ -1560,7 +1591,7 @@ class ManagedBackend:
         if operation == "server_connect":
             return self.connect(arguments, operation_id, event_callback, project_id=execution.get("project_id"))
         if operation == "artifact.register":
-            return self._register_project_artifact(arguments, execution, operation_id)
+            return self._register_project_artifact(arguments, execution, operation_id, event_callback)
         if operation == "job.resume":
             raise ExecutionContractError(
                 "CONTROL_PLANE_ROUTE_REQUIRED",
@@ -2882,10 +2913,11 @@ class ManagedBackend:
         self.persist()
         return result
 
-    def _register_project_artifact(self, arguments, execution, operation_id):
+    def _register_project_artifact(self, arguments, execution, operation_id, event_callback=None):
         """Register a project-local file in the existing durable artifact table."""
         from ._g2_registry import validate_call
         from ._artifact_store import (
+            _RegisteredDirectoryFailure,
             local_artifact_host_identity,
             local_engine_host_identity,
             register_project_artifact,
@@ -2919,22 +2951,75 @@ class ManagedBackend:
         engine_host_identity = local_engine_host_identity(self.endpoint_key)
         project_root_binding = self.project_root_binding
         expected_project_identity = getattr(project_root_binding, "identity", None)
-        record = register_project_artifact(
-            self.project_root,
-            self.store,
-            arguments.get("path"),
-            project_id=current_project,
-            role=arguments.get("role"),
-            classification=arguments.get("classification"),
-            host_identity=host_identity,
-            engine_host_identity=engine_host_identity,
-            request_id=request_id,
-            registering_operation_id=operation_id,
-            artifact_type=arguments.get("artifact_type"),
-            format_version=arguments.get("format_version"),
-            project_root_binding=project_root_binding,
-            expected_project_identity=expected_project_identity,
-        )
+        facts = {"worker_dispatch": "NO_WORKER_DISPATCH", "directory_creation": "NOT_STARTED",
+                 "publication": "NOT_STARTED", "metadata_commit": "NOT_STARTED",
+                 "directory_handles": "NOT_ACQUIRED", "project_root_release": "PENDING"}
+        phase = "LOCAL_START"
+
+        def receipt(stage, **updates):
+            nonlocal phase
+            phase = stage
+            facts.update(updates)
+            if stage == "DIRECTORY_START":
+                facts.update(directory_creation="IN_PROGRESS", directory_handles="UNCONFIRMED")
+            elif stage == "DIRECTORY_COMPLETE":
+                facts.update(directory_creation="COMPLETE", directory_handles="RELEASED")
+            elif stage == "PUBLICATION_START":
+                facts["publication"] = "IN_PROGRESS"
+            elif stage == "PUBLICATION_COMPLETE":
+                facts["publication"] = "COMPLETE"
+            elif stage == "METADATA_START":
+                facts["metadata_commit"] = "IN_PROGRESS"
+            elif stage == "METADATA_COMPLETE":
+                facts["metadata_commit"] = "COMPLETE"
+            elif stage.startswith("ROOT_RELEASE_"):
+                facts["project_root_release"] = stage.removeprefix("ROOT_RELEASE_")
+            if callable(event_callback):
+                event_callback(_ArtifactLocalStage(stage, dict(facts)))
+
+        if project_root_binding is not None:
+            project_root_binding._artifact_local_stage_receipt = receipt
+        receipt("LOCAL_START")
+        try:
+            record = register_project_artifact(
+                self.project_root,
+                self.store,
+                arguments.get("path"),
+                project_id=current_project,
+                role=arguments.get("role"),
+                classification=arguments.get("classification"),
+                host_identity=host_identity,
+                engine_host_identity=engine_host_identity,
+                request_id=request_id,
+                registering_operation_id=operation_id,
+                artifact_type=arguments.get("artifact_type"),
+                format_version=arguments.get("format_version"),
+                project_root_binding=project_root_binding,
+                expected_project_identity=expected_project_identity,
+                _stage_callback=receipt,
+            )
+        except _RegisteredDirectoryFailure as exc:
+            partial = "MAY_REMAIN" if exc.create_attempted or exc.created else "NONE_CREATED"
+            receipt("DIRECTORY_FAILED", directory_creation=partial,
+                    directory_handles="RELEASED", directories_created=exc.created)
+            return {"success": False,
+                    "data": {"engine_dispatched": False, "directory_creation": partial,
+                             "directory_handles": "RELEASED", "directories_created": exc.created},
+                    "error": {"code": "ARTIFACT_DIRECTORY_ERROR",
+                              "message": "registered artifact directory could not be opened or created",
+                              "safe_retry": False, "stage": "pre_publication",
+                              "details": {"cause_type": type(exc.cause).__name__}}}
+        except Exception as exc:
+            if (facts["publication"] != "NOT_STARTED" or facts["metadata_commit"] != "NOT_STARTED"
+                    or (isinstance(exc, ExecutionContractError)
+                        and exc.details.get("cleanup_status") == "UNCONFIRMED")):
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN", "artifact registration publication, metadata, or cleanup is unconfirmed",
+                    safe_retry=False, stage="post_dispatch",
+                    details={"engine_dispatched": False, "local_stage": phase,
+                             "cause_type": type(exc).__name__},
+                ) from exc
+            raise
         return {
             "success": True,
             "data": {

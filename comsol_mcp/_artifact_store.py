@@ -346,6 +346,16 @@ def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str]) -> Iter
             yield block
 
 
+class _RegisteredDirectoryFailure(Exception):
+    """A directory open/create failed and all handles owned by that stage closed."""
+
+    def __init__(self, cause: OSError, *, created: int, create_attempted: bool):
+        super().__init__("registered artifact directory could not be opened or created")
+        self.cause = cause
+        self.created = created
+        self.create_attempted = create_attempted
+
+
 def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[str]) -> None:
     """Create missing project-relative directories from the bound root object.
 
@@ -354,7 +364,11 @@ def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[s
     receives the new directory.  Every opened component is re-identified before the
     next one is descended; nothing here trusts a pathname.
     """
+    from ._project_root import _close_owned, _propagate_cleanup_interrupts
+
     api = getattr(binding, "_api", None)
+    created = 0
+    create_attempted = False
     if api is not None:
         from ._windows_parameter_publish import _component
 
@@ -364,24 +378,35 @@ def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[s
         current = root_handle
         opened: list[object] = []
         try:
-            for component in relative_parts:
+            for index, component in enumerate(relative_parts):
                 _component(component)
+                add_directory = index < len(relative_parts) - 1
                 try:
-                    child = api.open_child_directory(current, component)
+                    child = api.open_child_directory(current, component, add_directory=add_directory)
                 except FileNotFoundError:
-                    api.create_child_directory(current, component)
-                    child = api.open_child_directory(current, component)
+                    create_attempted = True
+                    try:
+                        child = api.create_child_directory(current, component, add_directory=add_directory)
+                    except OSError as exc:
+                        raise _RegisteredDirectoryFailure(exc, created=created, create_attempted=True) from exc
+                    created += 1
+                except OSError as exc:
+                    raise _RegisteredDirectoryFailure(exc, created=created, create_attempted=create_attempted) from exc
                 opened.append(child)
                 identity = tuple(api.full_identity(child, directory=True))
                 if tuple(api.relative_full_identity(current, component, directory=True)) != identity:
                     raise _contract_error("ACCESS_VIOLATION", "registered artifact directory changed while opening")
                 current = child
         finally:
-            for handle in reversed(opened):
-                try:
-                    api.close(handle)
-                except Exception:
-                    pass
+            failures, interrupts = _close_owned(api.close, reversed(opened))
+            if interrupts:
+                _propagate_cleanup_interrupts(interrupts)
+            if failures:
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN", "registered directory handle release could not be confirmed",
+                    details={"cleanup_status": "UNCONFIRMED", "cleanup_failure_count": len(failures)},
+                    stage="post_dispatch",
+                ) from failures[0]
         return
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     descriptors: list[int] = [os.dup(binding._fd)]
@@ -396,13 +421,17 @@ def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[s
             except FileNotFoundError:
                 try:
                     os.mkdir(component, mode=0o700, dir_fd=current)
+                    created += 1
                 except FileExistsError:
                     pass
                 except OSError as exc:
-                    raise _contract_error(
-                        "ACCESS_VIOLATION", "registered artifact directory could not be created under the pinned project root",
-                    ) from exc
-                child = os.open(component, dir_flags, dir_fd=current)
+                    raise _RegisteredDirectoryFailure(exc, created=created, create_attempted=True) from exc
+                try:
+                    child = os.open(component, dir_flags, dir_fd=current)
+                except OSError as exc:
+                    raise _RegisteredDirectoryFailure(exc, created=created, create_attempted=True) from exc
+            except OSError as exc:
+                raise _RegisteredDirectoryFailure(exc, created=created, create_attempted=bool(created)) from exc
             descriptors.append(child)
             opened_child = os.fstat(child)
             named = os.stat(component, dir_fd=current, follow_symlinks=False)
@@ -411,11 +440,15 @@ def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[s
                 raise _contract_error("ACCESS_VIOLATION", "registered artifact directory changed while opening")
             current = child
     finally:
-        for fd in reversed(descriptors):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        failures, interrupts = _close_owned(os.close, reversed(descriptors))
+        if interrupts:
+            _propagate_cleanup_interrupts(interrupts)
+        if failures:
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "registered directory descriptor release could not be confirmed",
+                details={"cleanup_status": "UNCONFIRMED", "cleanup_failure_count": len(failures)},
+                stage="post_dispatch",
+            ) from failures[0]
 
 
 
@@ -462,8 +495,12 @@ def register_project_artifact(
     provenance_fields: Mapping[str, Any] | None = None,
     project_root_binding: Any | None = None,
     expected_project_identity: tuple[int, ...] | None = None,
+    _stage_callback: Any | None = None,
 ) -> dict[str, Any]:
     """Copy and register a project-local ordinary file without widening access."""
+    def stage(name: str) -> None:
+        if _stage_callback is not None:
+            _stage_callback(name)
     if not isinstance(project_id, str) or not project_id.strip():
         raise _contract_error("PROJECT_IDENTITY_MISMATCH", "project_id is required")
     if not isinstance(role, str) or not role.strip() or len(role) > 96:
@@ -562,6 +599,7 @@ def register_project_artifact(
                 current_server_instance_id="",
             )
             resolved_path = resolved["path"]
+        stage("REUSE_COMPLETE")
         return {**dict(existing), "resolved_path": resolved_path, "reused": True}
 
     if pinned:
@@ -571,10 +609,13 @@ def register_project_artifact(
         # replaced after admission never receives them, and the exclusive
         # commit re-checks the admitted root identity immediately before and
         # after the final name is linked.
+        stage("DIRECTORY_START")
         _ensure_pinned_registered_directory(project_root_binding, ("g2_artifacts", "registered"))
+        stage("DIRECTORY_COMPLETE")
         created_destination = False
         stream = _pinned_artifact_blocks(project_root_binding, source_relative_parts)
         try:
+            stage("PUBLICATION_START")
             _publish_project_chunks_no_clobber(
                 root, relative_destination.as_posix(), stream,
                 expected_sha256=digest, expected_size=int(source_identity["size"]),
@@ -597,6 +638,7 @@ def register_project_artifact(
                 ) from exc
         finally:
             stream.close()
+        stage("PUBLICATION_COMPLETE")
         registered_identity, registered_digest = _capture_project_artifact_identity(
             project_root_binding, tuple(destination.relative_to(root).parts))
         destination_identity = _pinned_record_identity(project_root_binding, registered_identity)
@@ -604,9 +646,12 @@ def register_project_artifact(
         # Check before mkdir as well: if an attacker replaced an ancestor with a
         # symlink, recursive mkdir could otherwise create a directory outside the
         # project before the later post-create check rejected the path.
+        stage("DIRECTORY_START")
         _assert_no_symlink_components(destination.parent, field="registered artifact directory")
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _assert_no_symlink_components(destination.parent, field="registered artifact directory")
+        stage("DIRECTORY_COMPLETE")
+        stage("PUBLICATION_START")
         created_destination = False
         if destination.exists():
             existing_digest, destination_identity = _hash_regular_artifact(destination)
@@ -689,7 +734,9 @@ def register_project_artifact(
     # simultaneous registration; leaving an unreferenced immutable file after
     # a database error is safer than unlinking a file another successful row
     # may already reference.
+    stage("METADATA_START")
     prior = operation_store.register_artifact_if_absent(digest, record)
+    stage("METADATA_COMPLETE")
     if prior is not None:
         expected_origin = {
             "schema_version": 2,

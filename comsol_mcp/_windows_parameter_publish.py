@@ -428,9 +428,10 @@ class _API:
     def open_child_file_for_delete(self, parent_handle, leaf):
         return self._open_relative(parent_handle, leaf, delete=True, read_control=True)
 
-    def create_child_directory(self, parent_handle, leaf):
+    def create_child_directory(self, parent_handle, leaf, *, add_directory=False):
         """Exclusively create one no-reparse directory relative to a pinned parent."""
-        return self._open_relative(parent_handle, leaf, directory=True, create=True)
+        return self._open_relative(parent_handle, leaf, directory=True, create=True,
+                                   add_directory=add_directory)
 
     def create_owned(self, parent_handle, leaf):
         return self._open_relative(parent_handle, leaf, create=True)

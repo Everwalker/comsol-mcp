@@ -10,6 +10,217 @@ from comsol_mcp._managed_backend import ManagedBackend, EXTERNAL_CHANGE_DETECTIO
 from comsol_mcp._operation_store import OperationStore
 
 
+@pytest.mark.parametrize("platform", ["posix", "windows"])
+@pytest.mark.parametrize("primary", [False, True])
+def test_project_root_scope_reports_unconfirmed_release(tmp_path, monkeypatch, platform, primary):
+    import os
+    from types import SimpleNamespace
+    from comsol_mcp import _project_root as project_root
+
+    if platform == "posix" and os.name == "nt":
+        pytest.skip("POSIX directory descriptors are unavailable")
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    backend = ManagedBackend(tmp_path / "backend", store, registry={})
+    stages = []
+    try:
+        with monkeypatch.context() as injection:
+            if platform == "posix":
+                binding = project_root.open_project_root_binding(tmp_path)
+                descriptor = binding._fd
+                os_close = project_root.os.close
+
+                def fail_close(fd):
+                    if fd == descriptor:
+                        os_close(fd)
+                        raise OSError("injected root close failure")
+                    return os_close(fd)
+
+                injection.setattr(project_root.os, "close", fail_close)
+            else:
+                def fail_close(_handle):
+                    raise OSError("injected root close failure")
+
+                binding = project_root.ProjectRootBinding(
+                    tmp_path, (1, 2), api=SimpleNamespace(close=fail_close), handles=[object()])
+            binding._artifact_local_stage_receipt = stages.append
+            with pytest.raises(ExecutionContractError) as raised:
+                with backend.project_root_scope(binding):
+                    if primary:
+                        raise RuntimeError("injected publication failure")
+            assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+            assert raised.value.details["cleanup_status"] == "UNCONFIRMED"
+            assert stages == ["ROOT_RELEASE_UNCONFIRMED"]
+    finally:
+        backend.close()
+        store.close()
+
+
+@pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("failure", ["posix_close", "helper_raises"])
+def test_project_root_scope_preserves_interrupt_on_unconfirmed_release(
+        tmp_path, monkeypatch, interrupt_type, failure):
+    import os
+    from comsol_mcp import _project_root as project_root
+
+    if os.name == "nt":
+        pytest.skip("POSIX directory descriptors are unavailable")
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    backend = ManagedBackend(tmp_path / "backend", store, registry={})
+    binding = project_root.open_project_root_binding(tmp_path)
+    stages = []
+    binding._artifact_local_stage_receipt = stages.append
+    interruption = interrupt_type("injected interruption")
+    try:
+        with monkeypatch.context() as injection:
+            if failure == "posix_close":
+                descriptor = binding._fd
+                os_close = project_root.os.close
+
+                def fail_close(fd):
+                    if fd == descriptor:
+                        os_close(fd)
+                        raise OSError("injected root close failure")
+                    return os_close(fd)
+
+                injection.setattr(project_root.os, "close", fail_close)
+            else:
+                def fail_helper(binding, primary_error):
+                    assert primary_error is interruption
+                    binding.close()
+                    raise OSError("injected close helper failure")
+
+                injection.setattr(project_root, "close_binding_releasing", fail_helper)
+            with pytest.raises(interrupt_type) as raised:
+                with backend.project_root_scope(binding):
+                    raise interruption
+        assert raised.value is interruption
+        assert stages == ["ROOT_RELEASE_UNCONFIRMED"]
+    finally:
+        backend.close()
+        store.close()
+
+
+def test_project_root_scope_preserves_interrupt_on_clean_release(tmp_path):
+    from comsol_mcp import _project_root as project_root
+
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    backend = ManagedBackend(tmp_path / "backend", store, registry={})
+    binding = project_root.open_project_root_binding(tmp_path)
+    stages = []
+    binding._artifact_local_stage_receipt = stages.append
+    interruption = KeyboardInterrupt("injected interruption")
+    try:
+        with pytest.raises(KeyboardInterrupt) as raised:
+            with backend.project_root_scope(binding):
+                raise interruption
+        assert raised.value is interruption
+        assert stages == ["ROOT_RELEASE_CONFIRMED"]
+    finally:
+        backend.close()
+        store.close()
+
+
+@pytest.mark.parametrize("failure", ["directory", "publication", "metadata"])
+def test_artifact_register_wrapper_classifies_local_failure_by_stage(tmp_path, monkeypatch, failure):
+    from comsol_mcp import _artifact_store as artifacts
+    from tests.test_artifact_preview import _new_daemon
+
+    daemon, project_id, root = _new_daemon(tmp_path)
+    (root / "inputs" / "fixture.bin").write_bytes(b"fix9a local registration")
+    key = "fix9a-" + failure
+    if failure == "directory":
+        def fail_directory(*args, **kwargs):
+            raise artifacts._RegisteredDirectoryFailure(
+                PermissionError("injected directory failure"), created=1, create_attempted=True)
+        monkeypatch.setattr(artifacts, "_ensure_pinned_registered_directory", fail_directory)
+    elif failure == "publication":
+        publish = artifacts._publish_project_chunks_no_clobber
+        def fail_after_publication(*args, **kwargs):
+            publish(*args, **kwargs)
+            raise OSError("injected after publication")
+        monkeypatch.setattr(artifacts, "_publish_project_chunks_no_clobber", fail_after_publication)
+    else:
+        def fail_metadata(*args, **kwargs):
+            raise OSError("injected metadata failure")
+        monkeypatch.setattr(daemon.store, "register_artifact_if_absent", fail_metadata)
+    try:
+        result = daemon.dispatch({
+            "operation": "operation_call",
+            "arguments": {"operation_id": "artifact.register", "arguments": {
+                "project_id": project_id, "idempotency_key": key,
+                "path": "inputs/fixture.bin", "role": "test", "classification": "synthetic"}},
+            "execution": {"project_id": project_id, "request_id": key, "idempotency_key": key},
+        })
+        assert result["success"] is False, result
+        job = daemon.store.job(result["execution"]["job_id"])
+        events = daemon.store.events(job["job_id"])
+        assert not [event for event in events if event["event"] == "worker_request"]
+        stages = [event["metadata"] for event in events if event["event"] == "ArtifactRegisterLocalStage"]
+        assert stages[-1]["stage"] == "ROOT_RELEASE_CONFIRMED"
+        assert stages[-1]["worker_dispatch"] == "NO_WORKER_DISPATCH"
+        assert result["error"]["safe_retry"] is False
+        if failure == "directory":
+            assert job["status"] == "FAILED"
+            assert result["error"]["code"] == "ARTIFACT_DIRECTORY_ERROR"
+            assert result["data"]["engine_dispatched"] is False
+            assert result["data"]["directory_creation"] == "MAY_REMAIN"
+            assert result["data"]["directory_handles"] == "RELEASED"
+            assert stages[-1]["publication"] == "NOT_STARTED"
+        else:
+            assert job["status"] == "UNKNOWN"
+            assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+            assert stages[-1]["publication"] in {"IN_PROGRESS", "COMPLETE"}
+    finally:
+        daemon.close()
+
+
+def test_g3_save_directory_failure_after_worker_stays_unknown(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from comsol_mcp import _artifact_store as artifacts
+    from comsol_mcp import _g3_managed_models as models
+    from comsol_mcp._execution_contract import ExecutionContractError
+    from comsol_mcp._project_root import open_project_root_binding
+    from tests.test_t37_remaining_call_sites_batch2 import _context
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "out").mkdir()
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    binding = open_project_root_binding(root)
+    context = _context(root, store, binding)
+    calls = []
+
+    class Model:
+        @property
+        def java(self):
+            return self
+
+        def _call(self, method, *args):
+            if method == "getFilePath":
+                return ""
+            assert method == "saveModelPackage"
+            calls.append(method)
+            Path(args[0]).write_bytes(b"synthetic model copy")
+            return {"saved": True}
+
+    monkeypatch.setattr(models, "_model_state", lambda *_: (None, None, None))
+    def fail(*_args, **_kwargs):
+        raise artifacts._RegisteredDirectoryFailure(PermissionError("injected"), created=1, create_attempted=True)
+    monkeypatch.setattr(artifacts, "_ensure_pinned_registered_directory", fail)
+    worker = SimpleNamespace(client=lambda: SimpleNamespace(model=lambda _tag: Model()))
+    try:
+        with pytest.raises(ExecutionContractError) as raised:
+            models.save_model(worker, "m", {"destination": "out/example.mph", "overwrite": False,
+                                           "_managed_context": context})
+        assert calls == ["saveModelPackage"]
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.details["safe_retry"] is False
+    finally:
+        binding.close()
+        store.close()
+
+
 class Snapshot:
     def model_snapshot(self, tag):
         return {"model_tag": tag, "fingerprint": "fp", "external_event_counter": 0}

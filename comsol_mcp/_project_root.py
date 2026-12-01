@@ -248,7 +248,7 @@ class _ReleaseUnconfirmed(ExecutionContractError, OSError):
 
 
 def close_binding_releasing(binding: "ProjectRootBinding",
-                            primary_error: BaseException | None) -> None:
+                            primary_error: BaseException | None) -> BaseException | None:
     """Release a caller-owned binding without letting the release replace the
     primary error.
 
@@ -257,7 +257,7 @@ def close_binding_releasing(binding: "ProjectRootBinding",
     exception is being handled, and ``sys.exc_info`` would then annotate that
     unrelated error and swallow the failed release (a false success boundary).
     With an ordinary Exception primary in flight the release failure is
-    recorded on the primary as an UNCONFIRMED release boundary (true
+    recorded on the primary and returned as an UNCONFIRMED release boundary (true
     underlying failure count included, first cause preserved); with no
     primary the classified release failure is raised (a success must never
     hide an unconfirmed fd).  A non-Exception BaseException raised during the
@@ -310,7 +310,7 @@ def close_binding_releasing(binding: "ProjectRootBinding",
                 close_exc.__context__ = primary_error
             _note_interrupted_release(close_exc, primary_error)
             raise
-        return
+        return close_exc
 
 
 def _absolute_lexical(path: str | os.PathLike[str]) -> Path:
@@ -810,9 +810,11 @@ class ProjectRootBinding:
             try:
                 os.close(fd)
             except OSError as exc:
-                raise _ReleaseUnconfirmed(
+                error = _ReleaseUnconfirmed(
                     "project root descriptor release could not be confirmed",
-                    [exc]) from exc
+                    [exc])
+                self._release_error = error
+                raise error from exc
             except BaseException as exc:
                 # The interrupt propagates raw (never converted into an
                 # Exception that an ordinary except would swallow), but it

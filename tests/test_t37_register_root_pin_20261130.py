@@ -286,6 +286,15 @@ class _FakeWindowsApi:
         self.root = root
         self.identity = identity
         self.calls: list[str] = []
+        self.handles: list[dict] = []
+        self.created: list[dict] = []
+        self.closed: list[dict] = []
+
+    def _handle(self, path, *, delete=False, add_directory=False, file=None):
+        handle = {"path": path, "delete": delete, "add_directory": add_directory,
+                  "closed": False, "file": file}
+        self.handles.append(handle)
+        return handle
 
     def _path(self, handle) -> Path:
         return handle["path"]
@@ -311,21 +320,32 @@ class _FakeWindowsApi:
         stat_result = (self._path(parent) / leaf).stat()
         return (int(stat_result.st_dev), int(stat_result.st_ino))
 
-    def open_child_directory(self, parent, leaf):
+    def open_child_directory(self, parent, leaf, *, add_directory=False):
         self.calls.append("open_child_directory")
         child = self._path(parent) / leaf
         if not child.is_dir():
             raise FileNotFoundError(leaf)
-        return {"path": child}
+        # Ordinary directory opens share read/write, but not DELETE.  A live
+        # FILE_CREATE handle requested DELETE, so a second share-3 open of the
+        # same object is incompatible even when it comes from this process.
+        if any(h["path"] == child and h["delete"] and not h["closed"] for h in self.handles):
+            raise PermissionError(32, "sharing violation")
+        return self._handle(child, add_directory=add_directory)
 
-    def create_child_directory(self, parent, leaf):
+    def create_child_directory(self, parent, leaf, *, add_directory=False):
         self.calls.append("create_child_directory")
-        (self._path(parent) / leaf).mkdir()
+        if self._path(parent) != self.root and not parent.get("add_directory", False):
+            raise PermissionError(5, "parent lacks FILE_ADD_SUBDIRECTORY")
+        child = self._path(parent) / leaf
+        child.mkdir()
+        handle = self._handle(child, delete=True, add_directory=add_directory)
+        self.created.append(handle)
+        return handle
 
     def open_source_for_snapshot(self, parent, leaf):
         self.calls.append("open_source_for_snapshot")
         child = self._path(parent) / leaf
-        return {"path": child, "file": child.open("rb")}
+        return self._handle(child, file=child.open("rb"))
 
     def read_chunk(self, handle, size):
         self.calls.append("read_chunk")
@@ -333,14 +353,23 @@ class _FakeWindowsApi:
 
     def close(self, handle):
         self.calls.append("close")
+        if handle in self.handles:
+            assert not handle["closed"], "a native handle was closed twice"
+            handle["closed"] = True
+            self.closed.append(handle)
         handle.get("file", None) and handle["file"].close()
 
 
-def test_windows_shaped_binding_uses_only_handle_api_and_keeps_the_identity_gate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", ["none", "parent", "both"])
+def test_windows_shaped_binding_uses_only_handle_api_and_keeps_the_identity_gate(tmp_path, monkeypatch, existing):
     root, _substitute = _synthetic_roots(tmp_path)
     payload = b"windows-shaped pinned registration bytes"
     (root / "inputs").mkdir()
     (root / "inputs" / "artifact.zip").write_bytes(payload)
+    if existing in {"parent", "both"}:
+        (root / "g2_artifacts").mkdir()
+    if existing == "both":
+        (root / "g2_artifacts" / "registered").mkdir()
     stat_result = root.stat()
     identity = (int(stat_result.st_dev), int(stat_result.st_ino))
     api = _FakeWindowsApi(root, identity)
@@ -369,11 +398,77 @@ def test_windows_shaped_binding_uses_only_handle_api_and_keeps_the_identity_gate
                               expected_project_identity=identity)
     assert record["sha256"] == _sha(payload)
     assert published["expected_project_identity"] == identity
-    assert "create_child_directory" in api.calls and "open_child_directory" in api.calls
+    assert len(api.created) == {"none": 2, "parent": 1, "both": 0}[existing]
+    assert all(handle["closed"] for handle in api.handles)
+    assert [handle for handle in api.closed if handle in api.created] == list(reversed(api.created))
+    assert "open_child_directory" in api.calls
     assert "open_source_for_snapshot" in api.calls and "read_chunk" in api.calls
     landed = root / "g2_artifacts" / "registered" / (_sha(payload) + ".zip")
     assert landed.is_file() and landed.read_bytes() == payload
     assert record["file_identity"]["size"] == len(payload)
+    assert store.get_metadata("artifacts", _sha(payload))["sha256"] == _sha(payload)
+    reused = _direct_register(store, root, "inputs/artifact.zip", project_root_binding=binding,
+                              expected_project_identity=identity)
+    assert reused["reused"] is True
+    assert all(handle["closed"] for handle in api.handles)
+
+
+@pytest.mark.parametrize("failure", ["create", "open", "identity"])
+def test_windows_directory_failure_releases_created_handles(tmp_path, monkeypatch, failure):
+    root = tmp_path / "project"
+    root.mkdir()
+    st = root.stat()
+    identity = (int(st.st_dev), int(st.st_ino))
+    api = _FakeWindowsApi(root, identity)
+    binding = ProjectRootBinding(root, identity, api=api, handles=[{"path": root}])
+    if failure == "create":
+        original = api.create_child_directory
+        def fail_create(parent, leaf, **kwargs):
+            if leaf == "registered":
+                raise PermissionError(5, "injected create failure")
+            return original(parent, leaf, **kwargs)
+        monkeypatch.setattr(api, "create_child_directory", fail_create)
+    elif failure == "open":
+        original = api.open_child_directory
+        def fail_open(parent, leaf, **kwargs):
+            if leaf == "registered":
+                raise PermissionError(32, "injected open failure")
+            return original(parent, leaf, **kwargs)
+        monkeypatch.setattr(api, "open_child_directory", fail_open)
+    else:
+        original = api.relative_full_identity
+        def fail_identity(parent, leaf, **kwargs):
+            if leaf == "registered":
+                raise RuntimeError("injected identity failure")
+            return original(parent, leaf, **kwargs)
+        monkeypatch.setattr(api, "relative_full_identity", fail_identity)
+    with pytest.raises((artifacts._RegisteredDirectoryFailure, RuntimeError)):
+        artifacts._ensure_pinned_registered_directory(binding, ("g2_artifacts", "registered"))
+    assert api.created
+    assert all(handle["closed"] for handle in api.created)
+    assert api.closed == list(reversed(api.created))
+
+
+def test_windows_directory_close_failure_stays_unknown_and_attempts_all_closes(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    st = root.stat()
+    identity = (int(st.st_dev), int(st.st_ino))
+    api = _FakeWindowsApi(root, identity)
+    binding = ProjectRootBinding(root, identity, api=api, handles=[{"path": root}])
+    close = api.close
+
+    def fail_close(handle):
+        close(handle)
+        if handle["path"].name == "registered":
+            raise OSError("injected unconfirmed close")
+
+    monkeypatch.setattr(api, "close", fail_close)
+    with pytest.raises(ExecutionContractError) as raised:
+        artifacts._ensure_pinned_registered_directory(binding, ("g2_artifacts", "registered"))
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.details["cleanup_status"] == "UNCONFIRMED"
+    assert api.closed == list(reversed(api.created))
 
 
 FILETIME_UNIX_EPOCH_100NS = 116_444_736_000_000_000  # 1970-01-01 in FILETIME ticks

@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _StdlibThreadingHTTPServer
 import ipaddress
 import itertools
@@ -732,6 +733,10 @@ class ControlDaemon:
         self.home = Path(home)
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.store = OperationStore(self.home / "operations.sqlite3")
+        # Receipt authentication is tied to this original daemon owner.  A
+        # restarted owner cannot authenticate its predecessor's local stages.
+        self._artifact_receipt_key = secrets.token_bytes(32)
+        self._artifact_receipt_epoch = uuid4().hex
         self.backend = ManagedBackend(
             self.home,
             self.store,
@@ -7155,6 +7160,8 @@ class ControlDaemon:
 
     def _session_recovery_resolution_is_valid(self, job: Mapping[str, Any]) -> bool:
         """Verify the append-only proof used to release one session job gate."""
+        if self._is_artifact_register_job(job):
+            return False
         job_id = job.get("job_id")
         operation_id = job.get("operation_id")
         metadata = job.get("metadata")
@@ -7196,6 +7203,7 @@ class ControlDaemon:
         source_ref = execution.get("model_ref")
         return bool(
             isinstance(pointer, Mapping)
+            and isinstance(source_ref, Mapping)
             and pointer.get("event_id") == event.get("id")
             and pointer.get("evidence_sha256") == supplied_digest
             and proof.get("schema_version") == 1
@@ -9281,15 +9289,209 @@ class ControlDaemon:
                 }
         return None, str(recorded.get("reason") or "CONNECT_LIFECYCLE_RESOLUTION_NOT_RECORDED"), {}
 
+    @staticmethod
+    def _is_artifact_register_job(job: Mapping[str, Any]) -> bool:
+        operation, metadata = job.get("operation"), job.get("metadata")
+        if not isinstance(operation, Mapping) or not isinstance(metadata, Mapping):
+            return False
+        name, arguments = operation.get("operation"), metadata.get("arguments")
+        return bool(name == "artifact.register" or (
+            name in {"operation_call", "registry_call"} and isinstance(arguments, Mapping)
+            and arguments.get("operation_id") == "artifact.register"))
+
+    def _artifact_attestation(self, value: Mapping[str, Any]) -> str:
+        digest = session_recovery_evidence_sha256(dict(value))
+        return hmac.new(self._artifact_receipt_key, digest.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def _artifact_local_trace(self, job: Mapping[str, Any], *, resolution_id: int | None = None):
+        """Validate this owner's exact, complete local-only registration trace."""
+        job_id, operation_id = job.get("job_id"), job.get("operation_id")
+        metadata, operation = job.get("metadata"), job.get("operation")
+        if (not isinstance(job_id, str) or not isinstance(operation_id, str)
+                or not isinstance(metadata, Mapping) or not isinstance(operation, Mapping)
+                or job.get("status") not in {"UNKNOWN", "RECONCILING"}
+                or operation.get("status") not in {"UNKNOWN", "RECONCILING"}
+                or operation.get("operation_id") != operation_id):
+            return None
+        binding, execution = metadata.get("runtime_binding"), metadata.get("execution")
+        arguments = metadata.get("arguments")
+        outer = operation.get("operation")
+        if (not isinstance(binding, Mapping) or binding.get("kind") != "registered_session"
+                or not isinstance(execution, Mapping) or execution.get("model_ref") is not None
+                or not isinstance(arguments, Mapping)
+                or outer not in {"artifact.register", "operation_call", "registry_call"}
+                or (outer != "artifact.register" and arguments.get("operation_id") != "artifact.register")
+                or metadata.get("operation") != outer
+                or execution.get("project_id") != binding.get("project_id")
+                or execution.get("session_id") != binding.get("session_id")
+                or not all(isinstance(binding.get(key), str) and binding.get(key)
+                           for key in ("project_id", "session_id", "worker_instance_id"))
+                or type(binding.get("worker_epoch")) is not int or binding["worker_epoch"] < 1):
+            return None
+        result = job.get("result")
+        if (not isinstance(result, Mapping) or result != operation.get("result")
+                or not isinstance(result.get("error"), Mapping)
+                or result["error"].get("safe_retry") is not False):
+            return None
+        details = result["error"].get("details")
+        if isinstance(details, Mapping) and details.get("cleanup_status") == "UNCONFIRMED":
+            return None
+        events = self.store.events(job_id, limit=1000)
+        if len(events) >= 1000 or any(event.get("event") == "worker_request" for event in events):
+            return None
+        if resolution_id is not None:
+            prefix = [event for event in events if event.get("id", 0) < resolution_id]
+            if any(event.get("event") == "ArtifactRegisterLocalStage"
+                   for event in events if event.get("id", 0) > resolution_id):
+                return None
+        else:
+            prefix = events
+        stages = [event.get("metadata") for event in prefix
+                  if event.get("event") == "ArtifactRegisterLocalStage"]
+        if (not stages or not all(isinstance(stage, Mapping) for stage in stages)
+                or stages[0].get("stage") != "LOCAL_START"
+                or any(stage.get("stage") == "ROOT_RELEASE_UNCONFIRMED"
+                       or stage.get("project_root_release") not in ("PENDING", "CONFIRMED")
+                       for stage in stages)
+                or stages[-1].get("stage") != "ROOT_RELEASE_CONFIRMED"
+                or stages[-1].get("project_root_release") != "CONFIRMED"
+                or stages[-1].get("directory_handles") not in {"RELEASED", "NOT_ACQUIRED"}):
+            return None
+        previous = ""
+        for sequence, stage in enumerate(stages, 1):
+            unsigned = dict(stage)
+            mac = unsigned.pop("receipt_mac", None)
+            if (not isinstance(mac, str) or not hmac.compare_digest(mac, self._artifact_attestation(unsigned))
+                    or unsigned.get("schema_version") != 1
+                    or unsigned.get("sequence") != sequence or unsigned.get("previous_mac") != previous
+                    or unsigned.get("attestor_epoch") != self._artifact_receipt_epoch
+                    or unsigned.get("code_identity") != LOADED_CODE_IDENTITY
+                    or unsigned.get("source_job_id") != job_id
+                    or unsigned.get("source_operation_id") != operation_id
+                    or unsigned.get("request_hash") != operation.get("request_hash")
+                    or unsigned.get("outer_operation") != outer
+                    or unsigned.get("logical_operation") != "artifact.register"
+                    or unsigned.get("project_id") != binding.get("project_id")
+                    or unsigned.get("session_id") != binding.get("session_id")
+                    or unsigned.get("runtime_binding") != binding
+                    or unsigned.get("worker_dispatch") != "NO_WORKER_DISPATCH"):
+                return None
+            previous = mac
+        return {"event_count": len(prefix), "last_event_id": prefix[-1]["id"],
+                "events_sha256": session_recovery_evidence_sha256({"source_events": prefix}),
+                "last_receipt_mac": previous,
+                "local_effects": {key: stages[-1].get(key) for key in (
+                    "directory_creation", "directory_handles", "publication", "metadata_commit",
+                    "project_root_release")}}
+
+    def _artifact_local_resolution_is_valid(self, job: Mapping[str, Any]) -> bool:
+        metadata = job.get("metadata")
+        if not isinstance(metadata, Mapping) or metadata.get("reconciled_quiescent") is not True:
+            return False
+        try:
+            event = self.store.session_recovery_resolution(job.get("job_id"))
+            if not isinstance(event, Mapping) or not isinstance(event.get("metadata"), Mapping):
+                return False
+            proof = dict(event["metadata"])
+            digest = proof.pop("evidence_sha256", None)
+            if not isinstance(digest, str) or session_recovery_evidence_sha256(proof) != digest:
+                return False
+            attestation = proof.pop("attestation", None)
+            trace = self._artifact_local_trace(job, resolution_id=event.get("id"))
+            pointer = metadata.get("session_recovery_resolution")
+            operation = job.get("operation")
+            return bool(
+                isinstance(attestation, str) and hmac.compare_digest(attestation, self._artifact_attestation(proof))
+                and isinstance(pointer, Mapping) and pointer.get("event_id") == event.get("id")
+                and pointer.get("evidence_sha256") == digest
+                and proof.get("resolution_scope") == "ARTIFACT_LOCAL_WORKER_QUIESCENCE_ONLY"
+                and proof.get("attestor_epoch") == self._artifact_receipt_epoch
+                and proof.get("code_identity") == LOADED_CODE_IDENTITY
+                and proof.get("source_job_id") == job.get("job_id")
+                and proof.get("source_operation_id") == job.get("operation_id")
+                and proof.get("source_status") == job.get("status")
+                and proof.get("source_operation_status") == operation.get("status")
+                and proof.get("source_request_hash") == operation.get("request_hash")
+                and proof.get("source_result_sha256") == session_recovery_evidence_sha256({"source_result": job.get("result")})
+                and proof.get("worker_binding") == metadata.get("runtime_binding") == pointer.get("worker_binding")
+                and proof.get("model_ref") is None and proof.get("model_revision") == {"observed_revision": None}
+                and proof.get("trace") == trace and trace is not None
+                and proof.get("admission_fenced") is True
+                and proof.get("replay_performed") is False and proof.get("new_worker_created") is False
+                and proof.get("outcome_resolution") == "UNVERIFIED_HISTORICAL_UNKNOWN"
+            )
+        except Exception:
+            return False
+
+    def _resolve_artifact_local_quiescence(self, job, recovery_record, lifecycle, worker, context,
+                                           runtime_metadata, project_id, session_id):
+        """Record quiescence only while the exact Worker admission fence is held."""
+        binding = job.get("metadata", {}).get("runtime_binding")
+        if (not isinstance(binding, Mapping) or not isinstance(runtime_metadata, Mapping)
+                or binding.get("project_id") != project_id or binding.get("session_id") != session_id
+                or worker is None or self._session_worker_handles.get((project_id, session_id)) is not worker
+                or runtime_metadata.get("instance_id") != binding.get("worker_instance_id")
+                or runtime_metadata.get("generation") != binding.get("worker_epoch")
+                or lifecycle.get("worker_instance_id") != binding.get("worker_instance_id")
+                or lifecycle.get("worker_epoch") != binding.get("worker_epoch")
+                or (context is not None and (context.worker is not worker
+                    or context.worker_instance_id != binding.get("worker_instance_id")
+                    or context.worker_epoch != binding.get("worker_epoch")))):
+            return None, "ORIGINAL_WORKER_BINDING_MISMATCH"
+        with self.lock:
+            if job.get("job_id") in self.running:
+                return None, "SOURCE_LOCAL_OPERATION_STILL_RUNNING"
+        with self.store.lock:
+            source = self.store.job(job.get("job_id"))
+            if not isinstance(source, Mapping):
+                return None, "SOURCE_JOB_NOT_FOUND"
+            trace = self._artifact_local_trace(source)
+            if trace is None:
+                return None, "AUTHENTICATED_LOCAL_STAGE_EVIDENCE_UNAVAILABLE"
+            if source.get("metadata", {}).get("runtime_binding") != binding:
+                return None, "SOURCE_BINDING_CHANGED"
+            operation = source["operation"]
+            evidence = {
+                "schema_version": 1, "source_job_id": source["job_id"],
+                "source_operation_id": source["operation_id"],
+                "session_recovery_operation_id": recovery_record["operation_id"],
+                "source_status": source["status"], "source_operation_status": operation["status"],
+                "source_request_hash": operation.get("request_hash"),
+                "source_result_sha256": session_recovery_evidence_sha256({"source_result": source["result"]}),
+                "worker_binding": dict(binding), "model_ref": None,
+                "model_revision": {"observed_revision": None}, "request_observations": [],
+                "original_unknown_reason": source["result"]["error"].get("code"),
+                "resolution_scope": "ARTIFACT_LOCAL_WORKER_QUIESCENCE_ONLY",
+                "outcome_resolution": "UNVERIFIED_HISTORICAL_UNKNOWN",
+                "trace": trace, "attestor_epoch": self._artifact_receipt_epoch,
+                "code_identity": LOADED_CODE_IDENTITY,
+                "admission_fenced": True, "replay_performed": False, "new_worker_created": False,
+            }
+            evidence["attestation"] = self._artifact_attestation(evidence)
+            recorded = self.store.record_session_recovery_resolution(
+                source["job_id"], source["operation_id"], evidence,
+            )
+            current = self.store.job(source["job_id"])
+            if current is not None and self._artifact_local_resolution_is_valid(current):
+                return recorded.get("resolution"), ("PROVEN_AND_AUDITED" if recorded.get("recorded")
+                                                     else "ALREADY_PROVEN")
+            return None, str(recorded.get("reason") or "LOCAL_PROOF_FAILED_VALIDATION")
+
     def _job_quiescence_proven(self, job: Mapping[str, Any]) -> bool:
         metadata = job.get("metadata") if isinstance(job, Mapping) else None
         binding = metadata.get("runtime_binding") if isinstance(metadata, Mapping) else None
+        if isinstance(job, Mapping) and self._is_artifact_register_job(job):
+            return self._artifact_local_resolution_is_valid(job)
+        if (isinstance(metadata, Mapping) and "session_recovery_resolution" in metadata
+                and (not isinstance(binding, Mapping) or binding.get("kind") != "registered_session")):
+            return False
         lifecycle_resolution = self._session_lifecycle_recovery_resolution_is_valid(job)
         if isinstance(binding, Mapping) and binding.get("kind") == "registered_session":
             # `job.reconcile` readback alone does not prove model revision or
             # original Worker epoch. Session-bound UNKNOWN jobs require the
             # stronger append-only `session.recover` event.
-            return self._session_recovery_resolution_is_valid(job) or lifecycle_resolution
+            return (self._session_recovery_resolution_is_valid(job)
+                    or self._artifact_local_resolution_is_valid(job) or lifecycle_resolution)
         operation = job.get("operation") if isinstance(job, Mapping) else None
         if isinstance(operation, Mapping) and operation.get("operation") == "session.stop":
             # An abandoned stop has one admissible quiescence proof: the
@@ -10839,7 +11041,8 @@ class ControlDaemon:
                 unresolved = [job for job in self._session_jobs_for_project(project_id)
                               if job.get("operation_id") != record["operation_id"]
                               and self._job_belongs_to_session(job, project_id, session_id)
-                              and job.get("status") not in TERMINAL]
+                              and job.get("status") not in TERMINAL
+                              and not self._job_quiescence_proven(job)]
                 if unresolved:
                     return self._finish(record, self._error(
                         "SESSION_BUSY", "active or UNKNOWN operations block Worker retirement",
@@ -11793,6 +11996,34 @@ class ControlDaemon:
                                             "classification": diagnostic.get("classification"),
                                         })
                                     continue
+                                if self._is_artifact_register_job(job):
+                                    if self._artifact_local_resolution_is_valid(job):
+                                        prior = self.store.session_recovery_resolution(job_id)
+                                        disposition = "ALREADY_PROVEN"
+                                    elif self.store.session_recovery_resolution(job_id) is not None:
+                                        prior, disposition = None, "EXISTING_RECOVERY_PROOF_INVALID"
+                                    elif not exact_instance:
+                                        prior, disposition = None, "ORIGINAL_WORKER_IDENTITY_UNCONFIRMED"
+                                    else:
+                                        prior, disposition = self._resolve_artifact_local_quiescence(
+                                            job, record, lifecycle, worker, context, runtime_metadata,
+                                            project_id, session_id,
+                                        )
+                                    if prior is not None:
+                                        resolved_jobs.append({
+                                            "job_id": job_id, "historical_status": job.get("status"),
+                                            "outcome_resolution": "UNVERIFIED_HISTORICAL_UNKNOWN",
+                                            "quiescence_resolution": disposition,
+                                            "resolution_scope": "ARTIFACT_LOCAL_WORKER_QUIESCENCE_ONLY",
+                                            "evidence_sha256": prior.get("metadata", {}).get("evidence_sha256"),
+                                            "replayed": False,
+                                        })
+                                    else:
+                                        unresolved_items.append({
+                                            "kind": "UNKNOWN_JOB", "job_id": job_id,
+                                            "historical_status": job.get("status"), "reason": disposition,
+                                        })
+                                    continue
                                 if not exact_instance:
                                     unresolved_items.append({
                                         "kind": "UNKNOWN_JOB", "job_id": job_id,
@@ -11942,7 +12173,8 @@ class ControlDaemon:
                                     })
                         else:
                             for job in unresolved:
-                                if self._session_recovery_resolution_is_valid(job):
+                                if (self._session_recovery_resolution_is_valid(job)
+                                        or self._artifact_local_resolution_is_valid(job)):
                                     prior = self.store.session_recovery_resolution(job.get("job_id"))
                                     prior_meta = prior.get("metadata", {}) if isinstance(prior, Mapping) else {}
                                     resolved_jobs.append({
@@ -13485,8 +13717,42 @@ class ControlDaemon:
         worker_event_phases = {
             "binding_refused", "submitted", "unknown", "unresponsive", "observed", "status_observed",
         }
+        artifact_receipt_sequence = 0
+        artifact_receipt_previous = ""
+        artifact_release_unconfirmed = False
         def worker_event(event):
             # Synchronous submission events commit before a Java request is sent.
+            nonlocal artifact_receipt_sequence, artifact_receipt_previous, artifact_release_unconfirmed
+            from ._managed_backend import _ArtifactLocalStage
+            if type(event) is _ArtifactLocalStage and disk_operation == "artifact.register":
+                try:
+                    source = self.store.job(job_id)
+                    metadata = source.get("metadata", {}) if isinstance(source, Mapping) else {}
+                    receipt = {
+                        "schema_version": 1, "source_job_id": job_id,
+                        "source_operation_id": operation_id, "request_hash": record["request_hash"],
+                        "outer_operation": operation,
+                        "logical_operation": "artifact.register", "project_id": execution.get("project_id"),
+                        "session_id": execution.get("session_id"),
+                        "runtime_binding": metadata.get("runtime_binding"),
+                        "code_identity": LOADED_CODE_IDENTITY,
+                        "attestor_epoch": self._artifact_receipt_epoch,
+                        "sequence": artifact_receipt_sequence + 1,
+                        "previous_mac": artifact_receipt_previous,
+                        "stage": event.stage, **event.facts,
+                    }
+                    receipt["receipt_mac"] = self._artifact_attestation(receipt)
+                    self.store.add_event(job_id, "ArtifactRegisterLocalStage", receipt)
+                    artifact_receipt_sequence += 1
+                    artifact_receipt_previous = receipt["receipt_mac"]
+                    if event.stage == "ROOT_RELEASE_UNCONFIRMED":
+                        artifact_release_unconfirmed = True
+                except Exception:
+                    raise ExecutionContractError(
+                        "EXECUTION_STATE_UNKNOWN", "artifact local-stage trace write failed",
+                        safe_retry=False, details={"failure_class": "TRACE_WRITE_FAILURE"},
+                    ) from None
+                return
             safe_phase = "unrecognized"
             try:
                 safe_event = dict(event) if isinstance(event, Mapping) else {}
@@ -13610,6 +13876,21 @@ class ControlDaemon:
                     "diagnostic_durable": False,
                 }
             status = "UNKNOWN"
+        except BaseException as exc:
+            if artifact_release_unconfirmed:
+                # Retain the conservative job and recovery gates before the
+                # original interruption leaves this dispatch path.
+                unknown = ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN", "artifact registration project-root release is unconfirmed",
+                    details={"engine_dispatched": False, "cleanup_status": "UNCONFIRMED"},
+                    stage="post_dispatch",
+                )
+                try:
+                    self._finish(record, self._exception(unknown), "UNKNOWN")
+                except BaseException as finish_exc:
+                    if hasattr(exc, "add_note"):
+                        exc.add_note(f"Could not record interrupted job state: {type(finish_exc).__name__}")
+            raise
         finally:
             with self.lock:
                 self.running.pop(job_id, None)

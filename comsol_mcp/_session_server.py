@@ -229,13 +229,14 @@ def owned_server_preferences_directory(
         raise OwnedServerError("owned Server preference binding could not be verified") from exc
 
 
-def prepare_private_loopback_installation(source_root: Path, private_root: Path) -> dict[str, Any]:
+def prepare_private_loopback_installation(source_root: Path, private_root: Path, *,
+                                          platform_name: str | None = None) -> dict[str, Any]:
     """Build an isolated installation view and bind its private WebBridge XML to loopback.
 
-    All source installation paths remain read-only. The launcher and ordinary
-    root/bin files are copied, immutable non-server payload is referenced by
-    symlink, and the mutable ``bin/servers`` tree is copied before XML edit.
+    macOS root files are linked; the launcher, regular bin files and mutable
+    ``bin/servers`` tree are copied. Other platforms retain root-file copies.
     """
+    selected_platform = platform_name or sys.platform
     source = Path(source_root).resolve(strict=True)
     target = Path(private_root)
     if not source.is_dir() or not (source / "bin").is_dir():
@@ -261,8 +262,13 @@ def prepare_private_loopback_installation(source_root: Path, private_root: Path)
                 destination.symlink_to(entry, target_is_directory=True)
             elif entry.is_symlink():
                 destination.symlink_to(entry.resolve(strict=True), target_is_directory=entry.resolve().is_dir())
+            elif entry.is_file():
+                if selected_platform in {"darwin", "mac", "macos"}:
+                    destination.symlink_to(entry)
+                else:
+                    shutil.copy2(entry, destination)
             else:
-                shutil.copy2(entry, destination)
+                raise OwnedServerError(f"unsupported COMSOL installation root entry: {entry.name}")
 
         private_bin = target / "bin"
         private_bin.mkdir(mode=0o700)
@@ -720,7 +726,8 @@ class OwnedServerLauncher:
                                              server_np=self.server_np, process_factory=selected_process_factory)
         directories = create_server_directories(runtime, project_id, session_id)
         if prepared_manifest is None:
-            prepare_private_loopback_installation(runtime.installation_root, directories.private_installation)
+            prepare_private_loopback_installation(runtime.installation_root, directories.private_installation,
+                                                  platform_name=self.platform_name)
         command = build_server_command(directories, platform_name=self.platform_name,
                                        server_np=self.server_np, process_factory=selected_process_factory)
         if _t037_network_intent(selected_process_factory) != network_intent:

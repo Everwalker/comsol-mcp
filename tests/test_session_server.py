@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import builtins
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import textwrap
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -81,6 +86,151 @@ def test_private_loopback_installation_changes_only_private_server_config(tmp_pa
     assert 'address="127.0.0.1"' in private_xml.read_text(encoding="utf-8")
     assert (private / "lib").is_symlink()
     assert not (private / "bin/servers").is_symlink()
+
+
+@pytest.mark.parametrize("platform_name", ["darwin", "mac", "macos", None])
+def test_macos_root_files_are_linked_without_reading_or_copying(tmp_path, monkeypatch, platform_name):
+    import comsol_mcp._session_server as session_server
+
+    source = _installation(tmp_path / "installed")
+    ordinary = source / "root-settings.txt"
+    sentinel = source / "licenseinfo.ini"
+    ordinary.write_text("synthetic settings", encoding="utf-8")
+    sentinel.write_text("synthetic sentinel only", encoding="utf-8")
+    (source / "root-alias").symlink_to(ordinary)
+    (source / "directory-alias").symlink_to(source / "lib", target_is_directory=True)
+    (source / "bin/launcher-option").write_text("synthetic option", encoding="utf-8")
+    source_xml = source / "bin/servers/webbridge/conf/server.xml"
+    source_hash = _sha256(source_xml)
+    private = tmp_path / "private"
+    guarded_paths = {ordinary.resolve(), sentinel.resolve()}
+
+    def forbid_guarded_path(function):
+        def guarded(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                assert Path(os.fsdecode(path)).resolve() not in guarded_paths, "root file was read, hashed, or copied"
+            return function(path, *args, **kwargs)
+        return guarded
+
+    with monkeypatch.context() as guard:
+        if platform_name is None:
+            guard.setattr(session_server.sys, "platform", "darwin")
+        guard.setattr(builtins, "open", forbid_guarded_path(builtins.open))
+        guard.setattr(io, "open", forbid_guarded_path(io.open))
+        guard.setattr(os, "open", forbid_guarded_path(os.open))
+        guard.setattr(shutil, "copy2", forbid_guarded_path(shutil.copy2))
+        guard.setattr(session_server, "_sha256", forbid_guarded_path(session_server._sha256))
+
+        receipt = prepare_private_loopback_installation(source, private, platform_name=platform_name)
+
+        for original in (ordinary, sentinel):
+            link = private / original.name
+            assert link.is_symlink() and stat.S_ISLNK(link.lstat().st_mode)
+            assert link.resolve(strict=True) == original
+        assert (private / "root-alias").is_symlink()
+        assert (private / "root-alias").resolve(strict=True) == ordinary
+        assert (private / "lib").is_symlink()
+        assert (private / "lib").resolve(strict=True) == source / "lib"
+        assert (private / "directory-alias").is_symlink()
+        assert (private / "directory-alias").resolve(strict=True) == source / "lib"
+
+        for name in ("comsol", "launcher-option"):
+            original = source / "bin" / name
+            copied = private / "bin" / name
+            assert copied.is_file() and not copied.is_symlink()
+            assert not os.path.samefile(original, copied)
+            assert copied.read_bytes() == original.read_bytes()
+        assert os.access(private / "bin/comsol", os.X_OK)
+        assert (private / "bin/servers").is_dir()
+        assert not (private / "bin/servers").is_symlink()
+        private_xml = private / "bin/servers/webbridge/conf/server.xml"
+        assert not private_xml.is_symlink()
+        assert not os.path.samefile(source_xml, private_xml)
+        connectors = ET.parse(private_xml).findall(".//Connector")
+        assert len(connectors) == 1 and connectors[0].get("address") == "127.0.0.1"
+        assert receipt["installed_server_config_sha256_before"] == source_hash
+        assert receipt["installed_server_config_sha256_after"] == source_hash
+        assert _sha256(source_xml) == source_hash
+
+
+def test_windows_root_file_remains_a_regular_copy(tmp_path, monkeypatch):
+    import comsol_mcp._session_server as session_server
+
+    source = _installation(tmp_path / "installed")
+    original = source / "root-settings.txt"
+    original.write_text("synthetic settings", encoding="utf-8")
+    private = tmp_path / "private"
+    monkeypatch.setattr(session_server.sys, "platform", "darwin")
+
+    prepare_private_loopback_installation(source, private, platform_name="win32")
+
+    copied = private / original.name
+    assert copied.is_file() and not copied.is_symlink()
+    assert not os.path.samefile(original, copied)
+    assert copied.read_text(encoding="utf-8") == "synthetic settings"
+
+
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_macos_root_symlink_failure_removes_private_target(tmp_path, monkeypatch, preexisting):
+    source = _installation(tmp_path / "installed")
+    root_file = source / "root-settings.txt"
+    root_file.write_text("synthetic settings", encoding="utf-8")
+    source_xml = source / "bin/servers/webbridge/conf/server.xml"
+    source_hash = _sha256(source_xml)
+    private = tmp_path / "private"
+    if preexisting:
+        private.mkdir()
+    original_symlink_to = Path.symlink_to
+    attempts = []
+
+    def fail_root_link(path, target, *args, **kwargs):
+        if path == private / root_file.name:
+            attempts.append(path)
+            raise OSError("synthetic symlink failure")
+        return original_symlink_to(path, target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "symlink_to", fail_root_link)
+    with pytest.raises(OSError, match="synthetic symlink failure"):
+        prepare_private_loopback_installation(source, private, platform_name="darwin")
+
+    assert attempts == [private / root_file.name]
+    assert not private.exists()
+    assert _sha256(source_xml) == source_hash
+
+
+@pytest.mark.parametrize("platform_name", ["darwin", "win32"])
+def test_private_installation_rejects_special_root_entries(tmp_path, monkeypatch, platform_name):
+    source = _installation(tmp_path / "installed")
+    special = source / "special-entry"
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(special)
+    else:
+        special.touch()
+        original_is_file = Path.is_file
+        monkeypatch.setattr(Path, "is_file", lambda path: False if path == special else original_is_file(path))
+    private = tmp_path / "private"
+
+    with pytest.raises(OwnedServerError, match="unsupported COMSOL installation root entry"):
+        prepare_private_loopback_installation(source, private, platform_name=platform_name)
+
+    assert not private.exists()
+
+
+def test_private_installation_preserves_fresh_target_guards(tmp_path):
+    source = _installation(tmp_path / "installed")
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    marker = occupied / "marker"
+    marker.write_text("keep", encoding="utf-8")
+    with pytest.raises(OwnedServerError, match="fresh empty directory"):
+        prepare_private_loopback_installation(source, occupied, platform_name="darwin")
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+    alias = tmp_path / "alias"
+    alias.symlink_to(occupied, target_is_directory=True)
+    with pytest.raises(OwnedServerError, match="cannot be a symlink"):
+        prepare_private_loopback_installation(source, alias, platform_name="darwin")
+    assert alias.is_symlink() and marker.exists()
 
 
 def test_private_loopback_installation_rejects_multiple_connectors(tmp_path):
@@ -303,8 +453,11 @@ def test_windows_server_budget_counts_exact_260_boundary_without_claiming_launch
         windows_owned_server_path_budget(state_root, "project", "session")
 
 
-def test_windows_owned_launcher_passes_exact_validated_executable_to_popen(tmp_path, short_windows_root):
+def test_windows_owned_launcher_passes_exact_validated_executable_to_popen(tmp_path, short_windows_root, monkeypatch):
+    import comsol_mcp._session_server as session_server
+
     source = _installation(tmp_path / "installed")
+    (source / "root-settings.txt").write_text("synthetic settings", encoding="utf-8")
     executable = source / "bin/win64/comsolmphserver.exe"
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b"synthetic Windows launcher")
@@ -324,15 +477,26 @@ def test_windows_owned_launcher_passes_exact_validated_executable_to_popen(tmp_p
         calls.append((list(command), dict(kwargs)))
         raise OSError("synthetic launch boundary; no child created")
 
-    launcher = OwnedServerLauncher(process_factory=refuse_at_popen, platform_name="windows")
+    selected_platforms = []
+    original_prepare = session_server.prepare_private_loopback_installation
+
+    def capture_prepare(*args, **kwargs):
+        selected_platforms.append(kwargs.get("platform_name"))
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(session_server, "prepare_private_loopback_installation", capture_prepare)
+    launcher = OwnedServerLauncher(process_factory=refuse_at_popen, platform_name="win32")
     with pytest.raises(OwnedServerError, match="process creation failed"):
         launcher.start(runtime, "project", "session")
 
+    assert selected_platforms == ["win32"]
     assert len(calls) == 1
     command, options = calls[0]
     assert options["executable"] == command[0]
     assert command[0].endswith("/installation/bin/win64/comsolmphserver.exe")
     assert Path(command[0]).is_file()
+    copied_root_file = Path(command[0]).parents[2] / "root-settings.txt"
+    assert copied_root_file.is_file() and not copied_root_file.is_symlink()
     assert options["creationflags"] == getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     assert "start_new_session" not in options
 
@@ -388,10 +552,20 @@ def _launcher_for_startup(process_factory, *, process_identity_reader=None, list
     )
 
 
-def test_owned_server_start_records_created_birth_and_ready_snapshot(tmp_path):
+def test_owned_server_start_records_created_birth_and_ready_snapshot(tmp_path, monkeypatch):
+    import comsol_mcp._session_server as session_server
+
     runtime = _startup_runtime(tmp_path)
     process = _StartupProcess()
     sink_rows = []
+    selected_platforms = []
+    original_prepare = session_server.prepare_private_loopback_installation
+
+    def capture_prepare(*args, **kwargs):
+        selected_platforms.append(kwargs.get("platform_name"))
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(session_server, "prepare_private_loopback_installation", capture_prepare)
 
     def observe(row):
         # The sidecar is already the current snapshot when the higher-level
@@ -408,6 +582,7 @@ def test_owned_server_start_records_created_birth_and_ready_snapshot(tmp_path):
         runtime, "project", "session", observation_sink=observe,
     )
 
+    assert selected_platforms == ["darwin"]
     assert handle.process is process
     assert [row["event"] for row in sink_rows] == ["PROCESS_CREATED", "BIRTH_OBSERVED", "READY"]
     assert all(set(row) == {

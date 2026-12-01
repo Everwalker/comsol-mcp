@@ -863,6 +863,449 @@ def _unknown_session_model_job(daemon, project_id, session_id, worker, suffix, *
     return record["job_id"], record, original_result, model_ref, worker_request_id
 
 
+def _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, key):
+    from comsol_mcp import _artifact_store as artifacts
+
+    root = Path(daemon.project_authority.get_project(project_id)["workspace"])
+    (root / "input.bin").write_bytes(b"fix9a local-only recovery")
+    publish = artifacts._publish_project_chunks_no_clobber
+
+    def fail_after_publication(*args, **kwargs):
+        publish(*args, **kwargs)
+        raise OSError("injected uncertainty after publication")
+
+    monkeypatch.setattr(artifacts, "_publish_project_chunks_no_clobber", fail_after_publication)
+    result = daemon.dispatch({
+        "operation": "operation_call",
+        "arguments": {"operation_id": "artifact.register", "arguments": {
+            "project_id": project_id, "idempotency_key": key, "path": "input.bin",
+            "role": "test", "classification": "synthetic"}},
+        "execution": {"project_id": project_id, "session_id": session_id,
+                      "request_id": key, "idempotency_key": key},
+    })
+    assert result["success"] is False, result
+    assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN", result
+    job = daemon.store.job(result["execution"]["job_id"])
+    assert job["status"] == "UNKNOWN"
+    assert job["metadata"]["execution"].get("model_ref") is None
+    return job
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors are unavailable")
+@pytest.mark.parametrize("interrupt_type,fail_close", [
+    (KeyboardInterrupt, True), (SystemExit, True), (KeyboardInterrupt, False),
+])
+def test_fix9d_interrupted_artifact_registration(tmp_path, monkeypatch, interrupt_type, fail_close):
+    from comsol_mcp import _artifact_store as artifacts
+    from comsol_mcp import _project_root as project_root
+
+    original_close = project_root.ProjectRootBinding.close
+    failures = []
+
+    def close_with_error(binding):
+        if (fail_close and binding._api is None and binding._fd is not None
+                and getattr(binding, "_artifact_local_stage_receipt", None) is not None):
+            descriptor = binding._fd
+            os_close = project_root.os.close
+
+            def fail_root_close(fd):
+                if fd == descriptor:
+                    os_close(fd)
+                    failures.append(fd)
+                    raise OSError("injected unconfirmed root release")
+                return os_close(fd)
+
+            with monkeypatch.context() as injection:
+                injection.setattr(project_root.os, "close", fail_root_close)
+                return original_close(binding)
+        return original_close(binding)
+
+    monkeypatch.setattr(project_root.ProjectRootBinding, "close", close_with_error)
+    worker = _InjectedConnectWorker()
+    process = _SyntheticChildProcess(pid=7499)
+    worker._process = process
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda pid: {"alive": pid == process.pid,
+                                     "start_epoch_ms": 123456 if pid == process.pid else None})
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    interruption = interrupt_type("injected publication interruption")
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9d-connect"))["data"]["session_id"]
+        root = Path(daemon.project_authority.get_project(project_id)["workspace"])
+        (root / "input.bin").write_bytes(b"fix9d local-only interruption")
+        publish = artifacts._publish_project_chunks_no_clobber
+
+        def interrupt_after_publication(*args, **kwargs):
+            publish(*args, **kwargs)
+            raise interruption
+
+        monkeypatch.setattr(artifacts, "_publish_project_chunks_no_clobber", interrupt_after_publication)
+        request = {
+            "operation": "operation_call",
+            "arguments": {"operation_id": "artifact.register", "arguments": {
+                "project_id": project_id, "idempotency_key": "fix9d-source", "path": "input.bin",
+                "role": "test", "classification": "synthetic"}},
+            "execution": {"project_id": project_id, "session_id": session_id,
+                          "request_id": "fix9d-source", "idempotency_key": "fix9d-source"},
+        }
+        with pytest.raises(interrupt_type) as raised:
+            daemon.dispatch(request)
+        assert raised.value is interruption
+        source, = [job for job in daemon.store.list_jobs()
+                   if job["operation"]["request_id"] == "fix9d-source"]
+        stages = [event["metadata"] for event in daemon.store.events(source["job_id"])
+                  if event["event"] == "ArtifactRegisterLocalStage"]
+        assert stages[-1]["stage"] == ("ROOT_RELEASE_UNCONFIRMED" if fail_close else "ROOT_RELEASE_CONFIRMED")
+        assert len(failures) == int(fail_close)
+        if fail_close:
+            assert source["status"] == source["operation"]["status"] == "UNKNOWN"
+            assert source["result"]["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+            assert source["result"]["error"]["details"]["cleanup_status"] == "UNCONFIRMED"
+            assert daemon._job_quiescence_proven(source) is False
+            recovered = daemon.dispatch(_session_mutation_request(
+                "session.recover", project_id, session_id, "fix9d-recover"))
+            assert not recovered["data"]["resolved_jobs"]
+            assert daemon.store.job(source["job_id"])["status"] == "UNKNOWN"
+            assert daemon.store.session_recovery_resolution(source["job_id"]) is None
+            retired = daemon.dispatch(_session_mutation_request(
+                "session.disconnect", project_id, session_id, "fix9d-retire", retire_worker=True))
+            assert retired["error"]["code"] == "SESSION_BUSY"
+            assert worker.disconnect_calls == worker.close_calls == process.wait_calls == 0
+    finally:
+        daemon.close()
+
+
+def test_fix9c_unconfirmed_root_release_cannot_recover_or_retire(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from comsol_mcp import _project_root as project_root
+
+    original_close = project_root.ProjectRootBinding.close
+    failures = []
+
+    def close_with_error(binding):
+        if (binding._api is None and binding._fd is not None
+                and getattr(binding, "_artifact_local_stage_receipt", None) is not None):
+            descriptor = binding._fd
+            os_close = project_root.os.close
+
+            def fail_root_close(fd):
+                if fd == descriptor:
+                    os_close(fd)
+                    failures.append(fd)
+                    raise OSError("injected unconfirmed root release")
+                return os_close(fd)
+
+            with monkeypatch.context() as injection:
+                injection.setattr(project_root.os, "close", fail_root_close)
+                return original_close(binding)
+        return original_close(binding)
+
+    monkeypatch.setattr(project_root.ProjectRootBinding, "close", close_with_error)
+    worker = _InjectedConnectWorker()
+    process = _SyntheticChildProcess(pid=7499)
+    worker._process = process
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda pid: {"alive": pid == process.pid,
+                                     "start_epoch_ms": 123456 if pid == process.pid else None})
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9c-connect"))["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9c-source")
+        assert len(failures) == 1
+        assert source["result"]["error"]["details"]["cleanup_status"] == "UNCONFIRMED"
+        events = daemon.store.events(source["job_id"])
+        stages = [event["metadata"] for event in events if event["event"] == "ArtifactRegisterLocalStage"]
+        assert all(stage["stage"] != "ROOT_RELEASE_CONFIRMED" for stage in stages)
+        final = dict(stages[-1])
+        mac = final.pop("receipt_mac")
+        assert mac == daemon._artifact_attestation(final)
+        assert final["stage"] == "ROOT_RELEASE_UNCONFIRMED"
+        assert final["project_root_release"] != "CONFIRMED"
+        assert daemon._artifact_local_trace(source) is None
+
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9c-recover"))
+        assert recovered["success"] is True, recovered
+        assert not recovered["data"]["resolved_jobs"]
+        after = daemon.store.job(source["job_id"])
+        assert after["status"] == "UNKNOWN" and after["result"] == source["result"]
+        assert daemon.store.session_recovery_resolution(source["job_id"]) is None
+        assert daemon._job_quiescence_proven(after) is False
+        retired = daemon.dispatch(_session_mutation_request(
+            "session.disconnect", project_id, session_id, "fix9c-retire", retire_worker=True))
+        assert retired["error"]["code"] == "SESSION_BUSY", retired
+        assert worker.disconnect_calls == worker.close_calls == process.wait_calls == 0
+
+        # An older authenticated receipt could falsely claim confirmation;
+        # the persisted unconfirmed cleanup result must still block its proof.
+        def events_with_old_false_confirmation(job_id, **kwargs):
+            observed = daemon_events(job_id, **kwargs)
+            for event in observed:
+                if event["event"] == "ArtifactRegisterLocalStage" and event["metadata"]["stage"] == "ROOT_RELEASE_UNCONFIRMED":
+                    receipt = dict(event["metadata"], stage="ROOT_RELEASE_CONFIRMED",
+                                   project_root_release="CONFIRMED")
+                    receipt.pop("receipt_mac")
+                    receipt["receipt_mac"] = daemon._artifact_attestation(receipt)
+                    event["metadata"] = receipt
+            return observed
+
+        daemon_events = daemon.store.events
+        with monkeypatch.context() as injection:
+            injection.setattr(daemon.store, "events", events_with_old_false_confirmation)
+            assert daemon._artifact_local_trace(after) is None
+
+        # A later signed confirmation must not erase an earlier unconfirmed
+        # release, even if the result alone no longer carries that detail.
+        without_cleanup_detail = deepcopy(after)
+        without_cleanup_detail["result"]["error"]["details"].pop("cleanup_status")
+        without_cleanup_detail["operation"]["result"] = without_cleanup_detail["result"]
+
+        def events_with_later_confirmation(job_id, **kwargs):
+            observed = daemon_events(job_id, **kwargs)
+            receipt = dict(stages[-1], stage="ROOT_RELEASE_CONFIRMED", project_root_release="CONFIRMED",
+                           sequence=stages[-1]["sequence"] + 1, previous_mac=stages[-1]["receipt_mac"])
+            receipt.pop("receipt_mac")
+            receipt["receipt_mac"] = daemon._artifact_attestation(receipt)
+            observed.append({"id": max(event["id"] for event in observed) + 1,
+                             "event": "ArtifactRegisterLocalStage", "metadata": receipt})
+            return observed
+
+        with monkeypatch.context() as injection:
+            injection.setattr(daemon.store, "events", events_with_later_confirmation)
+            assert daemon._artifact_local_trace(without_cleanup_detail) is None
+    finally:
+        daemon.close()
+
+
+def test_fix9a_local_unknown_recovers_quiescence_without_model_ref(tmp_path, monkeypatch):
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        connected = daemon.dispatch(_connect_request(project_id, "fix9a-connect"))
+        session_id = connected["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-source")
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-recover"))
+        assert recovered["success"] is True, recovered
+        assert recovered["data"]["resolved_jobs"][0]["quiescence_resolution"] == "PROVEN_AND_AUDITED"
+        after = daemon.store.job(source["job_id"])
+        assert after["status"] == "UNKNOWN" and after["result"] == source["result"]
+        assert after["operation"]["result"] == source["operation"]["result"]
+        assert daemon._job_quiescence_proven(after) is True
+        assert worker.status_calls == []
+        proof = daemon.store.session_recovery_resolution(source["job_id"])["metadata"]
+        assert proof["resolution_scope"] == "ARTIFACT_LOCAL_WORKER_QUIESCENCE_ONLY"
+        assert proof["trace"]["local_effects"]["publication"] == "IN_PROGRESS"
+        assert proof["replay_performed"] is False
+        again = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-recover-again"))
+        assert again["data"]["resolved_jobs"][0]["quiescence_resolution"] == "ALREADY_PROVEN"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("case", ["missing", "tampered", "project", "epoch", "worker_request", "active"])
+def test_fix9a_local_recovery_rejects_incomplete_or_mismatched_evidence(tmp_path, monkeypatch, case):
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        connected = daemon.dispatch(_connect_request(project_id, "fix9a-negative-connect"))
+        session_id = connected["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-negative-source")
+        job_id = source["job_id"]
+        if case in {"missing", "tampered"}:
+            with daemon.store.lock:
+                if case == "missing":
+                    daemon.store.db.execute(
+                        "DELETE FROM job_events WHERE job_id=? AND event='ArtifactRegisterLocalStage'", (job_id,))
+                else:
+                    event = next(event for event in daemon.store.events(job_id)
+                                 if event["event"] == "ArtifactRegisterLocalStage")
+                    altered = dict(event["metadata"], worker_dispatch="FORGED")
+                    daemon.store.db.execute("UPDATE job_events SET metadata=? WHERE id=?",
+                                            (json.dumps(altered), event["id"]))
+        elif case in {"project", "epoch"}:
+            binding = dict(source["metadata"]["runtime_binding"])
+            if case == "project":
+                binding["project_id"] = "wrong-project"
+            else:
+                binding["worker_epoch"] += 1
+            daemon.store.update_job(job_id, "UNKNOWN", {"runtime_binding": binding})
+        elif case == "worker_request":
+            daemon.store.add_event(job_id, "worker_request", {"phase": "submitted", "operation_id": source["operation_id"]})
+        else:
+            with daemon.lock:
+                daemon.running[job_id] = {"started": time.monotonic()}
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-negative-recover"))
+        assert recovered["success"] is True, recovered
+        assert not recovered["data"]["resolved_jobs"]
+        assert daemon.store.session_recovery_resolution(job_id) is None
+        assert daemon._job_quiescence_proven(daemon.store.job(job_id)) is False
+    finally:
+        with daemon.lock:
+            daemon.running.pop(locals().get("job_id"), None)
+        daemon.close()
+
+
+def test_fix9a_local_proof_rejects_changed_event_prefix(tmp_path, monkeypatch):
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9a-prefix-connect"))["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-prefix-source")
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-prefix-recover"))
+        assert recovered["data"]["resolved_jobs"]
+        assert daemon._job_quiescence_proven(daemon.store.job(source["job_id"]))
+        running = next(event for event in daemon.store.events(source["job_id"]) if event["event"] == "RUNNING")
+        with daemon.store.lock:
+            daemon.store.db.execute("UPDATE job_events SET metadata=? WHERE id=?",
+                                    (json.dumps({"tampered": True}), running["id"]))
+        assert daemon._job_quiescence_proven(daemon.store.job(source["job_id"])) is False
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("forgery", ["model_scope", "model_scope_with_ref", "local_effects", "binding_kind"])
+def test_fix9a_forged_proof_cannot_release_local_unknown(tmp_path, monkeypatch, forgery):
+    from comsol_mcp._operation_store import session_recovery_evidence_sha256
+
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9a-forgery-connect"))["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-forgery-source")
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-forgery-recover"))
+        assert recovered["data"]["resolved_jobs"]
+        current = daemon.store.job(source["job_id"])
+        if forgery == "binding_kind":
+            binding = dict(current["metadata"]["runtime_binding"], kind="default_backend")
+            daemon.store.update_job(source["job_id"], "UNKNOWN", {"runtime_binding": binding})
+            assert daemon._job_quiescence_proven(daemon.store.job(source["job_id"])) is False
+            return
+        event = daemon.store.session_recovery_resolution(source["job_id"])
+        forged = dict(event["metadata"])
+        forged.pop("evidence_sha256")
+        if forgery in {"model_scope", "model_scope_with_ref"}:
+            forged["resolution_scope"] = "WORKER_REQUEST_QUIESCENCE_ONLY"
+        else:
+            forged["trace"] = {**forged["trace"], "local_effects": {"publication": "NOT_STARTED"}}
+        if forgery == "model_scope_with_ref":
+            forged["model_ref"] = {"session_id": session_id, "model_tag": "forged"}
+            forged["model_revision"] = {"observed_revision": 0}
+            forged["source_result_sha256"] = session_recovery_evidence_sha256({
+                "source_result": daemon._redact_session_worker_event(dict(current["result"]))})
+        forged["evidence_sha256"] = session_recovery_evidence_sha256(forged)
+        with daemon.store.lock:
+            daemon.store.db.execute("UPDATE job_events SET metadata=? WHERE id=?",
+                                    (json.dumps(forged), event["id"]))
+        current = daemon.store.job(source["job_id"])
+        pointer = dict(current["metadata"]["session_recovery_resolution"])
+        pointer["evidence_sha256"] = forged["evidence_sha256"]
+        updates = {"session_recovery_resolution": pointer}
+        if forgery == "model_scope_with_ref":
+            pointer.update(model_ref=forged["model_ref"], model_revision=0)
+            updates["execution"] = dict(current["metadata"]["execution"], model_ref=forged["model_ref"])
+        daemon.store.update_job(source["job_id"], "UNKNOWN", updates)
+        assert daemon._job_quiescence_proven(daemon.store.job(source["job_id"])) is False
+    finally:
+        daemon.close()
+
+
+def test_fix9a_recovery_refuses_concurrent_scheduled_work(tmp_path, monkeypatch):
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    entered, release = threading.Event(), threading.Event()
+    future = None
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9a-busy-connect"))["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-busy-source")
+        context = daemon.session_registry.get(project_id, session_id)
+        def accepted_work():
+            entered.set()
+            assert release.wait(timeout=3)
+        future = daemon.session_scheduler.submit(context, accepted_work)
+        assert entered.wait(timeout=2)
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-busy-recover"))
+        assert recovered["data"]["admission_fence"] == "UNAVAILABLE", recovered
+        assert not recovered["data"]["resolved_jobs"]
+        assert daemon._job_quiescence_proven(daemon.store.job(source["job_id"])) is False
+    finally:
+        release.set()
+        if future is not None:
+            future.result(timeout=3)
+        daemon.close()
+
+
+def test_fix9a_prepublication_failure_does_not_freeze_session(tmp_path, monkeypatch):
+    from comsol_mcp import _artifact_store as artifacts
+
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9a-failed-connect"))["data"]["session_id"]
+        root = Path(daemon.project_authority.get_project(project_id)["workspace"])
+        (root / "input.bin").write_bytes(b"local directory failure")
+        request = {"operation": "operation_call", "arguments": {
+            "operation_id": "artifact.register", "arguments": {
+                "path": "input.bin", "role": "test", "classification": "synthetic"}},
+            "execution": {"project_id": project_id, "session_id": session_id,
+                          "request_id": "fix9a-failed-source", "idempotency_key": "fix9a-failed-source"}}
+        with monkeypatch.context() as inject:
+            def fail(*_args, **_kwargs):
+                raise artifacts._RegisteredDirectoryFailure(PermissionError("injected"),
+                                                            created=1, create_attempted=True)
+            inject.setattr(artifacts, "_ensure_pinned_registered_directory", fail)
+            result = daemon.dispatch(request)
+        assert result["error"]["code"] == "ARTIFACT_DIRECTORY_ERROR", result
+        assert result["data"]["engine_dispatched"] is False
+        assert result["error"]["safe_retry"] is False
+        job = daemon.store.job(result["execution"]["job_id"])
+        assert job["status"] == "FAILED"
+        assert not [event for event in daemon.store.events(job["job_id"]) if event["event"] == "worker_request"]
+        assert not daemon._session_has_unresolved_jobs(project_id, session_id)
+        request["execution"].update(request_id="fix9a-after-failed", idempotency_key="fix9a-after-failed")
+        retry = daemon.dispatch(request)
+        assert retry["success"] is True, retry
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("detach_first", [False, True])
+def test_fix9a_local_recovery_allows_guarded_retirement(tmp_path, monkeypatch, detach_first):
+    worker = _InjectedConnectWorker()
+    process = _SyntheticChildProcess(pid=7499)
+    worker._process = process
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda pid: {"alive": pid == process.pid, "start_epoch_ms": 123456 if pid == process.pid else None})
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        session_id = daemon.dispatch(_connect_request(project_id, "fix9a-retire-connect"))["data"]["session_id"]
+        source = _fix9a_local_unknown(daemon, project_id, session_id, monkeypatch, "fix9a-retire-source")
+        blocked = daemon.dispatch(_session_mutation_request(
+            "session.disconnect", project_id, session_id, "fix9a-retire-before-proof", retire_worker=True))
+        assert blocked["error"]["code"] == "SESSION_BUSY", blocked
+        assert worker.disconnect_calls == worker.close_calls == 0
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix9a-retire-recover"))
+        assert recovered["data"]["resolved_jobs"]
+        if detach_first:
+            detached = daemon.dispatch(_session_mutation_request(
+                "session.disconnect", project_id, session_id, "fix9a-detach"))
+            assert detached["success"] is True, detached
+        retired = daemon.dispatch(_session_mutation_request(
+            "session.disconnect", project_id, session_id, "fix9a-retire-after-proof", retire_worker=True))
+        assert retired["success"] is True, retired
+        assert retired["data"]["worker_retirement"]["child_reaped"] is True
+        assert daemon.store.job(source["job_id"])["status"] == "UNKNOWN"
+        assert worker.close_calls == 1 and process.wait_calls == 1
+    finally:
+        daemon.close()
+
+
 def test_session_connect_uses_injected_worker_and_observed_shared_peer_without_globals(tmp_path):
     import comsol_mcp._server as server
 
