@@ -48,7 +48,7 @@ def test_bound_installed_runtime_reaches_core_resolver_but_t037_blocks_birth(
     monkeypatch.setattr(daemon, "_authorize_server_control", lambda *args: None)
     monkeypatch.setattr(
         daemon, "_require_t037_policy",
-        lambda *args: (_ for _ in ()).throw(
+        lambda *args, **kwargs: (_ for _ in ()).throw(
             ExecutionContractError("T037_POLICY_UNVERIFIED", "task-specific isolation is unverified")
         ),
     )
@@ -74,5 +74,49 @@ def test_bound_installed_runtime_reaches_core_resolver_but_t037_blocks_birth(
         assert daemon._session_t037_process_factories == {}
         assert daemon._session_server_handles == {}
         assert candidate["gates"]["original_Popen_or_Windows_handle"] == "NOT_BORN"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("profile_kind", ["v1", "unknown_v2_schema"])
+@pytest.mark.parametrize("boundary", ["policy", "session_start", "session_start_without_policy"])
+def test_unrecognized_profile_cannot_bypass_t037_policy(tmp_path, monkeypatch, profile_kind, boundary):
+    from tests.test_windows_t037 import parsed_profile
+
+    if profile_kind == "v1":
+        profile = parsed_profile()
+    else:
+        profile = windows_t037.WindowsT037ProfileV2(
+            windows_host_profile(), "d" * 64, {}, "SOFTWARE_ONLY", wrapper_schema="unknown",
+        )
+
+    class IncorrectlyVerifiedObserver:
+        def assess_profile(self, selected, *, workspace_root=None):
+            assert selected is profile
+            return windows_t037.T037PolicyAssessment(
+                "VERIFIED", (), profile.source_sha256, profile.host_fingerprint_sha256,
+            )
+
+    monkeypatch.setattr(windows_t037, "WindowsT037Observer", IncorrectlyVerifiedObserver)
+    daemon = ControlDaemon(tmp_path / "control-home")
+    daemon._windows_t037_profile = profile
+    monkeypatch.setattr(daemon, "_authorize_server_control", lambda *args: None)
+    monkeypatch.setattr(daemon, "_new_t037_session_factory",
+                        lambda *args: pytest.fail("unrecognized profile reached factory creation"))
+    monkeypatch.setattr(daemon.store, "begin",
+                        lambda **kwargs: pytest.fail("unrecognized profile reached durable admission"))
+    if boundary == "session_start_without_policy":
+        monkeypatch.setattr(daemon, "_require_t037_policy", lambda *args, **kwargs: None)
+    try:
+        with pytest.raises(ExecutionContractError) as captured:
+            if boundary == "policy":
+                daemon._require_t037_policy("code.execute_java")
+            else:
+                daemon._dispatch_session_start({
+                    "project_id": "project-a", "runtime_id": "runtime-a", "idempotency_key": "start-a",
+                }, {})
+        assert captured.value.code == "T037_POLICY_UNVERIFIED"
+        assert captured.value.details["dispatch_performed"] is False
+        assert captured.value.details["reason_codes"] == ["T037_PROFILE_SCHEMA_UNVERIFIED"]
     finally:
         daemon.close()

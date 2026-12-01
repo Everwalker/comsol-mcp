@@ -71,93 +71,83 @@ def test_real_constructor_and_ready_bind_ipv4_even_when_default_prefers_ipv6(jav
 
 
 def test_full_python_fixed_startup_rejects_ordinary_popen_as_original_t037_owner(java_setup,monkeypatch,tmp_path):
-    """Ordinary local children cannot supply the private Windows HANDLE owner.
-
-    The earlier successful software-factory probe is historical. This stronger
-    consumer must refuse its missing native owner, even with valid ready/PID
-    observations. The Java-only constructor probes retain their original scope.
-    """
+    """Real ordinary JVM cannot supply the private original Windows HANDLE."""
+    from tests._prepared_launch_software_fixture import enter_test, worker_start
     base,java,classes,classpath=java_setup
-    # Reserve both candidate numbers simultaneously, then try each exact number
-    # once. A collision is a test failure, not a request to choose another port.
-    with ExitStack() as stack:
-        reservations=[stack.enter_context(socket.socket(socket.AF_INET,socket.SOCK_STREAM)) for _ in range(2)]
-        for reservation in reservations:reservation.bind(('127.0.0.1',0))
-        server_port,worker_port=[s.getsockname()[1] for s in reservations]
-    host,_=network_profile_and_plan();grants=list(host.windows_isolation.wfp_grants)
-    grants[0]=replace(grants[0],remote_ports=(server_port,));grants[1]=replace(grants[1],local_ports=(server_port,))
-    grants[2]=replace(grants[2],local_ports=(worker_port,))
-    factory=factory_for(replace(host,windows_isolation=replace(host.windows_isolation,wfp_grants=tuple(grants))))
-    runtime=_startup_runtime(tmp_path/'server-fixture')
+    actual_identity=worker_module.process_identity
     original_popen=subprocess.Popen
     original_children=[];launches=[]
-    # This does not authorize Windows or emulate native isolation. Both real
-    # test children are local, ordinary, unconnected software harnesses.
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'preflight',lambda self:None)
-    def software_factory(self,command,**options):
-        assert self is factory
-        if '-portfile' in command:
-            code=textwrap.dedent('''
-                import pathlib,socket,sys
-                with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
-                    listener.bind(('127.0.0.1',int(sys.argv[1])));listener.listen(1)
-                    pathlib.Path(sys.argv[2]).write_text(str(listener.getsockname()[1]))
-                    while True:
-                        connection,address=listener.accept();connection.close()
-            ''')
-            actual=[sys.executable,'-c',code,command[command.index('-port')+1],command[command.index('-portfile')+1]]
-            role='software-server'
-        else:
-            actual=list(command);role='software-unconnected-java-worker'
-        child=original_popen(actual,**options)
-        original_children.append(child)
-        launches.append({'role':role,'requested_command':list(command),'actual_command':actual,'pid':child.pid})
-        return child
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',software_factory)
-    monkeypatch.setenv('JAVA_TOOL_OPTIONS','-Djava.net.preferIPv6Addresses=true')  # this test's ordinary JVM only
-    launcher=server.OwnedServerLauncher(process_factory=factory,platform_name='darwin',ready_timeout_s=15,poll_interval_s=0.02)
-    paths=worker_module.JavaWorkerPaths(COMSOL_ROOT,JDK11,project_root=tmp_path)
-    worker=worker_module.PersistentJavaWorker(paths,state_dir=tmp_path/'worker',process_factory=factory)
-    record={'scope':'FULL_PYTHON_STARTUP_WITH_LOCAL_SOFTWARE_FACTORY_NOT_T037_NATIVE',
-        'production_source_sha256':digest(JAVA_SOURCE),'profile_sha256':factory.profile.sha256,
-        'source_profile_sha256':factory.profile.source_sha256,'native_preflight_replaced_in_test_only':True,
-        'expected_server_port':server_port,'expected_worker_port':worker_port,
-        'COMSOL_Server_GUI_starts':0,'Windows_host_changes':0,'native_admission':'NOT_RUN'}
-    try:
-        handle=launcher.start(runtime,'project','session')
+    with ExitStack() as stack:
+        enter_test(stack)
+        factory,worker,processes,commands,compiled,health,reads=worker_start(monkeypatch,tmp_path/'prepared')
+        api=factory._api;env=api._prepared_fixture;model=api._software_child_model
+        server_port=factory.network_intent.server_listen_port
+        worker_port=factory.network_intent.worker_listen_port
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reservation:
+            reservation.bind(('127.0.0.1',worker_port))
+        launcher=server.OwnedServerLauncher(process_factory=factory,platform_name='win32',
+            process_identity_reader=lambda pid:dict(alive=model['alive'],start_epoch_ms=123456),
+            listener_reader=lambda port:[(456,server.CanonicalSocket('127.0.0.1',port))] if model['alive'] else [],
+            ready_timeout_s=0.1,poll_interval_s=0.001)
+        handle=launcher.start(env.runtime(),'project','session')
+        monkeypatch.setattr(worker_module,'process_identity',actual_identity)
         monkeypatch.setattr(worker_module.socket,'create_connection',lambda *a,**kw:pytest.fail('RPC without original T037 owner'))
-        with pytest.raises(worker_module.JavaWorkerError) as caught:worker.start(startup_timeout_s=30)
-        ready=json.loads((worker.state_dir/'worker_endpoint.json').read_text())
-        assert caught.value.execution_state_unknown and worker._startup_unknown is caught.value
-        assert handle.endpoint==handle.expected_endpoint==factory.network_endpoint('server')
-        assert worker._expected_endpoint==('127.0.0.1',worker_port)
-        assert handle.network_intent==worker._network_intent==factory.network_intent
-        assert ready['host']=='127.0.0.1' and ready['port']==worker_port and ready['pid']==worker._process.pid
-        assert ready['process_start_epoch_ms']==worker_module.process_identity(worker._process.pid)['start_epoch_ms']
-        assert worker._fixed_process is worker._process and worker._fixed_launch_owner is None
-        assert t037._native_g2_session_launch_owner(worker._process) is None
-        assert worker._listener_identity is None and worker._port is None and worker._generation is None
-        with pytest.raises(worker_module.JavaWorkerError):worker.endpoint
-        with pytest.raises(worker_module.JavaWorkerError):worker.close()
-        cache=json.loads((worker._classes_dir/'cache_receipt.json').read_text())
-        assert cache['source_sha256']==digest(JAVA_SOURCE)
-        record.update(state='SOFTWARE_STARTUP_REFUSED_NO_ORIGINAL_T037_OWNER',server_endpoint={'host':handle.endpoint.address,'port':handle.endpoint.port},
-            worker_expected_endpoint=worker._expected_endpoint,
-            ready={k:v for k,v in ready.items() if k!='token'},ready_token_matches_launch=ready['token']==worker._token,
-            ordinary_popen_is_not_native_owner=True,worker_identity='UNKNOWN_ORIGINAL_PROCESS_RETAINED',RPC_calls=0,
-            worker_compile_receipt=cache,actual_worker_class_sha256=digest(worker._classes_dir/'comsol_mcp/worker_java/PersistentComsolWorker.class'))
-        stopped=launcher.stop(handle,timeout_s=5)
-        record['production_cleanup']={'worker_original_retained':worker._process is not None,'server_stop':stopped}
-    except BaseException as exc:
-        record.update(state='FAILED_SOFTWARE_STARTUP',error_type=type(exc).__name__,message=str(exc),
-            worker_unknown=worker._startup_unknown is not None,original_worker_retained=worker._process is not None)
-        raise
-    finally:
-        # Test-fixture owner finalization of only the exact harmless Popen
-        # objects created above; never PID lookup or production unknown cleanup.
-        cleanup=[]
-        for child in original_children:
-            if child.poll() is None:child.terminate()
-            code=child.wait(timeout=10);cleanup.append({'pid':child.pid,'returncode':code,'exact_original_popen_reaped':True})
-        record['launches']=launches;record['test_fixture_original_children_cleanup']=cleanup
-        (base/'full-python-startup.json').write_text(json.dumps(record,indent=2,default=lambda x:x.__dict__)+'\n')
+        monkeypatch.setattr(worker,'health',lambda **kw:pytest.fail('health without original T037 owner'))
+        def software_factory(self,command,**options):
+            from comsol_mcp._windows_t037_admission import _factory_birth_scope, _factory_static_a_scope, _require_factory_runtime
+            with _factory_birth_scope(self), _factory_static_a_scope(self):
+                self.preflight()
+                _require_factory_runtime(self)
+                assert self is factory and '--endpoint-file' in command
+                from comsol_mcp._windows_t037_launch_inputs import consume_launch_inputs
+                inputs=consume_launch_inputs(self,command,options,'worker')
+                inputs.verify_protected_material(self)
+                endpoint=env.Path(command[command.index('--endpoint-file')+1])._host()
+                lock_root=env.Path(command[command.index('--server-lock-root')+1])._host()
+                actual=[str(java),'-Djava.io.tmpdir='+str(tmp_path),'-Djava.net.preferIPv6Addresses=true',
+                    '-cp',str(classes)+os.pathsep+classpath,'comsol_mcp.worker_java.PersistentComsolWorker',
+                    '--port',str(worker_port),'--endpoint-file',str(endpoint),
+                    '--server-lock-root',str(lock_root),'--generation','1']
+                environment=dict(os.environ,COMSOL_MCP_WORKER_TOKEN=options['env']['COMSOL_MCP_WORKER_TOKEN'])
+                child=original_popen(actual,cwd=str(tmp_path),env=environment,
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                original_children.append(child)
+                launches.append(dict(requested_command=list(command),actual_command=actual,pid=child.pid))
+                return child
+        monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',software_factory)
+        record={'scope':'PREPARED_MANIFEST_WITH_ORDINARY_LOCAL_JVM_NOT_T037_NATIVE',
+            'production_source_sha256':digest(JAVA_SOURCE),'profile_sha256':factory.profile.sha256,
+            'source_profile_sha256':factory.profile.source_sha256,
+            'expected_server_port':server_port,'expected_worker_port':worker_port,
+            'COMSOL_Server_GUI_starts':0,'Windows_host_changes':0,'native_admission':'NOT_RUN'}
+        try:
+            with pytest.raises(worker_module.JavaWorkerError) as caught:worker.start(startup_timeout_s=30)
+            ready=json.loads((worker.state_dir/'worker_endpoint.json').read_text())
+            assert caught.value.execution_state_unknown and worker._startup_unknown is caught.value
+            assert handle.endpoint==handle.expected_endpoint==factory.network_endpoint('server')
+            assert worker._expected_endpoint==('127.0.0.1',worker_port)
+            assert handle.network_intent==worker._network_intent==factory.network_intent
+            assert ready['host']=='127.0.0.1' and ready['port']==worker_port and ready['pid']==worker._process.pid
+            assert ready['process_start_epoch_ms']==actual_identity(worker._process.pid)['start_epoch_ms']
+            assert worker._fixed_process is worker._process and worker._fixed_launch_owner is None
+            assert t037._native_g2_session_launch_owner(worker._process) is None
+            assert worker._listener_identity is None and worker._port is None and worker._generation is None
+            with pytest.raises(worker_module.JavaWorkerError):worker.endpoint
+            with pytest.raises(worker_module.JavaWorkerError):worker.close()
+            record.update(state='SOFTWARE_STARTUP_REFUSED_NO_ORIGINAL_T037_OWNER',
+                ready={k:v for k,v in ready.items() if k!='token'},ready_token_matches_launch=ready['token']==worker._token,
+                ordinary_popen_is_not_native_owner=True,worker_identity='UNKNOWN_ORIGINAL_PROCESS_RETAINED',RPC_calls=0,
+                actual_worker_class_sha256=digest(classes/'comsol_mcp/worker_java/PersistentComsolWorker.class'))
+            stopped=launcher.stop(handle,timeout_s=5)
+            record['production_cleanup']={'worker_original_retained':worker._process is not None,'server_stop':stopped}
+        except BaseException as exc:
+            record.update(state='FAILED_SOFTWARE_STARTUP',error_type=type(exc).__name__,message=str(exc),
+                worker_unknown=worker._startup_unknown is not None,original_worker_retained=worker._process is not None)
+            raise
+        finally:
+            cleanup=[]
+            for child in original_children:
+                if child.poll() is None:child.terminate()
+                code=child.wait(timeout=10);cleanup.append({'pid':child.pid,'returncode':code,'exact_original_popen_reaped':True})
+            record['launches']=launches;record['test_fixture_original_children_cleanup']=cleanup
+            (base/'full-python-startup.json').write_text(json.dumps(record,indent=2,default=lambda x:x.__dict__)+'\n')

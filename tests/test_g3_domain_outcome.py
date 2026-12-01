@@ -74,6 +74,14 @@ class _Worker:
     def __init__(self) -> None:
         self.generation = 1
         self.submitted: list[tuple[str, dict]] = []
+        self._model = _EmptyInventoryModel()
+
+    def client(self):
+        return self
+
+    def model(self, model_tag):
+        assert model_tag == "model"
+        return self._model
 
     def submit(self, kind, payload, **kwargs):
         self.submitted.append((kind, dict(payload)))
@@ -81,6 +89,21 @@ class _Worker:
 
     def operation_context(self, *_args, **_kwargs):
         return nullcontext()
+
+
+class _EmptyTagCollection:
+    """A complete, explicitly empty collection for the synthetic model."""
+
+    def tags(self):
+        return []
+
+
+class _EmptyInventoryModel:
+    def func(self):
+        return _EmptyTagCollection()
+
+    def component(self):
+        return _EmptyTagCollection()
 
 
 def _service(tmp_path):
@@ -625,21 +648,42 @@ def test_solver_route_unknown_clear_readback_stays_unknown():
 
 
 def _daemon(tmp_path, monkeypatch, behaviour):
-    service, _adapter, _ref = _service(tmp_path)
+    service, _adapter, ref = _service(tmp_path)
     calls = _inject(monkeypatch, behaviour)
+    project_root = tmp_path / "projects"
+    project_root.mkdir()
     daemon = ControlDaemon(tmp_path / "control", service=service, worker=_Worker(),
+                           project_root=project_root,
                            registry={WRITE_OPERATION: lambda args: {"success": True, "data": args}})
-    return daemon, calls
+    project = daemon.dispatch({
+        "operation": "project.create",
+        "arguments": {"label": "domain-outcome", "workspace": "domain-outcome",
+                      "policy": {"permissions": ["inspect", "project_write"]}},
+        "execution": {"idempotency_key": "domain-outcome-project"},
+    })
+    assert project["success"] is True, project
+    project_id = project["data"]["project"]["project_id"]
+    daemon.backend.worker_identity = {
+        "runtime_id": "domain-outcome-runtime",
+        "worker_instance_id": "domain-outcome-worker",
+        "connection_epoch": 1,
+        "server_instance_id": "server",
+        "endpoint": "127.0.0.1:2036",
+    }
+    daemon.backend._bind_model_project(ref.as_dict(), project_id)
+    daemon.backend.persist()
+    return daemon, calls, project_id
 
 
-def _dispatch(daemon, key="k-1", request_id="r-1"):
+def _dispatch(daemon, project_id, key="k-1", request_id="r-1"):
     return daemon.dispatch({
         "operation": WRITE_OPERATION, "arguments": {},
         # These tests exercise the legacy default backend lane.  The ModelRef
         # carries its ledger session identity; omitting an outer session_id is
         # the explicit default-session contract and does not fabricate a
         # project-attributed SessionRuntimeContext.
-        "execution": {"model_ref": {"schema_version": 1, "session_id": "session",
+        "execution": {"project_id": project_id,
+                      "model_ref": {"schema_version": 1, "session_id": "session",
                                                              "server_instance_id": "server",
                                                              "model_tag": "model", "generation": 1},
                       "expected_revision": 0, "idempotency_key": key, "request_id": request_id},
@@ -647,13 +691,14 @@ def _dispatch(daemon, key="k-1", request_id="r-1"):
 
 
 def test_a_failed_domain_operation_reaches_the_job_as_a_failure(tmp_path, monkeypatch):
-    daemon, _calls = _daemon(tmp_path, monkeypatch, lambda: {
+    daemon, _calls, project_id = _daemon(tmp_path, monkeypatch, lambda: {
         "status": {"ok": False, "status": "FAILED", "failed_count": 1},
         "failed": [{"error": {"code": "PROPERTY_TYPE_MISMATCH", "message": "refused"}}]})
     try:
-        result = _dispatch(daemon)
+        result = _dispatch(daemon, project_id)
         job_id = result["execution"]["job_id"]
-        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id}})
+        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id},
+                               "execution": {"project_id": project_id}})
 
         assert result["success"] is False
         assert mcp_result(result).isError is True
@@ -664,29 +709,31 @@ def test_a_failed_domain_operation_reaches_the_job_as_a_failure(tmp_path, monkey
 
 
 def test_an_unknown_domain_operation_blocks_later_work_and_is_never_replayed(tmp_path, monkeypatch):
-    daemon, calls = _daemon(tmp_path, monkeypatch, lambda: {
+    daemon, calls, project_id = _daemon(tmp_path, monkeypatch, lambda: {
         "status": "EXECUTION_STATE_UNKNOWN", "execution_state_unknown": True,
         "cleanup": {"created": True, "cleanup_failed": True}})
     try:
-        first = _dispatch(daemon)
+        first = _dispatch(daemon, project_id)
         job_id = first["execution"]["job_id"]
-        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id}})
+        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id},
+                               "execution": {"project_id": project_id}})
 
         assert first["success"] is False
         assert job["data"]["status"] == "UNKNOWN"
         # The original job keeps its own result and worker-request evidence.
         assert job["data"]["result"]["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
-        log = daemon.dispatch({"operation": "job_log", "arguments": {"job_id": job_id, "limit": 50}})
+        log = daemon.dispatch({"operation": "job_log", "arguments": {"job_id": job_id, "limit": 50},
+                               "execution": {"project_id": project_id}})
         assert any(event["event"] in {"RUNNING", "UNKNOWN"} for event in log["data"]["events"])
 
         # The same idempotency key is answered from the durable record: the lost
         # request is never resubmitted.
-        again = _dispatch(daemon, key="k-1", request_id="r-1")
+        again = _dispatch(daemon, project_id, key="k-1", request_id="r-1")
         assert again["execution"]["job_id"] == job_id
         assert len(calls) == 1
 
         # A new request is refused until the unknown job is reconciled.
-        blocked = _dispatch(daemon, key="k-2", request_id="r-2")
+        blocked = _dispatch(daemon, project_id, key="k-2", request_id="r-2")
         assert blocked["success"] is False
         assert blocked["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
         assert "reconcile unfinished engine work" in blocked["error"]["message"]
@@ -704,11 +751,12 @@ def test_a_proven_prewrite_refusal_does_not_block_the_next_request(tmp_path, mon
             raise PreWriteRefusal("PROPERTY_TYPE_MISMATCH", "no mutation was dispatched")
         return {"status": {"ok": True, "status": "APPLIED"}, "applied": [{"name": "k"}]}
 
-    daemon, calls = _daemon(tmp_path, monkeypatch, refuse_once)
+    daemon, calls, project_id = _daemon(tmp_path, monkeypatch, refuse_once)
     try:
-        refused = _dispatch(daemon, key="k-a", request_id="r-a")
+        refused = _dispatch(daemon, project_id, key="k-a", request_id="r-a")
         job_id = refused["execution"]["job_id"]
-        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id}})
+        job = daemon.dispatch({"operation": "job_result", "arguments": {"job_id": job_id},
+                               "execution": {"project_id": project_id}})
 
         assert refused["success"] is False
         assert refused["error"]["code"] == "PROPERTY_TYPE_MISMATCH"
@@ -717,7 +765,7 @@ def test_a_proven_prewrite_refusal_does_not_block_the_next_request(tmp_path, mon
 
         # Nothing was dispatched, so the revision is untouched and the next
         # request is not blocked by an unresolved engine state.
-        second = _dispatch(daemon, key="k-b", request_id="r-b")
+        second = _dispatch(daemon, project_id, key="k-b", request_id="r-b")
         assert second["success"] is True, second.get("error")
         assert second["execution"]["revision"] == 1
         assert len(calls) == 2

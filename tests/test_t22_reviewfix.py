@@ -172,33 +172,37 @@ class T22ReviewfixTests(unittest.TestCase):
         service = ExecutionService.__new__(ExecutionService)
         service.ledger = SimpleNamespace(session_id="session", permissions=set(permissions))
         service.project_root = ROOT
+        callback_calls = []
         try:
             service.execute_legacy(
                 tool_name,
-                lambda args: {"success": True, "data": {}},
+                lambda args: callback_calls.append(args) or {"success": True, "data": {}},
                 arguments,
                 session_id=session_id,
                 effect=effect,
             )
         except ExecutionContractError as exc:
+            assert callback_calls == []
             return exc.code
         return "RETURNED"
 
-    def test_only_server_resolved_exact_inspect_reaches_session_read_permission(self):
+    def test_inspect_requires_session_write_even_with_an_inspect_effect(self):
         for alias in ("material_group_manage", "physics_multiphysics_manage"):
-            with self.subTest(alias=alias):
-                self.assertEqual(
-                    self._service_error(alias, {"action": "inspect"}, effect="inspect"),
-                    "MODEL_IDENTITY_MISMATCH",
-                )
-                self.assertEqual(
-                    self._service_error(alias, {"action": "inspect"}),
-                    "MODEL_IDENTITY_MISMATCH",
-                )
-                self.assertEqual(
-                    self._service_error(alias, {"action": "update"}),
-                    "PERMISSION_DENIED",
-                )
+            for effect in (None, "inspect"):
+                with self.subTest(alias=alias, effect=effect):
+                    self.assertEqual(
+                        self._service_error(alias, {"action": "inspect"}, effect=effect),
+                        "PERMISSION_DENIED",
+                    )
+                    self.assertEqual(
+                        self._service_error(alias, {"action": "inspect"}, effect=effect,
+                                            permissions=("project_write",)),
+                        "MODEL_IDENTITY_MISMATCH",
+                    )
+            self.assertEqual(
+                self._service_error(alias, {"action": "update"}),
+                "PERMISSION_DENIED",
+            )
 
     def test_client_fields_or_invalid_actions_cannot_forge_inspect_permission(self):
         for arguments in (
@@ -233,7 +237,7 @@ class T22ReviewfixTests(unittest.TestCase):
     def test_action_resolver_and_direct_registry_routes_are_fail_closed(self):
         for operation in ("material.group_manage", "physics.multiphysics_manage"):
             self.assertEqual(EFFECTS[operation], "DYNAMIC")
-            self.assertEqual(execution_effect(operation, {"action": "inspect"}), "READ")
+            self.assertEqual(execution_effect(operation, {"action": "inspect"}), "DYNAMIC")
             for arguments in (
                 {},
                 {"action": "update"},

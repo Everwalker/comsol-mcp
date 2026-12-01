@@ -81,7 +81,7 @@ def _decode(response):
 class T35Python310FallbackTests(unittest.TestCase):
     def setUp(self):
         self._temporary_directory = tempfile.TemporaryDirectory(
-            prefix="t35-luna-", dir=Path(__file__).resolve().parents[1],
+            prefix="t35-luna-",
         )
         self.store = _make_store(Path(self._temporary_directory.name) / "t35-succeeded.sqlite")
 

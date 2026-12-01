@@ -191,7 +191,11 @@ def test_probe_success_actual_private_target_readback_and_precise_cleanup_one_ti
     assert d['cleanup']['model_removed'] and d['cleanup']['artifact_deleted'] and d['cleanup']['private_ref_retired'];assert w.tags()==['m'];assert out['execution']['revision']==1
     private=d['private_model_identity']['model_ref']
     with pytest.raises(ExecutionContractError):b.service.ledger._state_for(model_ref_from_mapping(private))
-    if kind=='invoke':assert d['typed_return']['kind']==('node_ref' if setter else 'value')
+    if kind=='invoke':
+        inner=d['probe_result_evidence']['data']
+        assert d['capability']==inner['capability']
+        assert d['capability']['runtime_version']==inner['evidence']['descriptor']['runtime_version']
+        assert d['typed_return']['kind']==('node_ref' if setter else 'value')
     else:assert d['created_path']==path('created') and d['readback']['private_after'][0]['observations']['tags'][-1]=='created'
 
 @pytest.mark.parametrize('case',['revision','empty_readback','wrong_kind','extra','untyped','claimed_read','unknown_method','compute_only','write_only','wrongref','refextra','refboolean'])
@@ -305,7 +309,7 @@ def test_original18_publication_contract_matches_frozen_A_semantics(action):
         'entrypoints':[action,entry.mcp_tool_name,'registry_call','operation_call'],
         'effect_resolution':'api.invoke: pure exact overload at project ACL; actual receiver/interface/version before write ticket; caller declaration is assertion only',
         'verification_scope':'software implementation only; native capability/dependency verification remains separately UNVERIFIED',
-        'limits':['same-list copy only until cross-parent tag-path native verification','remove refuses unknown dependency coverage','selection geometric revision and spatial/object adapters remain unsupported'],
+        'limits':['same-list copy only until cross-parent tag-path native verification','node.remove has a separate model-root NodeGroup ungroup route; ordinary/nested removal requires explicit target-subtree consent, reports external-reference risk UNSCANNED, and observes only candidate-vocabulary non-target fields, not complete preservation','selection geometric revision and spatial/object adapters remain unsupported'],
     }
     assert actual['runtime_dispatch_contract']==expected
 
@@ -368,12 +372,13 @@ def test_unknown_branch_owned_epoch_fenced_before_new_key_ticket_or_receiver(env
             return value
         monkeypatch.setattr(b.store,'get_metadata',metadata)
         if case=='guard_persist':
-            put=b.store.put_metadata
-            def put_record(table,key,value):
-                if table=='revisions' and value.get('model_ref',{}).get('model_tag','').startswith('mcp_branch_') and value.get('dirty'):
+            persist_snapshot=b.store.persist_runtime_snapshot
+            def persist_guarded_snapshot(state,*args,**kwargs):
+                if any(tag.startswith('mcp_branch_') and model['dirty']
+                       for tag,model in state['models'].items()):
                     raise RuntimeError('owned-guard-persist-original')
-                return put(table,key,value)
-            monkeypatch.setattr(b.store,'put_metadata',put_record)
+                return persist_snapshot(state,*args,**kwargs)
+            monkeypatch.setattr(b.store,'persist_runtime_snapshot',persist_guarded_snapshot)
     elif case=='persist':monkeypatch.setattr(b,'persist',lambda:(_ for _ in ()).throw(RuntimeError('bind-persist-original')))
     elif case=='source_guard':
         load=w.load

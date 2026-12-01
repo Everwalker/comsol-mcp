@@ -600,6 +600,8 @@ def _export_table(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
         raise _fail("DESTINATION_EXISTS", "parameter export destination already exists")
     if not output_path.parent.is_dir():
         raise _fail("INVALID_DESTINATION", "parameter export destination directory must already exist")
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
     _check_managed_guards(context, worker, model_tag)
     groups, rows = _verified_projection(worker, model_tag)
     _check_managed_guards(context, worker, model_tag, after_read=True)
@@ -614,7 +616,9 @@ def _export_table(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
     registration = None
     try:
         _check_managed_guards(context, worker, model_tag, after_read=True)
-        publication = publish_parameter_table_bytes_no_clobber(root, destination, raw)
+        publication = publish_parameter_table_bytes_no_clobber(
+            root, destination, raw, expected_project_identity=expected_project_identity,
+        )
         published = True
         if publication.get("sha256") != digest or publication.get("size_bytes") != len(raw):
             raise _fail("ARTIFACT_IDENTITY_MISMATCH", "published parameter table failed digest/size verification",
@@ -637,6 +641,8 @@ def _export_table(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
                 "parameter_table_format": fmt,
                 "parameter_table_schema": FORMAT_VERSION,
             },
+            project_root_binding=admitted_root_binding,
+            expected_project_identity=expected_project_identity,
         )
         _check_managed_guards(context, worker, model_tag, after_read=True)
     except Exception as exc:

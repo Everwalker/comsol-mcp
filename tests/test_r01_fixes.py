@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from types import SimpleNamespace
+import json
 import pytest
 
 from mcp.server.fastmcp import FastMCP
@@ -25,6 +26,7 @@ from comsol_mcp._g3_w20_validation import (
     ObservationRef,
     STATUS_PASS,
     STATUS_FAIL,
+    STATUS_INCOMPLETE,
     STATUS_UNVERIFIED,
     STATUS_UNKNOWN,
     validate_solution,
@@ -34,7 +36,6 @@ from comsol_mcp._g3_w20_validation import (
     ConvergenceStudy,
     ConvergenceStep,
 )
-from comsol_mcp._artifact_store import ArtifactStore
 from comsol_mcp._operation_store import OperationStore
 from comsol_mcp._observation_store import observation_context, register_observation
 
@@ -248,14 +249,14 @@ class TestModelSelectionAndRevision:
             backend = ManagedBackend(tmp_path, store, service=service, worker=MockWorker(), registry={})
             backend._require_g2_isolation = lambda: {"verified": True}
 
-            dest = str(tmp_path / "report.json")
             res = backend._invoke_g2_model("validate.report", {
-                "destination": dest,
                 "data": {"status": "PASS", "numerical_verification_status": "PASS"}
             }, {}, "op-report-1", lambda e: None)
             assert res["success"] is True
-            assert (tmp_path / "report.json").is_file()
-            assert (tmp_path / "report.md").is_file()
+            assert res["data"]["status"] == STATUS_INCOMPLETE
+            assert res["data"]["numerical_verification_status"] == STATUS_UNVERIFIED
+            assert res["data"]["model_validated"] is False
+            assert not (tmp_path / "report.json").exists()
         finally:
             srv._current_model = old_cur
 
@@ -277,6 +278,8 @@ class TestModelSelectionAndRevision:
 
         backend = ManagedBackend(tmp_path, store, service=service, worker=type("W", (), {})(), registry={})
         backend._require_g2_isolation = lambda: {"verified": True}
+        # Isolate revision validation from this synthetic Worker's absent model tree.
+        backend._external_function_present = lambda _tag: False
 
         # Calling with expected_revision=1 when current revision is 3 must raise REVISION_CONFLICT
         with pytest.raises(ExecutionContractError) as exc:
@@ -374,6 +377,15 @@ class TestObservationRefValidation:
     def test_registered_observation_yields_model_validated(self, tmp_path, monkeypatch):
         """Only a completed producer and backend-registered hash yields MODEL_VALIDATED."""
         worker, store, model_ref, observation_ref = self._registered_observation(tmp_path, monkeypatch)
+        datasets = SimpleNamespace(tags=lambda: ["dset1"])
+        model = SimpleNamespace(result=lambda: SimpleNamespace(dataset=lambda: datasets))
+        worker.client = lambda: SimpleNamespace(model=lambda _tag: model)
+        monkeypatch.setattr(
+            "comsol_mcp._g3_results._resolve_dataset_binding",
+            lambda _model, dataset, *, requested_solution=None: {
+                "dataset": dataset, "solution": requested_solution, "binding_complete": True,
+            },
+        )
         try:
             with observation_context(store, model_ref, 3, "validation-request", project_id="test-project"):
                 res = validate_solution(worker, "m1", {
@@ -386,6 +398,25 @@ class TestObservationRefValidation:
             assert res["scope"] == "MODEL_VALIDATED"
             assert res["model_validated"] is True
             assert res["observation_origin"] == "REGISTERED_W17"
+            assert res["checks"]["dataset_exists"] is True
+            assert res["checks"]["dataset_binding"] is True
+        finally:
+            store.close()
+
+    def test_registered_observation_without_dataset_readback_is_unverified(self, tmp_path, monkeypatch):
+        worker, store, model_ref, observation_ref = self._registered_observation(tmp_path, monkeypatch)
+        try:
+            with observation_context(store, model_ref, 3, "validation-request", project_id="test-project"):
+                res = validate_solution(worker, "m1", {
+                    "solution": {"dataset": "dset1"},
+                    "criteria": {"range": [0.0, 400.0]},
+                    "observation_ref": observation_ref,
+                })
+            assert res["status"] == STATUS_INCOMPLETE
+            assert res["numerical_verification_status"] == STATUS_UNVERIFIED
+            assert res["scope"] == "REGISTERED_OBSERVATION_UNVERIFIED"
+            assert res["checks"]["dataset_exists"] == STATUS_UNVERIFIED
+            assert res["model_validated"] is False
         finally:
             store.close()
 
@@ -450,8 +481,8 @@ class TestObservationRefValidation:
         finally:
             store.close()
 
-    def test_transient_sine_diffusion_oracle_registered(self):
-        """C10: transient_sine_diffusion oracle is properly registered and assesses PASS."""
+    def test_transient_sine_diffusion_caller_data_stays_external(self):
+        """A mathematically passing caller sample is not model-verified evidence."""
         worker = type("MockWorker", (), {"client": lambda self: None})()
         from comsol_mcp._g3_w20_validation import transient_analytical_solution
         xs = [0.25, 0.5, 0.75]
@@ -466,69 +497,82 @@ class TestObservationRefValidation:
             }
         })
         assert res["status"] == STATUS_PASS
-        assert res["numerical_verification_status"] == STATUS_PASS
+        assert res["external_numerical_verification_status"] == STATUS_PASS
+        assert res["numerical_verification_status"] == STATUS_UNVERIFIED
+        assert res["scope"] == "EXTERNAL_DATA_ONLY"
+        assert res["model_validated"] is False
         assert res["checks"].get("oracle_registered") is not False
 
 
 class TestValidateReportPublication:
-    """Tests F07: Atomic publishing, strict bool overwrite, and status aggregation."""
+    """Tests managed publication boundaries, strict bool parsing, and status aggregation."""
 
     def test_strict_bool_overwrite_parsing(self, tmp_path):
-        """String 'false' must NOT be parsed as True."""
+        """The managed publisher receives bool values, never truthy strings."""
         dest = str(tmp_path / "report.json")
         worker = type("MockWorker", (), {"client": lambda self: None})()
-        # First write
+        publications = []
+
+        def publisher(destination, overwrite, report_json, report_markdown):
+            publications.append((destination, overwrite, report_json, report_markdown))
+            return {"destination": destination, "overwrite": overwrite}
+
         res1 = validate_report(worker, "m1", {
             "destination": dest,
             "overwrite": True,
             "data": {"status": STATUS_PASS, "numerical_verification_status": STATUS_PASS},
-        })
-        assert res1["status"] == STATUS_PASS
+        }, _report_publisher=publisher)
+        assert res1["status"] == STATUS_INCOMPLETE
+        assert res1["numerical_verification_status"] == STATUS_UNVERIFIED
+        assert res1["publication"]["overwrite"] is True
 
-        # Second write with overwrite="false" must fail (DESTINATION_EXISTS)
         res2 = validate_report(worker, "m1", {
             "destination": dest,
             "overwrite": "false",
             "data": {"status": STATUS_PASS, "numerical_verification_status": STATUS_PASS},
-        })
-        assert res2["status"] == STATUS_FAIL
-        assert "already exists" in res2.get("write_error", "")
+        }, _report_publisher=publisher)
+        assert res2["publication"]["overwrite"] is False
+        assert [entry[1] for entry in publications] == [True, False]
 
-        # Invalid bool string raises ValueError
         with pytest.raises(ValueError):
             validate_report(worker, "m1", {
                 "destination": dest,
                 "overwrite": "maybe",
-            })
+            }, _report_publisher=publisher)
+        assert len(publications) == 2
 
-    def test_unknown_status_does_not_fall_through_to_pass(self, tmp_path):
-        """STATUS_UNKNOWN in child data must yield UNVERIFIED, never PASS."""
+    @pytest.mark.parametrize("caller_status", [STATUS_PASS, STATUS_UNKNOWN])
+    def test_caller_status_claims_do_not_certify_report(self, caller_status):
+        """Caller PASS and UNKNOWN remain claims; neither certifies report numerics."""
         worker = type("MockWorker", (), {"client": lambda self: None})()
         res = validate_report(worker, "m1", {
             "data": {
-                "status": STATUS_UNKNOWN,
-                "error_tolerance_data": {"numerical_verification_status": STATUS_UNKNOWN},
+                "status": caller_status,
+                "numerical_verification_status": caller_status,
+                "error_tolerance_data": {"numerical_verification_status": caller_status},
             }
         })
-        assert res["status"] != STATUS_PASS
-        assert res["status"] == STATUS_UNVERIFIED
+        assert res["status"] == STATUS_INCOMPLETE
+        assert res["execution_status"] == STATUS_PASS
+        assert res["numerical_verification_status"] == STATUS_UNVERIFIED
+        assert res["model_validated"] is False
+        claims = json.loads(res["report_json"])["caller_status_claims"]
+        assert claims["$.status"] == caller_status
+        assert claims["$.numerical_verification_status"] == caller_status
 
-    def test_atomic_dual_file_publication_and_registration(self, tmp_path):
-        """Dual files (.json and .md) are atomically written and registered in ArtifactStore."""
+    def test_raw_destination_requires_managed_publisher(self, tmp_path):
+        """A direct caller cannot publish reports to an unmanaged raw path."""
         dest = str(tmp_path / "final_report.json")
         worker = type("MockWorker", (), {"client": lambda self: None})()
-        res = validate_report(worker, "m1", {
-            "destination": dest,
-            "overwrite": False,
-            "data": {"status": STATUS_PASS, "numerical_verification_status": STATUS_PASS},
-        })
-        assert res["status"] == STATUS_PASS
-        json_file = tmp_path / "final_report.json"
-        md_file = tmp_path / "final_report.md"
-        assert json_file.is_file()
-        assert md_file.is_file()
-        assert ArtifactStore.is_registered_artifact(json_file)
-        assert ArtifactStore.is_registered_artifact(md_file)
+        with pytest.raises(ExecutionContractError) as exc:
+            validate_report(worker, "m1", {
+                "destination": dest,
+                "overwrite": False,
+                "data": {"status": STATUS_PASS, "numerical_verification_status": STATUS_PASS},
+            })
+        assert exc.value.code == "MANAGED_CONTEXT_REQUIRED"
+        assert not (tmp_path / "final_report.json").exists()
+        assert not (tmp_path / "final_report.md").exists()
 
 
 class TestConvergenceAndConservation:

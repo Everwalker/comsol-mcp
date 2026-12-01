@@ -10,6 +10,21 @@ from tools import run_native_w24_cure_preflight as runner
 FIXTURES = Path(__file__).parent / 'fixtures/w24_current10'
 RAW_SHAS = {'build': '5f23cadc69408dda8e2b8f32921b5d161251413fadcb7963e02542f42827c7a0',
             'reopen': '42643eaa45f2258269af669bfed563844db4d29f314d86f7cfaabe3fe684f0c6'}
+SYNTHETIC_SERVER_ID = hashlib.sha256(b'w24 current11 synthetic epoch for projection tests').hexdigest()
+
+
+def _synthetic_current_epoch(response):
+    """Adapt only a copy for projection tests; this is not native identity proof."""
+    response = copy.deepcopy(response)
+    ref = response['execution']['model_ref']
+    ref['server_instance_id'] = SYNTHETIC_SERVER_ID
+    for side in ('before', 'after'):
+        response['data'][side].update(model_tag=ref['model_tag'], instance_id='synthetic-worker',
+                                      worker_instance_id='synthetic-worker', generation=1,
+                                      server_instance_id=SYNTHETIC_SERVER_ID)
+    for receipt in (response['data']['worker']['result'], response['data']['readback']):
+        receipt.update(model_tag=ref['model_tag'], worker_instance_id='synthetic-worker')
+    return response
 
 
 def _actual_pair(tmp_path):
@@ -19,7 +34,7 @@ def _actual_pair(tmp_path):
     for stage in ('build', 'reopen'):
         raw = (FIXTURES/(stage+'_operation_result.json')).read_bytes()
         assert hashlib.sha256(raw).hexdigest() == RAW_SHAS[stage]
-        response = json.loads(raw)
+        response = _synthetic_current_epoch(json.loads(raw))
         ref, revision = response['execution']['model_ref'], response['execution']['revision']
         project_id = response['execution']['project_id']
         readback = runner._java_action_readback(response, 'actual current10 '+stage)
@@ -29,6 +44,17 @@ def _actual_pair(tmp_path):
             worker_epoch=epoch, source_response=response)
         values.append(attached)
     return values
+
+
+@pytest.mark.parametrize('stage', ['build', 'reopen'])
+def test_historical_current10_identity_cannot_mint_current_worker_epoch(stage):
+    raw = (FIXTURES/(stage+'_operation_result.json')).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == RAW_SHAS[stage]
+    response = json.loads(raw)
+    execution = response['execution']
+    with pytest.raises(ValueError, match='MESH_NATIVE_WORKER_EPOCH_INVALID'):
+        runner._native_mesh_response_worker_epoch(response, project_id=execution['project_id'],
+            model_ref=execution['model_ref'], revision=execution['revision'])
 
 
 def test_real_current10_native_rows_preserve_historical_failure_and_pass_successor_projection_only(tmp_path):
@@ -104,8 +130,10 @@ def test_resigned_artifact_content_still_must_match_actual_native_origin_and_rec
 
 @pytest.mark.parametrize('mutation', ['wrong_project', 'wrong_model_ref', 'wrong_revision', 'missing_audit', 'epoch_drift'])
 def test_actual_native_response_binding_rejects_missing_or_changed_identity(mutation):
-    response = json.loads((FIXTURES/'build_operation_result.json').read_text())
+    response = _synthetic_current_epoch(json.loads((FIXTURES/'build_operation_result.json').read_text()))
     execution = copy.deepcopy(response['execution'])
+    runner._native_mesh_response_worker_epoch(response,project_id=execution['project_id'],
+        model_ref=execution['model_ref'],revision=execution['revision'])
     if mutation == 'wrong_project': response['execution']['project_id'] = 'foreign'
     elif mutation == 'wrong_model_ref': response['execution']['model_ref']['generation'] += 1
     elif mutation == 'wrong_revision': response['execution']['revision'] += 1

@@ -22,7 +22,7 @@ class _NativeEpochCapability:
         if (self._identity.get('worker_instance_id')!=epoch['instance_id']
                 or type(self._identity.get('connection_epoch')) is not int
                 or self._identity['connection_epoch']!=epoch['generation']
-                or self._identity.get('endpoint')!=epoch['server']
+                or self._identity.get('server_instance_id')!=epoch['server']
                 or model_ref.get('server_instance_id')!=self._identity.get('server_instance_id')):
             raise ValueError('initial actual backend/Worker identity differs from native Java/ModelRef epoch')
         if self._binding['kind']=='default_backend':

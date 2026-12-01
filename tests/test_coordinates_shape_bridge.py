@@ -16,7 +16,7 @@ JAVA_SOURCE = REPO / "comsol_mcp" / "worker_java" / "PersistentComsolWorker.java
 
 def _worker_methods() -> set[str]:
     source = JAVA_SOURCE.read_text(encoding="utf-8")
-    block = re.search(r"METHODS = new HashSet<>\(Arrays\.asList\((.*?)\)\);", source, re.S)
+    block = re.search(r"\bMETHODS = new HashSet<>\(Arrays\.asList\((.*?)\)\);", source, re.S)
     assert block is not None
     return set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"', block.group(1)))
 

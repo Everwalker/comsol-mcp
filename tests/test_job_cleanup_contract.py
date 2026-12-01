@@ -1,6 +1,8 @@
 """Conservative cached job-metadata compaction; all cases use a temporary DB."""
 from __future__ import annotations
 
+import json
+
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import SessionLedger
 from comsol_mcp._execution_service import ExecutionService
@@ -48,11 +50,13 @@ def _cleanup_request(operation, job_ids, *, project_id="project-a", policy=None)
     }
 
 
-def test_cleanup_compacts_only_selected_terminal_job_view_and_preserves_audit_and_results(tmp_path):
+def test_cleanup_compacts_only_selected_terminal_job_view_and_preserves_audit_and_results(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
     callback_calls = []
     project_container = tmp_path / "projects"
     project_container.mkdir()
     service = ExecutionService(SessionLedger("session", "server"), Adapter(), project_root=project_container)
+    service.ledger.permissions.add("host_control")
 
     def fail_once(args):
         callback_calls.append(dict(args))
@@ -69,7 +73,7 @@ def test_cleanup_compacts_only_selected_terminal_job_view_and_preserves_audit_an
         "operation": "project.create",
         "arguments": {
             "label": "cleanup-project", "workspace": "cleanup-project",
-            "policy": {"permissions": ["inspect", "project_write", "compute"]},
+            "policy": {"permissions": ["inspect", "project_write", "compute", "host_control"]},
         },
         "execution": {"request_id": "create-cleanup-project", "idempotency_key": "create-cleanup-project"},
     })["data"]["project"]
@@ -139,16 +143,28 @@ def test_cleanup_compacts_only_selected_terminal_job_view_and_preserves_audit_an
         daemon.close()
 
 
-def test_cleanup_refuses_live_or_dependent_jobs_atomically(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+def test_cleanup_refuses_live_or_dependent_jobs_atomically(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    project_root = tmp_path / "projects"
+    project_root.mkdir()
+    daemon = ControlDaemon(tmp_path / "control", project_root=project_root)
     try:
+        def create_project(label):
+            result = daemon.dispatch({"operation": "project.create", "arguments": {
+                "label": label, "workspace": label,
+                "policy": {"permissions": ["inspect", "project_write", "compute", "host_control"]},
+            }, "execution": {"request_id": label, "idempotency_key": label}})
+            assert result["success"] is True, result
+            return result["data"]["project"]["project_id"]
+        project_id = create_project("cleanup-project-a")
+        other_project_id = create_project("cleanup-project-b")
         completed, _ = daemon.store.begin(
             request_id="complete-r", idempotency_key="complete-k", request_hash="complete-h",
-            operation="test.complete", metadata={"arguments": {"project_id": "project-a"}},
+            operation="test.complete", metadata={"project_id": project_id, "arguments": {"project_id": project_id}},
         )
         live, _ = daemon.store.begin(
             request_id="live-r", idempotency_key="live-k", request_hash="live-h",
-            operation="test.live", metadata={"arguments": {"project_id": "project-a"}},
+            operation="test.live", metadata={"project_id": project_id, "arguments": {"project_id": project_id}},
         )
         daemon.store.finish(completed["operation_id"], status="SUCCEEDED", result={"success": True, "data": {}})
         daemon.store.update_job(live["job_id"], "RUNNING")
@@ -156,7 +172,7 @@ def test_cleanup_refuses_live_or_dependent_jobs_atomically(tmp_path):
         before_metadata = daemon.store.job(completed["job_id"])["metadata"]
         before_events = daemon.store.events(completed["job_id"], offset=0, limit=100)
 
-        live_result = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"], live["job_id"]]))
+        live_result = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"], live["job_id"]], project_id=project_id))
         assert live_result["success"] is False
         assert live_result["error"]["code"] == "JOB_NOT_TERMINAL"
         assert daemon.store.job(completed["job_id"])["metadata"] == before_metadata
@@ -167,18 +183,18 @@ def test_cleanup_refuses_live_or_dependent_jobs_atomically(tmp_path):
         daemon.store.update_job(live["job_id"], "FAILED")
         daemon.store.db.execute(
             "UPDATE operations SET metadata=? WHERE operation_id=?",
-            ('{"arguments":{"depends_on_job_ids":["' + completed["job_id"] + '"]}}', live["operation_id"]),
+            (json.dumps({"project_id": project_id, "arguments": {"depends_on_job_ids": [completed["job_id"]]}}), live["operation_id"]),
         )
-        dependency_result = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]]))
+        dependency_result = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]], project_id=project_id))
         assert dependency_result["success"] is False
         assert dependency_result["error"]["code"] == "JOB_HAS_DEPENDENCIES"
         assert daemon.store.job(completed["job_id"])["metadata"] == before_metadata
         assert daemon.store.events(completed["job_id"], offset=0, limit=100) == before_events
 
-        invalid_policy = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]], policy={"metadata_only": False}))
+        invalid_policy = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]], project_id=project_id, policy={"metadata_only": False}))
         assert invalid_policy["success"] is False
         assert invalid_policy["error"]["code"] == "INVALID_REQUEST"
-        unscoped = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]], project_id="other-project"))
+        unscoped = daemon.dispatch(_cleanup_request("registry_call", [completed["job_id"]], project_id=other_project_id))
         assert unscoped["success"] is False
         assert unscoped["error"]["code"] == "PROJECT_SCOPE_MISMATCH"
         assert daemon.store.job(completed["job_id"])["metadata"] == before_metadata
@@ -188,7 +204,7 @@ def test_cleanup_refuses_live_or_dependent_jobs_atomically(tmp_path):
 
 
 def test_cleanup_requires_explicit_job_ids_and_advertises_preservation_contract(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+    daemon = ControlDaemon(tmp_path, project_root=tmp_path)
     try:
         missing_ids = daemon.dispatch({
             "operation": "registry_call",

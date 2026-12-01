@@ -627,8 +627,9 @@ class _PublicRouteWorker:
         return _PublicRouteSnapshot().model_snapshot(model_tag)
 
     def execute_java(self, model_tag, source_artifact, entrypoint, arguments, *, request_id=None,
-                     expected_source_sha256=None):
-        source_hash = hashlib.sha256(Path(source_artifact).read_bytes()).hexdigest()
+                     source_bytes=None, expected_source_sha256=None):
+        assert source_artifact == Path(source_artifact).name and isinstance(source_bytes, bytes)
+        source_hash = hashlib.sha256(source_bytes).hexdigest()
         if expected_source_sha256 != source_hash:
             raise AssertionError("synthetic Worker received an unbound or changed Java source")
         action = arguments["action"]
@@ -689,7 +690,10 @@ class _PublicRouteWorker:
             "source_sha256": source_hash,
             "entrypoint": entrypoint, "readback": receipt,
         }
-        return {"ok": True, "status": "SUCCEEDED", "result": {**java_result, "readback": java_result}}
+        return {"ok": True, "status": "SUCCEEDED", "type": "code_execute", "request_id": request_id,
+                "_source_binding_verified": True, "source_sha256": source_hash,
+                "entrypoint": entrypoint, "model_tag": model_tag,
+                "result": {**java_result, "readback": java_result}}
 
 
 @pytest.mark.parametrize("action", ["capture_maxwell_control", "solution_snapshot_v2", "solution_snapshot_v3"])

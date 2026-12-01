@@ -35,12 +35,31 @@ def test_production_compile_snapshot_rejects_global_model_access_and_keeps_injec
 
     production_worker = ROOT / "comsol_mcp/worker_java/PersistentComsolWorker.java"
     harness = ROOT / "tests/java/PersistentComsolWorkerW24SingleSourceHarness.java"
+    # Keep the checked-in harness untouched while adapting its two requests to
+    # the Worker's current hash-bound, base64 source-snapshot contract.
+    harness_text = harness.read_text(encoding="utf-8")
+    old_request = 'request.put("source_artifact", sourcePath.toString());'
+    assert harness_text.count(old_request) == 2
+    new_request = '''request.put("source_name", sourcePath.getFileName().toString());
+        request.put("source_snapshot_b64", java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(sourcePath)));
+        request.put("expected_source_sha256", sha(sourcePath));'''
+    adapted_harness = tmp_path / harness.name
+    adapted_harness.write_text(harness_text.replace(old_request, new_request), encoding="utf-8")
+
+    # All potential javac outputs, including a refusal that regresses, stay in
+    # the test directory; these are exact copies of the registered sources.
+    fixture_dir = tmp_path / "source-root/tools/java"
+    fixture_dir.mkdir(parents=True)
+    originals = {}
+    for name in ("W24StaticShapeFixture.java", "W24StaticShapeReadback.java"):
+        originals[name] = (ROOT / "tools/java" / name).read_bytes()
+        (fixture_dir / name).write_bytes(originals[name])
     classpath = os.pathsep.join(map(str, jars))
     driver_classes = tmp_path / "driver-classes"
     driver_classes.mkdir()
     compile_driver = subprocess.run(
         [str(javac), "-encoding", "UTF-8", "-classpath", classpath, "-d", str(driver_classes),
-         str(production_worker), str(harness)],
+         str(production_worker), str(adapted_harness)],
         capture_output=True, text=True, timeout=120,
     )
     (tmp_path / "javac-driver.log").write_text(compile_driver.stdout + compile_driver.stderr, encoding="utf-8")
@@ -50,10 +69,11 @@ def test_production_compile_snapshot_rejects_global_model_access_and_keeps_injec
     result = subprocess.run(
         [str(java), "-cp", runtime_classpath,
          "comsol_mcp.worker_java.PersistentComsolWorkerW24SingleSourceHarness",
-         str(ROOT), str(tmp_path / "individual-artifact-outputs")],
+         str(tmp_path / "source-root"), str(tmp_path / "individual-artifact-outputs")],
         capture_output=True, text=True, timeout=120,
     )
     (tmp_path / "single-source-harness.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS_W24_GLOBAL_SCOPE_BOUNDARY_AND_SAFE_INJECTED_MODEL" in result.stdout
     assert "engine=NOT_RUN Worker_constructor=NOT_RUN model=NOT_RUN" in result.stdout
+    assert all((ROOT / "tools/java" / name).read_bytes() == raw for name, raw in originals.items())

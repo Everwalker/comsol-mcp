@@ -23,15 +23,57 @@ class Selection(Entity):
     def isInheriting(self):self._guard('isInheriting',());return False
     def set(self,ids):self._guard('set',(ids,));self.ids=list(ids)
 
+class SelectionList(Entity):
+    def __init__(self,tags):super().__init__();self._tags=list(tags)
+    def tags(self):self._guard('tags',());return list(self._tags)
+
 def setup(tmp_path,monkeypatch):
     out=_public(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out
-    global_sel=Selection(global_=True);comp=tree.components.items['comp1'];comp.selection=lambda tag:global_sel
+    global_sel=Selection(global_=True);selection_list=SelectionList(['selInputPort']);comp=tree.components.items['comp1']
+    def component_selection(*args):
+        if not args:return selection_list
+        if len(args)==1 and args[0]=='selInputPort':return global_sel
+        raise KeyError(args)
+    comp.selection=component_selection;comp.selection_list=selection_list
     factory=tree.numerical.factory
     def create(tag,kind):
         node=factory(tag,kind);child=Selection();node.selection=lambda:child;node.child=child;return node
     tree.numerical.factory=create
     args['spec']['selection']=runner.plane_selection('1');args['spec']['entity_dim']=1
     return out,global_sel
+
+def _fresh_model_component_handles(sdk,tree):
+    import uuid
+    original_value=sdk.value;serial=0
+    def value(obj):
+        nonlocal serial
+        result=original_value(obj)
+        if obj is tree.model or obj is tree.components.items['comp1']:
+            serial+=1;handle=str(uuid.uuid4());sdk.objects[handle]=obj;sdk.ids[id(obj)]=handle
+            return {**result,'$worker_handle':handle}
+        return result
+    sdk.value=value
+
+def _named_chain_scope():
+    from types import SimpleNamespace
+    from comsol_mcp._ephemeral_result_ticket import _Scope
+    scope=SimpleNamespace(
+        selection_request={'kind':'named','component':'comp1','tag':'selInputPort'},
+        binding=SimpleNamespace(identity={'connection_epoch':1},ref=SimpleNamespace(model_tag='Model')),
+        known_handles={'root','component','list','selected'},
+        rows=[
+            {'ordinal':0,'kind':'model','tag':'Model','done':True,'ok':True,'status':'SUCCEEDED',
+             'return_handle':'root','return_generation':1},
+            {'ordinal':1,'kind':'call','method':'component','receiver':'root','args':['comp1'],
+             'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'component','return_generation':1},
+            {'ordinal':2,'kind':'call','method':'selection','receiver':'component','args':[],
+             'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'list','return_generation':1},
+            {'ordinal':3,'kind':'call','method':'tags','receiver':'list','args':[],'generation':1,
+             'done':True,'ok':True,'status':'SUCCEEDED','value':['selInputPort']},
+            {'ordinal':4,'kind':'call','method':'selection','receiver':'component','args':['selInputPort'],
+             'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'selected','return_generation':1},
+        ])
+    return _Scope,scope
 
 def capture(fault,sdk,response,revision):
     dest=os.environ.get('W23_ACTIVITY022_SELECTION_CAPTURE')
@@ -40,15 +82,205 @@ def capture(fault,sdk,response,revision):
 
 def test_original_public_scope_consume_accepts_only_actual_child_and_readbacks(tmp_path,monkeypatch):
     out,g=setup(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out
+    _fresh_model_component_handles(sdk,tree)
     try:
         response=_call(daemon,ref,project,args,'selection-positive',0)
         capture('positive',sdk,response,service.ledger._models['Model'].revision)
         assert response['success'],response
-        assert service.ledger._models['Model'].revision==0,(sdk.scope.invalid,sdk.scope.rows)
+        assert not sdk.scope.invalid
         assert sdk.scope.consumed and sdk.scope.binding.used
         assert sdk.scope.selection_java_type=='com.comsol.model.FixtureSDKEntity' # concrete implementation intentionally not LocalSelection interface
         assert set(sdk.scope.selection_records)=={'before_numeric_read','after_numeric_read'}
         assert not [c for c in g.calls if c[0] in {'set','named','geom'} and c[1]]
+        component_selection_calls=[r for r in sdk.scope.rows if r['method']=='selection' and r['receiver']!=sdk.scope.feature]
+        assert any(r['args']==[] and r['status']=='SUCCEEDED' for r in component_selection_calls)
+        assert any(r['args']==['selInputPort'] and r['status']=='SUCCEEDED' for r in component_selection_calls)
+        assert any(r['method']=='tags' and r.get('value')==['selInputPort'] for r in sdk.scope.rows)
+        assert service.ledger._models['Model'].revision==0,(
+            sdk.scope.invalid,sdk.scope.binding.used,
+            [(r['method'],r['args'],r['status']) for r in component_selection_calls])
+    finally:daemon.close()
+
+def test_fresh_uuid_model_component_retrievals_preserve_one_exact_chain_and_revision(tmp_path,monkeypatch):
+    out,g=setup(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out
+    _fresh_model_component_handles(sdk,tree)
+    try:
+        response=_call(daemon,ref,project,args,'selection-fresh-uuid-handles',0)
+        assert response['success'],response
+        assert not sdk.scope.invalid
+        roots=[r for r in sdk.scope.rows if r['kind']=='model' and r['tag']=='Model']
+        components=[r for r in sdk.scope.rows if r['kind']=='call' and r['method']=='component' and r['args']==['comp1']]
+        assert len({r['return_handle'] for r in roots})>1
+        assert len({r['return_handle'] for r in components})>1
+        assert all(sdk.objects[r['return_handle']] is tree.model for r in roots)
+        assert all(sdk.objects[r['return_handle']] is tree.components.items['comp1'] for r in components)
+        accessors=[r for r in sdk.scope.rows if r['method']=='selection' and r['receiver'] in {c['return_handle'] for c in components}]
+        listed=[r for r in accessors if r['args']==[]]
+        selected=[r for r in accessors if r['args']==['selInputPort']]
+        assert len(accessors)==2 and len(listed)==1 and len(selected)==1
+        assert listed[0]['receiver']==selected[0]['receiver']
+        source=next(c for c in components if c['return_handle']==listed[0]['receiver'])
+        root=next(r for r in roots if r['return_handle']==source['receiver'])
+        tags=next(r for r in sdk.scope.rows if r['method']=='tags' and r['receiver']==listed[0]['return_handle'])
+        assert root['ordinal']<source['ordinal']<listed[0]['ordinal']<tags['ordinal']<selected[0]['ordinal']
+        assert service.ledger._models['Model'].revision==0,response
+    finally:daemon.close()
+
+@pytest.mark.parametrize('fault',['mismatched-component-receiver','mismatched-list-receiver',
+    'mismatched-tag-receiver','stale-generation','out-of-order','duplicate-accessor','foreign-tag-receiver'])
+def test_named_chain_rejects_receiver_generation_order_and_duplicate_faults(fault):
+    scope_type,scope=_named_chain_scope();rows=scope.rows
+    if fault=='mismatched-component-receiver':
+        scope.known_handles.add('component-2')
+        rows.insert(2,{'ordinal':2,'kind':'call','method':'component','receiver':'root','args':['comp1'],
+            'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'component-2','return_generation':1})
+        rows[3]['ordinal']=3;rows[4]['ordinal']=4;rows[5]['ordinal']=5
+        rows[5]['receiver']='component-2'
+    elif fault=='mismatched-list-receiver':
+        rows[3]['receiver']='other-list';scope.known_handles.add('other-list')
+    elif fault=='mismatched-tag-receiver':
+        rows[4]['receiver']='foreign-component'
+    elif fault=='stale-generation':
+        rows[1]['generation']=0
+    elif fault=='out-of-order':
+        rows[3]['ordinal']=5;rows[4]['ordinal']=4
+    elif fault=='duplicate-accessor':
+        scope.known_handles.add('list-2')
+        rows.append({'ordinal':5,'kind':'call','method':'selection','receiver':'component','args':[],
+            'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'list-2','return_generation':1})
+    else:
+        rows.insert(4,{'ordinal':3.5,'kind':'call','method':'tags','receiver':'foreign-list','args':[],
+            'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','value':['selInputPort']})
+        scope.known_handles.add('foreign-list')
+    assert scope_type._named_selection_chain(scope) is None,fault
+
+@pytest.mark.parametrize('fault',['known-root','known-foreign-component','duplicate-component-return'])
+def test_named_chain_rejects_component_handle_reuse(fault):
+    scope_type,scope=_named_chain_scope();rows=scope.rows
+    if fault=='known-root':
+        rows[1]['return_handle']='root'
+        rows[2]['receiver']='root';rows[4]['receiver']='root'
+    elif fault=='known-foreign-component':
+        rows.insert(1,{'ordinal':1,'kind':'call','method':'component','receiver':'root','args':['compOther'],
+            'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'foreign-component',
+            'return_generation':1,'request_id':'component-other-current'})
+        for row in rows[2:]:row['ordinal']+=1
+        rows[2]['return_handle']='foreign-component'
+        rows[3]['receiver']='foreign-component';rows[5]['receiver']='foreign-component'
+        scope.known_handles.add('foreign-component')
+    else:
+        rows.insert(2,{'ordinal':2,'kind':'call','method':'component','receiver':'root','args':['comp1'],
+            'generation':1,'done':True,'ok':True,'status':'SUCCEEDED','return_handle':'component','return_generation':1,
+            'request_id':'component-duplicate-current'})
+        for row in rows[3:]:row['ordinal']+=1
+    assert scope_type._named_selection_chain(scope) is None,fault
+
+def test_named_chain_reply_with_wrong_request_id_fails_closed(tmp_path,monkeypatch):
+    out,g=setup(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out;fired=False
+    _fresh_model_component_handles(sdk,tree)
+    def inject(body):
+        nonlocal fired
+        if (fired or body.get('method')!='tags'
+                or sdk.objects.get(body.get('handle')) is not tree.components.items['comp1'].selection_list):return None
+        fired=True
+        return {'ok':True,'status':'SUCCEEDED','type':body['type'],'request_id':'different-request','result':['selInputPort']}
+    sdk.inject=inject
+    try:
+        response=_call(daemon,ref,project,args,'selection-wrong-request',0)
+        assert fired and sdk.scope is not None and sdk.scope.invalid
+        assert not response['success'] or service.ledger._models['Model'].revision==1,response
+    finally:daemon.close()
+
+@pytest.mark.parametrize('fault',['malformed-tags','missing-tag','missing-tags','tags-failed','tags-unknown',
+    'wrong-receiver','wrong-component','stale-list-generation','stale-selected-generation','reordered-selection',
+    'extra-accessor','wrong-arguments','ambiguous-component','aliased-known-root',
+    'aliased-known-foreign-component','duplicate-component-return'])
+def test_named_component_selection_chain_fail_closed(tmp_path,monkeypatch,fault):
+    out,g=setup(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out;fired=False
+    component=tree.components.items['comp1'];foreign_handle=None;matching_reply_ids=[]
+    if fault in {'aliased-known-root','aliased-known-foreign-component','duplicate-component-return'}:
+        _fresh_model_component_handles(sdk,tree)
+    from comsol_mcp._java_worker import RemoteJava
+    def reply(body,result):
+        response={'ok':True,'status':'SUCCEEDED','type':body['type'],'request_id':body['request_id'],'result':result}
+        if fault in {'aliased-known-root','aliased-known-foreign-component','duplicate-component-return'}:
+            matching_reply_ids.append((body['request_id'],response['request_id']))
+        return response
+    def call(handle,method,*call_args):
+        return RemoteJava(daemon.backend.worker,handle,1)._call(method,*call_args)
+    def inject(body):
+        nonlocal fired,foreign_handle
+        if fired:return None
+        method=body.get('method');av=body.get('args',[]);node=sdk.objects.get(body.get('handle'))
+        if method=='tags' and node is component.selection_list and fault in {'malformed-tags','missing-tag','missing-tags','tags-failed','tags-unknown'}:
+            fired=True
+            if fault=='malformed-tags':return reply(body,['selInputPort',7])
+            if fault=='missing-tag':return reply(body,['another-selection'])
+            if fault=='missing-tags':return reply(body,None)
+            failed=_failed(body)
+            if fault=='tags-unknown':failed['failure']['execution_state_unknown']=True
+            return failed
+        if method=='selection' and node is component and av==[]:
+            if fault=='stale-list-generation':
+                fired=True;return reply(body,{**sdk.value(component.selection_list),'generation':2})
+            if fault in {'wrong-receiver','wrong-component','reordered-selection','extra-accessor','wrong-arguments'}:
+                fired=True
+                if fault=='wrong-receiver':
+                    foreign=Entity();foreign.selection=lambda:SelectionList(['selInputPort'])
+                    call(sdk.value(foreign)['$worker_handle'],'selection')
+                elif fault=='wrong-component':
+                    foreign_list=SelectionList(['selInputPort']);foreign=Entity()
+                    foreign.selection=lambda *selection_args:foreign_list if not selection_args else g
+                    tree.model.collections['component'].items['compOther']=foreign
+                    model_handle=sdk.ids[id(tree.model)]
+                    other=call(model_handle,'component','compOther')
+                    listed=other._call('selection')
+                    listed._call('tags')
+                    other._call('selection','selInputPort')
+                elif fault=='reordered-selection':call(body['handle'],'selection','selInputPort')
+                elif fault=='extra-accessor':call(body['handle'],'selection')
+                else:call(body['handle'],'selection','selReceiverX8')
+        if method=='selection' and node is component and av==['selInputPort'] and fault=='stale-selected-generation':
+            fired=True;return reply(body,{**sdk.value(g),'generation':2})
+        if method=='component' and av==['comp1'] and fault in {
+            'aliased-known-root','aliased-known-foreign-component','duplicate-component-return'}:
+            component_calls=[r for r in sdk.calls if r.get('method')=='component' and r.get('args')==['comp1']]
+            if fault=='aliased-known-foreign-component' and len(component_calls)==1:
+                foreign=Entity();foreign.selection=component.selection
+                tree.model.collections['component'].items['compOther']=foreign
+                foreign_handle=call(body['handle'],'component','compOther')._handle
+            elif len(component_calls)==3:
+                fired=True
+                if fault=='aliased-known-root':
+                    tree.model.selection=component.selection
+                    return reply(body,{'$worker_handle':body['handle'],'generation':1,
+                        'java_type':'com.comsol.model.FixtureSDKEntity'})
+                if fault=='aliased-known-foreign-component':
+                    assert foreign_handle is not None
+                    return reply(body,{'$worker_handle':foreign_handle,'generation':1,
+                        'java_type':'com.comsol.model.FixtureSDKEntity'})
+                prior=next(r['return_handle'] for r in sdk.scope.rows
+                    if r.get('method')=='component' and r.get('args')==['comp1'] and r.get('return_handle'))
+                return reply(body,{'$worker_handle':prior,'generation':1,
+                    'java_type':'com.comsol.model.FixtureSDKEntity'})
+        if method=='component' and av==['comp1'] and fault=='ambiguous-component':
+            component_calls=[r for r in sdk.calls if r.get('method')=='component' and r.get('args')==['comp1']]
+            if len(component_calls)==3:
+                fired=True;alt_list=SelectionList(['selInputPort']);alt=Entity()
+                alt.selection=lambda *selection_args:alt_list if not selection_args else g
+                return reply(body,sdk.value(alt))
+        return None
+    sdk.inject=inject
+    try:
+        response=_call(daemon,ref,project,args,'selection-chain-'+fault,0)
+        revision=service.ledger._models['Model'].revision
+        assert fired,fault
+        assert sdk.scope is not None
+        if fault in {'aliased-known-root','aliased-known-foreign-component','duplicate-component-return'}:
+            assert matching_reply_ids and all(request_id==reply_id for request_id,reply_id in matching_reply_ids)
+            assert sdk.scope._named_selection_chain() is None
+        assert not response['success'] or revision==1,response
+        if fault in {'tags-failed','tags-unknown'}:assert sdk.scope.invalid
     finally:daemon.close()
 
 @pytest.mark.parametrize('fault',['global-child','wrong-parent','child-generation','ignored-geom','ignored-named','wrong-members','wrong-dim','missing-getter','unknown-getter','global-mutation','post-read-change','revision','units','incomplete'])
@@ -59,7 +291,7 @@ def test_actual_fault_fires_and_never_exempts_revision(tmp_path,monkeypatch,faul
         method=body.get('method');av=body.get('args',[]);node=sdk.objects.get(body.get('handle'));is_child=nodes and node is getattr(nodes[-1],'child',None)
         targets={'global-child':'selection','wrong-parent':'selection','child-generation':'selection','ignored-geom':'geom','ignored-named':'named','wrong-members':'entities','wrong-dim':'dim','missing-getter':'isInheriting','unknown-getter':'isInheriting','global-mutation':'getData','post-read-change':'getData','revision':'getData','units':'getStringArray','incomplete':'getData'}
         if fired or method!=targets[fault]:return None
-        if fault in {'global-child','wrong-parent','child-generation'} and av:return None
+        if fault in {'global-child','wrong-parent','child-generation'} and (av or node not in nodes):return None
         if fault in {'ignored-geom','ignored-named','wrong-members','wrong-dim','missing-getter','unknown-getter'} and not is_child:return None
         if fault in {'ignored-geom','ignored-named'} and not av:return None
         if fault=='units' and av!=['unit']:return None
@@ -97,7 +329,7 @@ def test_actual_fault_fires_and_never_exempts_revision(tmp_path,monkeypatch,faul
 def test_exact_plane_guard_accepts14_and_rejects_cross_plane_no_native():
     for port,x in [('1',-10.),('2',8.)]:
         expr=runner.plane_field_expressions(port);assert len(expr)==14 and len(set(expr))==14
-        a={'spec':{'expressions':list(expr),'units':list(runner.plane_field_units(port)),'solution':{'dataset':'dset1','solution':'sol1'},'complex_mode':'preserve','selection':runner.plane_selection(port),'entity_dim':1},'points':runner._public_points(runner._field_points(x,321)),'coordinate_unit':'um','frame':'spatial'}
+        a={'spec':{'expressions':list(expr),'units':list(runner.plane_field_units(port)),'solution':{'dataset':'dset1','solution':'sol1'},'complex_mode':'preserve','selection':runner.plane_selection(port),'entity_dim':1},'points':runner._public_points(runner._field_points(x,641)),'coordinate_unit':'um','frame':'spatial'}
         assert runner._allowed_saved_point_read(a)
         a['spec']['selection']=runner.plane_selection('2' if port=='1' else '1');assert not runner._allowed_saved_point_read(a)
         assert all(e.startswith('down(emw.') for e in expr[:6]);assert all(not e.startswith('down') for e in expr[6:])
@@ -195,6 +427,7 @@ def test_generic_component_named_legacy_read_errors_remain_unverified_while_priv
 
 def test_before_after_readback_reuses_first_original_child_not_new_wrapper(tmp_path,monkeypatch):
     out,g=setup(tmp_path,monkeypatch);daemon,service,ref,project,sdk,tree,nodes,args=out
+    _fresh_model_component_handles(sdk,tree)
     factory=tree.numerical.factory;children=[]
     def create(tag,kind):
         node=factory(tag,kind)
@@ -204,11 +437,13 @@ def test_before_after_readback_reuses_first_original_child_not_new_wrapper(tmp_p
     tree.numerical.factory=create
     try:
         response=_call(daemon,ref,project,args,'selection-wrapper-identity',0)
-        assert response['success'] and service.ledger._models['Model'].revision==0,response
+        assert response['success'],response
+        assert not sdk.scope.invalid
         assert len(children)==1
         original=sdk.scope.selection_handle
+        assert sdk.scope.consumed and sdk.scope.binding.used
         assert len([r for r in sdk.scope.rows if r['method']=='selection' and r['receiver']==sdk.scope.feature])==1
         for name in ['geom','dim','named','entities','isInheriting']:
             assert len([r for r in sdk.scope.rows if r['method']==name and r['receiver']==original and r['args']==[]])==2
-        assert sdk.scope.binding.used
+        assert service.ledger._models['Model'].revision==0,response
     finally:daemon.close()

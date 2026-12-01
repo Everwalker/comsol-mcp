@@ -236,11 +236,14 @@ def _publish_and_register(context: Mapping[str, Any], source: Path, destination:
     from ._artifact_store import publish_project_file_no_clobber, register_project_artifact
     _require_context(context, "host_identity", "engine_host_identity", "operation_id", "request_id")
     root, _store = _project_context(context)
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
     digest, size, _identity = _hash_file(source)
     if size <= 0:
         raise ExecutionContractError("ARTIFACT_EMPTY", "generated export is empty", stage="post_dispatch")
     published = publish_project_file_no_clobber(root, destination, source,
-                                                expected_sha256=digest, expected_size=size)
+                                                expected_sha256=digest, expected_size=size,
+                                                expected_project_identity=expected_project_identity)
     registration = register_project_artifact(
         root, context["operation_store"], destination,
         project_id=str(context["project_id"]), role=role, classification="project_local",
@@ -249,6 +252,8 @@ def _publish_and_register(context: Mapping[str, Any], source: Path, destination:
         request_id=str(context["request_id"]), registering_operation_id=str(context["operation_id"]),
         artifact_type=artifact_type, format_version=format_version,
         provenance_fields=dict(provenance),
+        project_root_binding=admitted_root_binding,
+        expected_project_identity=expected_project_identity,
     )
     return {"path": destination, "sha256": digest, "size_bytes": size,
             "artifact_id": registration["artifact_id"], "role": role,
@@ -1124,7 +1129,7 @@ def artifact_publish(_worker: Any, _model_tag: str, arguments: Mapping[str, Any]
             "safe_retry": False}
 
 
-DISPATCH = {
+OPERATIONS = {
     "export.report": export_report,
     "export.evidence_bundle": export_evidence_bundle,
     "artifact.publish": artifact_publish,
@@ -1132,4 +1137,4 @@ DISPATCH = {
 
 # G3 aggregation consumes the same operation-to-handler table used by the
 # local direct test harness above.
-OPERATIONS = DISPATCH
+DISPATCH = OPERATIONS

@@ -458,8 +458,8 @@ class _AuthenticatedLinkWorker:
         return _RouteSnapshot(self.server_instance_id).model_snapshot(model_tag)
 
     def execute_java(self, model_tag, source_artifact, entrypoint, arguments, *, request_id=None,
-                     expected_source_sha256=None):
-        source_hash = hashlib.sha256(Path(source_artifact).read_bytes()).hexdigest()
+                     source_bytes, expected_source_sha256=None):
+        source_hash = hashlib.sha256(source_bytes).hexdigest()
         if expected_source_sha256 != source_hash:
             raise AssertionError("synthetic Worker received an unbound or changed Java source")
         action = arguments["action"]
@@ -610,11 +610,16 @@ class _AuthenticatedLinkWorker:
             raise AssertionError(f"unexpected harmless route action: {action}")
         java = {"executed": True, "model_tag": model_tag, "source_sha256": source_hash,
                 "entrypoint": entrypoint, "readback": readback}
-        return {"ok": True, "status": "SUCCEEDED", "result": {**java, "readback": java}}
+        return {"ok": True, "status": "SUCCEEDED", "type": "code_execute", "request_id": request_id,
+                "_source_binding_verified": True, "result": {**java, "readback": java,
+                "worker_build_id": "synthetic-source-binding-fixture",
+                "worker_instance_id": "capture-link-test-worker"}}
 
 
 def _real_daemon_adapter(tmp_path: Path, monkeypatch, times: list[float]):
     monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
+    from comsol_mcp import _server
+    monkeypatch.setattr(_server, "_current_model", _server._current_model)
     projects = tmp_path / "projects"
     projects.mkdir()
     worker = _AuthenticatedLinkWorker(times)
@@ -623,7 +628,6 @@ def _real_daemon_adapter(tmp_path: Path, monkeypatch, times: list[float]):
                       permissions={"inspect", "project_write", "compute", "trusted_code"}),
         _RouteSnapshot(), project_root=projects)
     def model_load(arguments):
-        from comsol_mcp import _server
         model_tag = "loaded-" + Path(arguments["path"]).stem
         _server._current_model = _LoadedModelTag(model_tag)
         return {"success": True, "data": {"model_tag": model_tag,

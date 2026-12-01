@@ -87,7 +87,7 @@ def test_v1_v2_remain_closed_and_v3_pins_published_worker_source():
         with pytest.raises(b.BootstrapError):
             b.parse_plan(b.canonical(changed))
 
-    document, _sources = v3_plan()
+    document, sources = v3_plan()
     intent = b.parse_plan(b.canonical(document))
     assert intent.prepared_launch.worker_source == prepared.WORKER_SOURCE
     tampered = copy.deepcopy(document)
@@ -95,6 +95,15 @@ def test_v1_v2_remain_closed_and_v3_pins_published_worker_source():
     source_row["sha256"] = "0" * 64 if source_row["sha256"] != "0" * 64 else "1" * 64
     with pytest.raises(b.BootstrapError, match="published source bytes"):
         b.parse_plan(b.canonical(tampered))
+
+    for size, sha256 in (
+            (len(sources[prepared.WORKER_SOURCE]) - 1, prepared.WORKER_SOURCE_SHA256),
+            (len(sources[prepared.WORKER_SOURCE]), b.digest(b"X" * len(sources[prepared.WORKER_SOURCE])))):
+        tampered = copy.deepcopy(document)
+        source_row = next(row for row in tampered["files"] if row["path"] == prepared.WORKER_SOURCE)
+        source_row.update(size=size, sha256=sha256)
+        with pytest.raises(b.BootstrapError, match="published source bytes"):
+            b.parse_plan(b.canonical(tampered))
 
 
 def _protected_manifest_document():
@@ -120,7 +129,7 @@ def _protected_manifest_document():
             "source_file_id": ["1", name], "source_security_sha256": "a" * 64,
             "target_file_id": ["2", name], "target_security_sha256": "b" * 64}
     source_pin = {"source_path": r"C:\Staging\python312\tools\Lib\site-packages\comsol_mcp\worker_java\PersistentComsolWorker.java",
-        "target": prepared.WORKER_SOURCE, "size": 168013,
+        "target": prepared.WORKER_SOURCE, "size": 179414,
         "sha256": prepared.WORKER_SOURCE_SHA256, "source_file_id": ["1", "worker"],
         "source_security_sha256": "a" * 64, "target_file_id": ["2", "worker"],
         "target_security_sha256": "b" * 64}
@@ -174,6 +183,14 @@ def test_protected_manifest_accepts_only_retired_fixed_compiler_material():
         server_image_sha256=b.digest(SERVER_SOURCE), worker_image_sha256="f" * 64)
     assert loaded.role_cwd_facts["server"]["security_sha256"] == "a" * 64
     assert sum(row["role"] == "runtime" for row in loaded.vendor_files) == 1
+
+    for field, value in (("size", 179413), ("sha256", "0" * 64)):
+        tampered = copy.deepcopy(document)
+        tampered["worker_source_pin"][field] = value
+        with pytest.raises(ValueError, match="Worker source pin differs"):
+            prepared.load_protected_manifest(b.canonical(tampered),
+                path=ntpath.join(PREFIX, *prepared.MANIFEST_PATH.split("/")), profile_sha256="c" * 64,
+                server_image_sha256=b.digest(SERVER_SOURCE), worker_image_sha256="f" * 64)
 
     tampered = copy.deepcopy(document)
     tampered["compiler"]["argv"][1] = "-proc:full"
@@ -401,7 +418,7 @@ def _factory_and_manifest():
             "sha256": raw_hash, "source_file_id": ["1", "2"], "target_file_id": ["3", "4"],
             "source_security_sha256": descriptor_sha, "target_security_sha256": descriptor_sha})
     worker_pin = MappingProxyType({"source_path": r"C:\Staging\python312\tools\Lib\site-packages\comsol_mcp\worker_java\PersistentComsolWorker.java",
-        "target": prepared.WORKER_SOURCE, "size": 168013, "sha256": prepared.WORKER_SOURCE_SHA256,
+        "target": prepared.WORKER_SOURCE, "size": 179414, "sha256": prepared.WORKER_SOURCE_SHA256,
         "source_file_id": ["1", "9"], "source_security_sha256": descriptor_sha,
         "target_file_id": ["2", "10"], "target_security_sha256": descriptor_sha})
     generated = (MappingProxyType({"path": prepared.OUTPUT_DIR + "/comsol_mcp/worker_java/PersistentComsolWorker.class",

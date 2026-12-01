@@ -170,9 +170,9 @@ def _state(tmp_path: Path, *, schema: str = runner.SCHEMA) -> runner._RunState:
     return runner._RunState(path, value)
 
 
-def _short_owned_temp_root() -> tuple[Path, Path]:
+def _short_owned_temp_root(parent: Path | None = None) -> tuple[Path, Path]:
     """Create a real, exclusive short directory under the configured temp root."""
-    tmp_root = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve(strict=True)
+    tmp_root = (parent or Path(os.environ.get("TMPDIR") or tempfile.gettempdir())).resolve(strict=True)
     if not tmp_root.is_dir() or tmp_root.is_symlink():
         raise AssertionError("configured temporary root must be an existing real directory")
     # One UTF-16-unit candidates keep real Windows path-budget checks under
@@ -358,7 +358,8 @@ class _FakeStdioSession:
         }
         produced = execution_result(
             description=description,
-            worker_reply={"ok": True, "result": worker_result},
+            worker_reply={"ok": True, "status": "SUCCEEDED", "_source_binding_verified": True,
+                          "result": worker_result},
             before={"model_tag": self.model_ref["model_tag"], "revision": params["execution"]["expected_revision"]},
             after={"model_tag": self.model_ref["model_tag"], "revision": params["execution"]["expected_revision"]},
         )
@@ -536,6 +537,7 @@ class _FakeStdioSession:
                         "data": {"job_id": execution["job_id"], "status": "RUNNING"}}
             return terminal
         if action == "stage_run.wait":
+            assert execution.get("project_id") == self.project_id
             if self.stage_fault == "wait_expired":
                 return {"success": True, "data": {
                     "job_id": inner.get("job_id"), "status": "RUNNING",
@@ -553,6 +555,8 @@ class _FakeStdioSession:
                 "status": "SUCCEEDED", "operation": operation, "result": terminal,
             }}
         if action == "project.create.wait":
+            if self.project_wait_fault == "project_identity_required":
+                return {"success": False, "data": {}, "error": {"code": "PROJECT_IDENTITY_REQUIRED"}}
             original_request = self.plan["request_ids"]["project_create"]
             original_key = self.plan["idempotency_keys"]["project_create"]
             job_id = inner.get("job_id")
@@ -812,6 +816,9 @@ class _FakeStdioSession:
             return {"success": True, "data": data, "execution": execution}
         if action == "job.status":
             query = self.state.value["recovery"]["read_only_query"]
+            if (query.get("action") == "project.create.wait"
+                    and self.project_wait_fault == "project_identity_required"):
+                return {"success": False, "data": {}, "error": {"code": "PROJECT_IDENTITY_REQUIRED"}}
             if query.get("action") in {"stage_run", "stage_run_wait"}:
                 original_request = self.plan["request_ids"]["stage_run"]
                 original_key = self.plan["idempotency_keys"]["stage_run"]
@@ -1158,6 +1165,36 @@ def test_initial_stage_public_route_accepts_only_scoped_saved_output(tmp_path, m
     assert report["initial_stage_acceptance"]["saved_artifact"]["sha256"] == runner.sha256_file(
         Path(report["initial_stage_acceptance"]["saved_artifact"]["path"]),
     )
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    assert runner.W21_FIELD_READBACK_MAX_JSON_BYTES == 8_388_608
+    assert receipt_path.stat().st_size <= runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    assert json.loads(receipt_path.read_text(encoding="utf-8")) == report
+    stage = report["initial_stage"]
+    terminal = runner._initial_stage_terminal_evidence_reference(
+        stage["stage_run"]["terminal_response"], restore=True,
+    )
+    assert terminal == fixture["result"]
+    assert stage["stage_run"]["terminal_response_sha256"] == runner.sha256_value(terminal)
+    assert stage["acceptance"] == runner._initial_stage_reference(
+        "initial_stage_acceptance", report["initial_stage_acceptance"],
+    )
+
+
+def test_initial_stage_complete_receipt_still_enforces_real_8mib_cap(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    plan["selected_jdk"]["test_evidence_padding"] = "x" * (3 * 1024 * 1024)
+    plan.pop("freeze_sha256")
+    plan["freeze_sha256"] = runner.sha256_value(plan)
+    state.value["freeze_sha256"] = plan["freeze_sha256"]
+    state.save()
+    with pytest.raises(runner.RunnerError, match="receipt exceeds its frozen JSON byte limit"):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state, clock=lambda: 100.0, preflight=lambda: [],
+        ))
+    actions = [action for action, _ in fake.calls]
+    assert actions.count("experiment.stage_run") == 1
+    assert state.value["status"] == "FAILED"
+    assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
 
 
 def test_initial_stage_dispatch_and_worker_event_evidence_is_exactly_bound():
@@ -1336,6 +1373,15 @@ def test_initial_stage_pending_result_waits_once_without_replay(tmp_path, monkey
     assert actions.count("stage_run.wait") == 1
     assert state.value["stage_run_wait_calls"] == 1
     assert report["initial_stage_acceptance"]["status"] == "PASS"
+    wait_call = next(params for action, params in fake.calls if action == "stage_run.wait")
+    assert wait_call["execution"]["project_id"] == report["project_id"]
+    stage_run = report["initial_stage"]["stage_run"]
+    terminal = fake.initial_stage_fixture["result"]
+    compact_wait = stage_run["wait_response"]
+    assert compact_wait["data"]["result"] == runner._initial_stage_reference("terminal_response", terminal)
+    original_wait = {**compact_wait, "data": {**compact_wait["data"], "result": terminal}}
+    assert state.value["stage_run_wait_binding"]["wait_response_sha256"] == runner.sha256_value(original_wait)
+    assert (Path(plan["run_root"]) / "initial_stage_receipt.json").stat().st_size <= 8_388_608
 
 
 @pytest.mark.parametrize(("stage_fault", "message"), [
@@ -1633,6 +1679,26 @@ def test_initial_stage_receipt_is_same_source_6_4_prerequisite_for_6_3(tmp_path,
             observed["metadata"]["reply"]["status"] = "UNKNOWN"
         else:
             observed["metadata"]["reply"]["request_id"] = "wrk-ffffffff-ffff-4fff-8fff-ffffffffffff"
+        receipt_path.write_text(json.dumps(candidate, sort_keys=True), encoding="utf-8")
+        state.value["receipt_sha256"] = runner.sha256_file(receipt_path)
+        state.save()
+        with pytest.raises(runner.RunnerError):
+            runner._check_64_receipt(
+                receipt_path, mode=runner.INITIAL_STAGE_MODE,
+                expected_source_manifest_sha256=plan["source_manifest_sha256"],
+            )
+
+    for tamper in ("native-reference", "terminal-digest", "acceptance-reference"):
+        candidate = copy.deepcopy(original)
+        stage = candidate["initial_stage"]
+        if tamper == "native-reference":
+            rows = stage["stage_run"]["terminal_response"]["data"]["attempt"]["evidence"]
+            row = next(row for row in rows if row.get("kind") == "initial-output-native-evidence")
+            row["native_evidence"]["sha256"] = "0" * 64
+        elif tamper == "terminal-digest":
+            stage["stage_run"]["terminal_response_sha256"] = "0" * 64
+        else:
+            stage["acceptance"]["sha256"] = "0" * 64
         receipt_path.write_text(json.dumps(candidate, sort_keys=True), encoding="utf-8")
         state.value["receipt_sha256"] = runner.sha256_file(receipt_path)
         state.save()
@@ -2189,7 +2255,7 @@ def test_trusted_code_ticket_advances_real_execution_service_revision_and_unwrap
     def callback(_arguments):
         return execution_result(
             description=description,
-            worker_reply={"ok": True, "result": {
+            worker_reply={"ok": True, "status": "SUCCEEDED", "_source_binding_verified": True, "result": {
                 "executed": True, "model_tag": "w21model",
                 "source_sha256": description["source_sha256"],
                 "entrypoint": "W21FieldIdentityProbe", "readback": raw_probe,
@@ -2805,7 +2871,7 @@ def test_srb_auto_unit_controls_receipt_must_match_profile_and_recompute(tmp_pat
 
 def test_prepare_freezes_full_source_identity_without_starting_services(tmp_path, monkeypatch):
     _patch_prepare_environment(monkeypatch)
-    tmp_root, evidence = _short_owned_temp_root()
+    tmp_root, evidence = _short_owned_temp_root(tmp_path.parent)
     try:
         result = runner.prepare(version="6.4", comsol_root=evidence / "COMSOL64",
                                 jdk_home=evidence / "JDK11", evidence_root=evidence,
@@ -2846,7 +2912,7 @@ def test_prepare_freezes_full_source_identity_without_starting_services(tmp_path
 def test_prepare_accepts_explicit_short_runtime_root_inside_task(tmp_path, monkeypatch):
     _patch_prepare_environment(monkeypatch)
     # Exercise a genuinely short requested root inside a uniquely owned temp dir.
-    tmp_root, evidence = _short_owned_temp_root()
+    tmp_root, evidence = _short_owned_temp_root(tmp_path.parent)
     try:
         requested_root = evidence / "r"
         result = runner.prepare(version="6.4", comsol_root=evidence / "COMSOL64",
@@ -3031,19 +3097,26 @@ def test_project_create_actionresult_contract_and_pending_job_match_public_route
             }},
             "execution": {"request_id": "project-create-readonly-wait"},
         })
-        assert wait_response["success"] is True
-        assert wait_response["data"]["job_id"] == pending_job_id
-        assert wait_response["data"]["operation"]["operation"] == "project.create"
-        assert wait_response["data"]["result"]["data"]["project"] == project
+        assert wait_response["success"] is False
+        assert wait_response["error"]["code"] == "PROJECT_IDENTITY_REQUIRED"
+        scoped_wait = daemon.dispatch({
+            "operation": "operation_call",
+            "arguments": {"operation_id": "job.wait", "arguments": {
+                "job_id": pending_job_id, "timeout_s": 2, "poll_interval_s": 0.01,
+            }},
+            "execution": {"request_id": "project-create-scoped-wait", "project_id": project["project_id"]},
+        })
+        assert scoped_wait["success"] is False
+        assert scoped_wait["error"]["code"] == "NODE_NOT_FOUND"
 
         async def read_exact_job(job_id):
             assert job_id == pending_job_id
             return wait_response
 
-        resolved = asyncio.run(runner._resolve_project_create_response(
-            pending, request_id=request_id, idempotency_key=idempotency_key,
-            wait_for_job=read_exact_job))
-        assert resolved == project
+        with pytest.raises(runner.RunnerError, match="project.create job.wait"):
+            asyncio.run(runner._resolve_project_create_response(
+                pending, request_id=request_id, idempotency_key=idempotency_key,
+                wait_for_job=read_exact_job))
         direct = asyncio.run(runner._resolve_project_create_response(
             terminal, request_id=request_id, idempotency_key=idempotency_key,
             wait_for_job=lambda _job_id: pytest.fail("terminal project response must not poll")))
@@ -3422,6 +3495,27 @@ def test_project_create_pending_response_uses_one_frozen_readonly_wait(tmp_path,
     assert intent["request_id"] == plan["request_ids"]["project_create_wait"]
     assert intent["status"] == "RESPONSE_RECORDED"
     assert report["project_id"] == fake.project_id
+
+
+def test_project_create_denied_wait_preserves_unknown_without_replay(tmp_path, monkeypatch):
+    _patch_isolation(monkeypatch)
+    plan = _plan(tmp_path)
+    state = _state(tmp_path)
+    fake = _FakeStdioSession(plan, state, project_create_pending=True,
+                             project_wait_fault="project_identity_required")
+    with pytest.raises(runner.RunnerError, match="project.create.wait returned UNKNOWN"):
+        asyncio.run(runner.run_metadata_protocol(runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: []))
+    actions = [action for action, _ in fake.calls]
+    assert actions.count("project.create") == actions.count("project.create.wait") == 1
+    assert "session.start" not in actions
+    assert state.value["status"] == "UNKNOWN"
+    assert state.value["recovery"]["replay_permitted"] is False
+    assert state.value["recovery"]["cleanup_permitted"] is False
+    assert state.value["actions"]["project.create.wait"]["response"]["error_code"] == "PROJECT_IDENTITY_REQUIRED"
+    query = state.value["recovery"]["read_only_query"]
+    assert query["response"]["error_code"] == "PROJECT_IDENTITY_REQUIRED"
+    assert query["exact_job_identity_confirmed"] is False
 
 
 @pytest.mark.parametrize("fault", ["wrong_request", "wrong_idempotency", "wrong_job_binding"])

@@ -10,6 +10,7 @@ they do not establish a real project principal, MCP transport or COMSOL run.
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -129,5 +130,127 @@ def test_compacted_progress_with_changed_operation_revision_is_not_certified() -
         summary = ops._progress_log_summary(job, rows, PROJECT_A)
         assert summary['status'] == 'UNKNOWN' and 'sha256' not in summary
         assert summary['reason'] == 'progress producer event identity differs from the exact durable job binding'
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ('event_name', 'field', 'value'),
+    [
+        ('JobCacheCompacted', 'terminal_status', 'FAILED'),
+        ('JobCacheCompacted', 'preserved', ['forged']),
+        ('JobCacheCompacted', 'request_hash', '0' * 64),
+        ('COMSOLProgressCaptureRequested', 'request_hash', '0' * 64),
+        ('COMSOLProgressChunk', 'chunk_sha256', '0' * 64),
+        ('COMSOLProgressCaptureCompleted', 'captured_sha256', '0' * 64),
+        ('COMSOLProgressCaptureCompleted', 'chunk_count', 99),
+    ],
+)
+def test_compacted_progress_rejects_tampered_witness_and_receipts(
+    event_name: str, field: str, value: object,
+) -> None:
+    store = OperationStore(':memory:')
+    try:
+        record = _start_job(store, project=PROJECT_A, tag=f'{event_name}-{field}')
+        _add_progress_capture(store, record, project=PROJECT_A)
+        _finish(store, record, status='SUCCEEDED', result=SUCCEEDED_RESULT)
+        job_id = record['job_id']
+        assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
+        assert ops.solver_log_read(store, PROJECT_A, {'job_id': job_id})['solver_output_log']['status'] == 'CAPTURED'
+
+        row = next(row for row in _stored_rows(store, job_id) if row['event'] == event_name)
+        metadata = dict(row['metadata'])
+        metadata[field] = value
+        store.db.execute('UPDATE job_events SET metadata=? WHERE id=?',
+                         (json.dumps(metadata, sort_keys=True), row['id']))
+        after = ops.solver_log_read(store, PROJECT_A, {'job_id': job_id, 'limit': 100})
+        assert after['solver_output_log']['status'] == 'UNKNOWN'
+        assert 'sha256' not in after['solver_output_log']
+        assert next(event for event in after['events'] if event['id'] == row['id'])['metadata'][field] == value
+        assert ops._progress_log_summary(store.job(job_id), _stored_rows(store, job_id), PROJECT_A)['status'] == 'UNKNOWN'
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('field', ['cleaned_at', 'prior_status', 'request_hash', 'operation_status',
+                                   'unexpected_execution', 'masked_compaction'])
+def test_compacted_progress_rejects_tampered_durable_binding(field: str) -> None:
+    store = OperationStore(':memory:')
+    try:
+        record = _start_job(store, project=PROJECT_A, tag=f'durable-{field}')
+        _add_progress_capture(store, record, project=PROJECT_A)
+        _finish(store, record, status='SUCCEEDED', result=SUCCEEDED_RESULT)
+        job_id = record['job_id']
+        assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
+        if field in {'cleaned_at', 'prior_status', 'unexpected_execution', 'masked_compaction'}:
+            job = store.job(job_id)
+            metadata = job['metadata']
+            if field in {'unexpected_execution', 'masked_compaction'}:
+                metadata['execution'] = job['operation']['metadata']['execution']
+                if field == 'masked_compaction':
+                    del metadata['cleanup']
+            else:
+                metadata['cleanup'][field] = 'forged'
+            store.db.execute('UPDATE jobs SET metadata=? WHERE job_id=?',
+                             (json.dumps(metadata, sort_keys=True), job_id))
+        elif field == 'request_hash':
+            store.db.execute('UPDATE operations SET request_hash=? WHERE operation_id=?',
+                             ('0' * 64, record['operation_id']))
+        else:
+            store.db.execute('UPDATE operations SET status=? WHERE operation_id=?',
+                             ('FAILED', record['operation_id']))
+        result = ops.solver_log_read(store, PROJECT_A, {'job_id': job_id, 'limit': 100})
+        assert result['solver_output_log']['status'] == 'UNKNOWN'
+        assert 'sha256' not in result['solver_output_log']
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('mode', ['missing', 'duplicate'])
+def test_compacted_progress_requires_one_witness(mode: str) -> None:
+    store = OperationStore(':memory:')
+    try:
+        record = _start_job(store, project=PROJECT_A, tag=f'witness-{mode}')
+        _add_progress_capture(store, record, project=PROJECT_A)
+        _finish(store, record, status='SUCCEEDED', result=SUCCEEDED_RESULT)
+        job_id = record['job_id']
+        assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
+        witness = next(row for row in _stored_rows(store, job_id) if row['event'] == 'JobCacheCompacted')
+        if mode == 'missing':
+            store.db.execute('DELETE FROM job_events WHERE id=?', (witness['id'],))
+        else:
+            store.add_event(job_id, 'JobCacheCompacted', witness['metadata'])
+        after = ops.solver_log_read(store, PROJECT_A, {'job_id': job_id, 'limit': 100})
+        assert after['solver_output_log']['status'] == 'UNKNOWN'
+        assert 'sha256' not in after['solver_output_log']
+        assert sum(event['event'] == 'JobCacheCompacted' for event in after['events']) == (0 if mode == 'missing' else 2)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('operation_id', 'forged-operation'),
+    ('at', '2000-01-01T00:00:00Z'),
+])
+def test_pre_compaction_cursor_rejects_forged_later_witness(field: str, value: str) -> None:
+    store = OperationStore(':memory:')
+    try:
+        record = _start_job(store, project=PROJECT_A, tag=f'cursor-{field}')
+        _add_progress_capture(store, record, project=PROJECT_A)
+        _finish(store, record, status='SUCCEEDED', result=SUCCEEDED_RESULT)
+        job_id = record['job_id']
+        first = ops.solver_log_read(store, PROJECT_A, {'job_id': job_id, 'limit': 2})
+        assert first['solver_output_log']['status'] == 'CAPTURED' and first['next_cursor']
+        assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
+        witness = next(row for row in _stored_rows(store, job_id) if row['event'] == 'JobCacheCompacted')
+        metadata = dict(witness['metadata'])
+        metadata[field] = value
+        store.db.execute('UPDATE job_events SET metadata=? WHERE id=?',
+                         (json.dumps(metadata, sort_keys=True), witness['id']))
+        page = ops.solver_log_read(store, PROJECT_A, {'job_id': job_id, 'cursor': first['next_cursor']})
+        assert page['snapshot'] == first['snapshot']
+        assert page['solver_output_log']['status'] == 'UNKNOWN'
+        assert 'sha256' not in page['solver_output_log']
+        assert all(event['event'] != 'JobCacheCompacted' for event in page['events'])
     finally:
         store.close()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from pathlib import Path
 import pytest
 from comsol_mcp._control_daemon import ControlDaemon
@@ -19,6 +20,51 @@ from comsol_mcp._session_context import (
 class MockAdapter:
     def model_snapshot(self, tag: str) -> dict:
         return {"model_tag": tag, "server_instance_id": "srv1", "fingerprint": "fp1", "external_event_counter": 0}
+
+
+class _FakeInventoryWorker:
+    """A software-only model with explicit empty function/component inventories."""
+    def client(self):
+        return self
+
+    def model(self, _tag):
+        return self
+
+    def func(self):
+        return self
+
+    def component(self):
+        return self
+
+    def tags(self):
+        return []
+
+    def operation_context(self, *_args, **_kwargs):
+        return nullcontext()
+
+    def close(self):
+        pass
+
+
+def _project_for_jobs(daemon, *, host_control=False):
+    permissions = ["inspect", "project_write", "compute"]
+    if host_control:
+        permissions.append("host_control")
+    response = daemon.dispatch({
+        "operation": "project.create",
+        "arguments": {"label": "job-test", "workspace": "job-test",
+                      "policy": {"permissions": permissions}},
+        "execution": {"request_id": "job-test-project", "idempotency_key": "job-test-project"},
+    })
+    assert response["success"] is True, response
+    return response["data"]["project"]["project_id"]
+
+
+def _bind_test_model_to_project(daemon, ref, project_id):
+    daemon.store.put_metadata("revisions", daemon.backend._model_project_key(ref), {
+        "model_ref": ref, "revision": 0, "dirty": False,
+        "attribution": "PROJECT_BOUND", "project_id": project_id,
+    })
 
 
 def test_operation_store_list_jobs_and_filtering(tmp_path):
@@ -98,7 +144,8 @@ def test_operation_store_cancel_queued_atomic_and_idempotent(tmp_path):
         store.close()
 
 
-def test_daemon_queued_cancel_prevents_engine_dispatch(tmp_path):
+def test_daemon_queued_cancel_prevents_engine_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
     dispatched = []
 
     def long_study_worker(args):
@@ -109,20 +156,24 @@ def test_daemon_queued_cancel_prevents_engine_dispatch(tmp_path):
         dispatched.append("queued_executed")
         return {"success": True, "data": {"step": 2}}
 
-    service = ExecutionService(SessionLedger("s1", "srv1"), MockAdapter(), project_root=tmp_path)
+    service = ExecutionService(SessionLedger("s1", "srv1", permissions={"inspect", "project_write", "compute", "host_control"}), MockAdapter(), project_root=tmp_path)
     ref = service.bind_model("m1")["execution"]["model_ref"]
 
     daemon = ControlDaemon(
         tmp_path,
         service=service,
+        worker=_FakeInventoryWorker(),
+        project_root=tmp_path,
         registry={"run_study": long_study_worker, "set_parameters": queued_worker},
     )
     try:
+        project_id = _project_for_jobs(daemon, host_control=True)
+        _bind_test_model_to_project(daemon, ref, project_id)
         # Submit first long-running job asynchronously
         req1 = {
             "operation": "run_study",
             "arguments": {},
-            "execution": {"model_ref": ref, "expected_revision": 0, "rpc_timeout_s": 0.05, "idempotency_key": "k1"},
+            "execution": {"project_id": project_id, "model_ref": ref, "expected_revision": 0, "rpc_timeout_s": 0.05, "idempotency_key": "k1"},
         }
         res1 = daemon.dispatch(req1)
         assert res1["success"] is True
@@ -133,13 +184,13 @@ def test_daemon_queued_cancel_prevents_engine_dispatch(tmp_path):
         req2 = {
             "operation": "set_parameters",
             "arguments": {"a": 1},
-            "execution": {"model_ref": ref, "expected_revision": 0, "rpc_timeout_s": 0.05, "idempotency_key": "k2"},
+            "execution": {"project_id": project_id, "model_ref": ref, "expected_revision": 0, "rpc_timeout_s": 0.05, "idempotency_key": "k2"},
         }
         res2 = daemon.dispatch(req2)
         job2_id = res2["data"]["job_id"]
 
         # Cancel job2 while it is still queued!
-        cancel_res = daemon.dispatch({"operation": "job_cancel", "arguments": {"job_id": job2_id, "reason": "skip"}})
+        cancel_res = daemon.dispatch({"operation": "job_cancel", "arguments": {"job_id": job2_id, "reason": "skip"}, "execution": {"project_id": project_id}})
         assert cancel_res["success"] is True
         assert cancel_res["data"]["cancel_accepted"] is True
         assert cancel_res["data"]["engine_dispatched"] is False
@@ -154,13 +205,14 @@ def test_daemon_queued_cancel_prevents_engine_dispatch(tmp_path):
         daemon.close()
 
 
-def test_daemon_running_cancel_unsupported_native(tmp_path):
-    service = ExecutionService(SessionLedger("s1", "srv1"), MockAdapter(), project_root=tmp_path)
+def test_daemon_running_cancel_unsupported_native(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    service = ExecutionService(SessionLedger("s1", "srv1", permissions={"inspect", "project_write", "compute", "host_control"}), MockAdapter(), project_root=tmp_path)
     daemon = ControlDaemon(tmp_path, service=service, registry={}, project_root=tmp_path)
     project_response = daemon.dispatch({
         "operation": "project.create",
         "arguments": {"label": "shared-cancel", "workspace": "shared-cancel",
-                      "policy": {"permissions": ["inspect", "project_write", "compute"]}},
+                      "policy": {"permissions": ["inspect", "project_write", "compute", "host_control"]}},
         "execution": {"request_id": "shared-cancel-project", "idempotency_key": "shared-cancel-project"},
     })
     assert project_response["success"] is True, project_response
@@ -213,7 +265,7 @@ def test_daemon_running_cancel_unsupported_native(tmp_path):
         assert daemon.store.job(job_id)["status"] == "RUNNING"
 
         # Request cancellation for running job without force_stop
-        cancel_res = daemon.dispatch({"operation": "job_cancel", "arguments": {"job_id": job_id, "reason": "cancel running"}})
+        cancel_res = daemon.dispatch({"operation": "job_cancel", "arguments": {"job_id": job_id, "reason": "cancel running"}, "execution": {"project_id": project_id}})
         assert cancel_res["success"] is True
         assert cancel_res["data"]["status"] == "RUNNING"
         assert cancel_res["data"]["cancel_accepted"] is True
@@ -234,15 +286,17 @@ def test_daemon_running_cancel_unsupported_native(tmp_path):
 
 
 def test_daemon_job_wait_and_alias_dispatch(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+    daemon = ControlDaemon(tmp_path, project_root=tmp_path)
     try:
-        record, _ = daemon.store.begin(request_id="r1", idempotency_key="k1", request_hash="h1", operation="model_save")
+        project_id = _project_for_jobs(daemon)
+        record, _ = daemon.store.begin(request_id="r1", idempotency_key="k1", request_hash="h1", operation="model_save", metadata={"project_id": project_id})
         job_id = record["job_id"]
 
         # Wait with expired timeout
         wait_res = daemon.dispatch({
             "operation": "job.wait",
             "arguments": {"job_id": job_id, "timeout_s": 0.05, "poll_interval_s": 0.01},
+            "execution": {"project_id": project_id},
         })
         assert wait_res["success"] is True
         assert wait_res["data"].get("wait_expired") is True
@@ -254,13 +308,14 @@ def test_daemon_job_wait_and_alias_dispatch(tmp_path):
         wait_res2 = daemon.dispatch({
             "operation": "job_wait",
             "arguments": {"job_id": job_id, "timeout_s": 1.0},
+            "execution": {"project_id": project_id},
         })
         assert wait_res2["success"] is True
         assert wait_res2["data"]["status"] == "SUCCEEDED"
         assert wait_res2["data"].get("wait_expired") is not True
 
         # Test job.list alias
-        list_res = daemon.dispatch({"operation": "job.list", "arguments": {"limit": 10}})
+        list_res = daemon.dispatch({"operation": "job.list", "arguments": {"limit": 10}, "execution": {"project_id": project_id}})
         assert list_res["success"] is True
         assert len(list_res["data"]["jobs"]) == 1
     finally:

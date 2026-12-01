@@ -201,49 +201,38 @@ def test_scalar_lookalike_or_foreign_release_state_never_substitutes_original_ca
 
 @pytest.mark.parametrize('fault',['write_then_raise','normalize_raise'])
 def test_full_public_cleanup_cannot_retry_ambiguous_job_close_or_rewrite_unknown_receipts(monkeypatch,tmp_path,fault):
-    from tests.test_windows_network_intent import network_profile_and_plan
-    import os
-    profile,api,events,state,sdk=controls.prepared_child_api(monkeypatch,cleanup_fail=True)
-    host,_=network_profile_and_plan();profile=replace(profile,host_resource_profile=host)
-    attempts=[];factories=[];original=sdk.CloseHandle
-    class Unreadable:
-        @property
-        def value(self):raise ValueError('SOFTWARE Job BOOL result unavailable')
-    def close(handle):
-        if handle!=300:return original(handle)
-        attempts.append(handle);sdk.calls.append(('close',handle))
-        if fault=='write_then_raise':raise OSError('SOFTWARE original Job close may have completed')
-        return Unreadable()
-    api.k.CloseHandle=close
-    class Launcher(OwnedServerLauncher):
-        def start(self,runtime,project_id,session_id,**kwargs):
-            factory=win.T037SessionProcessFactory(profile,session_id,api=api)
-            monkeypatch.setattr(factory,'preflight',lambda:None)  # SOFTWARE topology only; no A/issuer authority.
-            factories.append(factory);prior=daemon._windows_t037_profile;daemon._windows_t037_profile=profile
-            daemon._session_t037_process_factories[(project_id,session_id)]=factory
-            with running_factory_chain(daemon,factory,tmp_path/'scm',monkeypatch):
-                try:return super().start(runtime,project_id,session_id,process_factory=factory,**kwargs)
-                finally:daemon._windows_t037_profile=prior
-    monkeypatch.setattr(win,'os',NS(**dict(vars(os),name='nt')))
-    daemon,project,*_=_make_daemon(tmp_path,monkeypatch,server_launcher=Launcher(platform_name='darwin'))
-    try:
-        started=_start(daemon,project);sid=started['data']['session_id'];key=(project,sid)
-        factory,=factories;handle=daemon._session_server_handles[key];child=handle.process
-        state['cleanup_fail']=False;state['alive']=False;sdk.ids=[]
-        failed=_stop(daemon,project,sid,key='ambiguous-Job-first')
+    from tests.test_managed_stop_origin import (_prepared_scoped_chain, _install_software_native_api,
+                                                _start, _stop)
+    with _prepared_scoped_chain(monkeypatch) as ctx:
+        api,events,state=_install_software_native_api(monkeypatch,ctx)
+        daemon,project=ctx['daemon'],ctx['project_id']
+        attempts=[];original=api.k.CloseHandle
+        class Unreadable:
+            @property
+            def value(self):raise ValueError('SOFTWARE Job BOOL result unavailable')
+        def close(handle):
+            if handle!=300:return original(handle)
+            attempts.append(handle)
+            if fault=='write_then_raise':raise OSError('SOFTWARE original Job close may have completed')
+            return Unreadable()
+        api.k.CloseHandle=close
+        started=_start(daemon,project,'ambiguous-Job-start');sid=started['data']['session_id'];key=(project,sid)
+        factory=daemon._session_t037_process_factories[key];handle=daemon._session_server_handles[key];child=handle.process
+        assert not started['success'] and factory._job==300 and child.never_resumed
+        state['alive']=False
+        failed=_stop(daemon,project,sid,ctx['authorization_ref'],'ambiguous-Job-first')
         assert not failed['success'] and failed['data']['native_cleanup_state']=='EXIT_CONFIRMED'
         assert failed['data']['server_stopped'] and failed['data']['job_retained'] and child._closed
         entry,=owned.registry_for(api).unresolved();first=entry.error
         assert attempts==[300] and entry.state=='UNKNOWN' and api._job_close_call.phase=='NATIVE_UNKNOWN'
-        prior=daemon.store.get_operation(failed['execution']['operation_id']);before=list(sdk.calls);prior_events=list(events)
+        prior=daemon.store.get_operation(failed['execution']['operation_id']);prior_events=list(events)
         api._job_process_ids=lambda *a:pytest.fail('ambiguous original Job re-queried from public cleanup')
-        second=_stop(daemon,project,sid,key='ambiguous-Job-new-cleanup')
+        second=_stop(daemon,project,sid,ctx['authorization_ref'],'ambiguous-Job-new-cleanup')
         assert not second['success'] and second['data']['job_retained'] and second['data']['server_stopped']
-        assert _stop(daemon,project,sid,key='ambiguous-Job-first')==failed
+        assert _stop(daemon,project,sid,ctx['authorization_ref'],'ambiguous-Job-first')==failed
         assert daemon.store.get_operation(failed['execution']['operation_id'])==prior
         assert daemon._session_server_handles[key] is handle and daemon._session_t037_process_factories[key] is factory
-        assert entry.error is first and attempts==[300] and sdk.calls==before and events==prior_events
+        assert entry.error is first and attempts==[300] and events==prior_events
         assert factory._job==300 and not factory._closed and not child._resume_attempted
         record(tmp_path,case='public_ambiguous_cleanup_retains_original',fault=fault,attempts=attempts,
                first=failed,second=second,registry_state=entry.state)
-    finally:daemon.close()

@@ -30,8 +30,13 @@ def _install_point_values(monkeypatch):
 def test_activity017_exact_eight_slots_real_public_stack_keep_revision_and_partial_axes(tmp_path,monkeypatch):
     daemon,service,ref,project,sdk,tree,nodes,args=_public(tmp_path,monkeypatch)
     _install_point_values(monkeypatch)
-    from tests.test_activity022_boundary_selection_ticket import install_boundary_selection_fixture
-    install_boundary_selection_fixture(tree,monkeypatch)
+    from tests.test_activity022_boundary_selection_ticket import (
+        SelectionList, _fresh_model_component_handles, install_boundary_selection_fixture,
+    )
+    selections=install_boundary_selection_fixture(tree,monkeypatch)
+    selection_list=SelectionList(list(selections))
+    tree.components.items['comp1'].selection=lambda *tags: selections[tags[0]] if tags else selection_list
+    _fresh_model_component_handles(sdk,tree)
     # SDK-native dataset and solver collection fixtures. No resolver/FieldArray fake.
     sol_list=tree.model.collections['sol']; original=tree.solver
     for dataset,solution in [('dset2','sol2'),('dset3','sol3')]:
@@ -41,7 +46,7 @@ def test_activity017_exact_eight_slots_real_public_stack_keep_revision_and_parti
     plan=[('freq_Hz','dset1','sol1',('freq',),('Hz',),[[-10.,0.]]),
           ('freq_GHz','dset1','sol1',('freq',),('GHz',),[[-10.,0.]])]
     plan += [(f'fields_{plane}_{count}','dset1','sol1',runner.plane_field_expressions("2" if x==8. else "1"),runner.plane_field_units("2" if x==8. else "1"),runner._field_points(x,count))
-             for plane,x in [('output_x8',8.),('input_xminus10',-10.)] for count in (321,641)]
+             for plane,x in [('output_x8',8.),('input_xminus10',-10.)] for count in (641,1281)]
     plan += [(f'mode_point_{step}',dataset,solution,runner.protocol.bma_point_expressions(port, field_scheme="emw_down"),tuple(runner.mode_units(port).values()),[[x,0.]])
              for step,dataset,solution,port,x in [('bmaInput','dset2','sol2','1',-10.),('bmaOutput','dset3','sol3','2',8.)]]
     captured=[]
@@ -55,7 +60,9 @@ def test_activity017_exact_eight_slots_real_public_stack_keep_revision_and_parti
             public={'spec':spec,'points':runner._public_points(points),'coordinate_unit':'um','frame':'spatial'}
             response=_call(daemon,ref,project,public,label,0)
             assert response['success'],response
-            assert response['execution']['revision']==0 and response['execution']['model_ref']==ref
+            assert response['execution']['revision']==0 and response['execution']['model_ref']==ref, (
+                label, response['execution'], sdk.scope.invalid,
+                [(row['method'], row.get('failure')) for row in sdk.scope.rows if row.get('ok') is False])
             data=response['data'];axes=data['solution_axes'];proof=data['feature_readback']['requested_unit_application']
             assert data['field_array'] is None and axes['pair_mapping_complete'] is False
             assert axes['parameters_complete'] is False and axes['axis_metadata_complete'] is False
@@ -77,7 +84,8 @@ def test_activity017_field_explicit_units_closed_allowlist_zero_submit(tmp_path,
     daemon,service,ref,project,sdk,tree,nodes,args=_public(tmp_path,monkeypatch)
     try:
         runner._set_dispatch_allowlist(daemon,tmp_path/'allowlist.jsonl')
-        body={'spec':{'expressions':list(runner.RAW_FIELD_EXPRESSIONS),'units':list(runner.FIELD_REQUESTED_UNITS),'solution':{'dataset':'dset1','solution':'sol1'},'complex_mode':'preserve','selection':runner.plane_selection('2'),'entity_dim':1},'points':runner._public_points(runner._field_points(8.,321)),'coordinate_unit':'um','frame':'spatial'}
+        body={'spec':{'expressions':list(runner.plane_field_expressions('2')),'units':list(runner.plane_field_units('2')),'solution':{'dataset':'dset1','solution':'sol1'},'complex_mode':'preserve','selection':runner.plane_selection('2'),'entity_dim':1},'points':runner._public_points(runner._field_points(8.,641)),'coordinate_unit':'um','frame':'spatial'}
+        assert runner._allowed_saved_point_read(body)
         if mutation=='missing':body['spec'].pop('units')
         elif mutation=='wrong':body['spec']['units'][0]='A/m'
         elif mutation=='extra':body['spec']['units'].append('1')

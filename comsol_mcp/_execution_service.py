@@ -488,7 +488,7 @@ class ExecutionService:
         # Re-resolve these two dynamic operations at the session gate from
         # their exact operation ID and effective arguments. The request body
         # and the caller-supplied ``effect`` keyword are not authorization
-        # inputs; only a precise top-level inspect action resolves to READ.
+        # inputs; DYNAMIC operations retain project_write even for inspect.
         g3_manage_operations = {
             "material_group_manage": "material.group_manage",
             "physics_multiphysics_manage": "physics.multiphysics_manage",

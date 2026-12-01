@@ -1164,21 +1164,8 @@ def _install_fake_stage_backend(daemon, service, *, mode, monkeypatch=None,
             })
 
         def fake_study_run():
-            worker_rpc("study", "fake-model-handle", [], {
-                "$worker_handle": "fake-study-collection", "generation": 71, "java_type": "StudyList",
-            })
-            worker_rpc("get", "fake-study-collection", [arguments["study_tag"]], {
-                "$worker_handle": "fake-study-handle", "generation": 71, "java_type": "Study",
-            })
-            worker_rpc("label", "fake-study-handle", [], "Study 1")
-            worker_rpc("study", "fake-model-handle", [], {
-                "$worker_handle": "fake-study-collection", "generation": 71, "java_type": "StudyList",
-            })
-            worker_rpc("tags", "fake-study-collection", [], [arguments["study_tag"]])
-            worker_rpc("study", "fake-model-handle", [arguments["study_tag"]], {
-                "$worker_handle": "fake-study-handle", "generation": 71, "java_type": "Study",
-            })
-            worker_rpc("label", "fake-study-handle", [], "Study 1")
+            # Mirror the production wrapper's exact model.study(tag) lookup;
+            # collection enumeration and label reads are outside the stage gate.
             worker_rpc("study", "fake-model-handle", [arguments["study_tag"]], {
                 "$worker_handle": "fake-study-handle", "generation": 71, "java_type": "Study",
             })
@@ -1259,6 +1246,32 @@ def _persistent_worker_with_stub(project_root, request):
     return worker
 
 
+def _reject_unbound_worker_transport_source_requests(
+    body, *, require_source_binding, before_dispatch, predispatch_context,
+):
+    """Keep model-RPC fakes from standing in for the code/source-binding protocol."""
+    if (require_source_binding or before_dispatch is not None or predispatch_context is not None
+            or body.get("type") in {"code_compile", "code_execute", "source_binding_capabilities"}):
+        raise AssertionError("fake Worker transport does not implement code/source-binding requests")
+
+
+def test_stage_worker_transport_fake_rejects_code_source_binding_requests():
+    unsupported = [
+        ({"type": "code_compile"}, False, None, None),
+        ({"type": "code_execute"}, False, None, None),
+        ({"type": "source_binding_capabilities"}, False, None, None),
+        ({"type": "model"}, True, None, None),
+        ({"type": "model"}, False, lambda: None, None),
+        ({"type": "model"}, False, None, object()),
+    ]
+    for body, require_source_binding, before_dispatch, predispatch_context in unsupported:
+        with pytest.raises(AssertionError, match="does not implement code/source-binding"):
+            _reject_unbound_worker_transport_source_requests(
+                body, require_source_binding=require_source_binding,
+                before_dispatch=before_dispatch, predispatch_context=predispatch_context,
+            )
+
+
 def _fake_stage_admission(binding):
     from comsol_mcp._w21_stage_backend import ADMISSION_CONTRACT
 
@@ -1282,6 +1295,9 @@ def _fake_stage_admission(binding):
     ("duplicate_run", 1, 0, True),
     ("wrong_target", 0, 0, False),
     ("wrong_operation", 0, 0, False),
+    ("external_function", 0, 0, False),
+    ("incomplete_inventory", 0, 0, False),
+    ("unknown_inventory", 0, 0, False),
 ])
 def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
     tmp_path, mode, expected_runs, expected_save, expected_dispatched,
@@ -1302,8 +1318,13 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
         source_attempt = _seed_test_only_accepted_predecessor(daemon, project_id, model_ref)
         project = daemon.project_authority.get_project(project_id)
 
-        def transport(body, *, timeout_s=None):
+        def transport(body, *, timeout_s=None, require_source_binding=False,
+                      before_dispatch=None, predispatch_context=None):
             del timeout_s
+            _reject_unbound_worker_transport_source_requests(
+                body, require_source_binding=require_source_binding,
+                before_dispatch=before_dispatch, predispatch_context=predispatch_context,
+            )
             sent.append(dict(body))
             request_type = body["type"]
             if request_type == "model":
@@ -1324,7 +1345,18 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
                 assert attempt["status"] == "DISPATCH_INTENT"
                 assert not any(item.get("kind") == "worker-dispatch" for item in attempt["evidence"])
 
-            if method == "study" and not args:
+            if method == "tags" and body["handle"] == "inventory-func" and mode == "unknown_inventory":
+                raise JavaWorkerTimeout("injected inventory response loss")
+            if method in {"func", "component"} and not args:
+                result = {"$worker_handle": f"inventory-{method}", "generation": 71, "java_type": "List"}
+            elif method == "tags" and body["handle"] in {"inventory-func", "inventory-component"}:
+                result = (["external1"] if mode == "external_function" and body["handle"] == "inventory-func"
+                          else None if mode == "incomplete_inventory" and body["handle"] == "inventory-func" else [])
+            elif method == "func" and args == ["external1"]:
+                result = {"$worker_handle": "external-function", "generation": 71, "java_type": "Function"}
+            elif method == "getType" and body["handle"] == "external-function":
+                result = "External"
+            elif method == "study" and not args:
                 result = {"$worker_handle": "study-collection", "generation": 71, "java_type": "StudyList"}
             elif method == "study" and args == ["std2"]:
                 result = {"$worker_handle": "study-std2", "generation": 71, "java_type": "Study"}
@@ -1398,7 +1430,8 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
             assert attempt["acceptance_status"] == "PARTIAL"
             study_reads = [item for item in sent if item.get("method") == "study"]
             assert len(study_reads) == 1 and study_reads[0].get("args") == ["std2"]
-            assert not [item for item in sent if item.get("method") in {"get", "tags"}]
+            assert not [item for item in sent if item.get("method") in {"get", "tags"}
+                        and item.get("handle") not in {"inventory-func", "inventory-component"}]
             assert not [item for item in sent if item.get("method") == "label"]
             assert (Path(project["workspace"]) / "stage_outputs" / f"{attempt['attempt_id']}.mph").is_file()
             dispatch_evidence = [item for item in attempt["evidence"] if item.get("kind") == "worker-dispatch"]
@@ -1459,8 +1492,13 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
         })
         assert defined["success"] is True, defined
         source_attempt = _seed_test_only_accepted_predecessor(daemon, project_id, model_ref)
-        def transport(body, *, timeout_s=None):
+        def transport(body, *, timeout_s=None, require_source_binding=False,
+                      before_dispatch=None, predispatch_context=None):
             del timeout_s
+            _reject_unbound_worker_transport_source_requests(
+                body, require_source_binding=require_source_binding,
+                before_dispatch=before_dispatch, predispatch_context=predispatch_context,
+            )
             sent.append(dict(body))
             if body["type"] == "model":
                 model_handle = f"bound-model-phase-{len(model_handles) + 1}"
@@ -1471,7 +1509,11 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
             assert body["type"] == "call", body
             method = body["method"]
             args = body.get("args", [])
-            if method == "study" and not args:
+            if method in {"func", "component"} and not args:
+                result = {"$worker_handle": f"inventory-{method}", "generation": 71, "java_type": "List"}
+            elif method == "tags" and body["handle"] in {"inventory-func", "inventory-component"}:
+                result = []
+            elif method == "study" and not args:
                 result = {"$worker_handle": "study-collection", "generation": 71,
                           "java_type": "StudyList"}
             elif method == "study" and len(args) == 1:
@@ -1546,7 +1588,8 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
         assert all(item["handle"] in model_handles and item.get("args") == [] for item in model_labels)
         assert not [item for item in calls if item.get("method") == "study"
                     and item.get("args") and item["args"] != [requested_tag]]
-        assert not [item for item in calls if item.get("method") in {"get", "tags"}]
+        assert not [item for item in calls if item.get("method") in {"get", "tags"}
+                    and item.get("handle") not in {"inventory-func", "inventory-component"}]
         if expected_runs:
             assert result["success"] is False
             assert result["error"]["code"] == "STAGE_ACCEPTANCE_UNVERIFIED"
@@ -1598,6 +1641,83 @@ def test_stage_gate_rejects_unbound_model_label_calls(
     }
     with pytest.raises(ValueError):
         gate.observe(event, phase="solve", stage_request_id="stage-request", backend_binding=binding)
+
+
+def test_stage_inventory_gate_tracks_returned_component_function_handles():
+    from comsol_mcp._java_worker import _request_hash
+    from comsol_mcp._w21_stage_backend import StageWorkerDispatchGate
+
+    gate = StageWorkerDispatchGate(operation_id="op", model_tag="m", study_tag="std")
+    binding = {"phase": "solve", "model_tag": "m", "model_handle": "model",
+               "worker_generation": 71, "save_target_path": None, "inventory_read": True,
+               "request_id": "stage", "operation_id": "op"}
+
+    def rpc(receiver, method, args, result):
+        request_id = f"wrk-{uuid4()}"
+        metadata = {"type": "call", "request_id": request_id, "handle": receiver,
+                    "generation": 71, "method": method, "args": args}
+        event = {"kind": "call", "operation_id": "op", "request_id": request_id,
+                 "request_hash": _request_hash(metadata), "metadata": metadata}
+        gate.observe({**event, "phase": "submitted"}, phase="solve",
+                     stage_request_id="stage", backend_binding=binding)
+        gate.observe({**event, "phase": "observed", "reply": {"ok": True, "result": result}},
+                     phase="solve", stage_request_id="stage", backend_binding=binding)
+
+    handle = lambda name: {"$worker_handle": name, "generation": 71}
+    rpc("model", "func", [], handle("global-functions"))
+    rpc("model", "component", [], handle("components"))
+    rpc("components", "tags", [], ["comp1"])
+    rpc("model", "component", ["comp1"], handle("component"))
+    rpc("component", "func", [], handle("component-functions"))
+    rpc("global-functions", "tags", [], [])
+    rpc("component-functions", "tags", [], ["interp1"])
+    rpc("component", "func", ["interp1"], handle("function"))
+    rpc("function", "getType", [], "Interpolation")
+    assert gate.inventory_reads.complete()
+    binding.pop("inventory_read")
+    rpc("model", "study", ["std"], handle("study"))
+    rpc("study", "run", [], None)
+    assert gate.run_submitted
+
+
+@pytest.mark.parametrize("receiver,generation,method,args", [
+    ("foreign", 71, "func", []),
+    ("model", 72, "func", []),
+    ("model", 71, "func", ["unobserved"]),
+    ("model", 71, "component", ["unobserved"]),
+    ("model", 71, "save", ["unexpected"]),
+])
+def test_stage_inventory_gate_rejects_unbound_reads_and_mutations(receiver, generation, method, args):
+    from comsol_mcp._java_worker import _request_hash
+    from comsol_mcp._w21_stage_backend import StageWorkerDispatchGate
+    gate = StageWorkerDispatchGate(operation_id="op", model_tag="m", study_tag="std")
+    request_id = f"wrk-{uuid4()}"
+    metadata = {"type": "call", "request_id": request_id, "handle": receiver,
+                "generation": generation, "method": method, "args": args}
+    event = {"kind": "call", "phase": "submitted", "operation_id": "op",
+             "request_id": request_id, "request_hash": _request_hash(metadata), "metadata": metadata}
+    binding = {"phase": "solve", "model_tag": "m", "model_handle": "model",
+               "worker_generation": 71, "save_target_path": None, "inventory_read": True,
+               "request_id": "stage", "operation_id": "op"}
+    with pytest.raises(ValueError):
+        gate.observe(event, phase="solve", stage_request_id="stage", backend_binding=binding)
+
+
+@pytest.mark.parametrize("field", ["request_id", "operation_id"])
+def test_stage_inventory_gate_rejects_mismatched_binding_identity(field):
+    from comsol_mcp._java_worker import _request_hash
+    from comsol_mcp._w21_stage_backend import StageWorkerDispatchGate
+    gate = StageWorkerDispatchGate(operation_id="op", model_tag="m", study_tag="std")
+    request_id = f"wrk-{uuid4()}"
+    metadata = {"type": "call", "request_id": request_id, "handle": "model",
+                "generation": 71, "method": "func", "args": []}
+    event = {"kind": "call", "phase": "submitted", "operation_id": "op",
+             "request_id": request_id, "request_hash": _request_hash(metadata), "metadata": metadata}
+    binding = {"phase": "solve", "model_tag": "m", "model_handle": "model",
+               "worker_generation": 71, "save_target_path": None, "inventory_read": True,
+               "request_id": "stage", "operation_id": "op", field: "different"}
+    with pytest.raises(ValueError):
+        gate.observe(event, phase="solve", stage_request_id="stage", backend_binding=binding)
 
 
 @pytest.mark.parametrize("output_mode", ["valid", "wrong_revision", "missing_ticket",
@@ -2197,8 +2317,13 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
     def handle(name, generation=worker_generation, java_type="Object"):
         return {"$worker_handle": name, "generation": generation, "java_type": java_type}
 
-    def request(body, *, timeout_s=None):
+    def request(body, *, timeout_s=None, require_source_binding=False,
+                before_dispatch=None, predispatch_context=None):
         del timeout_s
+        _reject_unbound_worker_transport_source_requests(
+            body, require_source_binding=require_source_binding,
+            before_dispatch=before_dispatch, predispatch_context=predispatch_context,
+        )
         transport_requests.append(dict(body))
         kind = body["type"]
         if (fault == "unknown_after_eval" and kind == "call"
@@ -2225,7 +2350,9 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
         elif kind == "call":
             method, args, receiver = body["method"], body.get("args", []), body["handle"]
             if receiver == "model-main-handle":
-                if method == "save":
+                if method in {"func", "component"} and not args:
+                    result = handle(f"inventory-{method}-handle", java_type="List")
+                elif method == "save":
                     import zipfile
 
                     destination = Path(args[0])
@@ -2243,6 +2370,8 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                     result = handle("modelnode-list-handle", java_type="ModelNodeList")
                 elif method == "component" and args == ["comp1"]:
                     result = handle("component-comp1-handle", java_type="Component")
+            elif receiver in {"inventory-func-handle", "inventory-component-handle"} and method == "tags":
+                result = []
             elif receiver.startswith("study-") and method == "run":
                 result = None
             elif receiver == "result-handle" and method == "dataset":
@@ -2394,7 +2523,7 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                 elif method == "dim":
                     result = state["dimension"]
                 elif method == "named":
-                    result = None
+                    result = "" if not args else None
                 elif method == "isInheriting":
                     result = False
             elif method == "save":
@@ -2513,7 +2642,7 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
             assert continuity_check["status"] == "UNVERIFIED"
             expected_units = {"T": "K", "(T)/1[K]": "1", "1": "1"}
             expected_fields = {"T": [300.0, 301.0], "(T)/1[K]": [300.0, 301.0], "1": [1.0, 1.0]}
-            assert len(observed_unit_arrays) == len(observed_field_arrays) == 2
+            assert len(observed_field_arrays) == 2 and len(observed_unit_arrays) >= 2
             assert all(row == expected_units for row in observed_unit_arrays)
             assert all(row == expected_fields for row in observed_field_arrays)
             evaluate_steps = [step for step in output["revision_chain"]

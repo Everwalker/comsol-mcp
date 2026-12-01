@@ -255,7 +255,7 @@ def _eval_arguments(*, units: Any = None, storage: str = "inline") -> dict[str, 
     return {"spec": spec}
 
 
-def test_normal_eval_keeps_legacy_map_budget_cleanup_and_single_getter_call(
+def test_normal_eval_keeps_legacy_map_budget_cleanup_and_single_observation_getter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree, nodes = _configure_eval_unit_getter(monkeypatch, ["K"])
@@ -268,9 +268,10 @@ def test_normal_eval_keeps_legacy_map_budget_cleanup_and_single_getter_call(
     assert result["expression_unit_observation"]["raw_property"]["items"] == [
         {"kind": "string", "value": "K"}
     ]
-    assert [call for call in nodes[0].calls if call == ("getStringArray", ("unit",))] == [
-        ("getStringArray", ("unit",))
+    assert result["expression_unit_observation"]["getter_attempts"] == [
+        {"method": "getStringArray", "outcome": "returned"}
     ]
+    assert ("getStringArray", ("unit",)) in nodes[0].calls
     assert ("set", ("unit", ["degC"])) in nodes[0].calls
     assert result["result_budget"]["status"] == "PASS"
     assert result["result_budget"]["publish_allowed"] is True

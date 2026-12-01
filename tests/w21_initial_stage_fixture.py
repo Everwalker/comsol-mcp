@@ -7,9 +7,11 @@ COMSOL calls and never represents native or scientific acceptance.
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from pathlib import Path
 from typing import Any, Mapping
+from unittest.mock import patch
 
 from comsol_mcp._execution_contract import model_ref_from_mapping
 from comsol_mcp._java_worker import JavaWorkerTimeout
@@ -17,6 +19,13 @@ from comsol_mcp._java_worker import JavaWorkerTimeout
 from tests.test_stage_definition import _persistent_worker_with_stub, _plan_v2, _setup
 
 
+@patch("comsol_mcp._managed_backend.configured_receipt",
+       new=lambda: "TEST_ONLY_SYNTHETIC_OWNED_SERVER_RECEIPT")
+@patch("comsol_mcp._managed_backend.verify_owned_server",
+       new=lambda receipt_path, *, endpoint, worker_pid: {
+           "kind": "TEST_ONLY_SYNTHETIC_ISOLATION_PROOF", "receipt_path": receipt_path,
+           "endpoint": endpoint, "worker_pid": worker_pid,
+       })
 def build_initial_stage_fixture(
     tmp_path: Path, *, fault: str | None = None, runner_profile: bool = False,
     expected_revision: int | None = None,
@@ -29,14 +38,24 @@ def build_initial_stage_fixture(
     event_padding_total: int | None = None,
 ) -> dict[str, Any]:
     """Run a stored first-stage plan through the actual managed producer path."""
-    import comsol_mcp._managed_backend as managed_backend
+    # The fake model cannot report its external-function inventory. Give this
+    # synthetic solve the same explicit host, session, and project opt-in a
+    # real solve requires, while leaving the production authorization checks
+    # in the request path.
+    import tests.test_stage_definition as stage_definition
 
-    managed_backend.configured_receipt = lambda: "TEST_ONLY_SYNTHETIC_OWNED_SERVER_RECEIPT"
-    managed_backend.verify_owned_server = lambda receipt_path, *, endpoint, worker_pid: {
-        "kind": "TEST_ONLY_SYNTHETIC_ISOLATION_PROOF", "receipt_path": receipt_path,
-        "endpoint": endpoint, "worker_pid": worker_pid,
-    }
-    daemon, service, _old_worker, project_id, model_ref, execution, _host = _setup(tmp_path)
+    original_session_ledger = stage_definition.SessionLedger
+
+    def session_ledger_with_test_authority(*args: Any, **kwargs: Any):
+        ledger = original_session_ledger(*args, **kwargs)
+        ledger.permissions.add("trusted_code")
+        return ledger
+
+    with patch.dict(os.environ, {"COMSOL_MCP_TRUSTED_CODE": "1"}), \
+            patch.object(stage_definition, "SessionLedger", session_ledger_with_test_authority):
+        daemon, service, _old_worker, project_id, model_ref, execution, _host = _setup(
+            tmp_path, permissions=["inspect", "project_write", "compute", "trusted_code"],
+        )
     revision = execution["expected_revision"] if expected_revision is None else expected_revision
     if type(revision) is not int or revision < 0:
         daemon.close()
@@ -70,10 +89,14 @@ def build_initial_stage_fixture(
         return {"$worker_handle": name, "generation": worker_generation, "java_type": java_type}
 
     def request(body: dict[str, Any], *, timeout_s: float | None = None,
-                require_source_binding: bool = False, before_dispatch=None) -> dict[str, Any]:
+                require_source_binding: bool = False, before_dispatch=None,
+                predispatch_context: Any = None) -> dict[str, Any]:
         del timeout_s
-        if require_source_binding or before_dispatch is not None:
-            raise AssertionError("the initial-stage fixture does not emulate source-bound code requests")
+        if (require_source_binding or before_dispatch is not None or predispatch_context is not None
+                or body.get("type") in {"code_compile", "code_execute"}):
+            raise AssertionError(
+                "the initial-stage fixture refuses source-bound/code execution requests"
+            )
         transport_requests.append(dict(body))
         kind = body["type"]
         if (fault == "unknown_after_eval" and kind == "call"
@@ -390,9 +413,10 @@ def build_initial_stage_fixture(
     transport = worker._request
 
     def correlated_transport(body: dict[str, Any], *, timeout_s: float | None = None,
-                            require_source_binding: bool = False, before_dispatch=None) -> dict[str, Any]:
+                            require_source_binding: bool = False, before_dispatch=None,
+                            predispatch_context: Any = None) -> dict[str, Any]:
         reply = transport(body, timeout_s=timeout_s, require_source_binding=require_source_binding,
-                          before_dispatch=before_dispatch)
+                          before_dispatch=before_dispatch, predispatch_context=predispatch_context)
         correlated = worker._validate_request_reply(body, reply)
         request_id = body.get("request_id")
         if request_id is not None and correlated:
@@ -546,8 +570,25 @@ def build_initial_stage_fixture(
     previous_client, previous_connected = srv._client, srv._client_connected
     srv._client = worker.client()
     srv._client_connected = True
+    import comsol_mcp._server as server_module
+    import comsol_mcp._state as state_module
+
+    runtime_home = workspace / ".initial-stage-test-runtime"
+    runtime_paths = {
+        "COMSOL_SERVER_MCP_HOME": runtime_home,
+        "LOGS_DIR": runtime_home / "logs",
+        "OUTPUTS_DIR": runtime_home / "outputs",
+        "STATUS_FILE": runtime_home / "status.json",
+        "WORKFLOW_FILE": runtime_home / "workflow_state.json",
+        "OPERATIONS_FILE": runtime_home / "logs" / "operations.jsonl",
+        "SERVER_LOG": runtime_home / "logs" / "server.log",
+    }
     try:
-        result = daemon.dispatch(run_dispatch)
+        # Legacy MCP wrappers persist status and operation logs. Keep those
+        # synthetic side effects in this fixture's project workspace.
+        with patch.multiple(server_module, **runtime_paths), \
+                patch.multiple(state_module, **runtime_paths):
+            result = daemon.dispatch(run_dispatch)
     finally:
         srv._client = previous_client
         srv._client_connected = previous_connected

@@ -17,10 +17,21 @@ class Adapter:
         return {"model_tag": tag, "server_instance_id": "server", "fingerprint": "fp", "external_event_counter": 0}
 
 
-def _busy_daemon(tmp_path):
+def _create_project(daemon):
+    created = daemon.dispatch({"operation": "project.create", "arguments": {
+        "label": "job-control", "workspace": "job-control",
+        "policy": {"permissions": ["inspect", "project_write", "compute", "host_control"]},
+    }, "execution": {"request_id": "job-control-project", "idempotency_key": "job-control-project"}})
+    assert created["success"] is True, created
+    return created["data"]["project"]["project_id"]
+
+
+def _busy_daemon(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
     entered, release = threading.Event(), threading.Event()
     calls = []
     service = ExecutionService(SessionLedger("session", "server"), Adapter(), project_root=tmp_path)
+    service.ledger.permissions.add("host_control")
     model_ref = service.bind_model("m")["execution"]["model_ref"]
 
     def blocking_solve(args):
@@ -29,7 +40,14 @@ def _busy_daemon(tmp_path):
         release.wait(3)
         return {"success": True, "data": {"done": True}}
 
-    daemon = ControlDaemon(tmp_path, service=service, registry={"set_parameters": blocking_solve})
+    project_root = tmp_path / "projects"
+    project_root.mkdir()
+    daemon = ControlDaemon(tmp_path / "control", service=service, registry={"set_parameters": blocking_solve}, project_root=project_root)
+    project_id = _create_project(daemon)
+    daemon.backend._bind_model_project(model_ref, project_id)
+    daemon.store.put_metadata("revisions", daemon.backend._model_project_key(model_ref),
+                              {"model_ref": model_ref, "project_id": project_id, "revision": 0})
+    preexisting_jobs = len(daemon.store.list_jobs(offset=0, limit=100))
     original_submit = daemon.session_scheduler.submit
     submitted = []
 
@@ -41,15 +59,15 @@ def _busy_daemon(tmp_path):
     pending = daemon.dispatch({
         "operation": "set_parameters",
         "arguments": {"x": 1},
-        "execution": {"model_ref": model_ref, "expected_revision": 0, "idempotency_key": "one-solve", "rpc_timeout_s": 0.01},
+        "execution": {"project_id": project_id, "model_ref": model_ref, "expected_revision": 0, "idempotency_key": "one-solve", "rpc_timeout_s": 0.01},
     })
     assert pending["success"] is True
     assert entered.wait(1)
-    return daemon, release, calls, submitted, pending["data"]["job_id"], model_ref
+    return daemon, release, calls, submitted, pending["data"]["job_id"], model_ref, project_id, preexisting_jobs
 
 
-def _nested(outer_name, action, action_args, *, model_ref=None):
-    execution = {"rpc_timeout_s": 0.1}
+def _nested(outer_name, action, action_args, *, project_id, model_ref=None):
+    execution = {"rpc_timeout_s": 0.1, "project_id": project_id}
     if model_ref is not None:
         # A normal client may bind a model at the outer request level. Cached
         # job controls must not merge that identity into the nested action.
@@ -62,8 +80,8 @@ def _nested(outer_name, action, action_args, *, model_ref=None):
     }
 
 
-def test_job_status_log_cancel_are_responsive_through_all_three_entrypoints(tmp_path):
-    daemon, release, calls, submitted, job_id, model_ref = _busy_daemon(tmp_path)
+def test_job_status_log_cancel_are_responsive_through_all_three_entrypoints(tmp_path, monkeypatch):
+    daemon, release, calls, submitted, job_id, model_ref, project_id, preexisting_jobs = _busy_daemon(tmp_path, monkeypatch)
     try:
         control_calls = [
             ("job.status", {"job_id": job_id}),
@@ -73,17 +91,17 @@ def test_job_status_log_cancel_are_responsive_through_all_three_entrypoints(tmp_
         observed = []
         for action, action_args in control_calls:
             direct_started = time.monotonic()
-            direct = daemon.dispatch({"operation": action, "arguments": action_args, "execution": {}})
+            direct = daemon.dispatch({"operation": action, "arguments": action_args, "execution": {"project_id": project_id}})
             observed.append(direct)
             assert time.monotonic() - direct_started < 0.5
 
             operation_started = time.monotonic()
-            operation_call = daemon.dispatch(_nested("operation_call", action, action_args, model_ref=model_ref))
+            operation_call = daemon.dispatch(_nested("operation_call", action, action_args, project_id=project_id, model_ref=model_ref))
             observed.append(operation_call)
             assert time.monotonic() - operation_started < 0.5
 
             registry_started = time.monotonic()
-            registry_call = daemon.dispatch(_nested("registry_call", action, action_args, model_ref=model_ref))
+            registry_call = daemon.dispatch(_nested("registry_call", action, action_args, project_id=project_id, model_ref=model_ref))
             observed.append(registry_call)
             assert time.monotonic() - registry_started < 0.5
 
@@ -94,7 +112,7 @@ def test_job_status_log_cancel_are_responsive_through_all_three_entrypoints(tmp_
         assert all(result["data"].get("job_id", job_id) == job_id for result in observed)
         assert daemon.store.job(job_id)["status"] == "RUNNING"
         assert daemon.store.job(job_id)["metadata"].get("cancel_requested") is True
-        assert len(daemon.store.list_jobs(offset=0, limit=100)) == 1
+        assert len(daemon.store.list_jobs(offset=0, limit=100)) == preexisting_jobs + 1
         assert len(submitted) == 1
         assert calls == [{"x": 1}]
         assert _g2_registry.is_implemented("job.status")
@@ -121,20 +139,20 @@ def test_job_status_log_cancel_are_responsive_through_all_three_entrypoints(tmp_
         daemon.close()
 
 
-def test_registry_job_schema_and_identity_errors_do_not_queue_or_mutate(tmp_path):
-    daemon, release, calls, submitted, job_id, model_ref = _busy_daemon(tmp_path)
+def test_registry_job_schema_and_identity_errors_do_not_queue_or_mutate(tmp_path, monkeypatch):
+    daemon, release, calls, submitted, job_id, model_ref, project_id, preexisting_jobs = _busy_daemon(tmp_path, monkeypatch)
     try:
         before_events = daemon.store.events(job_id, offset=0, limit=100)
         bad_calls = [
-            _nested("registry_call", "job.status", {"job_id": job_id, "unexpected": True}),
-            _nested("operation_call", "job.status", {"job_id": job_id, "model_ref": model_ref}),
-            _nested("registry_call", "job.status", {"job_id": ""}),
-            _nested("registry_call", "job.resume", {"job_id": job_id}),
-            _nested("registry_call", "job.list", {"filter": {"not_a_filter": "x"}}),
+            _nested("registry_call", "job.status", {"job_id": job_id, "unexpected": True}, project_id=project_id),
+            _nested("operation_call", "job.status", {"job_id": job_id, "model_ref": model_ref}, project_id=project_id),
+            _nested("registry_call", "job.status", {"job_id": ""}, project_id=project_id),
+            _nested("registry_call", "job.resume", {"job_id": job_id}, project_id=project_id),
+            _nested("registry_call", "job.list", {"filter": {"not_a_filter": "x"}}, project_id=project_id),
             {
                 "operation": "registry_call",
                 "arguments": {"operation_id": "job.status", "arguments": {"job_id": job_id}, "ignored": 1},
-                "execution": {},
+                "execution": {"project_id": project_id},
             },
         ]
         for request in bad_calls:
@@ -145,9 +163,9 @@ def test_registry_job_schema_and_identity_errors_do_not_queue_or_mutate(tmp_path
             }, (request, result)
 
         invalid_cursor_requests = [
-            {"operation": "job.list", "arguments": {"cursor": "../../1"}, "execution": {}},
-            _nested("operation_call", "job.list", {"cursor": "../../1"}),
-            _nested("registry_call", "job.list", {"cursor": "../../1"}),
+            {"operation": "job.list", "arguments": {"cursor": "../../1"}, "execution": {"project_id": project_id}},
+            _nested("operation_call", "job.list", {"cursor": "../../1"}, project_id=project_id),
+            _nested("registry_call", "job.list", {"cursor": "../../1"}, project_id=project_id),
         ]
         for request in invalid_cursor_requests:
             invalid_cursor = daemon.dispatch(request)
@@ -157,13 +175,13 @@ def test_registry_job_schema_and_identity_errors_do_not_queue_or_mutate(tmp_path
         unauthorized = daemon.dispatch(_nested("registry_call", "job.cancel", {
             "job_id": job_id,
             "force_stop": True,
-        }))
+        }, project_id=project_id))
         assert unauthorized["success"] is False
         assert unauthorized["error"]["code"] == "UNAUTHORIZED_FORCE_STOP"
         assert daemon.store.job(job_id)["status"] == "RUNNING"
         assert daemon.store.job(job_id)["metadata"].get("cancel_requested") is None
         assert daemon.store.events(job_id, offset=0, limit=100) == before_events
-        assert len(daemon.store.list_jobs(offset=0, limit=100)) == 1
+        assert len(daemon.store.list_jobs(offset=0, limit=100)) == preexisting_jobs + 1
         assert len(submitted) == 1
         assert calls == [{"x": 1}]
     finally:
@@ -171,27 +189,32 @@ def test_registry_job_schema_and_identity_errors_do_not_queue_or_mutate(tmp_path
         daemon.close()
 
 
-def test_registry_job_list_decimal_cursor_and_filter_mapping(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+def test_registry_job_list_decimal_cursor_and_filter_mapping(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    project_root = tmp_path / "projects"
+    project_root.mkdir()
+    daemon = ControlDaemon(tmp_path / "control", project_root=project_root)
     try:
+        project_id = _create_project(daemon)
+        preexisting_jobs = len(daemon.store.list_jobs(offset=0, limit=100))
         rows = []
         for index in range(2):
             record, _ = daemon.store.begin(
                 request_id=f"r{index}", idempotency_key=f"k{index}", request_hash=f"h{index}",
-                operation="test.operation", metadata={"project_id": "project-a"},
+                operation="test.operation", metadata={"project_id": project_id},
             )
             rows.append(record["job_id"])
 
-        first = daemon.dispatch(_nested("registry_call", "job.list", {"limit": 1, "filter": {"project_id": "project-a"}}))
+        first = daemon.dispatch(_nested("registry_call", "job.list", {"limit": 1, "filter": {"project_id": project_id}}, project_id=project_id))
         assert first["success"] is True
         assert first["data"]["next_cursor"] == "1"
         second = daemon.dispatch(_nested("operation_call", "job.list", {
-            "limit": 1, "cursor": first["data"]["next_cursor"], "project_id": "project-a",
-        }))
+            "limit": 1, "cursor": first["data"]["next_cursor"], "project_id": project_id,
+        }, project_id=project_id))
         direct_second = daemon.dispatch({
             "operation": "job.list",
-            "arguments": {"limit": 1, "cursor": first["data"]["next_cursor"], "project_id": "project-a"},
-            "execution": {},
+            "arguments": {"limit": 1, "cursor": first["data"]["next_cursor"], "project_id": project_id},
+            "execution": {"project_id": project_id},
         })
         assert second["success"] is True
         assert direct_second["success"] is True
@@ -205,9 +228,9 @@ def test_registry_job_list_decimal_cursor_and_filter_mapping(tmp_path):
         # choosing one of the conflicting project/status selectors.
         duplicate_filter = daemon.dispatch(_nested("registry_call", "job.list", {
             "status": "QUEUED", "filter": {"status": "QUEUED"},
-        }))
+        }, project_id=project_id))
         assert duplicate_filter["success"] is False
         assert duplicate_filter["error"]["code"] == "INVALID_REQUEST"
-        assert len(daemon.store.list_jobs(offset=0, limit=100)) == 2
+        assert len(daemon.store.list_jobs(offset=0, limit=100)) == preexisting_jobs + 2
     finally:
         daemon.close()

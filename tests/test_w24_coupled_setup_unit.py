@@ -16,7 +16,9 @@ from comsol_mcp._execution_contract import ExecutionContractError
 from tools.w24_native_epoch_capability import _mint_from_actual_cure_response,_capture_original_cure_receiver
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._managed_backend import ManagedBackend
-from comsol_mcp._session_context import CanonicalSocket
+from comsol_mcp._session_context import (CanonicalSocket, SessionEndpointIdentity,
+                                         SessionRuntimeConfig, SessionRuntimeContext)
+from comsol_mcp._session_lifecycle import SessionLifecycleStore, new_lifecycle_record
 from types import MethodType
 from tools.w24_coupled_admission import _new_coupled_admission
 SDK_ENDPOINT="127.0.0.1:56388"
@@ -32,17 +34,47 @@ class Transport(FakeDaemon):
         self.backend.worker_identity={'server_instance_id':SERVER_INSTANCE,'worker_instance_id':'actual-transport-worker',
             'connection_epoch':7,'endpoint':SDK_ENDPOINT,'observed_peer':{'address':'127.0.0.1','port':56388},
             'remote_engine_version':'6.4.0.293'}
-        self.backend._session_server_instance_id=ManagedBackend._session_server_instance_id
-        self.session_registry._context.worker_epoch=7
-        self.session_registry._context.worker_instance_id='actual-transport-worker'
+        fake_backend=self.backend
+        self.store=OperationStore(workspace.parent/'operations.sqlite3')
+        self.store.artifacts={}
+        self.backend=ManagedBackend(workspace.parent/'managed-backend',self.store,
+            service=fake_backend.service,worker=fake_backend.worker,project_root=workspace)
+        self.backend.worker_identity=fake_backend.worker_identity
+        self.backend.endpoint_key=SDK_ENDPOINT
+        self.backend.bindings=fake_backend.bindings
+        self.backend.bind=fake_backend.bind
+        def fixture_binding(ref):
+            return fake_backend.model_project_binding({k:v for k,v in ref.items() if k!='schema_version'})
+        self.backend.model_project_binding=fixture_binding
+        runtime=SessionRuntimeConfig('fixture','6.4.0.293',workspace,workspace/'java',
+                                     (workspace/'client.jar',),workspace,workspace)
+        self.session_registry._context=SessionRuntimeContext(
+            PROJECT_ID,SESSION_ID,workspace,runtime,
+            SessionEndpointIdentity('127.0.0.1',56388,7,observed_peer=CanonicalSocket('127.0.0.1',56388)),
+            backend=self.backend,worker_instance_id='actual-transport-worker',worker=self.backend.worker,
+            service=self.backend.service,client=self.backend.worker,client_connected=True)
+        self._session_backends={(PROJECT_ID,SESSION_ID):self.backend}
+        self._session_worker_handles={(PROJECT_ID,SESSION_ID):self.backend.worker}
+        self.session_lifecycle=SessionLifecycleStore(self.store)
+        self.session_lifecycle.save(new_lifecycle_record(
+            project_id=PROJECT_ID,session_id=SESSION_ID,state='CONNECTED',runtime_id='fixture',
+            endpoint={'host':'127.0.0.1','port':56388},client_state='CONNECTED',
+            server_state='SHARED',server_ownership='shared',worker_instance_id='actual-transport-worker',
+            worker_epoch=7,server_instance_id=SERVER_INSTANCE))
         # Isolated SDK transport tests reuse the production resolver methods.
         # Separate tests exercise actual constructed Controller/ManagedBackend/Store for both receiver kinds.
         self._resolve_job_runtime_context=MethodType(ControlDaemon._resolve_job_runtime_context,self)
         self._execution_session_context=MethodType(ControlDaemon._execution_session_context,self)
         self._runtime_binding_for_request=MethodType(ControlDaemon._runtime_binding_for_request,self)
-        self.store=OperationStore(workspace.parent/'operations.sqlite3')
 
     def persist(self,request,response):
+        if request['operation'] in {'model.adopt','model.inspect','model.load'}:
+            response['execution']['model_ref'].setdefault('schema_version',1)
+            tag=response['execution']['model_ref']['model_tag']
+            if request['operation']=='model.load':
+                self.backend.service.ledger.model_ownership[tag]='mcp_owned'
+            response['execution'].update(dirty=False,server_ownership='shared',
+                model_ownership=self.backend.service.ledger.model_ownership[tag])
         metadata=copy.deepcopy(request)
         metadata['runtime_binding']={'kind':'registered_session','project_id':PROJECT_ID,'session_id':SESSION_ID,
             'worker_instance_id':'actual-transport-worker','worker_epoch':self.worker_generation}
@@ -51,12 +83,25 @@ class Transport(FakeDaemon):
             request_hash=hashlib.sha256(request_id.encode()).hexdigest(),
             operation=request['operation'],metadata=metadata)
         response['execution'].update(operation_id=op['operation_id'],job_id=op['job_id'])
-        java=request['operation']=='operation_call'
+        if request['operation']=='operation_call' and request['arguments'].get('operation_id')=='artifact.register':
+            response['data']['provenance']['registering_operation_id']=op['operation_id']
+            self.store.artifacts[response['data']['artifact_id']]=copy.deepcopy(response['data'])
+            self.store.put_metadata('artifacts',response['data']['artifact_id'],response['data'])
+        java=(request['operation']=='operation_call'
+              and request['arguments'].get('operation_id')=='code.execute_java')
+        if request['operation'] in {'model.adopt','model.inspect','model.load'}:
+            # This is the synthetic transport's terminal Worker receipt.  The
+            # real Controller/Store route is exercised separately above.
+            response.setdefault('data',{})['worker']={'ok':True,'status':'SUCCEEDED'}
+            if request['operation']=='model.adopt':
+                response['data']['model_tag']=request['arguments']['server_model_tag']
         if java:
             ref=request['execution']['model_ref']
+            response['data']['worker']['result'].update(
+                worker_instance_id='actual-transport-worker',model_tag=ref['model_tag'])
             audit={'model_tag':ref['model_tag'],'instance_id':'actual-transport-worker',
                 'worker_instance_id':'actual-transport-worker','generation':self.worker_generation,
-                'server_instance_id':SDK_ENDPOINT}
+                'server_instance_id':SERVER_INSTANCE}
             response['data'].update(before=copy.deepcopy(audit),after=copy.deepcopy(audit))
             if self.drift=='generation':response['data']['after']['generation']+=1
             if self.drift=='missing':response['data'].pop('before')
@@ -122,6 +167,8 @@ def harness(tmp_path,monkeypatch):
         native_epoch_capability=daemon.seed_cure_capability(),admission_owner=owner)
     yield arguments
     owner.monitor.stop()
+    daemon.backend.close()
+    daemon.store.close()
 
 def test_real_serial_managed_runner_fence_save_reopen_and_no_solve(harness):
     result=unit.build_static_baseline_setups(**harness)
@@ -131,7 +178,10 @@ def test_real_serial_managed_runner_fence_save_reopen_and_no_solve(harness):
     assert all(r['study_run_submission_count']==0 for r in result['cases'])
     assert result['scientific_acceptance']=='NOT_ACCEPTED'
     assert result['native_stable_shapes']=='NOT_CAPTURED'
-    assert len(harness['daemon'].calls)==16
+    assert (harness['evidence']/'static_shape_managed').stat().st_mode & 0o777 == 0o700
+    assert len(harness['daemon'].calls)==18
+    assert sum(request.get('arguments',{}).get('operation_id')=='artifact.register'
+               for _,request in harness['daemon'].calls)==2
 
 @pytest.mark.parametrize('failure',['UNKNOWN','FAILED'])
 def test_first_transport_failure_blocks_second_baseline(harness,failure):

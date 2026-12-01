@@ -286,7 +286,7 @@ def run_owned(backend,operation,ref,body,execution,operation_id,metadata,path,pr
             if p['kind']=='invoke':
                 prepared=prepare_invoke(backend.worker,tag,args)
                 prepared['model_ref']=private_ref.as_dict()
-                data['capability']=prepared['capability'].as_dict()
+                data['capability']=prepared['capability'].as_dict(prepared['descriptor']['runtime_version'])
                 data['evidence']['mutation_targets'].append({'method':'api.invoke','model_tag':tag})
                 result=execute_prepared(backend.worker,prepared)
             else:

@@ -174,6 +174,162 @@ def run_fixture_child(package_root, code, args):
     return subprocess.run([sys.executable, "-I", "-B", "-c", bootstrap + code, *map(str, args)], capture_output=True, text=True, timeout=45)
 
 
+def test_old_seed_unknown_remains_unchanged_on_current_store_restart(tmp_path):
+    old_wheel = ROOT / "evidence/w21_closure/delivery/comsol_mcp-0.1.9-py3-none-any.whl"
+    if not old_wheel.is_file():
+        pytest.skip("historical local wheel unavailable")
+    old_root, current_root = tmp_path / "old-code", tmp_path / "current-code"
+    for root in (old_root, current_root):
+        package = root / "comsol_mcp"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"__path__.append({str(ROOT / 'comsol_mcp')!r})\n")
+    with zipfile.ZipFile(old_wheel) as wheel:
+        (old_root / "comsol_mcp/_operation_store.py").write_bytes(wheel.read("comsol_mcp/_operation_store.py"))
+    (current_root / "comsol_mcp/_operation_store.py").write_bytes((ROOT / "comsol_mcp/_operation_store.py").read_bytes())
+    home, seed = tmp_path / "home", tmp_path / "seed.json"
+    seeded = run_fixture_child(old_root, helper.DATA_SCRIPT, ["seed", home, seed])
+    assert seeded.returncode == 0, seeded.stderr
+    check = """
+import json,pathlib,sys
+from comsol_mcp._operation_store import OperationStore
+home,seed=map(pathlib.Path,sys.argv[1:])
+saved=json.loads(seed.read_text())['operations']['unknown']
+store=OperationStore(home/'operations.sqlite3')
+try:
+ before_op=store.get_operation(saved['operation_id']); before_job=store.job(saved['job_id'])
+ assert before_op['status']==before_job['status']=='UNKNOWN'
+ assert before_op['result']==saved['result'] and before_op['result']['safe_retry'] is False
+ assert store.reconcile_after_restart()==[]
+ assert store.get_operation(saved['operation_id'])==before_op
+ assert store.job(saved['job_id'])==before_job
+ replay,reused=store.begin(request_id='new-request-unknown',idempotency_key='w26-unknown',request_hash='hash-unknown',operation='synthetic.release.unknown',metadata={'synthetic_only':True})
+ assert reused and replay['operation_id']==saved['operation_id'] and replay['job_id']==saved['job_id']
+ assert replay['result']==saved['result']
+finally: store.close()
+"""
+    observed = run_fixture_child(current_root, check, [home, seed])
+    assert observed.returncode == 0, observed.stderr
+
+
+def test_candidate_reconciles_active_and_session_jobs_without_rewriting_ordinary_unknown(tmp_path):
+    root = tmp_path / "code"
+    package = root / "comsol_mcp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f"__path__.append({str(ROOT / 'comsol_mcp')!r})\n")
+    home, seed = tmp_path / "home", tmp_path / "seed.json"
+    seeded = run_fixture_child(root, helper.DATA_SCRIPT, ["seed", home, seed])
+    assert seeded.returncode == 0, seeded.stderr
+    add_jobs = """
+import json,sys
+from comsol_mcp._operation_store import OperationStore
+s=OperationStore(sys.argv[1]); ids={}
+try:
+ for name,operation in [('queued','synthetic.release.queued'),('running','synthetic.release.running'),('session','session.stop')]:
+  op,_=s.begin(request_id=name,idempotency_key=name,request_hash=name,operation=operation)
+  ids[name]=op['job_id']
+  if name=='running': s.update_job(op['job_id'],'RUNNING')
+  if name=='session': s.finish(op['operation_id'],status='UNKNOWN',result={'safe_retry':False})
+ print(json.dumps(ids))
+finally: s.close()
+"""
+    added = run_fixture_child(root, add_jobs, [home / "operations.sqlite3"])
+    assert added.returncode == 0, added.stderr
+    job_ids = json.loads(added.stdout)
+    candidate = run_fixture_child(root, helper.DATA_SCRIPT, ["candidate-full", home, seed])
+    assert candidate.returncode == 0, candidate.stderr
+    report = json.loads(candidate.stdout)
+    assert set(report["reconciled_job_ids"]) == set(job_ids.values())
+    assert report["unknown_safe_retry_false_verified"] is True
+    assert report["user_config_preserved_verified"] is True
+    import sqlite3
+    with sqlite3.connect(home / "operations.sqlite3") as db:
+        for job_id in job_ids.values():
+            assert db.execute("SELECT status FROM jobs WHERE job_id=?", (job_id,)).fetchone() == ("RECONCILING",)
+        unknown_id = json.loads(seed.read_text())["operations"]["unknown"]["operation_id"]
+        status, result = db.execute("SELECT status,result FROM operations WHERE operation_id=?", (unknown_id,)).fetchone()
+    assert status == "UNKNOWN" and json.loads(result)["safe_retry"] is False
+
+
+def test_user_config_and_data_survive_source_transition_restore_and_fixture_uninstall(tmp_path, monkeypatch):
+    """Source-based upgrade/rollback and an inert venv uninstall, not an installed-release test."""
+    old_wheel = ROOT / "evidence/w21_closure/delivery/comsol_mcp-0.1.9-py3-none-any.whl"
+    if not old_wheel.is_file():
+        pytest.skip("historical local wheel unavailable")
+    old_root, current_root = tmp_path / "old-code", tmp_path / "current-code"
+    for root in (old_root, current_root):
+        package = root / "comsol_mcp"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"__path__.append({str(ROOT / 'comsol_mcp')!r})\n")
+    with zipfile.ZipFile(old_wheel) as wheel:
+        (old_root / "comsol_mcp/_operation_store.py").write_bytes(wheel.read("comsol_mcp/_operation_store.py"))
+    (current_root / "comsol_mcp/_operation_store.py").write_bytes((ROOT / "comsol_mcp/_operation_store.py").read_bytes())
+
+    home, seed = tmp_path / "home", tmp_path / "seed.json"
+    initial = run_fixture_child(old_root, helper.DATA_SCRIPT, ["seed", home, seed])
+    assert initial.returncode == 0, initial.stderr
+    seed_data = json.loads(seed.read_text())
+    config = pathlib.Path(seed_data["user_configuration"]["path"])
+    config_bytes = config.read_bytes()
+    assert hashlib.sha256(config_bytes).hexdigest() == seed_data["user_configuration"]["sha256"]
+    model = ROOT / "evidence/w21_closure/windows/reviewer64_reopen01/project/review_reopen.mph"
+    model_sha = "ee71658d66a92efc19c78de7742eb24c1ef3b16f1fb33b1d6814b1e79c96b9d6"
+    registered = run_fixture_child(current_root, helper.FULL_DATA_SCRIPT,
+        ["register", home, tmp_path / "projects", model, model_sha, 10_725_566])
+    assert registered.returncode == 0, registered.stderr
+    project_data = json.loads(registered.stdout)
+    project = pathlib.Path(project_data["project_workspace"]) / project_data["artifact_relative_path"]
+    assert project_data["registered_role"] == "saved_model" and release.sha256_file(project) == model_sha
+    backup = tmp_path / "backup.sqlite3"
+    manifest = pathlib.Path(str(backup) + ".manifest.json")
+    backed = run_fixture_child(current_root, helper.BACKUP_SCRIPT, ["backup", "--home", home, "--destination", backup])
+    assert backed.returncode == 0, backed.stderr
+    candidate = run_fixture_child(current_root, helper.DATA_SCRIPT, ["candidate-full", home, seed])
+    assert candidate.returncode == 0, candidate.stderr
+    assert json.loads(candidate.stdout)["user_config_preserved_verified"] is True
+    assert config.read_bytes() == config_bytes and release.sha256_file(project) == model_sha
+    restored = run_fixture_child(current_root, helper.BACKUP_SCRIPT,
+        ["restore", "--home", home, "--backup", backup, "--manifest", manifest, "--confirm"])
+    assert restored.returncode == 0, restored.stderr
+    rollback = run_fixture_child(old_root, helper.DATA_SCRIPT, ["restored-full", home, seed])
+    assert rollback.returncode == 0, rollback.stderr
+    assert json.loads(rollback.stdout)["user_config_preserved_verified"] is True
+    assert config.read_bytes() == config_bytes and release.sha256_file(project) == model_sha
+
+    venv = tmp_path / "inert-venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    binary = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    binary.mkdir()
+    python = binary / ("python.exe" if sys.platform == "win32" else "python")
+    python.write_text("inert fixture interpreter\n")
+    release._write_install_marker(venv, state="INITIALIZING")
+    release._record_install_inventory(python)
+    monkeypatch.setattr(release, "_process_guard", lambda _root: {"status": "CLEAR", "reason": "fixture", "pids": []})
+    removed = release.uninstall_venv(venv, tmp_path / "uninstall-evidence", confirm=True)
+    assert removed["status"] == "PASS_UNINSTALLED" and not venv.exists()
+    assert config.read_bytes() == config_bytes and release.sha256_file(project) == model_sha
+    after_uninstall = run_fixture_child(old_root, helper.DATA_SCRIPT, ["restored-full", home, seed])
+    assert after_uninstall.returncode == 0, after_uninstall.stderr
+    report = json.loads(after_uninstall.stdout)
+    assert report["user_config_preserved_verified"] is True
+    assert report["unknown_safe_retry_false_verified"] is True
+
+
+def test_candidate_rejects_changed_synthetic_user_config(tmp_path):
+    root = tmp_path / "code"
+    package = root / "comsol_mcp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f"__path__.append({str(ROOT / 'comsol_mcp')!r})\n")
+    home, seed = tmp_path / "home", tmp_path / "seed.json"
+    initial = run_fixture_child(root, helper.DATA_SCRIPT, ["seed", home, seed])
+    assert initial.returncode == 0, initial.stderr
+    config = pathlib.Path(json.loads(seed.read_text())["user_configuration"]["path"])
+    config.write_text('{"tampered":true}\n')
+    candidate = run_fixture_child(root, helper.DATA_SCRIPT, ["candidate", home, seed])
+    assert candidate.returncode != 0
+    assert "synthetic user configuration changed" in candidate.stderr
+
+
 def test_actual_old_current_code_profile_backup_restore_and_independent_reopen(tmp_path):
     old_wheel = ROOT / "evidence/w21_closure/delivery/comsol_mcp-0.1.9-py3-none-any.whl"
     if not old_wheel.is_file():
@@ -211,9 +367,10 @@ def test_actual_old_current_code_profile_backup_restore_and_independent_reopen(t
     restored = json.loads(records[-1].stdout)
     assert restored["old_data_verified"] is True
     assert restored["unknown_safe_retry_false_verified"] is True
+    assert restored["user_config_preserved_verified"] is True
     assert restored["before_storage"]["schema"] != seed_state["storage"]["schema"]
     assert restored["before_storage"]["sha256"] != seed_state["storage"]["sha256"]
-    assert len(json.loads(records[3].stdout)["reconciled_job_ids"]) == 1
+    assert json.loads(records[3].stdout)["reconciled_job_ids"] == []
     assert release.sha256_file(backup) == json.loads(records[2].stdout)["sha256"]
 
 
@@ -264,7 +421,8 @@ def test_full_data_lifecycle_uses_project_authority_artifactstore_full_restore_a
     assert len(model_rows) == 1
     candidate = run_fixture_child(candidate_root, helper.DATA_SCRIPT, ["candidate-full", home, seed])
     assert candidate.returncode == 0, candidate.stderr
-    assert len(json.loads(candidate.stdout)["reconciled_job_ids"]) == 1
+    assert json.loads(candidate.stdout)["reconciled_job_ids"] == []
+    assert json.loads(candidate.stdout)["user_config_preserved_verified"] is True
     controlled = run_fixture_child(candidate_root, helper.FAILURE_SCRIPT, [])
     assert controlled.returncode == 73
 
@@ -308,6 +466,7 @@ def test_full_data_lifecycle_uses_project_authority_artifactstore_full_restore_a
     old_reopen = run_fixture_child(old_root, helper.DATA_SCRIPT, ["restored-full", restored_home, seed])
     assert old_reopen.returncode == 0, old_reopen.stderr
     assert json.loads(old_reopen.stdout)["unknown_safe_retry_false_verified"] is True
+    assert json.loads(old_reopen.stdout)["user_config_preserved_verified"] is True
 
     # Simulate process death after the durable PROJECTS_INSTALLED journal
     # phase. The real full-recover CLI must return the new targets to empty.
@@ -428,6 +587,10 @@ def test_lifecycle_orchestrator_uses_full_data_path_and_emits_native_entry(tmp_p
     assert result["backup_storage"]["operation"] == "full_backup"
     assert result["full_restore"]["restore"]["operation"] == "full_restore"
     assert result["backup_vs_restored_storage"]["durable_history_sha256_identical"] is True
+    assert result["user_configuration"]["after_upgrade_and_backup"] == "PASS"
+    assert result["user_configuration"]["after_restore_and_rollback"] == "PASS"
+    assert result["user_configuration"]["after_uninstall"] == "NOT_RUN"
+    assert result["user_configuration"]["included_in_full_backup"] is False
     assert result["native"] == result["science"] == "NOT_RUN"
     entry = json.loads(lifecycle.native_reopen_entry.read_text())
     assert entry["status"] == "NOT_RUN_SOFTWARE_PREPARED" and entry["solve_requested"] is False
@@ -472,7 +635,10 @@ def test_lifecycle_finish_requires_exact_nonempty_history_and_schema_readback(tm
     for name in ("old-wheel-input.json", "candidate-wheel-input.json"):
         (tmp_path / name).write_text("{}\n")
     lifecycle.verify_seed = lambda: None
-    lifecycle.checked = lambda *_args, **_kwargs: {"before_storage": {"schema_version": [[expected_schema]]}}
+    lifecycle.checked = lambda *_args, **_kwargs: {
+        "before_storage": {"schema_version": [[expected_schema]]},
+        "user_config_preserved_verified": True,
+    }
 
     result = lifecycle.finish(pathlib.Path(sys.executable), True, True)
     assert result["status"] == "FAIL_OR_UNKNOWN_DATA_LIFECYCLE"

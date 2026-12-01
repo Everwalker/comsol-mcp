@@ -170,6 +170,7 @@ from ._g3_common import (
     tag_list,
     validate_selection_spec,
     validate_tag,
+    _verify_local_selection_endpoint,
 )
 
 # ---------------------------------------------------------------------------
@@ -2543,8 +2544,12 @@ def selection_measure(worker: Any, model_tag: str, arguments: Mapping[str, Any])
             "selection.measure needs the entity dimension: pass selection.entity_dimension",
         )
     comp = component_node(worker, model_tag, component)
-    measure, _selection = measure_selection(comp, int(dimension), entities)
-    geometry_tag = resolved.get("geometry") or _selection_geometry_tag(_selection, "measurement")
+    geometry_tag = resolved.get("geometry")
+    measure, _selection = measure_selection(comp, int(dimension), entities, geometry=geometry_tag)
+    if geometry_tag is not None:
+        _verify_local_selection_endpoint(_selection, geometry_tag, int(dimension))
+    else:
+        geometry_tag = _selection_geometry_tag(_selection, "measurement")
     length_unit = None
     if geometry_tag:
         try:

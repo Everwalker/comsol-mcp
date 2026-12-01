@@ -605,17 +605,19 @@
   ],
   "catalog_summary": {
     "schema_version": "1.0",
-    "declared_operation_count": 273,
-    "actual_operation_count": 273,
-    "unique_operation_id_count": 273,
+    "declared_operation_count": 275,
+    "actual_operation_count": 275,
+    "unique_operation_id_count": 275,
     "catalog_status_claims": {
-      "IMPLEMENTED": 14,
+      "IMPLEMENTED": 16,
       "PROPOSED_NOT_IMPLEMENTED": 256,
       "SOFTWARE_CONTROL_ROUTE_IMPLEMENTED_NATIVE_UNVERIFIED": 3
     },
     "prior_action_mapping_count": 272,
     "prior_only_operation_ids": [],
     "current_only_operation_ids": [
+      "job.log.event.read",
+      "job.result.read",
       "result.mode_overlap_basis_v2"
     ],
     "static_route_counts": {
@@ -625,9 +627,11 @@
       "domain": 177,
       "generic_api": 19,
       "managed_g2": 14,
+      "not_reviewed": 2,
       "runtime": 8
     },
     "current_acceptance_status_counts": {
+      "NOT_RUN": 2,
       "UNVERIFIED": 273
     },
     "static_g3_operation_count": 188,
@@ -59196,6 +59200,202 @@
         "静态源码只确认handler可达；本轮没有执行MCP handler或COMSOL，不能据此判定该操作、版本、许可证、数值或物理验收通过。",
         "目录required_tests和历史台账均需按其原始证据范围解释；未运行内容保留NOT_RUN/UNVERIFIED。"
       ]
+    },
+    {
+      "operation_id": "job.log.event.read",
+      "catalog": {
+        "mcp_tool_name": "job_log_event_read",
+        "domain": "job",
+        "purpose": "按有界字节页读取持久化历史事件的原始字段",
+        "effect": "READ",
+        "scope": "project",
+        "gate": "G3",
+        "implementation_status_claim": "IMPLEMENTED",
+        "route_claim": "control plane",
+        "required_tests": [
+          "schema_valid",
+          "normal_path",
+          "failure_is_truthful"
+        ]
+      },
+      "input": {
+        "arguments_signature": "job_id:str,event_id:int,field:event|metadata|created_at,offset:int?,limit:int?,field_sha256:str?",
+        "top_level_required": [
+          "job_id",
+          "event_id",
+          "field"
+        ],
+        "top_level_properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "event_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "event",
+              "metadata",
+              "created_at"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 49152
+          },
+          "field_sha256": {
+            "type": "string"
+          }
+        },
+        "additional_properties": false,
+        "input_schema_sha256": "1e86a1b6fc907552fc6b5ae33027e21bc266118b8316b2df8090ca10e1f84f69"
+      },
+      "model_binding": {
+        "catalog_scope": "project",
+        "managed_subject": "project_id and project-scoped authorization/artifact store; no ModelRef unless an operation schema explicitly requires it"
+      },
+      "actual_route": {
+        "primary_route": "not_reviewed",
+        "entrypoint": null,
+        "handler_chain": [],
+        "route_status": "NOT_REVIEWED",
+        "handler_locations": [],
+        "entrypoint_sources": [],
+        "supporting_operation_mentions": [],
+        "catalog_mcp_tool_name": "job_log_event_read",
+        "catalog_name_is_not_implementation_proof": true,
+        "implementation_membership": "NOT_REVIEWED",
+        "side_effect": {
+          "catalog_effect": "READ",
+          "effective_policy_effect": null,
+          "policy_source": "NOT_REVIEWED",
+          "interpretation": "The catalog effect is a claim; effective policy was not reviewed."
+        },
+        "version_constraints": {
+          "catalog_requirement": "project-authorized SQLite store",
+          "source_constraint": "Handler and runtime compatibility have not been reviewed.",
+          "verified_versions": []
+        },
+        "status": "NOT_RUN"
+      },
+      "evidence": {
+        "current_static_sources": [],
+        "candidate_unit_test_files": [],
+        "candidate_test_file_note": "No candidate test files were reviewed during this reconciliation.",
+        "historical_action_mapping": {
+          "source": "docs/full_project_execution/state/ACTION_COVERAGE.json",
+          "record_present": null,
+          "status": "NOT_REVIEWED",
+          "fresh_for_current_mapping": false
+        },
+        "current_execution": {
+          "status": "NOT_RUN",
+          "comsol_contacted": false,
+          "reason": "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+        }
+      },
+      "uncovered_reasons": [
+        "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+      ]
+    },
+    {
+      "operation_id": "job.result.read",
+      "catalog": {
+        "mcp_tool_name": "job_result_read",
+        "domain": "job",
+        "purpose": "按有界 UTF-8 字节页读取完整持久化 JSON 结果",
+        "effect": "READ",
+        "scope": "project",
+        "gate": "G3",
+        "implementation_status_claim": "IMPLEMENTED",
+        "route_claim": "control plane",
+        "required_tests": [
+          "schema_valid",
+          "normal_path",
+          "failure_is_truthful"
+        ]
+      },
+      "input": {
+        "arguments_signature": "job_id:str,offset:int?,limit:int?,result_sha256:str?",
+        "top_level_required": [
+          "job_id"
+        ],
+        "top_level_properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "result_sha256": {
+            "type": "string"
+          }
+        },
+        "additional_properties": false,
+        "input_schema_sha256": "42da4c5396e822a9b25a98fee52fe7ca9ab22350ecad6946e2bf78c4c8ab0e7d"
+      },
+      "model_binding": {
+        "catalog_scope": "project",
+        "managed_subject": "project_id and project-scoped authorization/artifact store; no ModelRef unless an operation schema explicitly requires it"
+      },
+      "actual_route": {
+        "primary_route": "not_reviewed",
+        "entrypoint": null,
+        "handler_chain": [],
+        "route_status": "NOT_REVIEWED",
+        "handler_locations": [],
+        "entrypoint_sources": [],
+        "supporting_operation_mentions": [],
+        "catalog_mcp_tool_name": "job_result_read",
+        "catalog_name_is_not_implementation_proof": true,
+        "implementation_membership": "NOT_REVIEWED",
+        "side_effect": {
+          "catalog_effect": "READ",
+          "effective_policy_effect": null,
+          "policy_source": "NOT_REVIEWED",
+          "interpretation": "The catalog effect is a claim; effective policy was not reviewed."
+        },
+        "version_constraints": {
+          "catalog_requirement": "common target with version capability probe",
+          "source_constraint": "Handler and runtime compatibility have not been reviewed.",
+          "verified_versions": []
+        },
+        "status": "NOT_RUN"
+      },
+      "evidence": {
+        "current_static_sources": [],
+        "candidate_unit_test_files": [],
+        "candidate_test_file_note": "No candidate test files were reviewed during this reconciliation.",
+        "historical_action_mapping": {
+          "source": "docs/full_project_execution/state/ACTION_COVERAGE.json",
+          "record_present": null,
+          "status": "NOT_REVIEWED",
+          "fresh_for_current_mapping": false
+        },
+        "current_execution": {
+          "status": "NOT_RUN",
+          "comsol_contacted": false,
+          "reason": "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+        }
+      },
+      "uncovered_reasons": [
+        "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+      ]
     }
   ],
   "tests_mapping": {
@@ -74855,9 +75055,11 @@
   },
   "prior_vs_current_action_mapping": {
     "prior_action_mapping_count": 272,
-    "current_catalog_count": 273,
+    "current_catalog_count": 275,
     "prior_only_operation_ids": [],
     "current_only_operation_ids": [
+      "job.log.event.read",
+      "job.result.read",
       "result.mode_overlap_basis_v2"
     ]
   },
@@ -75780,7 +75982,11 @@
       "finding": "源码handler、测试文件和历史台账都不替代当前引擎/目标机证据；本轮没有COMSOL运行，所有映射状态保留NOT_RUN/UNVERIFIED。",
       "operations_with_static_dispatch": 273,
       "operations_without_executable_dispatch": [],
-      "current_status": "NOT_RUN"
+      "current_status": "NOT_RUN",
+      "operations_awaiting_static_dispatch_review": [
+        "job.log.event.read",
+        "job.result.read"
+      ]
     },
     {
       "id": "GAP-TEST-INHERITANCE",
@@ -76380,6 +76586,22 @@
           "end_line": 390
         }
       ]
+    },
+    {
+      "operation_id": "job.log.event.read",
+      "gap_kind": "ROUTE_AND_NATIVE_EVIDENCE_NOT_REVIEWED",
+      "reason": [
+        "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+      ],
+      "source_locations": []
+    },
+    {
+      "operation_id": "job.result.read",
+      "gap_kind": "ROUTE_AND_NATIVE_EVIDENCE_NOT_REVIEWED",
+      "reason": [
+        "Catalog entry added during Batch 2F reconciliation; handler route and execution have not been reviewed."
+      ],
+      "source_locations": []
     }
   ],
   "provenance_notes": [
@@ -76388,7 +76610,8 @@
     "旧ACTION_COVERAGE为272项，当前真实目录为273项；差异由prior_only/current_only_operation_ids给出。当前目录新动作仍按当前源码逐项映射并保持UNVERIFIED，旧映射缺席不补造历史证据。",
     "恢复回执与PIN定义固定基线；source_fingerprints若记录CURRENT_WORKTREE_DIFFERS_FROM_RESTORE_RECEIPT，按当前候选源码记录，不改写PIN或恢复回执。",
     "tests/test_interp_native_default_units.py和unit-default证据目录属于当前工作树附加内容；单测范围不等同COMSOL原生、数值或物理验收。",
-    "目录内catalog声明的baseline_commit是历史设计目录基线；产品源码固定身份仍单独记录为cd47281777eae6f4ea0d40c5c754dca9982eda86。"
+    "目录内catalog声明的baseline_commit是历史设计目录基线；产品源码固定身份仍单独记录为cd47281777eae6f4ea0d40c5c754dca9982eda86。",
+    "Batch 2F adds two current-catalog rows with NOT_REVIEWED routes and NOT_RUN execution; existing evidence and historical snapshot fingerprints remain unchanged."
   ],
   "scoped_public_mcp_runtime_evidence": {
     "evidence_scope": "ONE_SCOPED_MACOS_ARM64_012_PUBLIC_MCP_RUNTIME; NOT_MATRIX_OR_NATIVE",
@@ -76428,5 +76651,14 @@
       "Original stdio wait 0, initialized notification and outgoing request arguments follow accepted source success gate; no independent raw serialization.",
       "One offline install log preserved; native engine, COMSOL/JDK/Core and license checkout are outside this evidence."
     ]
+  },
+  "catalog_reconciliation": {
+    "added_operation_ids": [
+      "job.log.event.read",
+      "job.result.read"
+    ],
+    "catalog_sha256": "696a8f063c6603b08f3a90a19cb1e1a53f25f234b1f3255bc3abb462af39bb3d",
+    "previous_mapping_catalog_sha256": "c49201c72932ac87b799da7bdbea9a982912e24bde9c3c9887c2916a1fea3b10",
+    "interpretation": "Existing source fingerprints and provenance describe the earlier mapping snapshot; this reconciliation records the current catalog separately and makes no route or execution claim for the additions."
   }
 }

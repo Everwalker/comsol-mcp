@@ -1,5 +1,5 @@
 """Production caller->callee probe propagation; only native/OS/SDK boundaries fake."""
-import json,hashlib,os,subprocess
+import json,hashlib,os,subprocess,tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
@@ -141,9 +141,8 @@ def test_actual_main_worker_identity_snapshot_propagation_callsite_is_mandatory(
 
 def test_actual_run_main_Worker_snapshot_reaches_bounded_callee_and_late_probe_retains_originals(owner4,monkeypatch,tmp_path):
     """Real run/Controller/project/Store after prerequisite fixtures; OS/native birth only synthetic."""
-    from uuid import uuid4
     unused,clock,ps=owner4
-    work=Path('/private/tmp')/('comsol-mcp-w24-cure-probe-software-'+str(uuid4()));evidence=tmp_path/'main-worker-capture';owners=[];children=[];calls=[]
+    evidence=tmp_path/'main-worker-capture';owners=[];children=[];calls=[]
     monkeypatch.setenv(runner.TRUSTED_CODE_STARTUP_ENV,'1')
     monkeypatch.setattr(runner,'time',admission.time)
     monkeypatch.setattr(runner,'_verify_offline_candidate_freeze',lambda *a:{'setup_contract':{'scope':'PREREADINESS_SOFTWARE_FIXTURE_NO_ADMISSION'},'birth_budget_s':1800.,'cleanup_reserve_s':600.,'candidate_id':'W24-COUPLED-SETUP-05','runtime_environment':{},'sha256':'PREREADINESS_FIXTURE_SHA_ONLY'})
@@ -189,7 +188,9 @@ def test_actual_run_main_Worker_snapshot_reaches_bounded_callee_and_late_probe_r
                        'retained':admission._RETAINED_OWNERS.get(id(owner)) is owner})
         for p in children:p.code=0
     monkeypatch.setattr(admission.time,'sleep',observe)
-    result=runner.run(SimpleNamespace(work=str(work),evidence=str(evidence),candidate_freeze='PREREADINESS_FIXTURE_ONLY',expected_candidate_sha256='NO_NATIVE_ADMISSION'))
+    with tempfile.TemporaryDirectory(prefix='comsol-mcp-w24-cure-',dir='/private/tmp') as temporary_work:
+        work=Path(temporary_work)/'work'
+        result=runner.run(SimpleNamespace(work=str(work),evidence=str(evidence),candidate_freeze='PREREADINESS_FIXTURE_ONLY',expected_candidate_sha256='NO_NATIVE_ADMISSION'))
     assert calls[0]['argv'][2]=='102' and calls[0]['timeout']==5.
     owners[0].monitor.stop()
     assert len(yields)==1 and all(yields[0][k] for k in ['server_held','worker_held','retained']) and result['status']=='FAIL_OR_INCOMPLETE'

@@ -226,12 +226,15 @@ def _publish_export(context: Mapping[str, Any], private_dir: Path, stage: Path,
                     destination: str, *, role: str, artifact_type: str) -> dict[str, Any]:
     from ._artifact_store import _hash_regular_artifact, publish_project_file_no_clobber, register_project_artifact
     root, _store = _project_store(context)
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
     sha, identity = _hash_regular_artifact(stage)
     size = identity["size"]
     if size <= 0:
         raise ExecutionContractError("ARTIFACT_EMPTY", "COMSOL export created an empty file", stage="post_dispatch")
     published = publish_project_file_no_clobber(root, destination, stage,
-                                                expected_sha256=sha, expected_size=size)
+                                                expected_sha256=sha, expected_size=size,
+                                                expected_project_identity=expected_project_identity)
     registration = register_project_artifact(
         root, context["operation_store"], destination,
         project_id=str(context["project_id"]), role=role, classification="project_local",
@@ -241,6 +244,8 @@ def _publish_export(context: Mapping[str, Any], private_dir: Path, stage: Path,
         provenance_fields={"producer_model_ref": context["model_ref"],
                            "producer_revision": context["source_revision"],
                            "destination_sha256": sha, "destination_size_bytes": size},
+        project_root_binding=admitted_root_binding,
+        expected_project_identity=expected_project_identity,
     )
     return {"path": destination, "sha256": sha, "size_bytes": size,
             "artifact_id": registration["artifact_id"], "role": role,

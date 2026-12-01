@@ -161,6 +161,72 @@ class _Scope:
             self.invalid=True;return
         self.selection_records[stage]=json.loads(json.dumps(record))
 
+    def _named_selection_chain(self):
+        req=self.selection_request
+        epoch=self.binding.identity.get('connection_epoch')
+        if (not isinstance(req,Mapping) or req.get('kind')!='named'
+            or type(req.get('component')) is not str or not req['component']
+            or type(req.get('tag')) is not str or not req['tag'] or type(epoch) is not int):return None
+        def current_call(row):
+            return (row.get('kind')=='call' and row.get('done') is True and row.get('ok') is True
+                and row.get('status')=='SUCCEEDED' and type(row.get('generation')) is int and row.get('generation')==epoch)
+        roots=[r for r in self.rows if r.get('kind')=='model' and r.get('tag')==self.binding.ref.model_tag]
+        if (not roots or any(r.get('done') is not True or r.get('ok') is not True or r.get('status')!='SUCCEEDED'
+                or not r.get('return_handle') or r.get('return_handle') not in self.known_handles
+                or r.get('return_generation')!=epoch for r in roots)):return None
+        root_handles={r['return_handle'] for r in roots}
+        component_rows=[r for r in self.rows if r.get('kind')=='call' and r.get('method')=='component'
+            and r.get('args')==[req['component']]]
+        if (not component_rows or any(not current_call(r) or r.get('receiver') not in root_handles
+                or not r.get('return_handle') or r.get('return_handle') not in self.known_handles
+                or r.get('return_generation')!=epoch
+                or not any(root.get('return_handle')==r.get('receiver') and root['ordinal']<r['ordinal'] for root in roots)
+                for r in component_rows)):return None
+        # Freshness is scoped to a Worker generation. It proves distinct
+        # Worker return handles, not distinct native Java object identities.
+        component_handles=set()
+        for row in component_rows:
+            handle=row['return_handle']
+            identity=(row.get('return_generation'),handle)
+            earlier_returned={prior.get('return_handle')
+                for prior in self.rows if prior.get('ordinal')<row['ordinal'] and prior.get('return_handle')}
+            earlier_known={(prior.get('return_generation'),prior.get('return_handle'))
+                for prior in self.rows if prior.get('ordinal')<row['ordinal']
+                and prior.get('return_handle') in self.known_handles}
+            if (handle in earlier_returned or identity in earlier_known
+                or handle==row.get('receiver') or handle in component_handles):return None
+            component_handles.add(handle)
+        accessors=[r for r in self.rows if r.get('kind')=='call' and r.get('method')=='selection'
+            and r.get('receiver') in component_handles]
+        lists=[r for r in accessors if r.get('args')==[]]
+        selected=[r for r in accessors if r.get('args')==[req['tag']]]
+        if len(accessors)!=2 or len(lists)!=1 or len(selected)!=1:return None
+        list_row,selected_row=lists[0],selected[0]
+        component_handle=list_row.get('receiver')
+        if (not component_handle or selected_row.get('receiver')!=component_handle
+            or not any(r.get('return_handle')==component_handle and r['ordinal']<list_row['ordinal']
+                for r in component_rows)):return None
+        list_handle=list_row.get('return_handle')
+        if (not current_call(list_row) or not list_handle or list_row.get('return_generation')!=epoch
+            or list_handle not in self.known_handles or list_handle==component_handle
+            or any(r.get('return_handle')==list_handle and r['ordinal']<list_row['ordinal'] for r in self.rows)):
+            return None
+        list_reads=[r for r in self.rows if r.get('kind')=='call' and r.get('receiver')==list_handle]
+        tag_reads=[r for r in list_reads if r.get('method')=='tags' and r.get('args')==[]]
+        in_scope_tags=[r for r in self.rows if r.get('kind')=='call' and r.get('method')=='tags'
+            and list_row['ordinal']<r['ordinal']<selected_row['ordinal']]
+        if (len(list_reads)!=1 or len(tag_reads)!=1 or not current_call(tag_reads[0])
+            or in_scope_tags!=tag_reads or not list_row['ordinal']<tag_reads[0]['ordinal']<selected_row['ordinal']):return None
+        tags=tag_reads[0].get('value')
+        if (type(tags) is not list or any(type(tag) is not str for tag in tags)
+            or len(set(tags))!=len(tags) or tags.count(req['tag'])!=1):return None
+        selected_handle=selected_row.get('return_handle')
+        if (not current_call(selected_row) or not selected_handle or selected_row.get('return_generation')!=epoch
+            or selected_handle in {component_handle,list_handle} or selected_handle not in self.known_handles
+            or any(r.get('return_handle')==selected_handle and r['ordinal']<selected_row['ordinal'] for r in self.rows)):
+            return None
+        return component_handle,selected_handle
+
     def finish_builtin(self,data):
         try:
             self.data_hash=_hash({k:v for k,v in data.items() if k!='observation_ref'})
@@ -177,6 +243,11 @@ class _Scope:
                 or self.service.ledger._state_for(b.ref).active_operation_id!=self.ticket.operation_id
                 or self.ticket.request_hash!=self.request_hash or self.pending or self.invalid
                 or not self.entered or not self.finished or outcome!='succeeded' or changed_engine):return False
+            named_component_handle=named_selection_handle=None
+            if isinstance(self.selection_request,Mapping) and self.selection_request.get('kind')=='named':
+                chain=self._named_selection_chain()
+                if chain is None:return False
+                named_component_handle,named_selection_handle=chain
             b.used=True
             detail=data.get('data');domain=data.get('domain_outcome')
             if not isinstance(detail,Mapping) or not isinstance(domain,Mapping) or domain.get('operation')!='result.at_points':return False
@@ -234,15 +305,11 @@ class _Scope:
                             if args!=[] or row.get('return_handle')!=self.selection_handle:return False
                         else:
                             req=self.selection_request
-                            roots={r.get('return_handle') for r in self.rows if r['kind']=='model' and r['tag']==b.ref.model_tag and r.get('ok') is True}
-                            comps={r.get('return_handle') for r in self.rows if r['method']=='component' and r['receiver'] in roots
-                                and r['args']==[req.get('component')] and r.get('ok') is True} if req else set()
-                            if receiver not in comps or req.get('kind')!='named' or args!=[req['tag']]:return False
+                            if (req is None or req.get('kind')!='named' or receiver!=named_component_handle
+                                or args not in ([],[req['tag']])):return False
                     elif method in {'dim','entities','named','isInheriting'}:
                         req=self.selection_request
-                        global_selections={r.get('return_handle') for r in self.rows if r['method']=='selection' and r['args']==[req.get('tag')]
-                            and r['receiver']!=self.feature and r.get('ok') is True} if req else set()
-                        if receiver not in global_selections or args:return False
+                        if req is None or req.get('kind')!='named' or receiver!=named_selection_handle or args:return False
                     elif method in {'set','setIndex','setInterpolationCoordinates','run'}:
                         if receiver!=self.feature:return False
                         if method=='set' and (not args or args[0] not in {'data','expr','outersolnum','solnum','innerinput','outerinput'}):return False

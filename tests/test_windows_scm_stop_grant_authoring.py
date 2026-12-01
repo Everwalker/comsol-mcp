@@ -248,6 +248,14 @@ def test_all_four_bytes_frozen_before_first_generated_config_write_and_trusted_c
 def test_late_derivation_failure_retains_original_nodes_without_partial_config_write(fault, monkeypatch):
     monkeypatch.setattr(h, 'recipe_doc', typed_recipe_doc)
     original, backend, _ = h.fixture()
+    owner = original.owner
+    initial_handles = tuple(owner.handles)
+    writes = []
+    create_bytes = original._configuration.native.create_bytes
+    def record_write(node, raw, descriptor):
+        writes.append(node.relative)
+        return create_bytes(node, raw, descriptor)
+    monkeypatch.setattr(original._configuration.native, 'create_bytes', record_write)
     if fault.startswith('normalizer_'):
         def fail(*args):
             if fault == 'normalizer_raise': raise ValueError('SOFTWARE_ONLY late normalizer refusal')
@@ -271,10 +279,27 @@ def test_late_derivation_failure_retains_original_nodes_without_partial_config_w
             return parse(document, **kwargs)
         monkeypatch.setattr(win, 'parse_profile_v4_document', strict)
     with pytest.raises(b.BootstrapError): original.apply(approved_plan_sha256=original.intent.sha256)
-    assert original.state == 'UNKNOWN' and original.owner.uncertain
+    assert original.owner is owner
+    assert all(any(handle is current for current in owner.handles) for handle in initial_handles)
     assert original in b.retained_bootstrap_owners() and original.nodes
     assert all(node.handle is not None for node in original.nodes.values())
+    assert writes == []
     assert not any(path in original.nodes or original.intent.destination(path) in backend.tree for path in m.CONFIG_PATHS)
+    if fault in ('normalizer_raise', 'normalizer_bad_hash', 'source_parse'):
+        assert original.state == 'PARTIAL_KNOWN' and not owner.uncertain
+        retained_handles = {path: node.handle for path, node in original.nodes.items()}
+        compare, comparisons = original._compare, []
+        def record_compare():
+            assert original.owner is owner
+            assert all(original.nodes[path].handle is handle for path, handle in retained_handles.items())
+            comparisons.append(True)
+            return compare()
+        monkeypatch.setattr(original, '_compare', record_compare)
+        assert original.restore()['state'] == 'RESTORED'
+        assert comparisons and backend.tree == backend.original
+        assert original not in b.retained_bootstrap_owners()
+        return
+    assert original.state == 'UNKNOWN' and owner.uncertain
     calls = list(backend.calls)
     for attempt in (original.restore, original.handoff_runtime):
         with pytest.raises(b.BootstrapError): attempt()

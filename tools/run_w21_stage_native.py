@@ -138,13 +138,17 @@ def sha256_value(value: Any) -> str:
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
-def write_json_atomic(path: Path, value: Mapping[str, Any]) -> str:
+def _json_document_bytes(value: Mapping[str, Any]) -> bytes:
+    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False,
+                       allow_nan=False).encode("utf-8") + b"\n")
+
+
+def write_json_atomic(path: Path, value: Mapping[str, Any], *, compact: bool = False) -> str:
     """Write one durable receipt without replacing a pre-existing file."""
     if path.exists() or path.is_symlink():
         raise RunnerError(f"refusing to replace evidence: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False,
-                     allow_nan=False).encode("utf-8") + b"\n"
+    raw = canonical_bytes(value) + b"\n" if compact else _json_document_bytes(value)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb", closefd=False) as stream:
@@ -2676,6 +2680,9 @@ def _validate_initial_stage_acceptance(
     if not acceptance_valid:
         reasons = "; ".join(str(item) for item in acceptance_errors[:8])
         raise RunnerError(f"complete initial-output acceptance failed formal validation: {reasons}")
+    if (not _valid_sha256(attempt.get("sha256"))
+            or attempt["sha256"] != sha256_value({key: value for key, value in attempt.items() if key != "sha256"})):
+        raise RunnerError("stage attempt digest differs from its complete durable record")
     return {
         "status": "PASS", "scope": INITIAL_STAGE_ACCEPTANCE_SCOPE,
         "attempt_id": attempt_id, "output_tuple": tuple_value,
@@ -2692,6 +2699,42 @@ def _validate_initial_stage_acceptance(
         "worker_event_row_count": worker_event_row_count,
         "attempt_sha256": attempt.get("sha256"),
     }
+
+
+def _initial_stage_reference(target: str, value: Any) -> dict[str, str]:
+    return {"reference": target, "sha256": sha256_value(value)}
+
+
+def _initial_stage_terminal_evidence_reference(
+        response: Mapping[str, Any], *, restore: bool) -> dict[str, Any]:
+    """Replace/restore the duplicate attempt row using the terminal's native evidence."""
+    data = response.get("data")
+    attempt = data.get("attempt") if isinstance(data, Mapping) else None
+    acceptance = data.get("initial_output_acceptance") if isinstance(data, Mapping) else None
+    native = acceptance.get("native_evidence") if isinstance(acceptance, Mapping) else None
+    rows = attempt.get("evidence") if isinstance(attempt, Mapping) else None
+    if not isinstance(native, Mapping) or not isinstance(rows, list):
+        raise RunnerError("initial-stage receipt lacks native evidence for its canonical reference")
+    matching = [index for index, row in enumerate(rows)
+                if isinstance(row, Mapping) and row.get("kind") == "initial-output-native-evidence"]
+    if len(matching) != 1:
+        raise RunnerError("initial-stage receipt lacks a unique native evidence row")
+    index = matching[0]
+    row = dict(rows[index])
+    key = "native_evidence" if "native_evidence" in row else "evidence"
+    reference = _initial_stage_reference("data.initial_output_acceptance.native_evidence", native)
+    if row.get(key) != (reference if restore else native):
+        raise RunnerError("initial-stage native evidence reference or digest differs")
+    row[key] = dict(native) if restore else reference
+    copied_rows = list(rows)
+    copied_rows[index] = row
+    copied_attempt = dict(attempt)
+    copied_attempt["evidence"] = copied_rows
+    copied_data = dict(data)
+    copied_data["attempt"] = copied_attempt
+    copied_response = dict(response)
+    copied_response["data"] = copied_data
+    return copied_response
 
 
 def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
@@ -2802,9 +2845,16 @@ def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
 
     request_id = frozen.get("request_ids", {}).get("stage_run")
     idempotency_key = frozen.get("idempotency_keys", {}).get("stage_run")
-    terminal_response = stage_run.get("terminal_response")
-    if not isinstance(terminal_response, Mapping):
+    stored_terminal = stage_run.get("terminal_response")
+    if not isinstance(stored_terminal, Mapping):
         raise RunnerError("6.4 receipt omits the original terminal stage_run response")
+    terminal_hash = stage_run.get("terminal_response_sha256")
+    compact = terminal_hash is not None
+    terminal_response = (_initial_stage_terminal_evidence_reference(stored_terminal, restore=True)
+                         if compact else dict(stored_terminal))
+    if compact and (not _valid_sha256(terminal_hash)
+                    or sha256_value(terminal_response) != terminal_hash):
+        raise RunnerError("6.4 reconstructed terminal stage_run response digest differs")
     terminal_data = terminal_response.get("data")
     attempt = terminal_data.get("attempt") if isinstance(terminal_data, Mapping) else None
     run_execution = terminal_response.get("execution")
@@ -2861,12 +2911,22 @@ def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
         request_hash=run_execution["request_hash"],
     )
     recorded = value.get("initial_stage_acceptance")
-    if (acceptance != recorded or initial_stage.get("acceptance") != recorded
+    stage_acceptance = (_initial_stage_reference("initial_stage_acceptance", recorded)
+                        if compact else recorded)
+    if (acceptance != recorded or initial_stage.get("acceptance") != stage_acceptance
             or state.get("initial_stage_acceptance") != recorded
             or state.get("initial_stage_acceptance_sha256") != sha256_value(recorded)):
         raise RunnerError("6.4 receipt/state initial-stage acceptance differs from revalidated native evidence")
 
     wait_response = stage_run.get("wait_response")
+    if compact and wait_response is not None:
+        if not isinstance(wait_response, Mapping) or not isinstance(wait_response.get("data"), Mapping):
+            raise RunnerError("6.4 compact stage_run wait response is malformed")
+        wait_data = dict(wait_response["data"])
+        if wait_data.get("result") != _initial_stage_reference("terminal_response", terminal_response):
+            raise RunnerError("6.4 wait result reference or terminal response digest differs")
+        wait_data["result"] = terminal_response
+        wait_response = {**wait_response, "data": wait_data}
     wait_calls = 1 if wait_response is not None else 0
     wait_status = "CONFIRMED" if wait_calls else "NOT_REQUIRED"
     wait_action = state.get("actions", {}).get("stage_run_wait")
@@ -2894,6 +2954,7 @@ def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
             "poll_interval_s": 0.25,
         }
         wait_execution = {
+            "project_id": project_id,
             "request_id": frozen["request_ids"]["stage_run_wait"],
             "rpc_timeout_s": frozen["budgets"]["stage_run_result_wait_seconds"],
         }
@@ -3533,6 +3594,9 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         state.value["actions"][name]["response"] = summary
         job_id = summary.get("job_id")
         unknown_response = (_is_unknown(response)
+                            or (name == "project.create.wait"
+                                and (response.get("success") is not True
+                                     or _initial_stage_wait_expired(response)))
                             or (mode == INITIAL_STAGE_MODE and name == "stage_run_wait"
                                 and _initial_stage_wait_expired(response)))
         if (isinstance(job_id, str) and job_id
@@ -4155,6 +4219,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                     "poll_interval_s": 0.25,
                 }
                 execution = {
+                    "project_id": project_id,
                     "request_id": request_ids["stage_run_wait"],
                     "rpc_timeout_s": budgets["stage_run_result_wait_seconds"],
                 }
@@ -4208,6 +4273,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                     "poll_interval_s": 0.25,
                 }
                 wait_execution = {
+                    "project_id": project_id,
                     "request_id": request_ids["stage_run_wait"],
                     "rpc_timeout_s": budgets["stage_run_result_wait_seconds"],
                 }
@@ -4253,6 +4319,12 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             })
             state.save()
             status = "INITIAL_STAGE_OUTPUT_ACCEPTED_WITHIN_SCOPE"
+            compact_terminal = _initial_stage_terminal_evidence_reference(terminal_response, restore=False)
+            compact_wait = None
+            if wait_response is not None:
+                wait_data = dict(wait_response["data"])
+                wait_data["result"] = _initial_stage_reference("terminal_response", terminal_response)
+                compact_wait = {**wait_response, "data": wait_data}
             initial_stage_record = {
                 "profile": INITIAL_STAGE_PROFILE,
                 "definition": plan["initial_stage_definition"],
@@ -4269,10 +4341,11 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                     "operation_id": run_execution["operation_id"],
                     "request_hash": run_execution["request_hash"],
                     "job_id": run_execution["job_id"],
-                    "terminal_response": dict(terminal_response),
-                    "wait_response": wait_response,
+                    "terminal_response": compact_terminal,
+                    "terminal_response_sha256": sha256_value(terminal_response),
+                    "wait_response": compact_wait,
                 },
-                "acceptance": acceptance,
+                "acceptance": _initial_stage_reference("initial_stage_acceptance", acceptance),
             }
             if len(canonical_bytes(initial_stage_record)) > W21_FIELD_READBACK_MAX_JSON_BYTES:
                 raise RunnerError("initial-stage receipt evidence exceeds its frozen JSON byte limit")
@@ -4378,8 +4451,10 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             "solve_readback_receipt.json" if mode == SOLVE_READBACK_MODE else
             "initial_stage_receipt.json"
         )
+        if mode == INITIAL_STAGE_MODE and len(canonical_bytes(report)) + 1 > W21_FIELD_READBACK_MAX_JSON_BYTES:
+            raise RunnerError("initial-stage receipt exceeds its frozen JSON byte limit")
         # run_root is derived from the frozen evidence paths, not a caller path.
-        write_json_atomic(report_path, report)
+        write_json_atomic(report_path, report, compact=mode == INITIAL_STAGE_MODE)
         state.value["status"] = report["status"]
         state.value["receipt_path"] = str(report_path)
         state.value["receipt_sha256"] = sha256_file(report_path)

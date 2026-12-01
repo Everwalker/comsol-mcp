@@ -330,11 +330,54 @@ class TestResolveSelectionEntities:
 
     def test_all_kind_uses_the_measure_tool(self):
         model, component = component_with()
-        component.measure_entities = {2: [1, 2, 3]}
+
+        class GeometryMeasureSelection:
+            def __init__(self):
+                self.geometry = None
+                self.entity_dimension = None
+                self.entities_ = []
+                self.calls = []
+
+            def geom(self, *args):
+                self.calls.append(("geom", args))
+                if args:
+                    assert len(args) == 2
+                    self.geometry, self.entity_dimension = args
+                return self.geometry
+
+            def inputDimension(self):
+                self.calls.append(("inputDimension", ()))
+                return self.entity_dimension
+
+            def all(self):
+                self.calls.append(("all", ()))
+                assert (self.geometry, self.entity_dimension) == ("geom1", 2)
+                self.entities_ = [1, 2, 3]
+
+            def entities(self):
+                self.calls.append(("entities", ()))
+                return list(self.entities_)
+
+        selection = GeometryMeasureSelection()
+
+        class Measure:
+            def selection(self):
+                return selection
+
+        measure_calls = []
+        component.__dict__["measure"] = lambda: (measure_calls.append(True) or Measure())
         resolved = common.resolve_selection_entities(worker_for(model), "Model", {
             "kind": "all", "component": "comp1", "geometry": "geom1", "entity_dimension": 2})
         assert resolved["entities"] == [1, 2, 3]
         assert resolved["source"] == "measure_tool_all"
+        assert measure_calls == [True]
+        assert selection.calls == [
+            ("geom", ("geom1", 2)),
+            ("all", ()),
+            ("geom", ()),
+            ("inputDimension", ()),
+            ("entities", ()),
+        ]
 
     def test_explicit_is_normalised(self):
         model, _ = component_with()

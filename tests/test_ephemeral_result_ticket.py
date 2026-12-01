@@ -10,7 +10,7 @@ from comsol_mcp._execution_contract import SessionLedger
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._managed_backend import ManagedBackend
 from comsol_mcp._ephemeral_result_ticket import current_scope
-from tests.test_g3_results import _activity015_partial_tree,Entity
+from tests.test_g3_results import _activity015_partial_tree,Entity,FList
 
 class _RpcSDK:
     def __init__(self,tree):self.tree=tree;self.objects={};self.ids={};self.calls=[];self.scope=None;self.fingerprint='persistent-stable';self.counter=0;self.fault=None;self.inject=None
@@ -20,7 +20,10 @@ class _RpcSDK:
             if key not in self.ids:self.ids[key]='handle-'+str(len(self.ids)+1);self.objects[self.ids[key]]=value
             return {'$worker_handle':self.ids[key],'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
         return value
-    def request(self,body,timeout_s=None):
+    def request(self,body,*,timeout_s=None,require_source_binding=False,before_dispatch=None,predispatch_context=None):
+        if (require_source_binding or body.get('type') in {'code_compile','code_execute'}
+                or before_dispatch is not None or predispatch_context is not None):
+            raise AssertionError('synthetic RPC does not support source-bound or code requests')
         self.calls.append(copy.deepcopy(body));self.scope=current_scope() or self.scope
         if self.inject is not None:
             injected=self.inject(body)
@@ -40,6 +43,9 @@ class _RpcSDK:
 def _public(tmp_path,monkeypatch):
     tree,nodes,args,partial=_activity015_partial_tree(monkeypatch)
     args['points']=[{'x':-10.0,'y':0.0}];args['frame']='spatial'
+    tree.model.collections['func']=FList()
+    for component in tree.components.items.values():component.collections['func']=FList()
+    monkeypatch.setattr('comsol_mcp._managed_backend.default_comsol_help_roots',lambda project_root:[Path(project_root)])
     sdk=_RpcSDK(tree);root=tmp_path/'project';root.mkdir()
     worker=PersistentJavaWorker(JavaWorkerPaths(root,Path('/usr/bin/java'),project_root=root),state_dir=tmp_path/'worker')
     worker._generation=1;worker._request=sdk.request
@@ -51,6 +57,19 @@ def _public(tmp_path,monkeypatch):
     created=daemon.dispatch({'operation':'project.create','arguments':{'label':'ephemeral read ticket software test','workspace':str(root/'workspace'),'policy':{'permissions':['inspect','project_write','compute'],'timeouts':{}}},'execution':{'request_id':'create','idempotency_key':'create'}})
     assert created['success'];project=created['data']['project']['project_id'];daemon.backend._bind_model_project(ref,project);daemon.backend.persist()
     return daemon,service,ref,project,sdk,tree,nodes,args
+
+def test_rpc_sdk_refuses_source_binding_and_code_requests():
+    sdk=_RpcSDK(SimpleNamespace())
+    for body,kwargs in (
+        ({'type':'call'}, {'require_source_binding':True}),
+        ({'type':'code_execute'}, {}),
+        ({'type':'code_compile'}, {}),
+        ({'type':'call'}, {'before_dispatch':lambda:None}),
+        ({'type':'call'}, {'predispatch_context':object()}),
+    ):
+        with pytest.raises(AssertionError,match='does not support source-bound or code requests'):
+            sdk.request(body,**kwargs)
+    assert sdk.calls==[]
 
 def _call(daemon,ref,project,args,key,revision):
     response=daemon.dispatch({'operation':'operation_call','arguments':{'operation_id':'result.at_points','arguments':copy.deepcopy(args)},'execution':{'project_id':project,'session_id':ref['session_id'],'model_ref':ref,'expected_revision':revision,'request_id':key,'idempotency_key':key,'rpc_timeout_s':10,'queue_timeout_s':10,'execution_timeout_s':None}})

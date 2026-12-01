@@ -91,11 +91,17 @@ def _assert_committed_success(receiver: _FinishReceiver, record: dict[str, Any],
 def _assert_post_commit_warning(result: dict[str, Any], failed_steps: list[str],
                                 release_observation: dict[str, Any]) -> dict[str, Any]:
     warning = result["execution"]["post_commit_warning"]
+    fault_types = {
+        "terminal_event_write": "InjectedTerminalEventFailure",
+        "control_errors_log_write": "InjectedTerminalLogFailure",
+        "job_metadata_write": "InjectedFinishedMetadataFailure",
+    }
     assert warning == {
         "code": "POST_COMMIT_WRITE_FAILURE",
         "failed_steps": failed_steps,
+        "failure_types": {step: fault_types[step] for step in failed_steps},
         "diagnostic_durable": False,
-        "durability_scope": "operation_result",
+        "durability_scope": "response_only",
         "resource_release_observation": release_observation,
     }
     return warning

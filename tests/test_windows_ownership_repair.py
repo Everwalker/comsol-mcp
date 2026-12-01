@@ -48,10 +48,19 @@ def test_all_ancillary_production_cleanup_failures_preserve_same_created_child_h
     assert process._owner is error.handle and process.pid==456 and process.birth_filetime_100ns==123
     assert process._handle==200 and process._thread_handle==201 and not process._closed
     assert process is api._retained_children[id(process)] and 'RESUME' not in events
-    assert ('image',12) in calls and ('image',11) in calls and ('image',13) in calls and ('close',777) in calls
+    if fault in {'primary_token','all'}:
+        assert ('close',56) in calls and ('image',12) not in calls
+    else:
+        assert ('image',12) in calls and ('image',11) in calls and ('image',13) in calls and ('close',777) in calls
     if fault!='none':assert api._native_owned_registry.unresolved() or getattr(api,'_retained_launch_cleanup',[])
     if fault=='all':assert len(api._native_owned_registry.unresolved())+len(getattr(api,'_retained_launch_cleanup',[]))>=7
-    api.close_handle=original;state['cleanup_fail']=False
+    api.close_handle=original;state['cleanup_fail']=False;state['alive']=False  # Observe exit; never retry an uncertain termination.
+    if fault in {'primary_token','all'}:
+        before=list(calls)
+        with pytest.raises(OwnedServerError):launcher.stop(error.handle)
+        assert calls==before and process is api._retained_children[id(process)] and not process._closed
+        assert api._native_owned_registry.unresolved()  # Unknown original primary close still fences cleanup.
+        return
     stopped=launcher.stop(error.handle)
     assert stopped['exit_confirmed'] and process._closed
 
@@ -72,15 +81,18 @@ def test_server_real_sqlite_terminal_failure_preserves_owner_and_atomic_unknown_
     daemon,project,*_=_make_daemon(tmp_path,monkeypatch,server_launcher=launcher)
     try:
         started=_start(daemon,project);sid=started['data']['session_id'];key=(project,sid)
-        owner=daemon._session_server_handles[key];process=owner.process;state['cleanup_fail']=False
+        owner=daemon._session_server_handles[key];process=owner.process;state['cleanup_fail']=False;state['alive']=False
         if fault!='none':_trigger(daemon,fault,'server')
         stopped=_stop(daemon,project,sid,key='sqlite-terminal-'+fault)
         if fault=='finish_event':
-            assert stopped['success'] and daemon._session_server_handles[key] is owner
+            assert stopped['success'] and key not in daemon._session_server_handles and process._closed
             assert daemon.session_lifecycle.get(project,sid)['state']=='STOPPED'
             assert daemon.store.job(stopped['execution']['job_id'])['status']=='SUCCEEDED'
             daemon.store.db.execute('DROP TRIGGER native_terminal_failure')
-            stopped=_stop(daemon,project,sid,key='sqlite-postcommit-retry')
+            before=list(events);replay=_stop(daemon,project,sid,key='sqlite-terminal-'+fault)
+            assert replay['success'] and replay['data']==stopped['data']
+            assert replay['execution']['operation_id']==stopped['execution']['operation_id'] and events==before
+            return
         elif fault!='none':
             assert not stopped['success'] and stopped['error']['execution_state_unknown'] is True,stopped
             assert daemon._session_server_handles[key] is owner and owner.process is process
@@ -110,17 +122,20 @@ def test_worker_real_sqlite_terminal_failure_preserves_owner_and_atomic_unknown_
     try:
         started=daemon.dispatch({'operation':'session.connect','arguments':{'project_id':project,'runtime_id':'fixture-runtime',
             'endpoint':{'host':'127.0.0.1','port':2040},'idempotency_key':'sqlite-worker-start'},'execution':{}})
-        sid=started['data']['session_id'];key=(project,sid);process=worker._process;state['cleanup_fail']=False
+        sid=started['data']['session_id'];key=(project,sid);process=worker._process;state['cleanup_fail']=False;state['alive']=False
         def retire(label):return daemon.dispatch({'operation':'session.disconnect','arguments':{'project_id':project,
             'session_id':sid,'retire_worker':True,'idempotency_key':label},'execution':{}})
         if fault!='none':_trigger(daemon,fault,'worker')
         retired=retire('sqlite-worker-terminal-'+fault)
         if fault=='finish_event':
-            assert retired['success'] and daemon._session_worker_handles[key] is worker and worker._process is process
+            assert retired['success'] and key not in daemon._session_worker_handles and worker._process is None and process._closed
             assert daemon.session_lifecycle.get(project,sid)['client_state']=='RETIRED'
             assert daemon.store.job(retired['execution']['job_id'])['status']=='SUCCEEDED'
             daemon.store.db.execute('DROP TRIGGER native_terminal_failure')
-            retired=retire('sqlite-worker-postcommit-retry')
+            before=list(events);replay=retire('sqlite-worker-terminal-'+fault)
+            assert replay['success'] and replay['data']==retired['data']
+            assert replay['execution']['operation_id']==retired['execution']['operation_id'] and events==before
+            return
         elif fault!='none':
             assert not retired['success'] and retired['error']['execution_state_unknown'] is True,retired
             assert daemon._session_worker_handles[key] is worker and worker._process is process and process._owner is worker

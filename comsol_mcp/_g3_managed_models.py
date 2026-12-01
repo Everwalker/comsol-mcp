@@ -96,8 +96,110 @@ def _resolve_registered(context: Mapping[str, Any], artifact_id: Any, *, max_siz
         raise PreWriteRefusal(exc.code, str(exc), details=dict(exc.details)) from exc
 
 
+def _bound_project_root_identity(context: Mapping[str, Any], binding: Any) -> str:
+    # The binding's path was fixed at admission; do not resolve the live path
+    # again before opening a registered artifact through that binding.
+    root = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(context["project_root"]))))
+    bound_root = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(binding.path))))
+    if root != bound_root:
+        raise PreWriteRefusal("ARTIFACT_SCOPE_MISMATCH", "project root differs from its admitted binding")
+    return hashlib.sha256(bound_root.encode("utf-8")).hexdigest()
+
+
+def _check_bound_project_root(binding: Any) -> None:
+    from ._project_root import open_project_root_binding
+    current = open_project_root_binding(binding.path)
+    try:
+        if tuple(current.identity) != tuple(binding.identity):
+            raise PreWriteRefusal("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "project root changed after admission")
+    finally:
+        current.close()
+
+
+def _private_model_staging(context: Mapping[str, Any], prefix: str) -> tuple[Path, dict[str, Any]]:
+    """Keep Worker pathname writes outside the renameable project workspace."""
+    from ._host_scoped_provider import verify_private_path_security
+
+    binding = context.get("project_root_binding")
+    if binding is not None:
+        _bound_project_root_identity(context, binding)
+        _check_bound_project_root(binding)
+    root = Path(context["project_root"]).resolve(strict=True)
+    parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    if parent == root or root in parent.parents:
+        raise PreWriteRefusal("ACCESS_VIOLATION", "model staging must be outside the project workspace")
+    scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    evidence = verify_private_path_security(scratch, directory=True)
+    return scratch, dict(evidence["identity"])
+
+
+def _private_saved_file(scratch: Path, source: Path, root_identity: Mapping[str, Any]) -> dict[str, Any]:
+    """Authenticate the private directory and the Worker-created regular file."""
+    from ._host_scoped_provider import verify_private_path_security
+
+    verify_private_path_security(scratch, directory=True, expected_identity=dict(root_identity))
+    if os.name != "nt":
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ExecutionContractError("ACCESS_VIOLATION", "private model save is not a single-link regular file")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    return dict(verify_private_path_security(source, directory=False)["identity"])
+
+
+def _hash_named_in_directory(directory_fd: int, name: str) -> tuple[str, dict[str, int]]:
+    """Hash and verify a name without reopening the project pathname."""
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+                 getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=directory_fd)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ExecutionContractError("ACCESS_VIOLATION", "overwrite readback is not a single-link regular file")
+        digest, size, after = _hash_open_handle(fd)
+        named = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        fields = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+        if fields(before) != fields(after) or fields(before) != fields(named):
+            raise ExecutionContractError("ARTIFACT_CHANGED", "overwrite readback changed while hashing")
+        return digest, {"device": int(before.st_dev), "inode": int(before.st_ino), "size": int(size)}
+    finally:
+        os.close(fd)
+
+
+def _remove_clone_source(context: Mapping[str, Any], name: str, identity: Mapping[str, Any]) -> None:
+    """Remove only the clone staging inode from the admitted root object."""
+    binding = context.get("project_root_binding")
+    api = getattr(binding, "_api", None)
+    if api is not None:
+        from ._windows_model_publish import _open_existing_delete_handle
+        handle = _open_existing_delete_handle(api, binding._handles[-1], name)
+        try:
+            actual = api.source_fingerprint(handle)
+            if tuple(actual[0]) != (identity["device"], identity["inode"]):
+                raise ExecutionContractError("ARTIFACT_CHANGED", "clone staging identity changed before cleanup")
+            api.delete_owned(handle)
+        finally:
+            api.close(handle)
+        return
+    fd = os.dup(binding._fd) if binding is not None else os.open(
+        context["project_root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISREG(current.st_mode)
+                or (current.st_dev, current.st_ino) != (identity["device"], identity["inode"])):
+            raise ExecutionContractError("ARTIFACT_CHANGED", "clone staging identity changed before cleanup")
+        os.unlink(name, dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha256: str, size: int) -> dict[str, Any]:
     from ._artifact_store import register_project_artifact
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
     existing = context["operation_store"].get_metadata("artifacts", sha256)
     if existing is not None:
         expected = {
@@ -110,9 +212,92 @@ def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha
         }
         if not isinstance(existing, Mapping) or any(existing.get(key) != value for key, value in expected.items()):
             raise PreWriteRefusal("ARTIFACT_REGISTRATION_CONFLICT", "saved MPH bytes conflict with an existing project artifact identity")
-        resolved = _resolve_registered(context, sha256)
-        if resolved.get("sha256") != sha256 or resolved.get("size") != size:
-            raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "existing saved MPH registration failed exact content readback")
+        if admitted_root_binding is None:
+            resolved = _resolve_registered(context, sha256)
+            if resolved.get("sha256") != sha256 or resolved.get("size") != size:
+                raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "existing saved MPH registration failed exact content readback")
+        else:
+            from ._artifact_store import (
+                _capture_project_artifact_identity, _pinned_record_identity,
+                local_artifact_host_identity, local_engine_host_identity,
+            )
+            try:
+                raw_ref = context.get("model_ref")
+                ref_server_id = raw_ref.get("server_instance_id") if isinstance(raw_ref, Mapping) else None
+                service = context.get("execution_service")
+                server_id = ref_server_id or getattr(getattr(service, "ledger", None), "server_instance_id", None)
+                if not isinstance(server_id, str) or not server_id:
+                    raise ExecutionContractError(
+                        "MANAGED_CONTEXT_REQUIRED",
+                        "registered artifact resolution lacks the attached server identity",
+                    )
+                project_id = context["project_id"]
+                if not isinstance(project_id, str) or not project_id.strip():
+                    raise ExecutionContractError("PROJECT_IDENTITY_MISMATCH", "a project_id is required to resolve an artifact")
+                if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
+                    raise ExecutionContractError(
+                        "ARTIFACT_NOT_FOUND",
+                        "artifact_id must be a registered lowercase SHA-256 identifier",
+                    )
+                root_identity = _bound_project_root_identity(context, admitted_root_binding)
+                if (type(existing.get("schema_version")) is not int or existing.get("schema_version") != 2
+                        or existing.get("project_id") != project_id
+                        or existing.get("project_root_identity") != root_identity
+                        or existing.get("host_identity") != local_artifact_host_identity()
+                        or existing.get("engine_host_identity") != local_engine_host_identity(context["backend"].endpoint_key)):
+                    raise ExecutionContractError(
+                        "ARTIFACT_SCOPE_MISMATCH",
+                        "artifact registration belongs to a different project or host",
+                    )
+                relative = existing.get("path")
+                if not isinstance(relative, str) or not relative:
+                    raise ExecutionContractError(
+                        "ARTIFACT_IDENTITY_MISMATCH", "registered project artifact path must be relative",
+                    )
+                portable_path = PurePosixPath(relative)
+                if portable_path.is_absolute() or portable_path.as_posix() != relative:
+                    raise ExecutionContractError(
+                        "ARTIFACT_IDENTITY_MISMATCH",
+                        "registered project artifact path is not canonical relative POSIX syntax",
+                    )
+                if any(part in {"", ".", ".."} for part in portable_path.parts):
+                    raise ExecutionContractError(
+                        "ARTIFACT_IDENTITY_MISMATCH", "registered project artifact path contains traversal",
+                    )
+                if len(portable_path.parts) != 3 or portable_path.parts[:2] != ("g2_artifacts", "registered"):
+                    raise ExecutionContractError(
+                        "ARTIFACT_IDENTITY_MISMATCH",
+                        "registered artifact path is outside the managed content-addressed directory",
+                    )
+                if re.fullmatch(re.escape(sha256) + r"(?:\.[a-z0-9]{1,16})?", portable_path.name) is None:
+                    raise ExecutionContractError(
+                        "ARTIFACT_IDENTITY_MISMATCH", "registered artifact filename does not match its content address",
+                    )
+
+                identity, registered_digest = _capture_project_artifact_identity(
+                    admitted_root_binding, tuple(portable_path.parts),
+                )
+                if registered_digest != sha256:
+                    raise ExecutionContractError(
+                        "ARTIFACT_HASH_MISMATCH", "registered artifact bytes no longer match artifact_id",
+                    )
+                observed_identity = _pinned_record_identity(admitted_root_binding, identity)
+                recorded_size = existing.get("size")
+                if recorded_size is not None and (
+                        isinstance(recorded_size, bool) or recorded_size != observed_identity["size"]):
+                    raise ExecutionContractError("ARTIFACT_IDENTITY_MISMATCH", "registered artifact size changed")
+                recorded_identity = existing.get("file_identity")
+                if recorded_identity is not None and (
+                        not isinstance(recorded_identity, Mapping)
+                        or any(recorded_identity.get(key) != value for key, value in observed_identity.items())):
+                    raise ExecutionContractError("ARTIFACT_IDENTITY_MISMATCH", "registered artifact file identity changed")
+                if observed_identity["size"] != size:
+                    raise ExecutionContractError(
+                        "ARTIFACT_HASH_MISMATCH",
+                        "existing saved MPH registration failed exact content readback",
+                    )
+            except ExecutionContractError as exc:
+                raise PreWriteRefusal(exc.code, str(exc), details=dict(exc.details)) from exc
         return dict(existing)
     return register_project_artifact(
         context["project_root"], context["operation_store"], relative_path,
@@ -122,6 +307,8 @@ def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha
         artifact_type=MODEL_SAVE_FORMAT, format_version="comsol-mph-savecopy/1",
         provenance_fields={"source_model_ref": context["model_ref"],
                            "source_revision": context["source_revision"], "size_bytes": size},
+        project_root_binding=admitted_root_binding,
+        expected_project_identity=expected_project_identity,
     )
 
 
@@ -426,10 +613,15 @@ def _validate_loadable_mph(record: Any, resolved: Mapping[str, Any], context: Ma
 def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target: Path,
                                  relative: str) -> tuple[dict[str, Any], str, dict[str, int]]:
     """Prove an existing destination is the exact saved_model previously published here."""
-    from ._artifact_store import _hash_regular_artifact
+    from ._artifact_store import _capture_project_artifact_identity, _hash_regular_artifact, _pinned_record_identity
 
     try:
-        target_digest, target_identity = _hash_regular_artifact(target)
+        binding = context.get("project_root_binding")
+        if binding is None:
+            target_digest, target_identity = _hash_regular_artifact(target)
+        else:
+            identity, target_digest = _capture_project_artifact_identity(binding, PurePosixPath(relative).parts)
+            target_identity = _pinned_record_identity(binding, identity)
     except ExecutionContractError as exc:
         raise PreWriteRefusal(exc.code, str(exc), details=dict(exc.details)) from exc
     candidates = []
@@ -450,8 +642,11 @@ def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target:
             or record.get("artifact_type") != MODEL_SAVE_FORMAT
             or record.get("format_version") != "comsol-mph-savecopy/1"):
         raise PreWriteRefusal("OVERWRITE_UNSAFE", "registered overwrite target has incompatible metadata")
-    resolved = _resolve_registered(context, target_digest)
-    if (Path(resolved["path"]).resolve(strict=True) == target.resolve(strict=True)
+    if binding is None:
+        resolved = _resolve_registered(context, target_digest)
+    else:
+        resolved = _register_saved_model(context, relative, sha256=target_digest, size=target_identity["size"])
+    if (resolved.get("path") == relative
             or ((resolved.get("file_identity", {}).get("device"), resolved.get("file_identity", {}).get("inode"))
                 == (target_identity.get("device"), target_identity.get("inode")))):
         raise PreWriteRefusal("OVERWRITE_UNSAFE", "destination aliases the immutable registered artifact")
@@ -494,11 +689,12 @@ def _exchange_names(directory_fd: int, first: str, second: str) -> None:
 
 def _atomic_exchange_publish(root: Path, relative: str, source: Path, *,
                              expected_sha256: str, expected_size: int,
-                             old_sha256: str, old_identity: Mapping[str, int]) -> dict[str, Any]:
+                             old_sha256: str, old_identity: Mapping[str, int],
+                             expected_project_identity: tuple[int, ...] | None = None) -> dict[str, Any]:
     """Replace one registered destination by atomic exchange, retaining old bytes until registration."""
     from ._artifact_store import (
         _assert_pinned_artifact_stable, _directory_binding_matches,
-        _hash_regular_artifact, _open_directory_binding, _open_pinned_artifact,
+        _open_directory_binding, _open_pinned_artifact,
     )
 
     lexical = PurePosixPath(relative)
@@ -561,8 +757,8 @@ def _atomic_exchange_publish(root: Path, relative: str, source: Path, *,
             _exchange_names(parent_fd, temporary, leaf)
             final = named_stat(leaf)
             staged = named_stat(temporary)
-            final_hash, final_identity = _hash_regular_artifact(root / relative)
-            staged_hash, staged_identity = _hash_regular_artifact(root / PurePosixPath(*parent_parts, temporary))
+            final_hash, final_identity = _hash_named_in_directory(parent_fd, leaf)
+            staged_hash, staged_identity = _hash_named_in_directory(parent_fd, temporary)
             if ((final.st_dev, final.st_ino) != (old_identity.get("device"), old_identity.get("inode"))
                     or final_hash != old_sha256 or final_identity["size"] != old_identity.get("size")
                     or (staged.st_dev, staged.st_ino) != temporary_identity
@@ -573,6 +769,10 @@ def _atomic_exchange_publish(root: Path, relative: str, source: Path, *,
             return False
 
     try:
+        root_stat = os.fstat(descriptors[-len(parent_parts) - 1])
+        if (expected_project_identity is not None
+                and (root_stat.st_dev, root_stat.st_ino) != tuple(expected_project_identity)):
+            raise PreWriteRefusal("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "project root changed before overwrite")
         if not binding_matches():
             raise PreWriteRefusal("ACCESS_VIOLATION", "project directory binding changed before overwrite")
         old_fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=parent_fd)
@@ -626,9 +826,9 @@ def _atomic_exchange_publish(root: Path, relative: str, source: Path, *,
         os.fsync(parent_fd)
         published = named_stat(leaf)
         backup = named_stat(temporary)
-        published_hash, published_identity = _hash_regular_artifact(root / relative)
+        published_hash, published_identity = _hash_named_in_directory(parent_fd, leaf)
         backup_path = root / PurePosixPath(*parent_parts, temporary)
-        backup_hash, backup_identity = _hash_regular_artifact(backup_path)
+        backup_hash, backup_identity = _hash_named_in_directory(parent_fd, temporary)
         if ((published.st_dev, published.st_ino) != temporary_identity
                 or published_hash != expected_sha256 or published_identity["size"] != expected_size
                 or (backup.st_dev, backup.st_ino) != (old_identity.get("device"), old_identity.get("inode"))
@@ -677,24 +877,36 @@ def _atomic_exchange_publish(root: Path, relative: str, source: Path, *,
 
 def _finalize_overwrite(root: Path, receipt: Mapping[str, Any]) -> None:
     """Remove the verified old-name backup after durable artifact registration."""
-    from ._artifact_store import _directory_binding_matches, _hash_regular_artifact, _open_directory_binding
+    from ._artifact_store import _directory_binding_matches, _open_directory_binding
 
     relative = receipt["relative_path"]
     parent_parts = tuple(receipt["parent_parts"])
     expected_binding = tuple(tuple(pair) for pair in receipt["directory_identity"])
-    descriptors, _ = _open_directory_binding(root, parent_parts)
+    descriptors, opened_binding = _open_directory_binding(root, parent_parts)
     parent_fd = descriptors[-1]
     backup_name = receipt["backup_name"]
     try:
-        if not _directory_binding_matches(root, parent_parts, expected_binding):
+        if opened_binding != expected_binding or not _directory_binding_matches(root, parent_parts, expected_binding):
             raise ExecutionContractError("OVERWRITE_STATE_UNKNOWN", "project directory binding changed before old-byte cleanup",
                                          stage="post_dispatch", details={"safe_retry": False,
                                              "recovery_path": receipt["backup_relative_path"]})
         backup = os.stat(backup_name, dir_fd=parent_fd, follow_symlinks=False)
         expected = receipt["old_identity"]
-        digest, identity = _hash_regular_artifact(root / PurePosixPath(*parent_parts, backup_name))
-        if ((backup.st_dev, backup.st_ino) != (expected["device"], expected["inode"])
-                or digest != receipt["old_sha256"] or identity["size"] != receipt["old_size_bytes"]):
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+        backup_fd = os.open(backup_name, flags, dir_fd=parent_fd)
+        try:
+            before = os.fstat(backup_fd)
+            digest, size, after = _hash_open_handle(backup_fd)
+        finally:
+            os.close(backup_fd)
+        if (not stat.S_ISREG(backup.st_mode) or not stat.S_ISREG(before.st_mode)
+                or (backup.st_dev, backup.st_ino) != (expected["device"], expected["inode"])
+                or (before.st_dev, before.st_ino) != (backup.st_dev, backup.st_ino)
+                or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                or digest != receipt["old_sha256"] or size != receipt["old_size_bytes"]
+                or not _directory_binding_matches(root, parent_parts, expected_binding)):
             raise ExecutionContractError("OVERWRITE_STATE_UNKNOWN", "retained original bytes changed before cleanup",
                                          stage="post_dispatch", details={"safe_retry": False,
                                              "recovery_path": receipt["backup_relative_path"]})
@@ -723,16 +935,16 @@ def _finalize_overwrite(root: Path, receipt: Mapping[str, Any]) -> None:
 
 def _rollback_registered_overwrite(root: Path, receipt: Mapping[str, Any]) -> bool:
     """Restore the prior registered bytes if later registration fails."""
-    from ._artifact_store import _directory_binding_matches, _hash_regular_artifact, _open_directory_binding
+    from ._artifact_store import _directory_binding_matches, _open_directory_binding
 
     relative = receipt["relative_path"]
     parent_parts = tuple(receipt["parent_parts"])
     expected_binding = tuple(tuple(pair) for pair in receipt["directory_identity"])
-    descriptors, _ = _open_directory_binding(root, parent_parts)
+    descriptors, opened_binding = _open_directory_binding(root, parent_parts)
     parent_fd = descriptors[-1]
     backup_name = receipt["backup_name"]
     try:
-        if not _directory_binding_matches(root, parent_parts, expected_binding):
+        if opened_binding != expected_binding or not _directory_binding_matches(root, parent_parts, expected_binding):
             return False
         current = os.stat(relative.rsplit("/", 1)[-1], dir_fd=parent_fd, follow_symlinks=False)
         backup = os.stat(backup_name, dir_fd=parent_fd, follow_symlinks=False)
@@ -741,10 +953,11 @@ def _rollback_registered_overwrite(root: Path, receipt: Mapping[str, Any]) -> bo
             return False
         _exchange_names(parent_fd, backup_name, relative.rsplit("/", 1)[-1])
         os.fsync(parent_fd)
-        original_hash, original_identity = _hash_regular_artifact(root / relative)
-        staged_hash, staged_identity = _hash_regular_artifact(root / receipt["backup_relative_path"])
+        original_hash, original_identity = _hash_named_in_directory(parent_fd, relative.rsplit("/", 1)[-1])
+        staged_hash, staged_identity = _hash_named_in_directory(parent_fd, backup_name)
         if (original_hash != receipt["old_sha256"] or original_identity["size"] != receipt["old_size_bytes"]
-                or staged_hash != receipt["new_sha256"] or staged_identity["size"] != receipt["new_size_bytes"]):
+                or staged_hash != receipt["new_sha256"] or staged_identity["size"] != receipt["new_size_bytes"]
+                or not _directory_binding_matches(root, parent_parts, expected_binding)):
             return False
         os.unlink(backup_name, dir_fd=parent_fd)
         os.fsync(parent_fd)
@@ -807,6 +1020,11 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
     if (destination_lexical.is_absolute() or destination_lexical.as_posix() != destination
             or "\\" in destination or any(part in {"", ".", ".."} for part in destination.split("/"))):
         raise PreWriteRefusal("INVALID_DESTINATION", "destination must use canonical project-relative POSIX syntax")
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
+    if admitted_root_binding is not None:
+        _bound_project_root_identity(context, admitted_root_binding)
+        _check_bound_project_root(admitted_root_binding)
     root = Path(context["project_root"]).resolve(strict=True)
     from ._artifact_store import ArtifactStore
     # Validate the destination and its durable ownership before dispatch.
@@ -832,8 +1050,6 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
         existing_record, old_digest, old_identity = _registered_overwrite_target(context, store, target, relative)
         if sys.platform not in {"darwin", "linux", "win32"}:
             raise PreWriteRefusal("OVERWRITE_PLATFORM_UNSUPPORTED", "safe atomic overwrite is unavailable on this platform")
-    scratch = Path(tempfile.mkdtemp(prefix="model-save-", dir=root))
-    source = scratch / "model.mph"
     dispatched = False
     succeeded = False
     overwrite_receipt = None
@@ -845,15 +1061,20 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             "revisions", _saved_baseline_key(context["model_ref"]))
     except Exception as exc:
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "model.save cannot preserve the prior saved baseline") from exc
+    scratch, scratch_identity = _private_model_staging(context, "model-save-")
+    source = scratch / "model.mph"
     try:
         live_model = worker.client().model(model_tag).java
         before_path = str(live_model._call("getFilePath") or "")
+        if admitted_root_binding is not None:
+            _check_bound_project_root(admitted_root_binding)
         stage = "save_copy"
         dispatched = True
         receipt = live_model._call("saveModelPackage", str(source), include_solution)
         if not source.is_file() or source.stat().st_size <= 0:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "COMSOL saveCopy produced no nonempty MPH", stage="post_dispatch",
                                          details={"safe_retry": False, "receipt": receipt})
+        source_identity = _private_saved_file(scratch, source, scratch_identity)
         from ._artifact_store import _hash_regular_artifact, publish_project_file_no_clobber
         sha, identity = _hash_regular_artifact(source)
         size = int(identity["size"])
@@ -877,16 +1098,25 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                     old_sha256=str(old_digest), old_identity=old_identity,
                     old_artifact_relative_path=str(existing_record["path"]),
                     new_sha256=sha, new_size_bytes=size, source_identity=identity,
+                    owned_source_root=scratch, expected_source_identity=source_identity,
+                    expected_source_root_identity=scratch_identity,
+                    project_root_binding=admitted_root_binding,
+                    expected_project_identity=expected_project_identity,
                 )
                 overwrite_receipt = windows_overwrite.receipt
             else:
                 overwrite_receipt = _atomic_exchange_publish(root, relative, source,
-                    expected_sha256=sha, expected_size=size, old_sha256=str(old_digest), old_identity=old_identity)
+                    expected_sha256=sha, expected_size=size, old_sha256=str(old_digest), old_identity=old_identity,
+                    expected_project_identity=expected_project_identity)
             published = {"sha256": sha, "size_bytes": size, "reused_existing": False}
         else:
             stage = "publish"
             receipt_publish = publish_project_file_no_clobber(root, relative, source,
-                                                              expected_sha256=sha, expected_size=size)
+                                                              expected_sha256=sha, expected_size=size,
+                                                              owned_source_root=scratch,
+                                                              expected_source_identity=source_identity,
+                                                              expected_source_root_identity=scratch_identity,
+                                                              expected_project_identity=expected_project_identity)
             published = {"sha256": receipt_publish["sha256"], "size_bytes": receipt_publish["size_bytes"],
                          "reused_existing": False}
         stage = "register"
@@ -945,6 +1175,11 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 "publication": published,
                 "live_filepath_preserved": True}
     except Exception as exc:
+        if (dispatched and isinstance(exc, ExecutionContractError)
+                and exc.code not in {"EXECUTION_STATE_UNKNOWN", "OVERWRITE_STATE_UNKNOWN", "OVERWRITE_ROLLED_BACK"}):
+            exc = ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model.save was dispatched before publication failed",
+                                         stage="post_dispatch", details={**exc.details, "safe_retry": False,
+                                                                          "cause_code": exc.code})
         if windows_overwrite is not None and not windows_overwrite.closed:
             baseline_error = None
             try:
@@ -994,7 +1229,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             details = getattr(exc, "details", None)
             if isinstance(details, Mapping):
                 recovery_details = {key: details[key] for key in
-                                    ("destination", "recovery_path", "backup_path", "safe_retry")
+                                    ("destination", "recovery_path", "backup_path", "cause_code", "safe_retry")
                                     if key in details and isinstance(details[key], (str, bool))}
                 if recovery_details:
                     payload["recovery_details"] = recovery_details
@@ -1004,14 +1239,22 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                                   "new_sha256": overwrite_receipt.get("new_sha256"),
                                                   "registration_succeeded": registration_succeeded}
             if source.is_file():
-                from ._artifact_store import _hash_regular_artifact
-                digest, identity = _hash_regular_artifact(source)
-                payload["retained_mph"] = {"path": source.relative_to(root).as_posix(),
-                                           "sha256": digest, "size_bytes": identity["size"]}
-            if target.exists():
                 try:
                     from ._artifact_store import _hash_regular_artifact
-                    digest, identity = _hash_regular_artifact(target)
+                    digest, identity = _hash_regular_artifact(source)
+                    payload["retained_mph"] = {"path": str(source),
+                                               "sha256": digest, "size_bytes": identity["size"]}
+                except Exception as readback_exc:
+                    payload["retained_mph"] = {"path": str(source), "state": "UNKNOWN",
+                                               "cause_type": type(readback_exc).__name__}
+            if admitted_root_binding is not None or target.exists():
+                try:
+                    from ._artifact_store import _capture_project_artifact_identity, _hash_regular_artifact, _pinned_record_identity
+                    if admitted_root_binding is not None:
+                        pinned, digest = _capture_project_artifact_identity(admitted_root_binding, PurePosixPath(relative).parts)
+                        identity = _pinned_record_identity(admitted_root_binding, pinned)
+                    else:
+                        digest, identity = _hash_regular_artifact(target)
                     payload["destination_readback"] = {"state": "VERIFIED", "sha256": digest,
                                                         "size_bytes": identity["size"]}
                 except Exception as readback_exc:
@@ -1022,20 +1265,20 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 handle.flush()
                 os.fsync(handle.fileno())
             if isinstance(exc, ExecutionContractError):
-                exc.details = {**exc.details, "recovery_directory": scratch.relative_to(root).as_posix(),
-                               "failure_receipt": receipt_path.relative_to(root).as_posix(), "save_stage": stage,
+                exc.details = {**exc.details, "recovery_directory": str(scratch),
+                               "failure_receipt": str(receipt_path), "save_stage": stage,
                                "safe_retry": False}
-                raise
+                raise exc
         if dispatched and not isinstance(exc, ExecutionContractError):
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model.save did not complete with a verified artifact receipt",
                                          stage="post_dispatch", details={"cause_type": type(exc).__name__,
-                                                                          "recovery_directory": scratch.relative_to(root).as_posix(),
-                                                                          "failure_receipt": receipt_path.relative_to(root).as_posix(),
+                                                                          "recovery_directory": str(scratch),
+                                                                          "failure_receipt": str(receipt_path),
                                                                           "safe_retry": False}) from exc
         raise
     finally:
         # A failed post-save publication keeps the scratch model and receipt.
-        if succeeded:
+        if succeeded or not dispatched:
             source.unlink(missing_ok=True)
             (scratch / "failure_receipt.json").unlink(missing_ok=True)
             scratch.rmdir()
@@ -1058,15 +1301,23 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     except Exception as exc:
         raise PreWriteRefusal("MODEL_IDENTITY_MISMATCH", "clone source snapshot is unavailable before saveCopy",
                               details={"cause_type": type(exc).__name__}) from exc
-    scratch = Path(tempfile.mkdtemp(prefix="model-clone-", dir=context["project_root"]))
+    scratch, scratch_identity = _private_model_staging(context, "model-clone-")
     mph_path = scratch / "clone.mph"
+    binding = context.get("project_root_binding")
     dispatched = False
     succeeded = False
+    staged_project_source = None
+    staged_project_identity = None
     try:
+        if binding is not None:
+            _check_bound_project_root(binding)
         dispatched = True
         source._call("saveModelPackage", str(mph_path), include_solution)
         if not mph_path.is_file() or mph_path.stat().st_size <= 0:
             raise RuntimeError("saveCopy produced no nonempty clone source")
+        source_identity = _private_saved_file(scratch, mph_path, scratch_identity)
+        if binding is not None:
+            _check_bound_project_root(binding)
         tag = str(client.uniquetag("mcp_clone"))
         if not tag or tag in before_tags:
             raise RuntimeError("ModelUtil.uniquetag did not return a fresh clone tag")
@@ -1113,19 +1364,32 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
                     or prior_clone_artifact.get("role") != MODEL_SAVE_ROLE
                     or prior_clone_artifact.get("format_version") != "comsol-mph-savecopy/1"):
                 raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "clone snapshot bytes conflict with an existing artifact registration")
-            resolved_clone = _resolve_registered(context, clone_sha)
+            resolved_clone = (_resolve_registered(context, clone_sha) if binding is None else
+                              _register_saved_model(context, "", sha256=clone_sha, size=clone_size))
             if resolved_clone.get("sha256") != clone_sha or resolved_clone.get("size") != clone_size:
                 raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "existing clone snapshot artifact failed exact content readback")
             clone_artifact = prior_clone_artifact
         else:
+            from ._artifact_store import publish_project_file_no_clobber
+            staged_project_source = "model-clone-" + os.urandom(16).hex() + ".mph"
+            staged = publish_project_file_no_clobber(
+                context["project_root"], staged_project_source, mph_path,
+                expected_sha256=clone_sha, expected_size=clone_size,
+                owned_source_root=scratch, expected_source_identity=source_identity,
+                expected_source_root_identity=scratch_identity,
+                expected_project_identity=getattr(binding, "identity", None),
+            )
+            staged_project_identity = staged["file_identity"]
             clone_artifact = _register_saved_model(
-                clone_context, mph_path.relative_to(Path(context["project_root"])).as_posix(),
+                clone_context, staged_project_source,
                 sha256=clone_sha, size=clone_size,
             )
         _record_saved_baseline(clone_context, model_ref=ref, state="SAVED", saved_revision=0,
                                source_model_revision=0, operation="model.clone",
                                artifact_id=str(clone_artifact["artifact_id"]), sha256=clone_sha,
                                size_bytes=clone_size)
+        if staged_project_source is not None:
+            _remove_clone_source(context, staged_project_source, staged_project_identity)
         succeeded = True
         return {"status": "CLONED", "source_model_ref": context["model_ref"], "source_tag": model_tag,
                 "model_ref": ref, "model_tag": tag, "label": label.strip(),
@@ -1133,8 +1397,11 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
                 "copy_method": "ModelUtil.loadCopy", "artifact_id": clone_artifact["artifact_id"],
                 "sha256": clone_sha, "size_bytes": clone_size}
     except Exception as exc:
+        if dispatched and isinstance(exc, ExecutionContractError) and exc.code != "EXECUTION_STATE_UNKNOWN":
+            exc = ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model.clone was dispatched before completion failed",
+                                         stage="post_dispatch", details={**exc.details, "safe_retry": False,
+                                                                          "cause_code": exc.code})
         if dispatched:
-            project_root = Path(context["project_root"])
             receipt_path = scratch / "failure_receipt.json"
             known_new_tags = None
             try:
@@ -1147,28 +1414,36 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
                        "stage": "savecopy_or_loadcopy_or_readback", "safe_retry": False,
                        "cause_type": type(exc).__name__, "cause_code": getattr(exc, "code", None),
                        "cause_message": str(exc)[:500], "known_new_tags": known_new_tags}
+            if staged_project_identity is not None:
+                payload["staged_project_source"] = {"path": staged_project_source,
+                                                    "file_identity": dict(staged_project_identity)}
             if mph_path.is_file():
-                from ._artifact_store import _hash_regular_artifact
-                digest, identity = _hash_regular_artifact(mph_path)
-                payload["retained_mph"] = {"path": mph_path.relative_to(project_root).as_posix(),
-                                           "sha256": digest, "size_bytes": identity["size"]}
+                try:
+                    from ._artifact_store import _hash_regular_artifact
+                    digest, identity = _hash_regular_artifact(mph_path)
+                    payload["retained_mph"] = {"path": str(mph_path),
+                                               "sha256": digest, "size_bytes": identity["size"]}
+                except Exception as readback_exc:
+                    payload["retained_mph"] = {"path": str(mph_path), "state": "UNKNOWN",
+                                               "cause_type": type(readback_exc).__name__}
             with receipt_path.open("xb") as handle:
                 handle.write(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
                 handle.flush()
                 os.fsync(handle.fileno())
             if isinstance(exc, ExecutionContractError):
-                exc.details = {**exc.details, "recovery_directory": scratch.relative_to(project_root).as_posix(),
-                               "failure_receipt": receipt_path.relative_to(project_root).as_posix(),
+                exc.details = {**exc.details, "recovery_directory": str(scratch),
+                               "failure_receipt": str(receipt_path),
                                "safe_retry": False}
-                raise
+                raise exc
         if dispatched and not isinstance(exc, (PreWriteRefusal, ExecutionContractError)):
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "clone was dispatched; inspect source and new ModelUtil tags before retry",
                                          stage="post_dispatch", details={"cause_type": type(exc).__name__,
-                                                                          "recovery_directory": scratch.relative_to(Path(context["project_root"])).as_posix(),
+                                                                          "recovery_directory": str(scratch),
+                                                                          "failure_receipt": str(receipt_path),
                                                                           "safe_retry": False}) from exc
         raise
     finally:
-        if succeeded:
+        if succeeded or not dispatched:
             mph_path.unlink(missing_ok=True)
             scratch.rmdir()
 
@@ -1647,6 +1922,11 @@ def recipe_register(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
     _model_state(context, model_tag)
     _require_context(context, "project_root", "project_id", "operation_store", "host_identity",
                      "engine_host_identity", "request_id", "operation_id", "model_ref", "source_revision")
+    admitted_root_binding = context.get("project_root_binding")
+    expected_project_identity = getattr(admitted_root_binding, "identity", None)
+    if admitted_root_binding is not None:
+        _bound_project_root_identity(context, admitted_root_binding)
+        _check_bound_project_root(admitted_root_binding)
     resolved, _record, description, _snapshot = _resolve_recipe_source(
         context, body.get("source_artifact"), body.get("entrypoint", ""))
     input_schema = _validate_input_schema(body.get("input_schema"))
@@ -1671,16 +1951,30 @@ def recipe_register(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
         raise PreWriteRefusal("RECIPE_INVALID", "registered recipe exceeds the 256 KiB bound")
     digest = hashlib.sha256(raw).hexdigest()
     relative = f"recipes/{digest}.json"
-    from ._artifact_store import ArtifactStore, _hash_regular_artifact, publish_parameter_table_bytes_no_clobber, register_project_artifact
+    from ._artifact_store import (ArtifactStore, _capture_project_artifact_identity,
+                                  _ensure_pinned_registered_directory, _hash_regular_artifact,
+                                  _pinned_record_identity, publish_parameter_table_bytes_no_clobber,
+                                  register_project_artifact)
+    if admitted_root_binding is not None:
+        _check_bound_project_root(admitted_root_binding)
+        _ensure_pinned_registered_directory(admitted_root_binding, ("recipes",))
     store = ArtifactStore(Path(context["project_root"]))
-    target = store.resolve_safe_path(relative, allow_overwrite=False)
+    target = store.resolve_safe_path(relative, allow_overwrite=True)
     if target.exists():
-        existing_sha, existing_identity = _hash_regular_artifact(target)
+        if admitted_root_binding is None:
+            existing_sha, existing_identity = _hash_regular_artifact(target)
+        else:
+            pinned, existing_sha = _capture_project_artifact_identity(admitted_root_binding, PurePosixPath(relative).parts)
+            existing_identity = _pinned_record_identity(admitted_root_binding, pinned)
         if existing_sha != digest or existing_identity["size"] != len(raw):
             raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "content-addressed recipe filename contains different bytes")
     else:
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        publish_parameter_table_bytes_no_clobber(context["project_root"], relative, raw)
+        if admitted_root_binding is None:
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        publish_parameter_table_bytes_no_clobber(
+            context["project_root"], relative, raw,
+            expected_project_identity=expected_project_identity,
+        )
     registered = register_project_artifact(
         context["project_root"], context["operation_store"], relative,
         project_id=str(context["project_id"]), role="code_recipe", classification="project_local",
@@ -1691,6 +1985,8 @@ def recipe_register(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
                            "test_refs": [row["test_ref"] for row in evidence],
                            "registered_model_ref": context["model_ref"],
                            "registered_source_revision": context["source_revision"]},
+        project_root_binding=admitted_root_binding,
+        expected_project_identity=expected_project_identity,
     )
     return {"status": "REGISTERED", "recipe_id": registered["artifact_id"],
             "recipe_artifact": {"artifact_id": registered["artifact_id"], "sha256": registered["sha256"],
@@ -1704,18 +2000,62 @@ def recipe_register(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
 
 
 def _read_code_recipe(context: Mapping[str, Any], recipe_id: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    resolved = _resolve_registered(context, recipe_id, max_size=MODEL_RECIPE_MAX_BYTES)
-    record = context["operation_store"].get_metadata("artifacts", resolved["artifact_id"])
+    binding = context.get("project_root_binding")
+    if binding is None:
+        resolved = _resolve_registered(context, recipe_id, max_size=MODEL_RECIPE_MAX_BYTES)
+        record = context["operation_store"].get_metadata("artifacts", resolved["artifact_id"])
+    else:
+        _require_context(context, "project_root", "project_id", "operation_store", "backend")
+        if not isinstance(recipe_id, str) or _SHA256.fullmatch(recipe_id) is None:
+            raise PreWriteRefusal("ARTIFACT_NOT_FOUND", "recipe_id must be a registered lowercase SHA-256 identifier")
+        record = context["operation_store"].get_metadata("artifacts", recipe_id)
     if (not isinstance(record, Mapping) or record.get("schema_version") != 2
             or record.get("role") != "code_recipe" or record.get("artifact_type") != "application/json"
             or record.get("format_version") != MODEL_RECIPE_FORMAT):
         raise PreWriteRefusal("ARTIFACT_ROLE_MISMATCH", "recipe_id is not an immutable registered code_recipe artifact")
-    handle, before = _open_registered_source(resolved)
-    try:
-        raw = handle.read(MODEL_RECIPE_MAX_BYTES + 1)
-        _check_registered_identity(resolved, before, handle, raw)
-    finally:
-        handle.close()
+    if binding is None:
+        handle, before = _open_registered_source(resolved)
+        try:
+            raw = handle.read(MODEL_RECIPE_MAX_BYTES + 1)
+            _check_registered_identity(resolved, before, handle, raw)
+        finally:
+            handle.close()
+    else:
+        from ._artifact_store import local_artifact_host_identity, local_engine_host_identity
+        raw_ref = context.get("model_ref")
+        server_id = raw_ref.get("server_instance_id") if isinstance(raw_ref, Mapping) else None
+        server_id = server_id or getattr(getattr(context.get("execution_service"), "ledger", None), "server_instance_id", None)
+        if not isinstance(server_id, str) or not server_id:
+            raise PreWriteRefusal("MANAGED_CONTEXT_REQUIRED", "registered artifact resolution lacks the attached server identity")
+        if (type(record.get("schema_version")) is not int or record.get("artifact_id") != recipe_id
+                or record.get("sha256") != recipe_id or record.get("classification") != "project_local"
+                or not isinstance(context["project_id"], str) or not context["project_id"].strip()
+                or record.get("project_id") != context["project_id"]
+                or record.get("project_root_identity") != _bound_project_root_identity(context, binding)
+                or record.get("host_identity") != local_artifact_host_identity()
+                or record.get("engine_host_identity") != local_engine_host_identity(context["backend"].endpoint_key)):
+            raise PreWriteRefusal("ARTIFACT_SCOPE_MISMATCH", "registered recipe belongs to a different project or host")
+        relative = record.get("path")
+        portable = PurePosixPath(relative) if isinstance(relative, str) else None
+        if (portable is None or portable.is_absolute() or portable.as_posix() != relative
+                or len(portable.parts) != 3 or portable.parts[:2] != ("g2_artifacts", "registered")
+                or re.fullmatch(re.escape(recipe_id) + r"(?:\.[a-z0-9]{1,16})?", portable.name) is None):
+            raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "registered recipe path is not canonical content-addressed storage")
+        if (type(record.get("size")) is not int or not 0 < record["size"] <= MODEL_RECIPE_MAX_BYTES
+                or not isinstance(record.get("file_identity"), Mapping)):
+            raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "registered recipe size or file identity is invalid")
+        try:
+            _check_bound_project_root(binding)
+            raw, identity = binding.read_file(portable.parts, max_bytes=MODEL_RECIPE_MAX_BYTES)
+            _check_bound_project_root(binding)
+        except ExecutionContractError as exc:
+            raise PreWriteRefusal(exc.code, str(exc), details=dict(exc.details)) from exc
+        if identity != record["file_identity"]:
+            raise PreWriteRefusal("ARTIFACT_CHANGED", "registered recipe file identity changed during its pinned read")
+        resolved = {"artifact_id": recipe_id, "path": str(binding.path.joinpath(*portable.parts)),
+                    "relative_path": relative, "sha256": recipe_id, "size": record["size"],
+                    "file_identity": dict(identity), "role": record["role"],
+                    "classification": record["classification"], "record_schema_version": 2}
     if len(raw) != resolved["size"] or hashlib.sha256(raw).hexdigest() != resolved["sha256"]:
         raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "recipe bytes differ from their registered content address")
     recipe = _strict_json(raw, code="RECIPE_INVALID")

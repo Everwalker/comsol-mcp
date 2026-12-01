@@ -21,9 +21,7 @@ CLEAN_OLD = "API A & marker alpha"
 class DocsSourceConsistencyTest(unittest.TestCase):
     def test_source_hash_uses_the_bytes_cleaned_for_indexing(self):
         self.assertEqual(Path(docs.__file__).resolve(), CANDIDATE_ROOT / "comsol_mcp" / "_g2_docs.py")
-        with tempfile.TemporaryDirectory(
-            dir=Path(__file__).resolve().parents[1] / "tests"
-        ) as temp_name:
+        with tempfile.TemporaryDirectory() as temp_name:
             root = Path(temp_name)
             source = root / "COMSOL64" / "guide.html"
             source.parent.mkdir()

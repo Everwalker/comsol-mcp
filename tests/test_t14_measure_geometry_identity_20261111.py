@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from comsol_mcp import _g3_w13
 from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._g3_w13 import selection_measure
 from test_t14_all_geometry_identity_20261111 import build_world
@@ -77,3 +78,38 @@ def test_measure_explicit_without_geometry_keeps_dimension_only_route():
     assert result["metrics"]["area"]["value"]["data"] == 1.0
     assert ("geom", (2,)) in selection.events
     assert not any(name == "inputDimension" for name, _ in selection.events)
+
+
+@pytest.mark.parametrize("unit_unknown", [False, True])
+def test_measure_explicit_geometry_verifies_before_unit_and_metric(monkeypatch, unit_unknown):
+    worker, client, selection = prepare_measure()
+    spec = {
+        "kind": "explicit", "component": "componentA", "geometry": "second",
+        "entity_dimension": 2, "entities": [21, 22],
+    }
+
+    class Geometry:
+        def lengthUnit(self):
+            selection.events.append(("lengthUnit", ()))
+            if unit_unknown:
+                raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "fake unit readback unknown")
+            return "mm"
+
+    def geometry_for(_worker, _model_tag, _component, geometry):
+        selection.events.append(("geometryLookup", (geometry,)))
+        return Geometry()
+
+    monkeypatch.setattr(_g3_w13, "_geometry_for", geometry_for)
+    if unit_unknown:
+        with pytest.raises(ExecutionContractError) as caught:
+            selection_measure(worker, "modelA", {"selection": spec, "metrics": ["area"]})
+        assert caught.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert not any(name == "getArea" for name, _ in selection.events)
+    else:
+        result = selection_measure(worker, "modelA", {"selection": spec, "metrics": ["area"]})
+        assert result["metrics"]["area"]["value"]["data"] == 2.0
+        assert result["metrics"]["area"]["length_unit"] == "mm"
+        assert result["metrics"]["area"]["length_unit_power"] == 2
+    assert client.lookups
+    assert selection.events.index(("inputDimension", ())) < selection.events.index(("geometryLookup", ("second",)))
+    assert ("geom", ("second", 2)) in selection.events

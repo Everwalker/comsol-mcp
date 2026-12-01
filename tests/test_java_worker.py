@@ -931,8 +931,18 @@ def test_old_worker_without_source_binding_capability_never_receives_code_reques
             PersistentJavaWorker.execute_java(
                 worker, "mcp1", "NewTask.java", "NewTask", {}, source_bytes=source,
                 expected_source_sha256=hashlib.sha256(source).hexdigest(), request_id="old-worker-code")
-    assert raised.value.reply["code"] == "WORKER_SOURCE_BINDING_UNAVAILABLE"
-    assert raised.value.reply["source_operation_dispatched"] is False
+    reply = raised.value.reply
+    assert reply["status"] == "UNKNOWN"
+    assert reply["execution_state_unknown"] is True
+    assert reply["safe_retry"] is False
+    assert reply["transport_stage"] == "source_binding_probe_reply"
+    assert reply["reason"] == "source_binding_capability_mismatch"
+    assert "code" not in reply
+    assert reply["failure"]["code"] == "WORKER_SOURCE_BINDING_UNAVAILABLE"
+    assert reply["failure"]["execution_state_unknown"] is True
+    assert reply["failure"]["safe_retry"] is False
+    assert "source_operation_dispatched" not in reply
+    assert "source_operation_dispatched" not in reply["failure"]
     assert [row.get("type") for row in writes] == [None, "source_binding_capabilities"]
     assert witness.mutation_issued is False
 

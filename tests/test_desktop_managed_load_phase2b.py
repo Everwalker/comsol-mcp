@@ -15,7 +15,7 @@ from comsol_mcp._desktop_service import DesktopModelObservation, DesktopOperatio
 from comsol_mcp._execution_contract import SessionLedger, model_ref_from_mapping, canonical_request_hash
 from comsol_mcp._execution_service import ExecutionService
 from comsol_mcp._managed_backend import ManagedBackend
-from comsol_mcp._session_context import SessionRuntimeConfig, SessionRuntimeContext, SessionEndpointIdentity, use_session_context
+from comsol_mcp._session_context import CanonicalSocket, SessionRuntimeConfig, SessionRuntimeContext, SessionEndpointIdentity, use_session_context
 from comsol_mcp._session_lifecycle import new_lifecycle_record
 from test_desktop_service import FixtureDesktopAdapter
 
@@ -119,10 +119,15 @@ class Harness:
         self.backend = ManagedBackend(root / "target", self.daemon.store, service=self.service,
                                       worker=self.worker, project_root=self.root)
         self.backend.worker_identity = {"runtime_id": "fixture", "worker_instance_id": "worker-b", "connection_epoch": 1,
-                                        "server_instance_id": "server-b", "server_ownership": "shared"}
+                                        "server_instance_id": "server-b", "server_ownership": "shared",
+                                        "observed_peer": {"address": "127.0.0.1", "port": 2040}}
         self.backend.endpoint_key = "127.0.0.1:2040"
         runtime = SessionRuntimeConfig("fixture", "6.4.0.293", root, root / "NOT_EXECUTED-java", (root / "NOT_LOADED.jar",), root, root)
-        self.context = SessionRuntimeContext("p", "target", self.root, runtime, SessionEndpointIdentity("127.0.0.1", 2040, 1),
+        # The scheduler needs a concrete peer identity to exercise the software lane.
+        # This value is synthetic fixture input, not a native socket observation.
+        self.context = SessionRuntimeContext("p", "target", self.root, runtime,
+                    SessionEndpointIdentity("127.0.0.1", 2040, 1,
+                        observed_peer=CanonicalSocket("127.0.0.1", 2040)),
                     backend=self.backend, worker_instance_id="worker-b", worker=self.worker, service=self.service,
                     client=self.worker, client_connected=True, current_model=object(), current_model_origin="foreign", current_model_path="foreign.mph")
         self.daemon.session_registry.register(self.context)

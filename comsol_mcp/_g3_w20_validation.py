@@ -317,37 +317,59 @@ class ConvergenceStudy:
 
         # The request order defines coarse-to-fine levels for registered cases.
         sorted_steps = sorted(self.steps, key=lambda s: s.level)
-        mesh_sizes = [s.mesh_size_metric for s in sorted_steps]
-        if len(set(mesh_sizes)) < len(self.steps):
-            time_steps = [s.time_step for s in sorted_steps]
-            tolerances = [s.tolerance for s in sorted_steps]
-            if len(set(time_steps)) < len(self.steps) and len(set(tolerances)) < len(self.steps):
-                return {
-                    "status": STATUS_FAIL,
-                    "trend": "static_parameter",
-                    "errors": [s.error for s in self.steps],
-                    "message": "Convergence parameters (mesh size, time step, tolerance) must strictly vary across levels",
-                }
-
         refinement_axes = ([s.mesh_size_metric for s in sorted_steps],
                            [s.time_step for s in sorted_steps],
                            [s.tolerance for s in sorted_steps])
-        if all(all(axis[i] >= axis[i - 1] for i in range(1, len(axis))) for axis in refinement_axes):
-            return {
-                "status": STATUS_FAIL,
-                "trend": "not_refined",
-                "errors": [s.error for s in sorted_steps],
-                "message": "No mesh size, time step or tolerance decreases across levels",
-            }
-
         errors = [s.error for s in sorted_steps]
-
-        if any(not math.isfinite(e) for e in errors):
+        try:
+            finite = all(
+                math.isfinite(value)
+                for values in (*refinement_axes, errors)
+                for value in values
+            )
+        except (TypeError, ValueError, OverflowError):
+            finite = False
+        if not finite:
             return {
                 "status": STATUS_FAIL,
                 "trend": "non_finite",
                 "errors": errors,
-                "message": "Non-finite errors encountered in convergence study",
+                "message": "Non-finite convergence parameters encountered",
+            }
+
+        parameter_tuples = list(zip(*refinement_axes))
+        if len(set(parameter_tuples)) != len(parameter_tuples):
+            return {
+                "status": STATUS_FAIL,
+                "trend": "static_parameter",
+                "errors": errors,
+                "message": "Repeated convergence parameter tuple across levels",
+            }
+
+        # Together with nonincreasing axes below, unique tuples require a
+        # strict decrease on at least one axis at every adjacent level.
+        nondecreasing = all(
+            all(axis[i] >= axis[i - 1] for i in range(1, len(axis)))
+            for axis in refinement_axes
+        )
+        if nondecreasing:
+            return {
+                "status": STATUS_FAIL,
+                "trend": "not_refined",
+                "errors": errors,
+                "message": "No mesh size, time step or tolerance decreases across levels",
+            }
+
+        nonincreasing = all(
+            all(axis[i] <= axis[i - 1] for i in range(1, len(axis)))
+            for axis in refinement_axes
+        )
+        if not nonincreasing:
+            return {
+                "status": STATUS_FAIL,
+                "trend": "refinement_reversal",
+                "errors": errors,
+                "message": "Every refinement axis must be nonincreasing at each level",
             }
 
         if all(errors[i] == errors[0] for i in range(len(errors))):

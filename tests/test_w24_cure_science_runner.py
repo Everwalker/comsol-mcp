@@ -6,12 +6,35 @@ import hashlib
 import shutil
 import struct
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
 import pytest
 
 from tools import run_native_w24_cure_science as runner
+
+
+@pytest.fixture
+def w24_template_dir():
+    with tempfile.TemporaryDirectory(prefix="comsol-mcp-w24-cure-", dir="/private/tmp") as path:
+        yield Path(path)
+
+
+@pytest.fixture
+def w24_science_dir():
+    with tempfile.TemporaryDirectory(prefix="comsol-mcp-w24-cure-science-", dir="/private/tmp") as path:
+        yield Path(path)
+
+
+@pytest.fixture
+def w24_attachment_dir(w24_template_dir, monkeypatch):
+    from tests import w24_attachment_fixture
+
+    # Give the real manifest boundary an isolated synthetic repository root.
+    monkeypatch.setattr(w24_attachment_fixture.attachment, "__file__",
+                        str(w24_template_dir / "repo" / "tools" / "w24_setup_input_attachment.py"))
+    return w24_template_dir
 
 
 def _equation_view_inventory(work_root: Path):
@@ -198,7 +221,7 @@ def _test_runtime_environment():
 
 
 def _synthetic_template_candidate(tmp_path: Path):
-    work_root = Path("/private/tmp") / f"comsol-mcp-w24-cure-science-lifecycle-{uuid.uuid4().hex}"
+    work_root = tmp_path / f"w24-lifecycle-{uuid.uuid4().hex}"
     workspace = work_root / "project" / "science"
     workspace.mkdir(parents=True)
     template = workspace / "cure_template.mph"
@@ -565,8 +588,15 @@ def _native_metric_fixture(tmp_path: Path):
     return evidence, adapter.stress_components, capture
 
 
-def test_equation_view_inventory_gate_keeps_candidates_unverified_until_solved(tmp_path):
-    private = Path("/private/tmp") / f"comsol-mcp-w24-cure-science-inventory-{uuid.uuid4().hex}"
+def _isolated_w24_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    evidence = tmp_path / "docs" / "full_project_execution" / "w24" / "evidence"
+    evidence.mkdir(parents=True)
+    return evidence
+
+
+def test_equation_view_inventory_gate_keeps_candidates_unverified_until_solved(tmp_path, monkeypatch):
+    private = _isolated_w24_evidence(tmp_path, monkeypatch) / f"w24-inventory-{uuid.uuid4().hex}"
     private.mkdir()
     try:
         inventory = _equation_view_inventory(private)
@@ -575,6 +605,10 @@ def test_equation_view_inventory_gate_keeps_candidates_unverified_until_solved(t
         assert validated["stress_semantics"] == "DOCUMENTED_NATIVE_TABLE_CANDIDATES_NOT_EVALUATED"
         assert validated["stress_candidate_row_count"] == 4
         assert "axisymmetric_cauchy_stress_components" not in validated
+
+        outside_inventory = dict(inventory, path=str(Path(__file__).resolve()))
+        with pytest.raises(runner.CampaignError, match="outside W24 evidence/private work roots"):
+            runner.validate_equation_view_inventory(outside_inventory)
 
         artifact_path = Path(inventory["path"])
         artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -588,8 +622,8 @@ def test_equation_view_inventory_gate_keeps_candidates_unverified_until_solved(t
         shutil.rmtree(private, ignore_errors=True)
 
 
-def test_stress_roles_come_from_unique_native_descriptions_and_pa_units(tmp_path):
-    private = Path("/private/tmp") / f"comsol-mcp-w24-cure-science-stress-map-{uuid.uuid4().hex}"
+def test_stress_roles_come_from_unique_native_descriptions_and_pa_units(tmp_path, monkeypatch):
+    private = _isolated_w24_evidence(tmp_path, monkeypatch) / f"w24-stress-map-{uuid.uuid4().hex}"
     private.mkdir()
     try:
         inventory = _equation_view_inventory(private)
@@ -749,7 +783,7 @@ def test_birth_budget_keeps_the_full_cleanup_reserve():
 
 
 def test_ten_solve_controller_uses_durable_order_immediate_save_and_sequential_reopen(tmp_path):
-    private = Path("/private/tmp") / f"comsol-mcp-w24-campaign-{uuid.uuid4().hex}"
+    private = tmp_path / f"w24-campaign-{uuid.uuid4().hex}"
     private.mkdir()
     evidence = private / "evidence"
     evidence.mkdir()
@@ -779,7 +813,7 @@ def test_ten_solve_controller_uses_durable_order_immediate_save_and_sequential_r
 
 
 def test_two_mechanics_slots_require_distinct_project_adopted_refs_before_any_solve(tmp_path):
-    private = Path("/private/tmp") / f"comsol-mcp-w24-mechanics-bindings-{uuid.uuid4().hex}"
+    private = tmp_path / f"w24-mechanics-{uuid.uuid4().hex}"
     private.mkdir()
     evidence = private / "evidence"
     evidence.mkdir()
@@ -923,8 +957,8 @@ def test_native_campaign_refuses_missing_setup_receipt_before_creating_paths(tmp
     assert not evidence.exists()
 
 
-def test_lifecycle_summary_write_failure_preserves_known_postbirth_outcome_as_unknown(tmp_path, monkeypatch):
-    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(tmp_path)
+def test_lifecycle_summary_write_failure_preserves_known_postbirth_outcome_as_unknown(w24_science_dir, monkeypatch):
+    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(w24_science_dir)
     work = work_root / "campaign-work"
     evidence = work_root / "campaign-evidence"
     runtime = _FakeCampaignLifecycle()
@@ -954,8 +988,8 @@ def test_lifecycle_summary_write_failure_preserves_known_postbirth_outcome_as_un
         shutil.rmtree(work_root, ignore_errors=True)
 
 
-def test_synthetic_campaign_driver_wires_full_lifecycle_without_native_acceptance(tmp_path):
-    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(tmp_path)
+def test_synthetic_campaign_driver_wires_full_lifecycle_without_native_acceptance(w24_science_dir):
+    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(w24_science_dir)
     work = work_root / "campaign-work"
     evidence = work_root / "campaign-evidence"
     runtime = _FakeCampaignLifecycle()
@@ -983,8 +1017,8 @@ def test_synthetic_campaign_driver_wires_full_lifecycle_without_native_acceptanc
         shutil.rmtree(work_root, ignore_errors=True)
 
 
-def test_server_launch_readback_exception_preserves_observed_birth_and_cleanup(tmp_path):
-    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(tmp_path)
+def test_server_launch_readback_exception_preserves_observed_birth_and_cleanup(w24_science_dir):
+    work_root, receipt, candidate_path, candidate, approval = _synthetic_template_candidate(w24_science_dir)
     work = work_root / "campaign-work"
     evidence = work_root / "campaign-evidence"
     runtime = _FakeCampaignLifecycle(fail_at="server")
@@ -1003,7 +1037,7 @@ def test_server_launch_readback_exception_preserves_observed_birth_and_cleanup(t
         shutil.rmtree(work_root, ignore_errors=True)
 
 
-def test_cli_unclassified_exception_does_not_claim_prebirth_or_zero_birth(monkeypatch, capsys):
+def test_cli_unclassified_exception_does_not_claim_prebirth_or_zero_birth(monkeypatch, capsys, tmp_path):
     def unclassified(_args):
         raise OSError("synthetic failure outside lifecycle classification")
 
@@ -1014,8 +1048,8 @@ def test_cli_unclassified_exception_does_not_claim_prebirth_or_zero_birth(monkey
         "--candidate-freeze", "/missing/freeze.json",
         "--expected-candidate-sha256", "a" * 64,
         "--approval", "/missing/approval.json",
-        "--work", "/private/tmp/comsol-mcp-w24-cure-science-test",
-        "--evidence", "/private/tmp/comsol-mcp-w24-cure-science-evidence-test",
+        "--work", str(tmp_path / "work"),
+        "--evidence", str(tmp_path / "evidence"),
     ])
     assert runner.main() == 2
     result = json.loads(capsys.readouterr().out)
@@ -1032,8 +1066,8 @@ def test_cli_explicit_prebirth_validation_failure_reports_known_zero_birth(monke
         "--candidate-freeze", str(tmp_path / "missing-freeze.json"),
         "--expected-candidate-sha256", "b" * 64,
         "--approval", str(tmp_path / "missing-approval.json"),
-        "--work", "/private/tmp/comsol-mcp-w24-cure-science-prebirth-test",
-        "--evidence", "/private/tmp/comsol-mcp-w24-cure-science-prebirth-evidence",
+        "--work", str(tmp_path / "work"),
+        "--evidence", str(tmp_path / "evidence"),
     ])
     assert runner.main() == 2
     result = json.loads(capsys.readouterr().out)
@@ -1042,8 +1076,8 @@ def test_cli_explicit_prebirth_validation_failure_reports_known_zero_birth(monke
     assert result["study_run_submissions"] == 0
 
 
-def test_template_gate_requires_native_saved_unsolved_file_hash_and_full_equation_table(tmp_path, monkeypatch):
-    work_root = Path("/private/tmp") / f"comsol-mcp-w24-cure-science-test-{uuid.uuid4().hex}"
+def test_template_gate_requires_native_saved_unsolved_file_hash_and_full_equation_table(w24_template_dir):
+    work_root = w24_template_dir / f"w24-template-{uuid.uuid4().hex}"
     work_root.mkdir(parents=True)
     try:
         project_id = "project-w24-test"
@@ -1114,6 +1148,12 @@ def test_template_gate_requires_native_saved_unsolved_file_hash_and_full_equatio
         assert verified["equation_view_inventory"]["status"] == "COMPLETE_NOT_EVALUATED"
         assert verified["project_id"] == project_id
         assert verified["registered_project"]["workspace"] == str(workspace)
+
+        outside_receipt = dict(receipt, path=str(Path(__file__).resolve()))
+        receipt_path.write_text(json.dumps(outside_receipt), encoding="utf-8")
+        with pytest.raises(runner.CampaignError, match="outside its task-owned W24 work tree"):
+            runner.validate_template_receipt(receipt_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
 
         template.write_bytes(b"tampered")
         with pytest.raises(runner.CampaignError, match="bytes no longer match"):

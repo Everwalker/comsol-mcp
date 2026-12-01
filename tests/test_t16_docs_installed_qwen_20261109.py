@@ -376,6 +376,22 @@ def _persist_receipt(receipt) -> None:
                 f"receipt write failed: {type(exc).__name__}: {exc}")[:500]
             return False
 
+    def _rollback_failed_write() -> None:
+        # A close/flush error can be reported after the optimistic revision
+        # reached disk. Replace it with the failed revision, or remove it if
+        # the rollback itself cannot be written.
+        receipt["receipt_persisted"] = False
+        try:
+            receipt_path.write_bytes(
+                (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        except OSError as exc:
+            receipt["persistence_rollback_error"] = f"{type(exc).__name__}: {exc}"[:500]
+            try:
+                receipt_path.unlink(missing_ok=True)
+            except OSError as remove_exc:
+                receipt["persistence_rollback_error"] += (
+                    f"; removal failed: {type(remove_exc).__name__}: {remove_exc}")[:500]
+
     if not _write():
         return
     if copy_path is not None:
@@ -387,9 +403,7 @@ def _persist_receipt(receipt) -> None:
                                      f"{type(exc).__name__}: {exc}")[:500]
     receipt["receipt_persisted"] = True
     if not _write():
-        # The disk record still holds (at best) the pre-persistence revision,
-        # which itself says receipt_persisted: false — memory agrees.
-        receipt["receipt_persisted"] = False
+        _rollback_failed_write()
         return
     if copy_path is not None and "copy_error" not in receipt:
         try:
@@ -398,7 +412,7 @@ def _persist_receipt(receipt) -> None:
             receipt["copy_error"] = (f"receipt evidence-dir copy of the final revision "
                                      f"failed: {type(exc).__name__}: {exc}")[:500]
             if not _write():
-                receipt["receipt_persisted"] = False
+                _rollback_failed_write()
 
 
 def _cleanup_and_receipt(process, endpoint, log_path, receipt) -> None:
@@ -699,18 +713,19 @@ def _run_docs_chain(root: Path, env: dict, receipt: dict, *, runtime_alias: str 
 
                 # v4: the first daemon-directed registry_call — the gateway
                 # proxies registry_call to the task-owned control daemon, so
-                # issuing this call is an attempt at a loopback RPC; a
-                # non-error daemon answer is observed proof it completed.
+                # issuing this call is an attempt at a loopback RPC; only a
+                # successful project result confirms it completed.
                 loopback["attempted"] = True
                 created = await _call(session, "project.create",
                                       {"label": "t16-installed-docs", "workspace": "t16-installed-docs",
                                        "policy": {"permissions": ["inspect", "project_write", "compute"]},
                                        "idempotency_key": "t16-id-create"},
                                       {"idempotency_key": "t16-id-create"})
-                if created.isError is False:
-                    loopback["confirmed"] = True
                 assert created.isError is False, created.structuredContent
+                assert created.structuredContent.get("success") is not False, created.structuredContent
                 project_id = created.structuredContent["data"]["project"]["project_id"]
+                assert isinstance(project_id, str) and project_id.strip(), created.structuredContent
+                loopback["confirmed"] = True
                 checks["project_id"] = project_id
 
                 indexed = await _call(session, "docs.index",

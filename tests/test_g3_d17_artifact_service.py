@@ -24,10 +24,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from comsol_mcp._artifact_store import ArtifactStore, artifact_read
+from comsol_mcp._artifact_store import (
+    ArtifactStore,
+    artifact_read,
+    authorized_artifact_project_scope,
+)
 from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._g3_ops import DISPATCH
 from comsol_mcp._g3_results import _export_to_artifact, result_field_export
+from comsol_mcp._project_root import close_binding_releasing, open_project_root_binding
 
 
 class _Worker:
@@ -40,7 +45,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Run inside a throwaway project root so artifacts never land in the repository."""
     root = tmp_path.resolve()
     monkeypatch.chdir(root)
-    return root
+    binding = open_project_root_binding(root)
+    try:
+        with authorized_artifact_project_scope("g3-d17-test-project", binding):
+            yield root
+    finally:
+        close_binding_releasing(binding, None)
 
 
 def _stream_digest(worker: _Worker, path: Path, size: int, chunk_bytes: int, pin: str | None) -> str:
@@ -214,8 +224,8 @@ def test_read_scope_is_the_project_root_not_the_temp_allowance(project: Path) ->
 
 
 def test_streaming_peak_is_size_independent_while_full_read_tracks_size(project: Path) -> None:
-    small = _export_to_artifact({"x": [i * 0.5 for i in range(20000)]}, "small", project_root=project)
-    big = _export_to_artifact({"x": [i * 0.5 for i in range(200000)]}, "big", project_root=project)
+    small = _export_to_artifact({"x": [i * 0.5 for i in range(200000)]}, "small", project_root=project)
+    big = _export_to_artifact({"x": [i * 0.5 for i in range(1_000_000)]}, "big", project_root=project)
     small_ref, big_ref = Path(small["artifact_ref"]).resolve(), Path(big["artifact_ref"]).resolve()
     worker = _Worker(project)
 

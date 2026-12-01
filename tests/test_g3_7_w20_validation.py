@@ -15,7 +15,7 @@ import math
 import pytest
 
 from comsol_mcp._g3_w20_validation import (
-    STATUS_PASS, STATUS_FAIL, STATUS_UNVERIFIED,
+    STATUS_PASS, STATUS_FAIL, STATUS_UNVERIFIED, STATUS_INCOMPLETE,
     ValidationStatus,
     finite_check, range_check, weighted_statistics, integral_check,
     conservation_residual, benchmark_error,
@@ -25,6 +25,7 @@ from comsol_mcp._g3_w20_validation import (
     ConvergenceStep, ConvergenceStudy,
     ValidationReport,
 )
+from tests.test_t30_managed_report_20261123 import project_lane  # noqa: F401
 
 
 # ──── B06: Three-Layer Status Independence ────
@@ -513,12 +514,43 @@ class TestG3ValidationOperations:
         assert data["numerical_verification_status"] == STATUS_UNVERIFIED
         assert data["analysis"]["trend"] == "monotonic"
 
-    def test_dispatch_validate_report(self, tmp_path):
+    def test_dispatch_validate_report(self, tmp_path, project_lane):
         from comsol_mcp import _g3_ops
+        from comsol_mcp._execution_contract import ExecutionContractError
+        from comsol_mcp._g3_report_publish import publish_project_report
+
         mock_worker = type("MockWorker", (), {"client": lambda self: None})()
+        backend, authority, project, root, _ = project_lane
         dest = str(tmp_path / "report.md")
+        with pytest.raises(ExecutionContractError) as publication:
+            _g3_ops.dispatch("validate.report", mock_worker, "model1", {
+                "destination": dest,
+                "data": {
+                    "source_identity": "be5bfc8",
+                    "runtime_version": "6.4.0.293",
+                    "frozen_expectations": {"T_mid": 325.0},
+                    "raw_observations": {"T_mid": 325.002},
+                    "error_tolerance_data": {
+                        "status": "PASS",
+                        "numerical_verification_status": "PASS"
+                    }
+                }
+            })
+        assert publication.value.code == "MANAGED_CONTEXT_REQUIRED"
+        assert not (tmp_path / "report.md").exists()
+
+        directory = root / "somedir"
+        directory.mkdir()
+        with backend.project_root_scope(authority.bind_project_workspace(project)):
+            with pytest.raises(ExecutionContractError):
+                publish_project_report(
+                    backend.project_root_binding, authority.authorize_operation,
+                    project["project_id"], str(directory), False,
+                    "{}", "# Report\n",
+                )
+        assert list(directory.iterdir()) == []
+
         data = _g3_ops.dispatch("validate.report", mock_worker, "model1", {
-            "destination": dest,
             "data": {
                 "source_identity": "be5bfc8",
                 "runtime_version": "6.4.0.293",
@@ -530,21 +562,11 @@ class TestG3ValidationOperations:
                 }
             }
         })
-        assert data["status"] == STATUS_PASS
+        assert data["status"] == STATUS_INCOMPLETE
+        assert data["numerical_verification_status"] == STATUS_UNVERIFIED
         assert "evidence_hash" in data["report_summary"]
-        report_file = tmp_path / "report.md"
-        assert report_file.is_file()
-        content = report_file.read_text(encoding="utf-8")
+        content = data["report_markdown"]
         assert "Validation Report: be5bfc8" in content
-
-        # Negative control: destination is a directory fails
-        dir_dest = tmp_path / "somedir"
-        dir_dest.mkdir()
-        fail_dir = _g3_ops.dispatch("validate.report", mock_worker, "model1", {
-            "destination": str(dir_dest),
-            "data": {"status": "PASS"}
-        })
-        assert fail_dir["status"] == STATUS_FAIL
 
         # Negative control: child verification FAIL does not get upgraded to PASS
         fail_up = _g3_ops.dispatch("validate.report", mock_worker, "model1", {
@@ -590,8 +612,8 @@ class TestG3ValidationOperations:
         })
 
         report_json = json.loads(result["report_json"])
-        assert result["status"] == STATUS_PASS
-        assert result["numerical_verification_status"] == STATUS_PASS
+        assert result["status"] == STATUS_INCOMPLETE
+        assert result["numerical_verification_status"] == STATUS_UNVERIFIED
         assert result["physical_validation_status"] == STATUS_UNVERIFIED
         assert report_json["input_assumptions"] == assumptions
         assert report_json["input_assumption_sensitivity"] == sensitivity
@@ -767,17 +789,22 @@ class TestW20RemediationRegressions:
             assert r["status"] == st
             assert r["numerical_verification_status"] == st
 
-    def test_p09_report_sibling_file_protection(self, tmp_path):
-        from comsol_mcp._g3_w20_validation import validate_report
-        sentinel = tmp_path / "report.md"
+    def test_p09_report_sibling_file_protection(self, project_lane):
+        from comsol_mcp._execution_contract import ExecutionContractError
+        from comsol_mcp._g3_report_publish import publish_project_report
+
+        backend, authority, project, root, _ = project_lane
+        sentinel = root / "report.md"
         sentinel.write_text("preserve-sibling", encoding="utf-8")
-        r = validate_report(None, "m", {
-            "destination": str(tmp_path / "report.json"),
-            "data": {"child": {"status": "PASS"}},
-            "overwrite": False,
-        })
+        with backend.project_root_scope(authority.bind_project_workspace(project)):
+            with pytest.raises(ExecutionContractError):
+                publish_project_report(
+                    backend.project_root_binding, authority.authorize_operation,
+                    project["project_id"], str(root / "report.json"), False,
+                    "{}", "# Report\n",
+                )
         assert sentinel.read_text(encoding="utf-8") == "preserve-sibling"
-        assert r["status"] == STATUS_FAIL
+        assert not (root / "report.json").exists()
 
     def test_p10_arguments_unwrapping_and_conflict_detection(self):
         from comsol_mcp._g3_w20_validation import validate_solution

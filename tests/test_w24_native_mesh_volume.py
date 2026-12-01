@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 from pathlib import Path
 
 import pytest
 
 from tools import run_native_w24_cure_preflight as runner
+
+SYNTHETIC_SERVER_ID = hashlib.sha256(b"w24 synthetic mesh worker epoch").hexdigest()
 
 
 def _raw_mesh() -> dict:
@@ -150,18 +153,20 @@ def test_actual_mesh_volume_rejects_mesh_content_that_misses_frozen_physical_tol
 
 def _source_response(receipt, model_ref, revision):
     nested = copy.deepcopy(receipt)
-    worker_result = {"readback": copy.deepcopy(nested)}
+    worker_result = {"executed": True, "model_tag": model_ref["model_tag"],
+                     "worker_instance_id": "worker1", "worker_build_id": "synthetic-fixture",
+                     "readback": copy.deepcopy(nested)}
     audit = {"model_tag": model_ref["model_tag"], "instance_id": "worker1", "worker_instance_id": "worker1",
-             "generation": 2, "server_instance_id": "127.0.0.1:1234"}
+             "generation": 2, "server_instance_id": model_ref["server_instance_id"]}
     return {"success": True, "execution": {"project_id": "project-1", "model_ref": model_ref, "revision": revision},
             "data": {"worker": {"ok": True, "status": "SUCCEEDED", "result": worker_result},
                      "before": audit, "after": copy.deepcopy(audit),
-                     "readback": {"executed": True, "readback": nested}}}
+                     "readback": copy.deepcopy(worker_result)}}
 
 
 def test_mesh_artifacts_are_exact_no_clobber_project_and_evidence_copies(tmp_path: Path):
     receipt = _raw_mesh()
-    model_ref = {"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": "server1"}
+    model_ref = {"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": SYNTHETIC_SERVER_ID}
     project_workspace = tmp_path / "registered-project"
     evidence = tmp_path / "evidence"
     project_workspace.mkdir()
@@ -169,13 +174,13 @@ def test_mesh_artifacts_are_exact_no_clobber_project_and_evidence_copies(tmp_pat
     build = runner._attach_mesh_volume_evidence(
         copy.deepcopy(receipt), project_id="project-1", model_ref=model_ref, revision=7,
         stage="build", project_workspace=project_workspace, evidence=evidence,
-        worker_epoch={"instance_id": "worker1", "generation": 2, "server": "127.0.0.1:1234"},
+        worker_epoch={"instance_id": "worker1", "generation": 2, "server": SYNTHETIC_SERVER_ID},
         source_response=_source_response(receipt, model_ref, 7),
     )
     reopened = runner._attach_mesh_volume_evidence(
         copy.deepcopy(receipt), project_id="project-1", model_ref={**model_ref, "generation": 2}, revision=9,
         stage="reopen", project_workspace=project_workspace, evidence=evidence,
-        worker_epoch={"instance_id": "worker1", "generation": 2, "server": "127.0.0.1:1234"},
+        worker_epoch={"instance_id": "worker1", "generation": 2, "server": SYNTHETIC_SERVER_ID},
         source_response=_source_response(receipt, {**model_ref, "generation": 2}, 9),
     )
     comparison = runner._compare_mesh_volume_reopen(build, reopened)
@@ -190,7 +195,7 @@ def test_mesh_artifacts_are_exact_no_clobber_project_and_evidence_copies(tmp_pat
         runner._attach_mesh_volume_evidence(
             copy.deepcopy(receipt), project_id="project-1", model_ref=model_ref, revision=10,
             stage="build", project_workspace=project_workspace, evidence=evidence,
-        worker_epoch={"instance_id": "worker1", "generation": 2, "server": "127.0.0.1:1234"},
+        worker_epoch={"instance_id": "worker1", "generation": 2, "server": SYNTHETIC_SERVER_ID},
         source_response=_source_response(receipt, model_ref, 10),
         )
 
@@ -202,17 +207,17 @@ def test_mesh_reopen_comparison_rejects_changed_native_mesh_or_binding_domain_pr
     project.mkdir()
     evidence.mkdir()
     build = runner._attach_mesh_volume_evidence(
-        copy.deepcopy(receipt), project_id="project-1", model_ref={"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": "server1"}, revision=1,
+        copy.deepcopy(receipt), project_id="project-1", model_ref={"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": SYNTHETIC_SERVER_ID}, revision=1,
         stage="build", project_workspace=project, evidence=evidence,
-        worker_epoch={"instance_id": "worker1", "generation": 2, "server": "127.0.0.1:1234"},
-        source_response=_source_response(receipt, {"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": "server1"}, 1),
+        worker_epoch={"instance_id": "worker1", "generation": 2, "server": SYNTHETIC_SERVER_ID},
+        source_response=_source_response(receipt, {"schema_version": 1, "generation": 1, "model_tag": "model1", "session_id": "session1", "server_instance_id": SYNTHETIC_SERVER_ID}, 1),
     )
     changed = copy.deepcopy(receipt)
     changed["native_mesh_raw"]["element_types"].reverse()
     reopen = runner._attach_mesh_volume_evidence(
-        changed, project_id="project-1", model_ref={"schema_version": 1, "generation": 2, "model_tag": "model2", "session_id": "session1", "server_instance_id": "server1"}, revision=2,
+        changed, project_id="project-1", model_ref={"schema_version": 1, "generation": 2, "model_tag": "model2", "session_id": "session1", "server_instance_id": SYNTHETIC_SERVER_ID}, revision=2,
         stage="reopen", project_workspace=project, evidence=evidence,
-        worker_epoch={"instance_id": "worker1", "generation": 2, "server": "127.0.0.1:1234"},
-        source_response=_source_response(changed, {"schema_version": 1, "generation": 2, "model_tag": "model2", "session_id": "session1", "server_instance_id": "server1"}, 2),
+        worker_epoch={"instance_id": "worker1", "generation": 2, "server": SYNTHETIC_SERVER_ID},
+        source_response=_source_response(changed, {"schema_version": 1, "generation": 2, "model_tag": "model2", "session_id": "session1", "server_instance_id": SYNTHETIC_SERVER_ID}, 2),
     )
     assert runner._compare_mesh_volume_reopen(build, reopen)["matches"] is False

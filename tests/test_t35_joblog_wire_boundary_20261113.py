@@ -9,6 +9,7 @@ is touched.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
 
 import pytest
@@ -134,8 +135,11 @@ def test_t35_wire_raw_utf8_fits_probe_but_escaped_row_does_not() -> None:
         assert raw_total < budget < exact
         with store.job_log_read_snapshot(job_id, PROJECT, max_binding_bytes=4096) as bound:
             assert bound
-            with pytest.raises(ValueError):
-                store.job_log_page_bounded(job_id, 0, 1, max_response_bytes=budget)
+            page = store.job_log_page_bounded(job_id, 0, 1, max_response_bytes=budget)
+            assert page == [{'record_type': 'event_gap', 'id': rows[0]['id'], 'job_id': job_id,
+                             'complete': False, 'reason': 'row_exceeds_response_budget',
+                             'stored_row_bytes': raw_total}]
+            assert _canonical_bytes(job_id, page, 1) <= budget
         assert store.events(job_id, 0, 1) == rows
     finally:
         store.close()
@@ -199,7 +203,11 @@ def test_t35_wire_oversize_binding_is_rejected_before_metadata_fetch() -> None:
         finally:
             store.db.set_trace_callback(None)
         sql = [entry.lower() for entry in statements]
-        assert any('length(cast(j.metadata as blob))' in entry for entry in sql)
+        expected_probe = (
+            'octet_length(j.metadata)' if sqlite3.sqlite_version_info >= (3, 43, 0)
+            else 'length(cast(j.metadata as blob))'
+        )
+        assert any(expected_probe in entry for entry in sql)
         assert not any('select j.metadata as job_metadata' in entry for entry in sql)
         assert not any('job_events' in entry or '.result' in entry for entry in sql)
         assert not store.db.in_transaction

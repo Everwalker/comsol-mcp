@@ -35,6 +35,7 @@ JOB_EVENT_SNAPSHOT_MAX_PAGES = 128
 JOB_LOG_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
 _SQLITE_INT64_MAX = (1 << 63) - 1
 JOB_EVENT_MAX_ROW_BYTES = 4 * 1024 * 1024
+JOB_EVENT_BOUND_TRIGGER_NAME = "job_events_job_log_bound_v1"
 JOB_RESULT_READ_MAX_PAGE_BYTES = 64 * 1024
 _JOB_RESULT_READ_BLOCK_BYTES = 64 * 1024
 JOB_EVENT_FIELD_READ_MAX_BASE64_BYTES = 64 * 1024
@@ -51,6 +52,47 @@ _ARTIFACT_SCOPE_JSON_FIELDS = (
     "schema_version", "project_id", "project_root_identity",
     "host_identity", "engine_host_identity",
 )
+
+
+def _sqlite_byte_length_expr(value_sql: str, *, blobopen_available: bool = False,
+                             require_bounded_memory: bool = False) -> str:
+    """Return byte-length SQL, optionally requiring a memory-bounded probe."""
+    if sqlite3.sqlite_version_info >= (3, 43, 0):
+        return f"octet_length({value_sql})"
+    if require_bounded_memory:
+        raise RuntimeError("bounded SQLite byte-length reads require SQLite 3.43 or newer")
+    return f"length(CAST({value_sql} AS BLOB))"
+
+
+def _job_event_equals_expr(value_sql: str) -> str:
+    """Compare an event only after its stored byte length matches the target."""
+    return (
+        f"CASE WHEN {_sqlite_byte_length_expr('event')} = "
+        f"{_sqlite_byte_length_expr(value_sql)} THEN event = {value_sql} ELSE 0 END"
+    )
+
+
+def _job_event_bound_trigger_sql(*, use_octet_length: bool) -> str:
+    def byte_length(column: str) -> str:
+        value = f"NEW.{column}"
+        if use_octet_length:
+            return f"octet_length({value})"
+        return f"length(CAST({value} AS BLOB))"
+
+    raw_bytes = " + ".join(
+        f"COALESCE({byte_length(column)},0)"
+        for column in ("job_id", "event", "metadata", "created_at")
+    )
+    return (
+        f"CREATE TRIGGER {JOB_EVENT_BOUND_TRIGGER_NAME} "
+        "BEFORE INSERT ON job_events "
+        f"WHEN {raw_bytes} > {JOB_EVENT_MAX_ROW_BYTES} "
+        "BEGIN SELECT RAISE(ABORT, 'job event row exceeds the bounded raw byte limit'); END"
+    )
+
+
+def _normalize_sql(sql: str) -> str:
+    return " ".join(sql.split()).casefold()
 
 
 def _artifact_json_value(field: str) -> str:
@@ -323,18 +365,35 @@ class OperationStore:
                 "created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
             )
             # Keep the historical 4 MiB raw-row rule, including its legacy
-            # NULL behavior, and use built-in SQLite expressions so old
-            # connections need no process-local UDF.
-            self.db.execute(
-                "CREATE TRIGGER IF NOT EXISTS job_events_job_log_bound_v1 "
-                "BEFORE INSERT ON job_events "
-                "WHEN COALESCE(length(CAST(NEW.job_id AS BLOB)),0) + "
-                "COALESCE(length(CAST(NEW.event AS BLOB)),0) + "
-                "COALESCE(length(CAST(NEW.metadata AS BLOB)),0) + "
-                "COALESCE(length(CAST(NEW.created_at AS BLOB)),0) > "
-                f"{JOB_EVENT_MAX_ROW_BYTES} "
-                "BEGIN SELECT RAISE(ABORT, 'job event row exceeds the bounded raw byte limit'); END"
+            # NULL behavior. Version changes replace only this known trigger
+            # definition, inside the migration transaction, so a downgraded
+            # OperationStore restores a function available on its SQLite.
+            # A raw pre-3.43 connection used before that downgrade migration
+            # may still fail when it compiles a newer octet_length trigger.
+            use_octet_length = sqlite3.sqlite_version_info >= (3, 43, 0)
+            trigger_row = self.db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+                (JOB_EVENT_BOUND_TRIGGER_NAME,),
+            ).fetchone()
+            desired_trigger_sql = _job_event_bound_trigger_sql(
+                use_octet_length=use_octet_length,
             )
+            if trigger_row is None:
+                self.db.execute(desired_trigger_sql)
+            else:
+                current_trigger_sql = trigger_row["sql"]
+                known_trigger_sql = {
+                    _normalize_sql(_job_event_bound_trigger_sql(use_octet_length=False)),
+                    _normalize_sql(_job_event_bound_trigger_sql(use_octet_length=True)),
+                }
+                normalized_current = _normalize_sql(current_trigger_sql or "")
+                if normalized_current not in known_trigger_sql:
+                    raise RuntimeError(
+                        "unrecognized job event byte-bound trigger; refusing to replace it"
+                    )
+                if normalized_current != _normalize_sql(desired_trigger_sql):
+                    self.db.execute(f"DROP TRIGGER {JOB_EVENT_BOUND_TRIGGER_NAME}")
+                    self.db.execute(desired_trigger_sql)
             for table, key_column in METADATA_TABLES.items():
                 revision = ",revision INTEGER NOT NULL" if table == "revisions" else ""
                 self.db.execute(
@@ -836,7 +895,8 @@ class OperationStore:
                         raise ResourcePolicyError("HOST_CONTROL_ADMISSION_UNKNOWN",
                                                   "host mutation admission is absent from OperationStore")
                     if self.db.execute(
-                            "SELECT 1 FROM job_events WHERE job_id=? AND event=? LIMIT 1",
+                            "SELECT 1 FROM job_events WHERE job_id=? AND "
+                            + _job_event_equals_expr("?2") + " LIMIT 1",
                             (row["job_id"], "HostControlMutationJournalV2"),
                     ).fetchone() is not None:
                         raise ResourcePolicyError("HOST_CONTROL_JOURNAL_STATE_CONFLICT",
@@ -889,7 +949,8 @@ class OperationStore:
                         raise ResourcePolicyError("HOST_CONTROL_BINDING_MISMATCH",
                                                   "admitted operation name differs from its privileged phase")
                     records = self.db.execute(
-                        "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id",
+                        "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                        + _job_event_equals_expr("?2") + " ORDER BY id",
                         (row["job_id"], event_name),
                     ).fetchall()
                     previous = "0" * 64
@@ -1054,7 +1115,8 @@ class OperationStore:
                         self.db.execute("ROLLBACK")
                     raise
                 row = self.db.execute(
-                    "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id DESC LIMIT 1",
+                    "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                    + _job_event_equals_expr("?2") + " ORDER BY id DESC LIMIT 1",
                     (row["job_id"], event_name),
                 ).fetchone()
                 admission = self.db.execute(
@@ -1153,7 +1215,8 @@ class OperationStore:
                         raise ResourcePolicyError("HOST_CONTROL_ADMISSION_UNKNOWN",
                                                   "V2 admission is absent from OperationStore")
                     if self.db.execute(
-                            "SELECT 1 FROM job_events WHERE job_id=? AND event=? LIMIT 1",
+                            "SELECT 1 FROM job_events WHERE job_id=? AND "
+                            + _job_event_equals_expr("?2") + " LIMIT 1",
                             (row["job_id"], "HostControlMutationJournalV1"),
                     ).fetchone() is not None:
                         raise ResourcePolicyError("HOST_CONTROL_JOURNAL_STATE_CONFLICT",
@@ -1274,7 +1337,8 @@ class OperationStore:
                         raise ResourcePolicyError("HOST_CONTROL_JOURNAL_CORRUPT",
                                                   "V2 sequence does not share one exact dependency digest")
                     records = self.db.execute(
-                        "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id",
+                        "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                        + _job_event_equals_expr("?2") + " ORDER BY id",
                         (row["job_id"], event_name),
                     ).fetchall()
                     intent_name = f"{expected_phase}_STEP_INTENT"
@@ -1461,7 +1525,8 @@ class OperationStore:
                         self.db.execute("ROLLBACK")
                     raise
                 row = self.db.execute(
-                    "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id DESC LIMIT 1",
+                    "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                    + _job_event_equals_expr("?2") + " ORDER BY id DESC LIMIT 1",
                     (row["job_id"], event_name),
                 ).fetchone()
                 admission = self.db.execute(
@@ -1646,7 +1711,8 @@ class OperationStore:
                         )
 
                     journal_rows = self.db.execute(
-                        "SELECT metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id",
+                        "SELECT metadata FROM job_events WHERE job_id=? AND "
+                        + _job_event_equals_expr("?2") + " ORDER BY id",
                         (row["job_id"], "HostControlMutationJournalV2"),
                     ).fetchall()
                     previous = "0" * 64
@@ -1761,7 +1827,8 @@ class OperationStore:
                         "evidence_scope": "NATIVE_API_RETURN_ONLY",
                     }
                     existing_rows = self.db.execute(
-                        "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id",
+                        "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                        + _job_event_equals_expr("?2") + " ORDER BY id",
                         (row["job_id"], event_name),
                     ).fetchall()
                     if len(existing_rows) > 1:
@@ -1798,7 +1865,8 @@ class OperationStore:
                     record = {**body, "record_sha256": digest(body)}
                     self._insert_job_event(row["job_id"], event_name, canonical(record))
                     event_row = self.db.execute(
-                        "SELECT id,metadata FROM job_events WHERE job_id=? AND event=? ORDER BY id DESC LIMIT 1",
+                        "SELECT id,metadata FROM job_events WHERE job_id=? AND "
+                        + _job_event_equals_expr("?2") + " ORDER BY id DESC LIMIT 1",
                         (row["job_id"], event_name),
                     ).fetchone()
                     if (event_row is None or json.loads(event_row["metadata"]) != record):
@@ -1971,7 +2039,7 @@ class OperationStore:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 op_row = self.db.execute(
-                    "SELECT status, result FROM operations WHERE operation_id=?", (operation_id,)
+                    "SELECT status FROM operations WHERE operation_id=?", (operation_id,)
                 ).fetchone()
                 job_row = self.db.execute(
                     "SELECT job_id, status FROM jobs WHERE operation_id=?", (operation_id,)
@@ -2119,9 +2187,10 @@ class OperationStore:
             if not self.db.in_transaction:
                 raise ValueError("job_event_field_page_bounded requires an active project read snapshot")
             blobopen = getattr(self.db, "blobopen", None)
-            # CAST can materialize an entire legacy TEXT field inside SQLite.
+            # SQLite 3.43+ octet_length reads TEXT/BLOB byte sizes from column
+            # metadata; the older CAST fallback may materialize the value.
             # With blobopen the exact byte size is available from the handle.
-            byte_length = "NULL" if callable(blobopen) else "length(CAST(e." + field + " AS BLOB))"
+            byte_length = "NULL" if callable(blobopen) else _sqlite_byte_length_expr("e." + field)
             rows = self.db.execute(
                 "SELECT e.rowid AS event_rowid,typeof(e." + field + ") AS storage_type,"
                 + byte_length + " AS byte_length,"
@@ -2262,7 +2331,7 @@ class OperationStore:
             if not self.db.in_transaction:
                 raise ValueError("job_result_metadata requires an active project read snapshot")
             blobopen = getattr(self.db, "blobopen", None)
-            byte_length = "NULL" if callable(blobopen) else "length(CAST(o.result AS BLOB))"
+            byte_length = "NULL" if callable(blobopen) else _sqlite_byte_length_expr("o.result")
             rows = self.db.execute(
                 "SELECT j.job_id,j.operation_id,j.status AS job_status,"
                 "o.operation,o.status AS operation_status,o.rowid AS result_rowid,"
@@ -2289,7 +2358,10 @@ class OperationStore:
                     ) from exc
             elif callable(blobopen) and result["result_type"] != "null":
                 scalar = self.db.execute(
-                    "SELECT length(CAST(result AS BLOB)) FROM operations WHERE rowid=?",
+                    "SELECT " + _sqlite_byte_length_expr(
+                        "result", blobopen_available=callable(blobopen),
+                    )
+                    + " FROM operations WHERE rowid=?",
                     (result["result_rowid"],),
                 ).fetchone()
                 result["result_size_bytes"] = scalar[0] if scalar else None
@@ -2464,6 +2536,7 @@ class OperationStore:
 
     def job_for_status_wait(
         self, job_id: str, *, max_inline_result_bytes: int,
+        max_row_bytes: int | None = None,
     ) -> dict[str, Any] | None:
         """Read status/wait data without decoding an oversized stored result.
 
@@ -2472,16 +2545,47 @@ class OperationStore:
         above the inline budget, this returns the job row plus an explicit
         ``job.result.read`` retrieval hint, without selecting or JSON-decoding
         ``operations.result`` in Python. The shared result metadata reader uses
-        blobopen for the size when available; its SQLite length(CAST(...))
-        fallback may materialize the value. This is not a process RSS bound.
+        blobopen for the size when available; without it, SQLite 3.43+ uses
+        octet_length and older SQLite uses the CAST fallback, which may
+        materialize the value. This is not a process RSS bound.
+
+        When ``max_row_bytes`` is supplied, first probe every job and
+        operation column except the separately bounded result using SQLite's
+        memory-bounded byte-length operation. Oversized or unsupported rows
+        are refused before either ``SELECT *`` can materialize their content.
         """
         if type(max_inline_result_bytes) is not int or max_inline_result_bytes < 0:
             raise ValueError("max_inline_result_bytes must be a non-negative integer")
+        if max_row_bytes is not None and (type(max_row_bytes) is not int or max_row_bytes <= 0):
+            raise ValueError("max_row_bytes must be a positive integer")
         with self.lock:
             started_transaction = not self.db.in_transaction
             if started_transaction:
                 self.db.execute("BEGIN")
             try:
+                if max_row_bytes is not None:
+                    size_terms = []
+                    for table, alias in (("jobs", "j"), ("operations", "o")):
+                        for column in self.db.execute(f"PRAGMA table_info({table})"):
+                            name = column["name"]
+                            if table == "operations" and name == "result":
+                                continue
+                            quoted = '"' + name.replace('"', '""') + '"'
+                            length = _sqlite_byte_length_expr(
+                                f"{alias}.{quoted}", require_bounded_memory=True,
+                            )
+                            size_terms.append(f"COALESCE({length},0)")
+                    probe = self.db.execute(
+                        "SELECT " + "+".join(size_terms) + " AS row_bytes "
+                        "FROM jobs j JOIN operations o ON o.operation_id=j.operation_id "
+                        "WHERE j.job_id=?", (job_id,),
+                    ).fetchone()
+                    if probe is None:
+                        if started_transaction and self.db.in_transaction:
+                            self.db.execute("COMMIT")
+                        return None
+                    if probe["row_bytes"] > max_row_bytes:
+                        raise ValueError("job and operation row exceed the bounded read budget")
                 row = self.db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
                 if row is None:
                     value = None
@@ -2870,7 +2974,7 @@ class OperationStore:
     @contextmanager
     def job_log_read_snapshot(
         self, job_id: str, project_id: str | None, *,
-        max_binding_bytes: int,
+        max_binding_bytes: int, require_bounded_memory: bool = False,
     ) -> Iterator[bool]:
         """Hold one SQLite read snapshot for the bounded ``job.log`` path (T35).
 
@@ -2901,8 +3005,9 @@ class OperationStore:
         string and the ``job_id`` a non-empty string, and the exact job is
         joined to its associated operation by stored ``operation_id`` in the
         same transaction with the same consistency semantics as
-        ``project_job_read_snapshot``. First only
-        ``length(CAST(metadata AS BLOB))`` scalars are read for both sides: a
+        ``project_job_read_snapshot``. First only SQLite byte-length scalars
+        are read for both sides. With no ``blobopen``, SQLite 3.43+ uses
+        ``octet_length``; other runtimes keep the CAST expression: a
         missing job or operation row, a NULL length, or a combined size above
         the caller-supplied positive-integer ``max_binding_bytes`` certifies
         nothing, and the context yields ``False`` without fetching payloads.
@@ -2912,6 +3017,10 @@ class OperationStore:
         exactly when ``consistent_project_id(...) == project_id`` for the
         exact, non-normalized argument. This byte limit applies only to this
         new path; ``project_job_read_snapshot`` itself is unchanged.
+
+        ``require_bounded_memory`` selects SQLite's ``octet_length`` even
+        when blobopen is available, and refuses SQLite versions before 3.43
+        instead of allowing CAST to materialize an oversized legacy value.
         """
         if not isinstance(job_id, str):
             raise ValueError("job_log_read_snapshot requires a string job_id")
@@ -2935,9 +3044,18 @@ class OperationStore:
                         "SELECT 1 FROM jobs WHERE job_id=? LIMIT 1", (job_id,),
                     ).fetchone() is not None
                 else:
+                    blobopen_available = callable(getattr(self.db, "blobopen", None))
                     probe = self.db.execute(
-                        "SELECT length(CAST(j.metadata AS BLOB)) AS job_metadata_bytes,"
-                        "length(CAST(o.metadata AS BLOB)) AS operation_metadata_bytes "
+                        "SELECT " + _sqlite_byte_length_expr(
+                            "j.metadata", blobopen_available=blobopen_available,
+                            require_bounded_memory=require_bounded_memory,
+                        )
+                        + " AS job_metadata_bytes,"
+                        + _sqlite_byte_length_expr(
+                            "o.metadata", blobopen_available=blobopen_available,
+                            require_bounded_memory=require_bounded_memory,
+                        )
+                        + " AS operation_metadata_bytes "
                         "FROM jobs j JOIN operations o ON o.operation_id=j.operation_id "
                         "WHERE j.job_id=?",
                         (job_id,),
@@ -3398,7 +3516,8 @@ class OperationStore:
         with self.lock:
             row = self.db.execute(
                 "SELECT id,event,metadata,created_at FROM job_events "
-                "WHERE job_id=? AND event='SessionRecoveryResolution' ORDER BY id LIMIT 1",
+                "WHERE job_id=? AND " + _job_event_equals_expr("'SessionRecoveryResolution'")
+                + " ORDER BY id LIMIT 1",
                 (job_id,),
             ).fetchone()
             if row is None:
@@ -3410,7 +3529,8 @@ class OperationStore:
         with self.lock:
             row = self.db.execute(
                 "SELECT id,event,metadata,created_at FROM job_events "
-                "WHERE job_id=? AND event='SessionLifecycleRecoveryResolution' ORDER BY id LIMIT 1",
+                "WHERE job_id=? AND " + _job_event_equals_expr("'SessionLifecycleRecoveryResolution'")
+                + " ORDER BY id LIMIT 1",
                 (job_id,),
             ).fetchone()
             if row is None:
@@ -3630,7 +3750,7 @@ class OperationStore:
                 if changed:
                     startup_rows = self.db.execute(
                         "SELECT id,metadata FROM job_events WHERE job_id=? "
-                        "AND event='SessionServerStartupObservation' ORDER BY id",
+                        "AND " + _job_event_equals_expr("'SessionServerStartupObservation'") + " ORDER BY id",
                         (job_id,),
                     ).fetchall()
                     startup_observations = []
@@ -3914,7 +4034,8 @@ class OperationStore:
                     return {"recorded": False, "reason": "SOURCE_OPERATION_MISMATCH", "resolution": None}
                 existing = self.db.execute(
                     "SELECT id,event,metadata,created_at FROM job_events "
-                    "WHERE job_id=? AND event='SessionLifecycleRecoveryResolution' ORDER BY id LIMIT 1",
+                    "WHERE job_id=? AND " + _job_event_equals_expr("'SessionLifecycleRecoveryResolution'")
+                    + " ORDER BY id LIMIT 1",
                     (job_id,),
                 ).fetchone()
                 if existing is not None:
@@ -4226,7 +4347,8 @@ class OperationStore:
                     return {"recorded": False, "reason": "SOURCE_REQUEST_IDENTITY_MISMATCH", "resolution": None}
                 existing = self.db.execute(
                     "SELECT id,event,metadata,created_at FROM job_events "
-                    "WHERE job_id=? AND event='SessionLifecycleRecoveryResolution' ORDER BY id LIMIT 1",
+                    "WHERE job_id=? AND " + _job_event_equals_expr("'SessionLifecycleRecoveryResolution'")
+                    + " ORDER BY id LIMIT 1",
                     (job_id,),
                 ).fetchone()
                 if existing is not None:
@@ -4297,7 +4419,7 @@ class OperationStore:
 
                 startup_rows = self.db.execute(
                     "SELECT id,metadata FROM job_events WHERE job_id=? "
-                    "AND event='SessionServerStartupObservation' ORDER BY id",
+                    "AND " + _job_event_equals_expr("'SessionServerStartupObservation'") + " ORDER BY id",
                     (job_id,),
                 ).fetchall()
                 startup_observations = []
@@ -4443,7 +4565,8 @@ class OperationStore:
                     return {"recorded": False, "reason": "SOURCE_OPERATION_MISMATCH", "resolution": None}
                 existing = self.db.execute(
                     "SELECT id,event,metadata,created_at FROM job_events "
-                    "WHERE job_id=? AND event='SessionRecoveryResolution' ORDER BY id LIMIT 1",
+                    "WHERE job_id=? AND " + _job_event_equals_expr("'SessionRecoveryResolution'")
+                    + " ORDER BY id LIMIT 1",
                     (job_id,),
                 ).fetchone()
                 if existing is not None:
@@ -4499,7 +4622,7 @@ class OperationStore:
 
     def job_log_page_bounded(
         self, job_id: str, offset: int, limit: int, *,
-        max_response_bytes: int,
+        max_response_bytes: int, require_bounded_memory: bool = False,
     ) -> list[dict[str, Any]]:
         """Return one byte-budgeted page of one exact job's events (T35).
 
@@ -4514,9 +4637,14 @@ class OperationStore:
 
         Rows are read only for exactly this ``job_id`` in ``ORDER BY id``
         order over the selected ``offset``/``limit`` window. Each candidate
-        is first probed with scalar ``length(CAST(field AS BLOB))`` values
+        is first probed with SQLite byte-length scalars (``octet_length`` only
+        when ``blobopen`` is unavailable and SQLite is 3.43+; otherwise the
+        compatible CAST expression)
         for every returnable text column, so an oversized legacy row is not
-        materialized into Python before its size is known. New writes keep the
+        materialized into Python before its size is known. The terminal event
+        comparison is behind a byte bound covering every terminal label in
+        UTF-8 and UTF-16, so oversized legacy event values are not loaded just
+        to classify their status. New writes keep the
         existing 4 MiB raw-row limit and are admitted only when their exact
         one-event ``job.log`` response fits. A legacy row above the raw bound,
         with unreadable metadata, or whose exact JSON event cannot fit is
@@ -4539,7 +4667,8 @@ class OperationStore:
         preceding rows, the page ends before it; on the next call it becomes
         an explicit gap marker instead of a permanently stuck offset. SQLite
         identity failures and SQLite errors still propagate; no row payload
-        is echoed into an error.
+        is echoed into an error. ``require_bounded_memory`` requires SQLite
+        3.43+ and uses ``octet_length`` instead of the allocating CAST probe.
 
         The byte bound caps only this method's Python-side allocation and is
         an engineering bound: SQLite's internal C allocations, process RSS,
@@ -4591,15 +4720,42 @@ class OperationStore:
                 )
             if len(job_id) > max_response_bytes or _empty_envelope_bytes(offset) > max_response_bytes:
                 raise ValueError("empty job event page exceeds the response byte budget")
+            blobopen_available = callable(getattr(self.db, "blobopen", None))
+            terminal_event_max_bytes = max(
+                len(event.encode(encoding))
+                for event in TERMINAL
+                for encoding in ("utf-8", "utf-16le", "utf-16be")
+            )
+            probe_sql = (
+                "SELECT id,CASE WHEN " + _sqlite_byte_length_expr(
+                    "event", blobopen_available=blobopen_available,
+                    require_bounded_memory=require_bounded_memory,
+                )
+                + " <= ? THEN CASE WHEN event IN "
+                "('SUCCEEDED','FAILED','EXPIRED','LOST','CANCELLED') "
+                "THEN event END END AS terminal_event,"
+                + _sqlite_byte_length_expr(
+                    "job_id", blobopen_available=blobopen_available,
+                    require_bounded_memory=require_bounded_memory,
+                ) + " AS job_id_bytes,"
+                + _sqlite_byte_length_expr(
+                    "event", blobopen_available=blobopen_available,
+                    require_bounded_memory=require_bounded_memory,
+                ) + " AS event_bytes,"
+                + _sqlite_byte_length_expr(
+                    "metadata", blobopen_available=blobopen_available,
+                    require_bounded_memory=require_bounded_memory,
+                ) + " AS metadata_bytes,"
+                + _sqlite_byte_length_expr(
+                    "created_at", blobopen_available=blobopen_available,
+                    require_bounded_memory=require_bounded_memory,
+                ) + " AS created_at_bytes "
+                "FROM job_events WHERE CASE WHEN "
+                + _sqlite_byte_length_expr("job_id") + " = " + _sqlite_byte_length_expr("?2")
+                + " THEN job_id = ?2 ELSE 0 END ORDER BY id LIMIT ? OFFSET ?"
+            )
             probes = self.db.execute(
-                "SELECT id,CASE WHEN event IN ('SUCCEEDED','FAILED','EXPIRED','LOST','CANCELLED') "
-                "THEN event END AS terminal_event,"
-                "length(CAST(job_id AS BLOB)) AS job_id_bytes,"
-                "length(CAST(event AS BLOB)) AS event_bytes,"
-                "length(CAST(metadata AS BLOB)) AS metadata_bytes,"
-                "length(CAST(created_at AS BLOB)) AS created_at_bytes "
-                "FROM job_events WHERE job_id=? ORDER BY id LIMIT ? OFFSET ?",
-                (job_id, limit, offset),
+                probe_sql, (terminal_event_max_bytes, job_id, limit, offset),
             ).fetchall()
             page: list[dict[str, Any]] = []
             row_bytes = 0
@@ -4874,7 +5030,9 @@ class OperationStore:
         (``id > previous_id AND id <= captured_last_id ORDER BY id``); no
         OFFSET pagination over growing data and no accumulation of rows, and
         the count is never used to pre-allocate. Each row's four text-field
-        byte lengths are probed via ``length(CAST(field AS BLOB))`` before its
+        byte lengths are probed with ``octet_length`` only when ``blobopen`` is
+        unavailable and SQLite is 3.43+, and with the compatible CAST
+        expression otherwise, before its
         full fields are fetched; any SQL NULL length or combined length above
         ``max_row_bytes`` stops the fold incomplete without fetching the full
         row, decoding JSON, or invoking the visitor for that row. Row shape and
@@ -4938,6 +5096,7 @@ class OperationStore:
         digests = CanonicalJobEventDigests()
 
         with self.lock:
+            blobopen_available = callable(getattr(self.db, "blobopen", None))
             if _join_read_snapshot:
                 # Caller-owned snapshot join: no BEGIN here, and no COMMIT
                 # or ROLLBACK either (see docstring).  A join without an
@@ -4985,10 +5144,19 @@ class OperationStore:
                     row_failure: str | None = None
                     while row_failure is None:
                         probes = self.db.execute(
-                            "SELECT id,length(CAST(job_id AS BLOB)) AS job_id_bytes,"
-                            "length(CAST(event AS BLOB)) AS event_bytes,"
-                            "length(CAST(metadata AS BLOB)) AS metadata_bytes,"
-                            "length(CAST(created_at AS BLOB)) AS created_at_bytes "
+                            "SELECT id," + _sqlite_byte_length_expr(
+                                "job_id", blobopen_available=blobopen_available,
+                            )
+                            + " AS job_id_bytes,"
+                            + _sqlite_byte_length_expr(
+                                "event", blobopen_available=blobopen_available,
+                            ) + " AS event_bytes,"
+                            + _sqlite_byte_length_expr(
+                                "metadata", blobopen_available=blobopen_available,
+                            ) + " AS metadata_bytes,"
+                            + _sqlite_byte_length_expr(
+                                "created_at", blobopen_available=blobopen_available,
+                            ) + " AS created_at_bytes "
                             "FROM job_events WHERE job_id=? AND id>? AND id<=? "
                             "ORDER BY id LIMIT ?",
                             (job_id, previous_id, captured_last_id, fold_batch_rows),
@@ -5492,15 +5660,18 @@ class OperationStore:
             job_ids = []
             for row in rows:
                 if row["status"] == "UNKNOWN":
-                    job = self._job(row)
-                    operation = job.get("operation")
-                    operation_name = operation.get("operation") if isinstance(operation, dict) else None
+                    operation_row = self.db.execute(
+                        "SELECT operation FROM operations WHERE operation_id=?",
+                        (row["operation_id"],),
+                    ).fetchone()
+                    operation_name = operation_row["operation"] if operation_row else None
                     if not (isinstance(operation_name, str) and operation_name.startswith("session.")):
                         continue
                     if (operation_name == "session.start"
-                            and preserve_verified_session_start is not None
-                            and preserve_verified_session_start(job) is True):
-                        continue
+                            and preserve_verified_session_start is not None):
+                        job = self._job(row)
+                        if preserve_verified_session_start(job) is True:
+                            continue
                 job_ids.append(row["job_id"])
             for job_id in job_ids:
                 self.update_job(job_id, "RECONCILING")
@@ -6977,7 +7148,7 @@ class OperationStore:
                 worker_rows_match = True
                 for event_row in self.db.execute(
                     "SELECT id,job_id,event,metadata,created_at FROM job_events "
-                    "WHERE job_id=? AND event='worker_request' ORDER BY id",
+                    "WHERE job_id=? AND " + _job_event_equals_expr("'worker_request'") + " ORDER BY id",
                     (job_id,),
                 ):
                     actual_worker_row = dict(event_row)

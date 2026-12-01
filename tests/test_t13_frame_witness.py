@@ -164,7 +164,7 @@ def exercise_request_witness_and_managed_service() -> None:
     worker = worker_for(stream, events)
     original = patch_transport(stream)
     try:
-        with tempfile.TemporaryDirectory(prefix="t13-frame-", dir=ROOT / "tests") as tmp:
+        with tempfile.TemporaryDirectory(prefix="t13-frame-") as tmp:
             project = Path(tmp)
             (project / "Main.java").write_text("public class Main {}\n", encoding="utf-8")
             backend = object.__new__(_managed_backend.ManagedBackend)

@@ -4,6 +4,12 @@ import pytest
 from tools import w24_witnessed_stress as witness
 
 from tests.w24_attachment_fixture import attachment_case
+from tests.test_w24_cure_science_runner import w24_attachment_dir, w24_template_dir
+
+@pytest.fixture
+def tmp_path(w24_attachment_dir):
+    return w24_attachment_dir
+
 RAW=Path(__file__).parent/'fixtures/w24_current11/solid_equation_view_expression_inventory.json'
 
 def actual(): return json.loads(RAW.read_bytes())

@@ -55,7 +55,11 @@ class _RoutingWorker:
         self.calls = []
 
     def client(self):
-        return RemoteClient(self)
+        from types import SimpleNamespace
+        empty = SimpleNamespace(tags=lambda: [])
+        model = SimpleNamespace(func=lambda: empty, component=lambda: empty)
+        return SimpleNamespace(model=lambda _tag: model,
+                               set_progress_log=RemoteClient(self).set_progress_log)
 
     def submit(self, kind, payload, **_kwargs):
         self.calls.append((kind, dict(payload)))

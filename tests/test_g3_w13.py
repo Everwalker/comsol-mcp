@@ -574,13 +574,18 @@ class FMeasureSelection:
     def __init__(self, owner: "FNode") -> None:
         self.owner = owner
         self.dim_value: int | None = None
+        self.geometry_tag: str | None = None
         self.selected: list[int] = []
 
     def geom(self, *args: Any) -> Any:
-        if args:
+        if len(args) == 2:
+            self.geometry_tag = str(args[0])
+            self.dim_value = int(args[1])
+            return None
+        if len(args) == 1:
             self.dim_value = int(args[0])
             return None
-        return self.dim_value
+        return self.geometry_tag
 
     def set(self, *args: Any) -> None:
         if len(args) == 1 and isinstance(args[0], (list, tuple)):
@@ -596,6 +601,9 @@ class FMeasureSelection:
 
     def dim(self) -> int:
         return self.dim_value if self.dim_value is not None else 0
+
+    def inputDimension(self) -> int:  # noqa: N802
+        return self.dim_value if self.dim_value is not None else -1
 
     def dimension(self) -> list[int]:
         return [self.dim()]

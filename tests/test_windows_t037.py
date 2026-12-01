@@ -129,6 +129,8 @@ class NeverCalledApi:
         self.calls = []
 
     def __getattr__(self, name):
+        if name.startswith('_'):
+            raise AttributeError(name)
         def fail(*args, **kwargs):
             self.calls.append(name)
             raise AssertionError(f"native API must not run before policy proof: {name}")

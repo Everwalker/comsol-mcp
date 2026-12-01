@@ -18,6 +18,8 @@ _BASE_RECEIPT = _CANDIDATE_ROOT / "evidence/W24_R8_BASE_AND_ACTUAL_RAW_RECEIPT_R
 
 
 def _actual_r7_chain() -> dict[str, Any]:
+    if not _RAW_RESPONSE.is_file() or not _BASE_RECEIPT.is_file():
+        pytest.skip("external R7 evidence is unavailable; historical-chain verification not run")
     raw = _RAW_RESPONSE.read_bytes()
     receipt = json.loads(_BASE_RECEIPT.read_text(encoding="utf-8"))
     expected_hash = receipt["actual_r7_raw_response"]["sha256"]

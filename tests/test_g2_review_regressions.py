@@ -164,8 +164,7 @@ def backend_context(tmp_path):
         project_root=tmp_path,
     )
     ref = service.bind_model("main")["execution"]["model_ref"]
-    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={})
-    backend.project_root = tmp_path
+    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={}, project_root=tmp_path)
     try:
         yield backend, worker, service, ref
     finally:
@@ -294,7 +293,7 @@ def test_nested_untrusted_java_mode_rejects_before_checkpoint_or_copy(backend_co
 def test_g2_direct_and_operation_fallback_bind_worker_events_to_original_job(tmp_path, monkeypatch):
     store = OperationStore(tmp_path / "operations.sqlite3")
     worker = _ContextWorker()
-    backend = ManagedBackend(tmp_path, store, worker=worker, registry={})
+    backend = ManagedBackend(tmp_path, store, worker=worker, registry={}, project_root=tmp_path)
     events: list[dict] = []
     ref = {
         "session_id": "session",
@@ -347,7 +346,7 @@ def test_g2_direct_and_operation_fallback_bind_worker_events_to_original_job(tmp
 def test_g2_event_context_restores_outer_context_when_action_raises(tmp_path, monkeypatch):
     store = OperationStore(tmp_path / "operations.sqlite3")
     worker = _ContextWorker()
-    backend = ManagedBackend(tmp_path, store, worker=worker, registry={})
+    backend = ManagedBackend(tmp_path, store, worker=worker, registry={}, project_root=tmp_path)
     ref = {
         "session_id": "session",
         "server_instance_id": "server",
@@ -404,11 +403,11 @@ def test_transaction_nested_code_steps_use_distinct_worker_ids_and_one_outer_job
     )
     ref = service.bind_model("main")["execution"]["model_ref"]
     service.ledger.permissions.add("trusted_code")
-    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={})
+    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={}, project_root=tmp_path)
     seen: list[tuple[str, str, str]] = []
     events: list[dict] = []
 
-    def run_action(operation, model_tag, arguments, request_id):
+    def run_action(operation, model_tag, arguments, request_id, *, project_id=None):
         assert worker.current is not None
         seen.append((request_id, worker.current[0], arguments["arguments"]["marker"]))
         reply = worker.submit("java", arguments, request_id=request_id)
@@ -452,12 +451,12 @@ def test_trial_nested_code_steps_use_distinct_worker_ids_and_one_outer_job(tmp_p
     )
     ref = service.bind_model("main")["execution"]["model_ref"]
     service.ledger.permissions.add("trusted_code")
-    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={})
+    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={}, project_root=tmp_path)
     checkpoint = _install_trial_checkpoint(backend, ref, name="nested-code-trial")
     seen: list[tuple[str, str, str]] = []
     events: list[dict] = []
 
-    def run_action(operation, model_tag, arguments, request_id):
+    def run_action(operation, model_tag, arguments, request_id, *, project_id=None):
         assert worker.current is not None
         seen.append((request_id, worker.current[0], arguments["arguments"]["marker"]))
         reply = worker.submit("java", arguments, request_id=request_id)
@@ -707,7 +706,11 @@ def test_checkpoint_publish_failure_with_valid_candidate_preserves_original(tmp_
     with pytest.raises(ExecutionContractError) as exc:
         create_checkpoint(worker, "main", destination, "checkpoint")
 
-    assert exc.value.code == "ARTIFACT_MISSING"
+    assert exc.value.code == "ARTIFACT_PUBLISH_UNKNOWN"
+    assert exc.value.stage == "post_dispatch"
+    assert exc.value.details["publication_status"] == "unknown"
+    assert exc.value.details["original_preservation"] == "unverified"
+    assert exc.value.details["destination_presence"] == "observed_absent"
     assert destination.read_bytes() == original
     candidates = list(tmp_path.glob(".*.tmp.mph"))
     assert candidates, "failed publication must retain a candidate for evidence"
@@ -781,7 +784,7 @@ def test_transaction_internal_unknown_propagates_to_durable_control_job(tmp_path
     assert inner["execution_state_unknown"] is True
     assert inner["data"]["status"] == "UNKNOWN"
 
-    daemon = ControlDaemon(tmp_path, registry={"transaction.apply": object()})
+    daemon = ControlDaemon(tmp_path, registry={"transaction.apply": object()}, project_root=tmp_path)
     monkeypatch.setattr(
         daemon.backend,
         "invoke",

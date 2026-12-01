@@ -32,6 +32,7 @@ from comsol_mcp._security_os import (
     set_private_directory_permissions,
     validate_path_boundaries,
 )
+from tests.test_g3_5_w19_control import _project_for_jobs
 
 
 # ===========================================================================
@@ -82,11 +83,13 @@ def test_isolation_probe_unsupported_platform(monkeypatch):
 # D02: UNKNOWN/RECONCILING Cancel and Parameter Validation
 # ===========================================================================
 
-def test_cancel_job_unknown_status_preserved(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+def test_cancel_job_unknown_status_preserved(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    daemon = ControlDaemon(tmp_path, project_root=tmp_path)
     store = daemon.store
     try:
-        rec, _ = store.begin(request_id="r1", idempotency_key="k1", request_hash="h1", operation="run_study")
+        project_id = _project_for_jobs(daemon, host_control=True)
+        rec, _ = store.begin(request_id="r1", idempotency_key="k1", request_hash="h1", operation="run_study", metadata={"project_id": project_id})
         job_id = rec["job_id"]
 
         # Transition job to UNKNOWN
@@ -97,6 +100,7 @@ def test_cancel_job_unknown_status_preserved(tmp_path):
         res = daemon.dispatch({
             "operation": "job_cancel",
             "arguments": {"job_id": job_id, "reason": "cancel unknown job"},
+            "execution": {"project_id": project_id},
         })
         assert res["success"] is True
         assert res["data"]["status"] == "UNKNOWN"
@@ -110,11 +114,13 @@ def test_cancel_job_unknown_status_preserved(tmp_path):
         daemon.close()
 
 
-def test_cancel_job_reconciling_status_preserved(tmp_path):
-    daemon = ControlDaemon(tmp_path)
+def test_cancel_job_reconciling_status_preserved(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    daemon = ControlDaemon(tmp_path, project_root=tmp_path)
     store = daemon.store
     try:
-        rec, _ = store.begin(request_id="r2", idempotency_key="k2", request_hash="h2", operation="run_study")
+        project_id = _project_for_jobs(daemon, host_control=True)
+        rec, _ = store.begin(request_id="r2", idempotency_key="k2", request_hash="h2", operation="run_study", metadata={"project_id": project_id})
         job_id = rec["job_id"]
 
         # Transition job to RECONCILING
@@ -125,6 +131,7 @@ def test_cancel_job_reconciling_status_preserved(tmp_path):
         res = daemon.dispatch({
             "operation": "job_cancel",
             "arguments": {"job_id": job_id, "reason": "cancel reconciling job"},
+            "execution": {"project_id": project_id},
         })
         assert res["success"] is True
         assert res["data"]["status"] == "RECONCILING"

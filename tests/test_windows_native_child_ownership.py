@@ -9,6 +9,7 @@ ResumeThread, remote host, subprocess, SCM or COMSOL process.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import ctypes as C
 import gc
 import hashlib
@@ -23,6 +24,7 @@ import pytest
 
 from comsol_mcp import _windows_t037 as win
 from comsol_mcp import _windows_t037_resume as resume
+from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._windows_owned_resources import registry_for
 from tests.test_windows_suspended_ownership import _launch_api
 from tests.test_windows_child_process_policy import _sdk
@@ -34,6 +36,19 @@ CREATE_SOURCE_SHA_AT_IMPORT = hashlib.sha256(inspect.getsource(
 
 class InjectedAfterOutputError(RuntimeError):
     pass
+
+
+@pytest.fixture
+def bind_original_scm_factory(monkeypatch, tmp_path):
+    from comsol_mcp._control_daemon import ControlDaemon
+    from tests.test_windows_scm_prebirth import running_factory_chain
+    with ExitStack() as stack:
+        def bind(profile, factory):
+            daemon=ControlDaemon(tmp_path/'control',registry={});stack.callback(daemon.close)
+            daemon._windows_t037_profile=profile
+            daemon._session_t037_process_factories[('project',factory.session_id)]=factory
+            stack.enter_context(running_factory_chain(daemon,factory,tmp_path/'scm',monkeypatch))
+        yield bind
 
 
 class InjectedReturnConversionError(RuntimeError):
@@ -148,7 +163,7 @@ def _case(monkeypatch, *, creation="normal", software_resume=False, resume_resul
 
 def _launch(profile, api, *, factory=None, role="server"):
     return api.create_suspended_appcontainer_child([profile._launch_image(role).path], {},
-        profile=profile, job=300, role=role, session_factory=factory)
+        profile=profile, job=factory._job if factory is not None else 300, role=role, session_factory=factory)
 
 
 def _capture_error(fn):
@@ -245,10 +260,11 @@ def test_current_old_retained_and_software_capability_gc_does_not_close_live_ret
     returned.terminate(); returned.wait(timeout=1); returned.close()
 
 
-def test_post_resume_bookkeeping_exception_and_gc_keep_live_recovery_handle(monkeypatch, tmp_path):
+def test_post_resume_bookkeeping_exception_and_gc_keep_live_recovery_handle(monkeypatch, tmp_path, bind_original_scm_factory):
     profile, api, events, state, trace = _case(monkeypatch, software_resume=True)
     factory = win.T037SessionProcessFactory(profile, "software-owner-unit", api=api)
     factory._job = 300
+    bind_original_scm_factory(profile, factory)
     def fail_success_bookkeeping(**kwargs):
         trace["new_return_wrapper_weakref"] = weakref.ref(kwargs["process"])
         raise InjectedBookkeepingError("SOFTWARE G2 provenance allocation failure after Resume branch")
@@ -298,10 +314,11 @@ def test_unexpected_resume_return_retains_original_owner_without_simplified_clea
     assert trace["resume_calls"] == 1 and not trace["live_process_closes"] and ("terminate", 200) not in events
 
 
-def test_software_success_preserves_existing_g2_consumer_provenance_contract(monkeypatch, tmp_path):
+def test_software_success_preserves_existing_g2_consumer_provenance_contract(monkeypatch, tmp_path, bind_original_scm_factory):
     profile, api, events, state, trace = _case(monkeypatch, software_resume=True)
     factory = win.T037SessionProcessFactory(profile, "software-g2-owner-contract", api=api)
     factory._job = 300
+    bind_original_scm_factory(profile, factory)
     returned = _launch(profile, api, factory=factory)
     provenance = win._native_g2_session_launch_owner(returned)
     assert provenance is not None
@@ -332,11 +349,16 @@ def test_unconfirmed_original_output_never_allows_observation_cleanup_or_second_
     assert child is trace['precall_owner'] and child._process_info is trace['slot']
     assert not child._creation_confirmed and not child.never_resumed
     before = list(events)
-    for attempt in (child.poll, child.wait, child.terminate,
-                    lambda: child.close_owned(api), lambda: child.cleanup_owned(api),
-                    child.create_original, lambda: _launch(profile, api)):
-        with pytest.raises(win.WindowsT037Error):
+    child_refusal='NATIVE_CHILD_OWNER_UNKNOWN' if creation=='aliased_handles' else 'NATIVE_CHILD_CREATION_UNKNOWN'
+    for attempt, code in ((child.poll,child_refusal), (child.wait,child_refusal),
+                    (child.terminate,child_refusal),
+                    (lambda: child.close_owned(api),child_refusal),
+                    (lambda: child.cleanup_owned(api),'NATIVE_CHILD_OWNER_REQUIRED'),
+                    (child.create_original,'B_PRIMARY_CONTEXT_UNKNOWN'),
+                    (lambda: _launch(profile, api),child_refusal)):
+        with pytest.raises(ExecutionContractError) as refused:
             attempt()
+        assert refused.value.code==code and refused.value.safe_retry is False
     assert events == before and trace['creation_calls'] == 1
     assert not trace['live_process_closes'] and ('terminate', 200) not in events
     gc.collect()
@@ -397,12 +419,13 @@ def test_original_api_output_slot_and_native_closer_are_fixed_without_rerouting(
                 setattr(child, field, value)
         api.k.CloseHandle = lambda h: pytest.fail('changed export used for original child')
     trace['before_software_resume'] = before_resume
-    returned = _launch(profile, api)
-    assert returned is trace['precall_owner'] and closes.count(201) == 1
-    returned.terminate(); returned.wait(timeout=1); returned.close()
-    assert closes.count(200) == 1 and returned._closed
-    assert not api._retained_children and win._native_g2_session_launch_owner(returned) is None
-    _record(tmp_path, api, events, state, trace, fixed_original_closer_used_once=True)
+    error = _capture_error(lambda: _launch(profile, api))
+    assert isinstance(error, win.NativeSuspendedChildLaunchError)
+    child = error._process
+    assert child is trace['precall_owner'] and api._retained_children[id(child)] is child
+    assert not child._resume_attempted and not child._closed and state['alive']
+    assert not closes and win._native_g2_session_launch_owner(child) is None
+    _record(tmp_path, api, events, state, trace, changed_sdk_closer_refused_before_resume=True)
 
 
 @pytest.mark.parametrize('fault', ['false', 'exception_after_effect'])
@@ -437,10 +460,11 @@ def test_post_resume_thread_close_unknown_never_retries_or_closes_process(monkey
             thread_release_unknown_blocks_repetition=True)
 
 
-def test_ancillary_release_after_resume_never_publishes_success_or_loses_original_owner(monkeypatch, tmp_path):
+def test_ancillary_release_after_resume_never_publishes_success_or_loses_original_owner(monkeypatch, tmp_path, bind_original_scm_factory):
     profile, api, events, state, trace = _case(monkeypatch, software_resume=True)
     factory = win.T037SessionProcessFactory(profile, 'software-ancillary-failure', api=api)
     factory._job = 300
+    bind_original_scm_factory(profile, factory)
     deletes = []
     def fail_delete(pointer):
         deletes.append(pointer)
@@ -461,10 +485,11 @@ def test_ancillary_release_after_resume_never_publishes_success_or_loses_origina
     _record(tmp_path, api, events, state, trace, no_success_publication_on_finally_fault=True)
 
 
-def test_g2_dictionary_publication_fault_keeps_same_resumed_owner_unreturned(monkeypatch, tmp_path):
+def test_g2_dictionary_publication_fault_keeps_same_resumed_owner_unreturned(monkeypatch, tmp_path, bind_original_scm_factory):
     profile, api, events, state, trace = _case(monkeypatch, software_resume=True)
     factory = win.T037SessionProcessFactory(profile, 'software-g2-publication-failure', api=api)
     factory._job = 300
+    bind_original_scm_factory(profile, factory)
     class FailingPublication(dict):
         def __setitem__(self, key, value):
             super().__setitem__(key, value)
@@ -645,7 +670,7 @@ def test_only_original_owner_can_reconcile_known_pre_sdk_release_deferral(monkey
             only_actual_owner_terminal_release=True, release_route=route)
 
 
-def test_existing_worker_original_handle_birth_consumer_accepts_same_retained_representation(monkeypatch, tmp_path):
+def test_existing_worker_original_handle_birth_consumer_accepts_same_retained_representation(monkeypatch, tmp_path, bind_original_scm_factory):
     from comsol_mcp._java_worker import PersistentJavaWorker, JavaWorkerError
     profile, api, events, state, trace = _case(monkeypatch, software_resume=True)
     birth = (11644473600000 + 123456) * 10000 + 789
@@ -656,6 +681,7 @@ def test_existing_worker_original_handle_birth_consumer_accepts_same_retained_re
     api.process_image_path = lambda handle: profile._launch_image('worker').path
     factory = win.T037SessionProcessFactory(profile, 'software-ready-contract', api=api)
     factory._job = 300
+    bind_original_scm_factory(profile, factory)
     child = _launch(profile, api, factory=factory, role='worker')
     owner = win._native_g2_session_launch_owner(child)
     worker = PersistentJavaWorker.__new__(PersistentJavaWorker)

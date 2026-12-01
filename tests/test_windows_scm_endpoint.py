@@ -293,7 +293,8 @@ def test_normal_controlclient_full_source_path_attach_only_and_operation_once(sd
     def request(endpoint,payload,timeout):
         calls.append(payload['operation'])
         assert type(endpoint) is m._Endpoint and endpoint._origin is m._SOFTWARE
-        return {'success':True,'data':{}}
+        return {'success':True,'data':{'code_identity':client.LOADED_CODE_IDENTITY,
+                                      'control_pid':endpoint['pid'],'control_start_epoch_ms':endpoint['process_start_epoch_ms']}}
     monkeypatch.setattr(client,'_request',request)
     result=client.dispatch('project.inspect',{},dict(request_id='r',idempotency_key='k'))
     assert result['success'] is True and calls==['session_health','project.inspect']
@@ -406,7 +407,8 @@ def test_post_dispatch_unknown_still_sends_requested_operation_only_once(sdk,mon
     calls=[]
     def request(endpoint,payload,timeout):
         calls.append(payload['operation'])
-        if len(calls)==1:return {'success':True}
+        if len(calls)==1:return {'success':True,'data':{'code_identity':client.LOADED_CODE_IDENTITY,
+                                                        'control_pid':endpoint['pid'],'control_start_epoch_ms':endpoint['process_start_epoch_ms']}}
         raise RuntimeError(sdk.secret)
     monkeypatch.setattr(client,'_request',request)
     result=client.dispatch('project.inspect',{},dict(request_id='r',idempotency_key='k'))
@@ -502,7 +504,8 @@ def _normal_wait_dispatch(sdk,monkeypatch):
     def request(endpoint,payload,timeout):
         assert type(endpoint) is m._Endpoint and endpoint._origin is m._SOFTWARE
         requests.append(payload['operation'])
-        return {'success':True,'data':{}}
+        return {'success':True,'data':{'code_identity':client.LOADED_CODE_IDENTITY,
+                                      'control_pid':endpoint['pid'],'control_start_epoch_ms':endpoint['process_start_epoch_ms']}}
     monkeypatch.setattr(client,'_request',request)
     result=client.dispatch('project.inspect',{},dict(request_id='wait-check',idempotency_key='wait-check'))
     return result,requests

@@ -207,15 +207,24 @@ class FakeGeometry:
 class FakeSelection:
     def __init__(self, calls, fault):
         self.calls, self.fault = calls, fault
+        self.geometry, self.dimension = "geomA", None
 
     def geom(self, *args):
         self.calls.append("selection.geom")
         if args:
-            assert args == (2,)
+            assert args in ((2,), ("geomA", 2))
+            if len(args) == 2:
+                self.geometry, self.dimension = args
+            else:
+                self.dimension = args[0]
             return None
         if self.fault == "geom_probe_unknown":
             raise contract.ExecutionContractError("EXECUTION_STATE_UNKNOWN", "synthetic selection.geom fault")
-        return "geomA"
+        return self.geometry
+
+    def inputDimension(self):
+        self.calls.append("selection.inputDimension")
+        return self.dimension
 
     def set(self, entities):
         self.calls.append("selection.set")

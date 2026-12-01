@@ -28,7 +28,9 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
@@ -1081,10 +1083,46 @@ def test_the_m1_stage_reruns_offline_and_publishes_the_new_fields(tmp_path: Path
     import subprocess
 
     run_dir = tmp_path / "m1-offline"
-    reply = subprocess.run([sys.executable, str(DRIVER_PATH), "--stage", "M1", "--run-dir", str(run_dir)],
-                           cwd=ROOT, capture_output=True, text=True, timeout=600)
+    env = dict(os.environ)
+    env.pop("COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG", None)
+    env["COMSOL_SERVER_MCP_CONTROL_MODE"] = "attach-only"
+    private_home = tmp_path / "m1-private"
+    control_home = private_home / "control-private"
+    control_home.mkdir(mode=0o700, parents=True)
+    daemon = None
+    try:
+        with (tmp_path / "m1-daemon.log").open("w", encoding="utf-8") as log:
+            daemon = subprocess.Popen(
+                [sys.executable, "-m", "comsol_mcp._control_daemon", "--home", str(control_home)],
+                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+            endpoint = control_home / "control.json"
+            deadline = time.monotonic() + 15
+            while not endpoint.is_file() and daemon.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert endpoint.is_file(), "test-owned control daemon did not become ready"
+            assert json.loads(endpoint.read_text(encoding="utf-8"))["pid"] == daemon.pid
+            reply = subprocess.run([sys.executable, str(DRIVER_PATH), "--stage", "M1", "--run-dir", str(run_dir),
+                                    "--private-home", str(private_home)],
+                                   cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
+    finally:
+        if daemon is not None:
+            if daemon.poll() is None:
+                daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait(timeout=10)
+                raise AssertionError("test-owned control daemon did not terminate promptly")
     assert reply.returncode in {0, 3, 4}, reply.stdout + reply.stderr
     index = json.loads((run_dir / "index.json").read_text(encoding="utf-8"))
+    assert index["startup_error"] is None, index["startup_error"]
+    transcript = json.loads((run_dir / "transcript.json").read_text(encoding="utf-8"))["transcript"]
+    descriptions = [row["payload"] for row in transcript if row.get("operation") == "operation_describe"]
+    assert descriptions and any(payload.get("success") is True for payload in descriptions)
+    assert all((payload.get("error") or {}).get("code") != "CONTROL_REQUEST_NOT_SUBMITTED"
+               for payload in descriptions)
     assert index["slice"]["stage"] == "M1"
     assert index["slice"]["selected"] == ["W13_T006_variables", "W13_T015_units", "R04_LIVE",
                                           "GUARD_T010", "GUARD_T005", "GUARD_T033"]

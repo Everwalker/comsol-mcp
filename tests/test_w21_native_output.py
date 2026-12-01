@@ -112,9 +112,13 @@ def _conservation(*, target_solution=None, mutate_terms=None):
 
 
 @pytest.fixture
-def project_root():
-    configured_root = os.environ.get("W21_STAGE_OUTPUT_TEST_ROOT", "/Volumes/CTestEff/w21-native-output")
-    root = Path(configured_root) / uuid4().hex
+def project_root(tmp_path):
+    configured_root = os.environ.get("W21_STAGE_OUTPUT_TEST_ROOT")
+    base = Path(configured_root).resolve() if configured_root else tmp_path
+    temp_root = Path(os.environ.get("TMPDIR", str(tmp_path))).resolve()
+    if not (base.is_relative_to(temp_root) or base.is_relative_to(tmp_path.resolve())):
+        raise ValueError("W21_STAGE_OUTPUT_TEST_ROOT must be inside TMPDIR or tmp_path")
+    root = base / uuid4().hex
     root.mkdir(parents=True, exist_ok=False)
     try:
         yield root

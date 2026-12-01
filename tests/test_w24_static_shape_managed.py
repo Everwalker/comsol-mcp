@@ -920,8 +920,9 @@ class _RouteFakeBackend:
         return {"attribution": "UNATTRIBUTED", "project_id": None}
 
     @contextmanager
-    def project_root_scope(self, root):
-        assert Path(root).resolve() == self.workspace.resolve()
+    def project_root_scope(self, root, *, project_id=None):
+        assert project_id == self._project_id
+        assert Path(root.path).resolve() == self.workspace.resolve()
         yield self.workspace
 
     def invoke(self, operation, arguments, execution, operation_id, event_callback):

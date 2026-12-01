@@ -419,8 +419,7 @@ def backend_context(tmp_path):
     service = ExecutionService(SessionLedger("session", "server"), _SnapshotAdapter(), project_root=tmp_path)
     ref = service.bind_model("main")["execution"]["model_ref"]
     other = service.bind_model("scratch")["execution"]["model_ref"]
-    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={})
-    backend.project_root = tmp_path
+    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={}, project_root=tmp_path)
     try:
         yield backend, worker, service, ref, other, root
     finally:
@@ -434,7 +433,7 @@ def _execution(ref, **extra):
 
 
 def _apply(backend, ref, root, *, invariants, checkpoint_policy="never", operation_id="txn-apply", mutate=True):
-    def run_action(_operation, _model_tag, _arguments, _request_id):
+    def run_action(_operation, _model_tag, _arguments, _request_id, *, project_id=None):
         if mutate:
             root.children["component"]["comp1"].children["feature"]["rect1"].values["height"] = 3.0
         return {"success": True, "data": {"status": "SUCCEEDED"}}
@@ -594,8 +593,7 @@ def test_corrupt_transaction_store_blocks_the_durable_write(tmp_path, monkeypatc
     worker = _Worker(root)
     service = ExecutionService(SessionLedger("session", "server"), _SnapshotAdapter(), project_root=tmp_path)
     ref = service.bind_model("main")["execution"]["model_ref"]
-    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={})
-    backend.project_root = tmp_path
+    backend = ManagedBackend(tmp_path, store, service=service, worker=worker, registry={}, project_root=tmp_path)
     monkeypatch.setattr(backend, "_require_g2_isolation", lambda: {"verified": True})
     try:
         assert isinstance(backend.transactions, TransactionStore)

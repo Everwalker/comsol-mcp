@@ -7,8 +7,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 
-from comsol_mcp._managed_backend import ManagedBackend
+from comsol_mcp._managed_backend import ManagedBackend, _t18_safe_snapshot
 from comsol_mcp import _g2_code
 from comsol_mcp._execution_contract import SessionLedger
 from comsol_mcp._execution_service import ExecutionService
@@ -21,6 +22,19 @@ WORKER_REQUEST_ID = "t18-worker-operation"
 MODEL_TAG = "mcp1"
 PRIVATE_PATH = "/PRIVATE/t18-secret/model.mph"
 PRIVATE_TEXT = "IllegalStateException: private-details"
+
+
+@pytest.mark.parametrize("fingerprint", ["127.0.0.1:56388", "a" * 63, "a" * 65,
+                                        "sha256:" + "z" * 64, "sdk-fingerprint"])
+def test_snapshot_omits_malformed_fingerprint_including_raw_endpoint(fingerprint):
+    snapshot = _t18_safe_snapshot({"model_tag": MODEL_TAG, "fingerprint": fingerprint}, MODEL_TAG)
+    assert "fingerprint" not in snapshot
+    assert fingerprint not in json.dumps(snapshot)
+
+
+@pytest.mark.parametrize("fingerprint", ["a" * 64, "A" * 64, "sha256:" + "0" * 64])
+def test_snapshot_retains_valid_sha256_fingerprint(fingerprint):
+    assert _t18_safe_snapshot({"model_tag": MODEL_TAG, "fingerprint": fingerprint}, MODEL_TAG)["fingerprint"] == fingerprint
 
 
 def candidate_backend():

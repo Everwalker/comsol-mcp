@@ -27,6 +27,8 @@ from pathlib import PurePosixPath
 from typing import Any, Callable, Iterator, Mapping
 
 from ._platform_process import process_identity
+from ._lock_coordination import check_legacy_lock, lock_root, prepare_lock_root
+from ._execution_contract import ExecutionContractError
 
 
 _UNCORRELATED_PROTOCOL_REJECTIONS = frozenset({
@@ -828,8 +830,8 @@ class JavaWorkerPaths:
 
     @property
     def resolved_global_lock_root(self) -> Path:
-        uid = str(os.getuid()) if hasattr(os, "getuid") else "user"
-        return (self.global_lock_root or (Path(tempfile.gettempdir()) / f"comsol-mcp-{uid}" / "worker-endpoints")).resolve()
+        return (Path(self.global_lock_root) if self.global_lock_root is not None
+                else lock_root() / "worker-endpoints").absolute()
 
     def classpath(self) -> tuple[str, str, int]:
         manifest = self.comsol_root / "bin" / "comsolclientpath.txt"
@@ -1055,6 +1057,8 @@ class PersistentJavaWorker:
             if intent is not None and (endpoint.exists() or endpoint.is_symlink()):
                 raise JavaWorkerError("T037 startup cannot adopt or overwrite an existing Worker endpoint")
             self.paths.validate()
+            if getattr(self.paths, "global_lock_root", None) is None:
+                prepare_lock_root(lock_root())
             if prepared_manifest is not None:
                 from ._windows_t037_launch_inputs import verify_manifest_classes, verify_source_classpath
                 classpath_entries = verify_source_classpath(self.paths, prepared_manifest)
@@ -1100,7 +1104,8 @@ class PersistentJavaWorker:
             endpoint = self.state_dir / "worker_endpoint.json"
             if admission_owner is not None and (endpoint.exists() or endpoint.is_symlink()):
                 raise JavaWorkerError("coupled startup cannot adopt an existing Worker endpoint")
-            existing = self._attach_existing(endpoint) if intent is None else None
+            source_sha256 = hashlib.sha256(source_bytes).hexdigest() if prepared_manifest is None else None
+            existing = self._attach_existing(endpoint, expected_source_sha256=source_sha256) if intent is None else None
             if existing is not None:
                 return existing
             launch_inputs = None
@@ -1216,7 +1221,9 @@ class PersistentJavaWorker:
                 if intent is not None:
                     self._validate_fixed_ready(ready)
                 self._port, self._generation, self._token = int(ready["port"]), int(ready["generation"]), str(ready["token"])
-                self._write_endpoint({**ready, "classpath_sha256": classpath_hash, "jar_count": jar_count, "state": "STARTED"})
+                self._write_endpoint({**ready, "classpath_sha256": classpath_hash, "jar_count": jar_count,
+                                      "server_lock_root": str(self.paths.resolved_global_lock_root),
+                                      "worker_source_sha256": source_sha256, "state": "STARTED"})
                 return self.health(timeout_s=(1.0 if admission_owner is None else admission_owner.before_effect("Worker_ready_health", 1.0)))
             except Exception as exc:
                 if intent is not None:
@@ -1293,7 +1300,7 @@ class PersistentJavaWorker:
         except OSError: pass
         temporary.replace(target)
 
-    def _attach_existing(self, endpoint: Path) -> dict[str, Any] | None:
+    def _attach_existing(self, endpoint: Path, *, expected_source_sha256: str | None = None) -> dict[str, Any] | None:
         if not endpoint.is_file():
             return None
         try:
@@ -1316,12 +1323,28 @@ class PersistentJavaWorker:
             return None
         if self.paths.is_windows and has_saved_start and identity["start_epoch_ms"] is None:
             raise JavaWorkerError("existing Worker identity cannot be verified; do not start a replacement")
+        if (saved.get("server_lock_root") != str(self.paths.resolved_global_lock_root)
+                or expected_source_sha256 is None or saved.get("worker_source_sha256") != expected_source_sha256):
+            raise JavaWorkerError("existing Worker lock root or loaded source identity is unverified; do not adopt or replace it")
         self._port, self._generation, self._token = port, int(saved["generation"]), token
         self._next_generation = self._generation + 1
         try:
             result = self.health(timeout_s=1.0)
         except JavaWorkerError as exc:
             raise JavaWorkerError("existing Worker is alive but unreachable; do not start a replacement or replay requests") from exc
+        if result.get("connected") is True:
+            server = result.get("server")
+            host, separator, port_text = server.rpartition(":") if isinstance(server, str) else ("", "", "")
+            try:
+                if not separator or not host or not port_text.isdecimal() or not 1 <= int(port_text) <= 65535:
+                    raise ValueError("invalid Worker server identity")
+                addresses = socket.getaddrinfo(host, int(port_text), type=socket.SOCK_STREAM)
+                for address in {item[4][0] for item in addresses}:
+                    check_legacy_lock(f"{address}:{port_text}", worker=True,
+                                      explicit_root=getattr(self.paths, "global_lock_root", None) is not None)
+            except (ExecutionContractError, OSError, ValueError) as exc:
+                self._port = self._generation = None
+                raise JavaWorkerError("existing Worker server lock migration state is unverified; do not adopt or replace it") from exc
         self._process = None
         return result
 
@@ -1649,6 +1672,21 @@ class PersistentJavaWorker:
                _predispatch_context: Any = None) -> dict[str, Any]:
         if kind not in {"connect", "disconnect", "model", "modelutil", "progress_log", "license_checkout", "model_snapshot", "call", "children", "walk", "public_describe", "lock_selftest", "code_compile", "code_execute", "g2_entity_identity", "g2_nodegroup_read", "g2_nodegroup_ungroup"}:
             raise JavaWorkerError("unknown private worker command")
+        if kind in {"connect", "lock_selftest"}:
+            host = "127.0.0.1" if kind == "lock_selftest" else payload.get("host")
+            port = payload.get("port")
+            if isinstance(host, str) and type(port) is int and 1 <= port <= 65535:
+                try:
+                    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                    for address in {item[4][0] for item in addresses}:
+                        check_legacy_lock(f"{address}:{port}", worker=True,
+                                          explicit_root=getattr(self.paths, "global_lock_root", None) is not None)
+                except ExecutionContractError as exc:
+                    raise JavaWorkerError(str(exc), reply={"status": "FAILED", "code": exc.code,
+                                          "failure": {"code": exc.code, "safe_retry": False}}) from exc
+                except OSError as exc:
+                    raise JavaWorkerError("Worker server hostname could not be resolved before lock verification",
+                                          reply={"status": "FAILED", "code": "ENGINE_UNRESPONSIVE"}) from exc
         owner = getattr(self, "_coupled_admission_owner", None)
         if owner is not None:
             cap = owner.worker_transport_cap(kind, 30.0 if rpc_timeout_s is None else rpc_timeout_s)
@@ -1711,7 +1749,7 @@ class PersistentJavaWorker:
                 safe_reply["failure"] = safe_failure
             exc.reply = safe_reply
             exc.execution_state_unknown = True
-            self._known_requests[identifier] = dict(exc.reply)
+            self._known_requests.setdefault(identifier, dict(exc.reply))
             event_fields: dict[str, Any] = {"error": "Worker request outcome is unknown"}
             if exc.reply.get("transport_stage") == "request_serialization":
                 event_fields.update(

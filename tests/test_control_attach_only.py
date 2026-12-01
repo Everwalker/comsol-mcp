@@ -54,8 +54,11 @@ class FakeStream:
 def attach(monkeypatch):
     state = {'env': {'COMSOL_SERVER_MCP_CONTROL_MODE': 'attach-only'}, 'uid': 501,
              'mode': 0o700, 'home_exists': True, 'endpoint_exists': True,
-             'endpoint_json': json.dumps({'port': 1777, 'token': 'TEST_SECRET_TOKEN'}),
-             'health': {'success': True}, 'rpc': {'success': True},
+             'endpoint_json': json.dumps({'pid': 1234, 'port': 1777, 'process_start_epoch_ms': 202,
+                                          'token': 'TEST_SECRET_TOKEN'}),
+             'health': {'success': True, 'data': {'code_identity': client.LOADED_CODE_IDENTITY,
+                                                  'control_pid': 1234, 'control_start_epoch_ms': 202}},
+             'rpc': {'success': True},
              'calls': [], 'mutations': [], 'spawn': 0, 'alive': 0, 'scm': []}
     class OS:
         name = 'posix'
@@ -78,7 +81,7 @@ def attach(monkeypatch):
     def verify(locator):
         state['scm'].append(locator)
         if locator != 'valid': raise ValueError('SECRET_PATH TEST_SECRET_TOKEN')
-        return {'port': 1777, 'token': 'TEST_SECRET_TOKEN'}
+        return {'pid': 1234, 'port': 1777, 'process_start_epoch_ms': 202, 'token': 'TEST_SECRET_TOKEN'}
     monkeypatch.setattr(client, '_spawn_control_daemon', spawn)
     monkeypatch.setattr(client, '_alive', alive)
     monkeypatch.setattr(client, '_request', request)
@@ -113,7 +116,8 @@ def assert_refusal(state):
 
 
 def test_attach_success_health_and_real_dispatch_path(attach):
-    assert client.ensure_control() == {'port': 1777, 'token': 'TEST_SECRET_TOKEN'}
+    assert client.ensure_control() == {'pid': 1234, 'port': 1777, 'process_start_epoch_ms': 202,
+                                       'token': 'TEST_SECRET_TOKEN'}
     attach['calls'].clear()
     assert dispatch()['success'] is True
     assert attach['calls'] == ['session_health', 'registry_list']
@@ -132,6 +136,115 @@ def test_attach_success_health_and_real_dispatch_path(attach):
 def test_attach_refuses_unsafe_endpoint_and_health_without_effects(attach, field, value):
     attach[field] = value
     assert_refusal(attach)
+
+
+@pytest.mark.parametrize('mode', ['attach-only', 'auto'])
+@pytest.mark.parametrize('pid,birth', [
+    (0, 0), (0, 202), (-1, 202), (2**32, 202), (True, 202), (1234.0, 202),
+    (1234, 0), (1234, -1), (1234, 2**53), (1234, True), (1234, float('inf')),
+])
+def test_local_modes_refuse_invalid_endpoint_even_with_matching_health(attach, mode, pid, birth):
+    attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE'] = mode
+    attach['endpoint_json'] = json.dumps({
+        'pid': pid, 'port': 1777, 'process_start_epoch_ms': birth, 'token': 'TEST_SECRET_TOKEN',
+    })
+    attach['health']['data'].update(control_pid=pid, control_start_epoch_ms=birth)
+    result = dispatch()
+    assert result['error']['code'] == 'CONTROL_REQUEST_NOT_SUBMITTED'
+    assert result['error']['safe_retry'] is False
+    assert result['data']['status'] == 'NOT_SUBMITTED'
+    assert attach['calls'] == []
+    assert attach['spawn'] == attach['alive'] == 0
+    assert 'log-open' not in attach['mutations']
+    assert 'TEST_SECRET_TOKEN' not in json.dumps(result)
+    if mode == 'attach-only':
+        no_effect(attach)
+        assert result['data']['control_startup_outcome'] == 'NOT_ATTEMPTED'
+
+
+@pytest.mark.parametrize('mode', ['attach-only', 'auto'])
+def test_local_modes_refuse_extra_endpoint_keys_without_replacement(attach, mode):
+    attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE'] = mode
+    endpoint = json.loads(attach['endpoint_json'])
+    endpoint['extra'] = 'unexpected'
+    attach['endpoint_json'] = json.dumps(endpoint)
+    result = dispatch()
+    assert result['error']['code'] == 'CONTROL_REQUEST_NOT_SUBMITTED'
+    assert result['data']['status'] == 'NOT_SUBMITTED'
+    assert attach['calls'] == []
+    assert attach['spawn'] == attach['alive'] == 0
+    assert 'log-open' not in attach['mutations']
+    if mode == 'attach-only':
+        no_effect(attach)
+
+
+@pytest.mark.parametrize('identity', [None, 'sha256:' + '0' * 64, 'sha256:invalid', {'digest': 'invalid'}],
+                         ids=['missing', 'mismatch', 'malformed-string', 'malformed-type'])
+@pytest.mark.parametrize('mode', ['attach-only', 'scm'])
+def test_explicit_attach_rejects_unproven_code_identity_without_spawn(attach, identity, mode):
+    if mode == 'scm':
+        attach['env']['COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG'] = 'valid'
+    attach['health'] = {'success': True, 'data': {'control_pid': 1234, 'control_start_epoch_ms': 202}}
+    if identity is not None:
+        attach['health']['data']['code_identity'] = identity
+    result = dispatch()
+    no_effect(attach)
+    assert result['success'] is False
+    assert result['error']['code'] == 'CONTROL_REQUEST_NOT_SUBMITTED'
+    assert result['error']['type'] == 'ControlCodeIdentityError'
+    assert 'owner_pid=1234' in result['error']['message']
+    assert 'owner_start_epoch_ms=202' in result['error']['message']
+    assert 'TEST_SECRET_TOKEN' not in json.dumps(result)
+    assert result['data']['control_startup_outcome'] == 'NOT_ATTEMPTED'
+    assert attach['calls'] == ['session_health']
+
+
+@pytest.mark.parametrize('mode', ['attach-only', 'scm'])
+@pytest.mark.parametrize('field,value', [('control_pid', 1235), ('control_start_epoch_ms', 203)])
+def test_explicit_attach_rejects_mismatched_owner(attach, mode, field, value):
+    if mode == 'scm':
+        attach['env']['COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG'] = 'valid'
+    attach['health']['data'][field] = value
+    result = dispatch()
+    assert result['error']['type'] == 'ControlCodeIdentityError'
+    assert 'owner_pid=1234' in result['error']['message']
+    assert 'owner_start_epoch_ms=202' in result['error']['message']
+    assert result['data']['control_startup_outcome'] == 'NOT_ATTEMPTED'
+    assert attach['calls'] == ['session_health']
+    no_effect(attach)
+
+
+@pytest.mark.parametrize('mode', ['auto', 'attach-only', 'scm'])
+@pytest.mark.parametrize('field', ['control_pid', 'control_start_epoch_ms'])
+@pytest.mark.parametrize('value', ['missing', None, True, '1234', 1234.0])
+def test_all_attach_modes_reject_missing_or_malformed_owner(attach, mode, field, value):
+    if mode == 'scm':
+        attach['env']['COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG'] = 'valid'
+    else:
+        attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE'] = mode
+    if value == 'missing':
+        del attach['health']['data'][field]
+    else:
+        attach['health']['data'][field] = value
+    result = dispatch()
+    assert result['success'] is False
+    assert result['error']['type'] == 'ControlCodeIdentityError'
+    assert result['data']['status'] == 'NOT_SUBMITTED'
+    assert attach['calls'] == ['session_health']
+    assert attach['spawn'] == attach['alive'] == 0
+
+
+@pytest.mark.parametrize('mode', ['attach-only', 'scm'])
+def test_explicit_attach_rejects_malformed_matching_identity(attach, monkeypatch, mode):
+    if mode == 'scm':
+        attach['env']['COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG'] = 'valid'
+    monkeypatch.setattr(client, 'LOADED_CODE_IDENTITY', 'sha256:invalid')
+    attach['health']['data']['code_identity'] = client.LOADED_CODE_IDENTITY
+    result = dispatch()
+    assert result['error']['type'] == 'ControlCodeIdentityError'
+    assert result['data']['control_startup_outcome'] == 'NOT_ATTEMPTED'
+    assert attach['calls'] == ['session_health']
+    no_effect(attach)
 
 
 @pytest.mark.parametrize('value', ['', 'AUTO', 'invalid'])
@@ -164,7 +277,7 @@ def test_auto_existing_preserves_creation_and_health(attach, mode):
 
 def test_auto_missing_endpoint_preserves_spawn_path(attach, monkeypatch):
     del attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE']
-    reads = iter([None, {'port': 1777, 'token': 'TEST_SECRET_TOKEN'}])
+    reads = iter([None, {'pid': 1234, 'process_start_epoch_ms': 202, 'port': 1777, 'token': 'TEST_SECRET_TOKEN'}])
     monkeypatch.setattr(client, '_read_endpoint', lambda home: next(reads))
     assert client.ensure_control()['port'] == 1777
     assert attach['spawn'] == 1 and attach['calls'] == ['session_health']
@@ -188,7 +301,9 @@ def test_real_request_auth_with_fake_urlopen(attach, monkeypatch):
     class Response:
         def __enter__(self): return self
         def __exit__(self, *args): return False
-        def read(self): return b'{"success":true}'
+        def read(self):
+            return json.dumps({'success': True, 'data': {'code_identity': client.LOADED_CODE_IDENTITY,
+                                                          'control_pid': 1234, 'control_start_epoch_ms': 202}}).encode()
     def urlopen(request, timeout):
         calls.append((request.full_url, request.get_header('Authorization'), json.loads(request.data)['operation'], timeout))
         return Response()

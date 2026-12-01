@@ -63,11 +63,13 @@ try:  # pragma: no cover - import shim for direct execution
         FComponent,
         FFeature,
         build_model,
+        def_group,
         expect_error as w15_expect_error,
         feature_path,
         physics_node,
         worker_for as w15_worker_for,
     )
+    from tests.test_t22_reviewfix import FakeMaterial as T22FakeMaterial
 except ImportError:  # pragma: no cover
     from test_g3_w13 import (  # type: ignore[no-redef]
         FList,
@@ -82,11 +84,13 @@ except ImportError:  # pragma: no cover
         FComponent,
         FFeature,
         build_model,
+        def_group,
         expect_error as w15_expect_error,
         feature_path,
         physics_node,
         worker_for as w15_worker_for,
     )
+    from test_t22_reviewfix import FakeMaterial as T22FakeMaterial  # type: ignore[no-redef]
 
 PHYSICS_PATH: dict[str, Any] = {
     "segments": [
@@ -192,12 +196,13 @@ def test_a_raise_without_the_stage_stays_unknown():
     assert "did not declare a pre-dispatch stage" in str(info.value)
 
 
-def test_every_node_not_found_raise_in_the_package_declares_the_stage():
-    """Package-wide guard: a new raise must not silently lose the stage again.
+def test_only_the_caught_missing_input_raise_remains_raw_in_the_package():
+    """Package-wide guard: only the caught missing-input validation stays raw.
 
-    The one non-declaring site is the property-group *input removal* in
-    ``_g3_w15``: its loop runs after an ``addInput`` may already have happened,
-    so it cannot prove a pre-dispatch raise and must stay fail-closed.
+    ``material_group_manage`` catches this input-plan error and returns a
+    structured FAILED result before any writes; the behavior test below checks
+    that contract.  The exact-count guard still rejects any additional raw
+    NODE_NOT_FOUND raises elsewhere in the package.
     """
     import pathlib
 
@@ -221,7 +226,62 @@ def test_every_node_not_found_raise_in_the_package_declares_the_stage():
     name, line, context = offenders[0]
     assert name == "_g3_w15.py"
     assert line == '"NODE_NOT_FOUND", f"property group input {name!r} does not exist"', line
-    assert any("Deliberately *not* a PreWriteRefusal" in row for row in context), context
+    assert "raise ExecutionContractError(" in "\n".join(context)
+
+
+@pytest.mark.parametrize(
+    ("input_change", "expected_code"),
+    [
+        ({"add": ["Cp"]}, "TAG_CONFLICT"),
+        ({"remove": ["missing"]}, "NODE_NOT_FOUND"),
+    ],
+)
+def test_material_group_input_plan_errors_return_failed_without_any_writes(
+    monkeypatch: pytest.MonkeyPatch, input_change: Mapping[str, Any], expected_code: str,
+):
+    """Input-plan errors preserve the complete prior group state and report failure."""
+    material = T22FakeMaterial()
+    group = def_group(inputs=["Cp"], description="old")
+    material.group = group
+    monkeypatch.setattr(w15, "_material_lookup", lambda *_args: (material, MATERIAL_PATH))
+
+    def unexpected_property_write(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("input-plan validation must stop before property payload/write")
+
+    monkeypatch.setattr(w15, "_property_payload", unexpected_property_write)
+    monkeypatch.setattr(w15, "_property_write", unexpected_property_write)
+
+    before_inputs = list(group.inputs)
+    before_description = group.descr_
+    before_properties = {
+        name: dict(getattr(group, name))
+        for name in ("values", "value_types", "arrays", "matrices", "numbers")
+    }
+    result = w15.material_group_manage(object(), "fake-bound-model", {
+        "path": MATERIAL_PATH,
+        "action": "update",
+        "group": "def",
+        "definition": {
+            "description": "new",
+            "inputs": input_change,
+            "properties": {"density": "2700[kg/m^3]"},
+        },
+    })
+
+    assert result["ok"] is False
+    assert result["status"] == "FAILED"
+    assert result["applied"] == []
+    assert result["failed_count"] == 1
+    assert result["failed"][0]["error"]["code"] == expected_code
+    assert result["failed"][0]["partial_change"] is False
+    assert result["execution_state_unknown"] is False
+    assert group.inputs == before_inputs
+    assert group.descr_ == before_description
+    assert {
+        name: dict(getattr(group, name))
+        for name in ("values", "value_types", "arrays", "matrices", "numbers")
+    } == before_properties
+    assert group.calls == [("input", ())]
 
 
 # ---------------------------------------------------------------------------
@@ -325,14 +385,12 @@ def test_the_multi_geometry_physics_refusal_proves_its_stage_too():
     assert envelope["data"]["witness"]["mutation_issued"] is False
 
 
-def test_every_tag_conflict_raise_in_the_package_declares_the_stage():
-    """Package-wide guard: a new "already exists" raise must not silently lose the stage again.
+def test_only_the_caught_input_conflict_raise_remains_raw_in_the_package():
+    """Package-wide guard: only the caught input-conflict validation stays raw.
 
-    Every site reads the owning container's tag list and refuses before its first
-    mutation-class engine call, so all of them go through ``tag_conflict``.  The one
-    non-declaring site is the property-group *input* loop in ``_g3_w15``: its
-    ``addInput`` may already have happened when the loop reaches a later tag, so it
-    cannot prove a pre-dispatch raise and must stay fail-closed.
+    ``material_group_manage`` validates the complete input plan before writes,
+    catches this error, and returns a structured FAILED result.  The exact-count
+    guard still rejects any additional raw TAG_CONFLICT raises in the package.
     """
     import pathlib
 
@@ -355,8 +413,8 @@ def test_every_tag_conflict_raise_in_the_package_declares_the_stage():
     assert len(offenders) == 1, [row[0] for row in offenders]
     name, line, context = offenders[0]
     assert name == "_g3_w15.py"
-    assert "already exists" in line, line
-    assert any("Deliberately *not* a PreWriteRefusal" in row for row in context), context
+    assert line == '"TAG_CONFLICT", f"property group input {name!r} already exists"', line
+    assert "raise ExecutionContractError(" in "\n".join(context)
 
 
 # ---------------------------------------------------------------------------

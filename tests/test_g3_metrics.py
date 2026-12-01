@@ -66,6 +66,12 @@ class _Model:
     def study(self, _tag):
         return _Study()
 
+    def func(self):
+        return _EmptyInventory()
+
+    def component(self):
+        return _EmptyInventory()
+
     def save(self, path, save_copy=True, *, overwrite=True):
         assert save_copy is True
         from comsol_mcp._atomic_save import atomic_save
@@ -75,6 +81,12 @@ class _Model:
                 archive.writestr("model/model.mphbin", b"synthetic W21 case model")
 
         return atomic_save(path, write_mph, self.project_root, overwrite=overwrite)
+
+
+class _EmptyInventory:
+    """This synthetic metric model has no functions or components."""
+    def tags(self):
+        return []
 
 
 class _Worker:

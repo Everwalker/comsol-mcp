@@ -36,7 +36,7 @@ class FakeDaemon:
 
 
 def classify(code, stage, safe_retry):
-    namespace = {"self": FakeDaemon(), "exc": SimpleNamespace(code=code, stage=stage, safe_retry=safe_retry)}
+    namespace = {"self": FakeDaemon(), "exc": SimpleNamespace(code=code, stage=stage, safe_retry=safe_retry, details={})}
     exec(branch_code(), namespace)
     return namespace["status"], namespace["result"]
 

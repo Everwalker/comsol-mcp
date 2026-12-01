@@ -1,4 +1,5 @@
 """Software-only fixed listener integration; never native admission evidence."""
+from contextlib import ExitStack
 from dataclasses import replace
 import copy
 import json
@@ -112,6 +113,8 @@ def test_invalid_intent_refuses_before_directory_compilation_or_process(monkeypa
     monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',lambda *a,**k:pytest.fail('Popen before validation'))
     monkeypatch.setattr(server,'create_server_directories',lambda *a,**k:pytest.fail('directories before validation'))
     monkeypatch.setattr(worker_module.subprocess,'run',lambda *a,**k:pytest.fail('javac before validation'))
+    with pytest.raises((ExecutionContractError,ValueError)):
+        t037.T037SessionProcessFactory.network_intent.fget(factory)
     if role=='server':
         with pytest.raises((ExecutionContractError,ValueError)):
             server.OwnedServerLauncher(platform_name='darwin').start(None,'project','session',process_factory=factory)
@@ -119,34 +122,37 @@ def test_invalid_intent_refuses_before_directory_compilation_or_process(monkeypa
         class UntouchedPaths:
             def validate(self):pytest.fail('runtime inspected before invalid intent refusal')
         worker=worker_module.PersistentJavaWorker(UntouchedPaths(),state_dir=tmp_path/'not-created',process_factory=factory)
-        with pytest.raises((ExecutionContractError,ValueError)):worker.start()
+        with pytest.raises(worker_module.JavaWorkerError, match='prepared-launch manifest'):worker.start()
         assert not worker.state_dir.exists()
 
 
 def server_start(monkeypatch,tmp_path,reported_port=None,listener=None,factory=None):
-    factory=factory_for() if factory is None else factory
-    runtime=_startup_runtime(tmp_path);process=_StartupProcess();commands=[];reads=[]
-    if reported_port is None:reported_port=str(factory.network_intent.server_listen_port)
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'preflight',lambda self:None)
-    def launch(self,command,**options):
-        commands.append(tuple(command))
-        Path(command[command.index('-portfile')+1]).write_text(reported_port)
-        return process
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',launch)
+    from tests.test_windows_native_child_lifecycle import server_case
+    assert factory is None
+    factory,api,model,processes,launcher,runtime,_=server_case(monkeypatch,tmp_path)
+    commands=api._prepared_commands
+    reads=[]
+    create=api.a.CreateProcessAsUserW
+    def create_with_reported_port(*args):
+        result=create(*args)
+        if reported_port is not None:
+            command=commands[-1]
+            api._prepared_fixture.Path(command[command.index('-portfile')+1]).write_text(reported_port)
+        return result
+    api.a.CreateProcessAsUserW=create_with_reported_port
     def listeners(port):
         reads.append(port)
-        return [(process.pid,listener or CanonicalSocket('127.0.0.1',port))]
-    launcher=server.OwnedServerLauncher(process_factory=factory,platform_name='darwin',
-        process_identity_reader=lambda pid:dict(alive=True,start_epoch_ms=123456),listener_reader=listeners,
-        ready_timeout_s=0.02,poll_interval_s=0.001)
-    return factory,runtime,process,commands,reads,launcher
+        return [(processes[0].pid,listener or CanonicalSocket('127.0.0.1',port))]
+    launcher.listener_reader=listeners
+    return factory,runtime,processes,commands,reads,launcher
 
 
 def test_server_command_and_expected_endpoint_keep_original_factory_binding(monkeypatch,tmp_path):
-    factory,runtime,process,commands,reads,launcher=server_start(monkeypatch,tmp_path)
+    factory,runtime,processes,commands,reads,launcher=server_start(monkeypatch,tmp_path)
     # A mutable instance method/port decoration cannot replace the class accessor.
     factory.server_port=65000;factory.network_endpoint=lambda role:CanonicalSocket('127.0.0.1',65000)
     handle=launcher.start(runtime,'project','session')
+    process,=processes
     assert commands[0][commands[0].index('-port')+1]=='32001'
     assert reads==[32001] and handle.endpoint==handle.expected_endpoint==CanonicalSocket('127.0.0.1',32001)
     assert handle.network_intent.profile_sha256==factory.profile.sha256 and handle.launch_argv==commands[0]
@@ -155,8 +161,9 @@ def test_server_command_and_expected_endpoint_keep_original_factory_binding(monk
 
 @pytest.mark.parametrize('reported',['32002','0','','True','65536','-1'])
 def test_server_misreported_port_retains_unknown_child_without_foreign_listener_query(monkeypatch,tmp_path,reported):
-    factory,runtime,process,commands,reads,launcher=server_start(monkeypatch,tmp_path,reported_port=reported)
+    factory,runtime,processes,commands,reads,launcher=server_start(monkeypatch,tmp_path,reported_port=reported)
     with pytest.raises(server.OwnedServerError) as caught:launcher.start(runtime,'project','session')
+    process,=processes
     assert caught.value.uncertain and caught.value.handle.process is process
     assert caught.value.handle.expected_endpoint==CanonicalSocket('127.0.0.1',32001)
     assert caught.value.handle.endpoint is None and not reads and not process.mutation_calls
@@ -164,91 +171,63 @@ def test_server_misreported_port_retains_unknown_child_without_foreign_listener_
 
 @pytest.mark.parametrize('address',['::1','0.0.0.0','127.0.0.2'])
 def test_server_different_listener_address_is_never_adopted(monkeypatch,tmp_path,address):
-    factory,runtime,process,commands,reads,launcher=server_start(monkeypatch,tmp_path,listener=CanonicalSocket(address,32001))
+    factory,runtime,processes,commands,reads,launcher=server_start(monkeypatch,tmp_path,listener=CanonicalSocket(address,32001))
     with pytest.raises(server.OwnedServerError) as caught:launcher.start(runtime,'project','session')
+    process,=processes
     assert caught.value.uncertain and caught.value.handle.process is process and not process.mutation_calls
 
 
+@pytest.fixture(autouse=True)
+def prepared_consumer_scope(monkeypatch):
+    from tests._prepared_launch_software_fixture import enter_test
+    with ExitStack() as stack:
+        enter_test(stack)
+        yield
+
+
 def worker_start(monkeypatch,tmp_path,fault=None,factory=None):
-    factory=factory_for() if factory is None else factory
-    root=tmp_path/'runtime';jdk=tmp_path/'jdk'
-    (root/'bin').mkdir(parents=True);(root/'apiplugins').mkdir();(jdk/'bin').mkdir(parents=True)
-    (root/'bin/comsolclientpath.txt').write_text('fixture.jar\n');(root/'apiplugins/fixture.jar').write_bytes(b'software')
-    for name in ['java','javac']:(jdk/'bin'/name).write_bytes(b'software')
-    paths=worker_module.JavaWorkerPaths(root,jdk,project_root=tmp_path)
-    worker=worker_module.PersistentJavaWorker(paths,state_dir=tmp_path/'worker',process_factory=factory)
-    from tests.test_windows_suspended_ownership import _launch_api
-    _base,api,events,model=_launch_api(monkeypatch)
-    api.close_job(300)  # Retire the fixture's old Job before binding this actual profile.
-    from tests.test_windows_job_limits import SDK
-    sdk=SDK()  # A fresh SDK Job really starts with zero limits, then is configured once.
-    api.k.CreateJobObjectW=sdk.CreateJobObjectW
-    api.k.QueryInformationJobObject=sdk.QueryInformationJobObject
-    api.k.SetInformationJobObject=sdk.SetInformationJobObject
-    state=dict(birth=(11644473600000+123456)*10000+789,exited=None,reads=[],producer_finished=False)
-    mutations=[];processes=[]
-    def times(handle):
-        if state['producer_finished']:state['reads'].append(handle)
-        return (10,None) if handle==777 else (state['birth'],state['exited'])
-    api.process_times=times
-    raw_close=api.close_handle
-    def native_close(handle):
-        if state['producer_finished'] and handle==200:mutations.append(('close',handle))
-        raw_close(handle);return 1
-    api.k.CloseHandle=native_close
-    api.close_handle=t037._Win32ReadOnlyApi.close_handle.__get__(api)
-    original_terminate=api.terminate_process
-    def terminate(handle,code):
-        mutations.append(('terminate',handle,code));return original_terminate(handle,code)
-    api.terminate_process=terminate
-    original_image=api._open_image
-    api._open_image=lambda path:(*original_image(path)[:4],path)
-    api._hash_image_handle=lambda *args:factory.profile.worker_image_sha256
-    api.process_image_path=lambda handle:state['image_path']
-    api._software_sdk=state
-    api._software_child_model=model;api._software_handle_events=events
-    factory._api=api;factory._job=api.create_job(profile=factory.profile)
-    def software_resume(child,capability):
-        child.note_resume_attempt();child._resume_epoch+=1;return 1
-    monkeypatch.setattr('comsol_mcp._windows_t037_resume.issue_native_resume',lambda *a:object())
-    monkeypatch.setattr('comsol_mcp._windows_t037_resume.resume_native_child',software_resume)
-    commands=[];compile_calls=[];health_calls=[];listener_reads=[]
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'preflight',lambda self:None)
-    def compile(command,**kw):
-        if Path(command[0]).name=='javac' and command[1:]!=['-version']:compile_calls.append(command)
-        else:assert command[1:]==['-version']
-        return NS(returncode=0,stdout='',stderr='')
-    monkeypatch.setattr(worker_module.subprocess,'run',compile)
-    def launch(self,command,**options):
-        commands.append(tuple(command));endpoint=Path(command[command.index('--endpoint-file')+1])
-        if fault=='original_birth_differs':state['birth']-=10000
-        state['image_path']=command[0]
-        process=api.create_suspended_appcontainer_child(command,options,profile=self.profile,
-            job=self._job,role='worker',session_factory=self)
-        state['producer_finished']=True
-        process.software_sdk=state;process.mutation_calls=mutations;processes.append(process)
-        ready=dict(type='ready',host='127.0.0.1',port=factory.network_intent.worker_listen_port,pid=process.pid,process_start_epoch_ms=123456,
-            generation=1,instance_id='software-instance',token=options['env']['COMSOL_MCP_WORKER_TOKEN'])
-        if fault in ('wrong_port','port0','string_port','bool_port'):ready['port']={'wrong_port':32001,'port0':0,'string_port':'32002','bool_port':True}[fault]
-        elif fault in ('IPv6','wide','localhost','empty_host'):ready['host']={'IPv6':'::1','wide':'0.0.0.0','localhost':'localhost','empty_host':''}[fault]
-        elif fault=='wrong_pid':ready['pid']+=1
-        elif fault=='wrong_birth':ready['process_start_epoch_ms']+=1
-        elif fault=='wrong_generation':ready['generation']=2
-        elif fault=='wrong_token':ready['token']='other-token'
-        elif fault=='missing_host':ready.pop('host')
-        endpoint.write_text(json.dumps(ready));return process
-    monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',launch)
-    monkeypatch.setattr(worker_module,'process_identity',lambda pid:dict(alive=True,start_epoch_ms=123456))
-    def listeners(port,**kwargs):
-        process=processes[0]
-        listener_reads.append(port)
-        address='::1' if fault=='listener_IPv6' else '127.0.0.1'
-        pid=process.pid+1 if fault=='listener_wrong_pid' else process.pid
-        return [(pid,CanonicalSocket(address,port))]
-    monkeypatch.setattr(server,'listener_rows',listeners)
-    def health(**kw):health_calls.append(worker.endpoint);return dict(status='HEALTHY')
-    monkeypatch.setattr(worker,'health',health)
-    return factory,worker,processes,commands,compile_calls,health_calls,listener_reads
+    """Use the original software installer, manifest, SCM and factory chain."""
+    from tests._prepared_launch_software_fixture import worker_start as prepared_start
+    assert factory is None  # Each prepared fixture owns its original installed profile.
+    result=prepared_start(monkeypatch,tmp_path,fault if fault=='original_birth_differs' else None)
+    factory,worker,processes,commands,compiled,health,reads=result
+    api=factory._api
+    create=api.a.CreateProcessAsUserW
+    def create_with_ready_fault(*args):
+        value=create(*args)
+        endpoint=worker.state_dir/'worker_endpoint.json'
+        if endpoint.exists():
+            ready=json.loads(endpoint.read_text())
+            if fault in ('wrong_port','port0','string_port','bool_port'):
+                ready['port']={'wrong_port':32001,'port0':0,'string_port':'32002','bool_port':True}[fault]
+            elif fault in ('IPv6','wide','localhost','empty_host'):
+                ready['host']={'IPv6':'::1','wide':'0.0.0.0','localhost':'localhost','empty_host':''}[fault]
+            elif fault=='wrong_pid':ready['pid']+=1
+            elif fault=='wrong_birth':ready['process_start_epoch_ms']+=1
+            elif fault=='wrong_generation':ready['generation']=2
+            elif fault=='wrong_token':ready['token']='other-token'
+            elif fault=='missing_host':ready.pop('host')
+            endpoint.write_text(json.dumps(ready))
+        api._software_sdk['producer_finished']=False
+        return value
+    api.a.CreateProcessAsUserW=create_with_ready_fault
+    original_call=t037.T037SessionProcessFactory.__call__
+    def record_consumer_reads(self,command,**options):
+        child=original_call(self,command,**options)
+        if self is factory:
+            api._software_sdk['producer_finished']=True
+            api._software_sdk['reads'].clear()  # Separate producer checks from consumer readback.
+        return child
+    monkeypatch.setattr(t037.T037SessionProcessFactory,'__call__',record_consumer_reads)
+    if fault in ('listener_IPv6','listener_wrong_pid'):
+        observe=server.listener_rows
+        def listener_fault(port,**kwargs):
+            rows=observe(port,**kwargs)
+            pid,endpoint=rows[0]
+            return [(pid+1 if fault=='listener_wrong_pid' else pid,
+                     CanonicalSocket('::1' if fault=='listener_IPv6' else endpoint.address,endpoint.port))]
+        monkeypatch.setattr(server,'listener_rows',listener_fault)
+    return result
 
 
 def test_full_startup_ready_and_current_os_match_but_original_handle_birth_differs(monkeypatch,tmp_path):
@@ -265,7 +244,7 @@ def test_full_startup_ready_and_current_os_match_but_original_handle_birth_diffe
     with pytest.raises(worker_module.JavaWorkerError):worker.start()
     with pytest.raises(worker_module.JavaWorkerError):worker.close()
     with pytest.raises(worker_module.JavaWorkerError):worker._request({'type':'health'},timeout_s=1)
-    assert len(commands)==len(compiled)==1 and not process.mutation_calls
+    assert len(commands)==1 and not compiled and not process.mutation_calls
 
 
 def test_worker_fixed_listener_command_ready_and_original_binding(monkeypatch,tmp_path):
@@ -319,7 +298,7 @@ def test_full_startup_requires_original_private_owner_not_pid_metadata(monkeypat
     with pytest.raises(worker_module.JavaWorkerError):worker.start()
     with pytest.raises(worker_module.JavaWorkerError):worker.close()
     with pytest.raises(worker_module.JavaWorkerError):worker._request({'type':'health'},timeout_s=1)
-    assert len(commands)==len(compiled)==1 and not process.mutation_calls
+    assert len(commands)==1 and not compiled and not process.mutation_calls
 
 
 def test_original_owner_producer_error_retains_factory_return_before_ready_or_rpc(monkeypatch,tmp_path):
@@ -335,7 +314,7 @@ def test_original_owner_producer_error_retains_factory_return_before_ready_or_rp
     assert not reads and not health and not process.mutation_calls
     with pytest.raises(worker_module.JavaWorkerError):worker.start()
     with pytest.raises(worker_module.JavaWorkerError):worker.close()
-    assert len(commands)==len(compiled)==1 and not process.mutation_calls
+    assert len(commands)==1 and not compiled and not process.mutation_calls
 
 
 @pytest.mark.parametrize('fault',['birth_differs_below_ms','birth_bool','birth_zero','times_none','times_list',
@@ -408,12 +387,12 @@ def test_worker_ready_mismatch_preserves_unknown_no_rpc_restart_or_kill(monkeypa
     if fault not in ('listener_IPv6','listener_wrong_pid'):assert not reads
     with pytest.raises(worker_module.JavaWorkerError):worker.start()
     with pytest.raises(worker_module.JavaWorkerError):worker.close()
-    assert len(commands)==len(compiled)==1 and worker._process is process and not process.mutation_calls
+    assert len(commands)==1 and not compiled and worker._process is process and not process.mutation_calls
 
 
 def test_worker_T037_does_not_adopt_endpoint_json_or_mutated_factory(monkeypatch,tmp_path):
     factory,worker,processes,commands,compiled,health,reads=worker_start(monkeypatch,tmp_path)
-    worker.state_dir.mkdir();cache=worker.state_dir/'worker_endpoint.json';cache.write_text('{}')
+    worker.state_dir.mkdir(exist_ok=True);cache=worker.state_dir/'worker_endpoint.json';cache.write_text('{}')
     with pytest.raises(worker_module.JavaWorkerError):worker.start()
     assert not commands and not compiled and not health and cache.read_text()=='{}'
     cache.unlink();worker._process_factory=factory_for()
@@ -422,15 +401,23 @@ def test_worker_T037_does_not_adopt_endpoint_json_or_mutated_factory(monkeypatch
 
 
 def test_ordinary_nonT037_still_requests_port_zero_and_ignores_decorative_intent(monkeypatch,tmp_path):
-    factory,worker,processes,commands,compiled,health,reads=worker_start(monkeypatch,tmp_path)
+    factory=factory_for();commands=[];process=_StartupProcess()
+    paths=NS(validate=lambda:None,classpath=lambda:('fixture','hash',1,'jars'),
+        compilation_cache_fingerprint=lambda *args:('cache',{}),executable=lambda name:name,
+        private_prefs=None,classpath_separator=':',global_lock_root=tmp_path,
+        resolved_global_lock_root=tmp_path)
+    monkeypatch.setattr(worker_module.subprocess,'run',lambda *a,**kw:NS(returncode=0,stderr=''))
     def ordinary(command,**options):
-        return t037.T037SessionProcessFactory.__call__(factory,command,**options)
+        commands.append(tuple(command))
+        Path(command[command.index('--endpoint-file')+1]).write_text(json.dumps(dict(
+            type='ready',host='127.0.0.1',port=31555,pid=process.pid,
+            generation=1,token=options['env']['COMSOL_MCP_WORKER_TOKEN'])))
+        return process
     ordinary.network_intent=factory.network_intent
-    worker=worker_module.PersistentJavaWorker(worker.paths,state_dir=tmp_path/'ordinary',process_factory=ordinary)
+    worker=worker_module.PersistentJavaWorker(paths,state_dir=tmp_path/'ordinary',process_factory=ordinary)
     monkeypatch.setattr(worker,'health',lambda **kw:dict(status='HEALTHY'))
     worker.start()
-    process=processes[0]
-    assert commands[0][commands[0].index('--port')+1]=='0' and not reads
+    assert commands[0][commands[0].index('--port')+1]=='0' and worker._process is process
     dirs=server._server_directories(tmp_path/'uncreated')
     argv=server.build_server_command(dirs,platform_name='darwin',validate_launcher=False,process_factory=ordinary)
     assert argv[argv.index('-port')+1]=='0'
@@ -477,19 +464,40 @@ def test_valid_network_intent_does_not_unlock_existing_preflight_or_create_defau
 
 
 def test_both_commands_follow_one_factory_and_changed_profile_without_port_constants(monkeypatch,tmp_path):
-    host=factory_for().profile.host_resource_profile;grants=list(host.windows_isolation.wfp_grants)
-    grants[0]=replace(grants[0],remote_ports=(32111,));grants[1]=replace(grants[1],local_ports=(32111,))
-    grants[2]=replace(grants[2],local_ports=(32112,))
-    factory=factory_for(replace(host,windows_isolation=replace(host.windows_isolation,wfp_grants=tuple(grants))))
-    factory,runtime,child,commands,reads,launcher=server_start(monkeypatch,tmp_path/'server',factory=factory)
-    handle=launcher.start(runtime,'project','session')
-    factory,worker,processes,argv,compiled,health,listeners=worker_start(monkeypatch,tmp_path/'worker',factory=factory)
-    worker.start()
-    process=processes[0]
-    assert commands[0][commands[0].index('-port')+1]=='32111'
-    assert argv[0][argv[0].index('--port')+1]=='32112'
-    assert handle.network_intent==worker._network_intent==factory.network_intent
-    assert worker._original_process_factory is factory and reads==[32111] and listeners==[32112]
+    import ntpath
+    from tests import _prepared_launch_software_fixture as prepared
+    from tests.test_managed_stop_origin import _prepared_scoped_chain, _start, _stop
+    from comsol_mcp._windows_scm_config_materialization import CONFIG_PATHS
+    original_plan=prepared.v3_plan
+    def changed_plan():
+        document,sources=original_plan()
+        grants=document['provisioning']['templates'][CONFIG_PATHS[0]]['host_resource_profile']['windows_isolation']['wfp_grants']
+        grants[0]['remote_ports']=[32111];grants[1]['local_ports']=[32111];grants[2]['local_ports']=[32112]
+        return document,sources
+    monkeypatch.setattr(prepared,'v3_plan',changed_plan)  # Before installer freezes its signed input.
+    with _prepared_scoped_chain(monkeypatch) as ctx:
+        daemon,project=ctx['daemon'],ctx['project_id']
+        started=_start(daemon,project,'changed-listeners-start');assert started['success'],started
+        sid=started['data']['session_id'];key=(project,sid)
+        factory=daemon._session_t037_process_factories[key];handle=daemon._session_server_handles[key]
+        api=ctx['sdk_api'];env=api._prepared_fixture;manifest=env.manifest;P=env.Path
+        state=P(env.profile.workspace_root)/'worker-second';locks=P(env.profile.workspace_root)/'locks'
+        state.mkdir(parents=True,exist_ok=True);locks.mkdir(parents=True,exist_ok=True)
+        paths=worker_module.JavaWorkerPaths(P(manifest.vendor_source_root),
+            P(ntpath.dirname(ntpath.dirname(manifest.jdk_files['java']['source_path']))),
+            project_root=P(env.profile.workspace_root),global_lock_root=locks,platform_name='nt')
+        worker=worker_module.PersistentJavaWorker(paths,state_dir=state,process_factory=factory)
+        assert worker.start()['status']=='HEALTHY'
+        commands=api._prepared_commands
+        server_command,worker_command=commands[-2:]
+        assert server_command[server_command.index('-port')+1]=='32111'
+        assert worker_command[worker_command.index('--port')+1]=='32112'
+        assert handle.network_intent==worker._network_intent==factory.network_intent
+        assert worker._original_process_factory is factory
+        assert t037._native_g2_session_launch_owner(worker._process).session_factory is factory
+        worker.close()
+        stopped=_stop(daemon,project,sid,ctx['authorization_ref'],'changed-listeners-stop')
+        assert stopped['success'],stopped
 
 
 def test_mutated_worker_port_and_decorative_fields_cannot_redirect_rpc(monkeypatch,tmp_path):

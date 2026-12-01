@@ -132,6 +132,8 @@ def test_v2_cli_captures_real_runtime_argv0_without_engine_birth(tmp_path):
     install=w24.INSTALL_ROOT;jdk=w24.JAVA11
     if not packages.is_dir() or not (install/'readme.txt').is_file() or not jdk.is_dir():
         pytest.skip('exact Python site-packages, COMSOL readme, or JDK11 is unavailable')
+    if os.environ.get('COMSOL_MCP_REQUIRE_TMPDIR_ISOLATION') == '1' and Path(tempfile.gettempdir()).resolve() != Path('/private/tmp'):
+        pytest.skip('real no-site binding requires a direct /private/tmp namespace outside the isolated TMPDIR')
     root=Path(tempfile.mkdtemp(prefix='cv3-runtime-v2-binding-',dir='/private/tmp')).resolve()
     root.chmod(0o700)
     authority=root/'RUNTIME_BINDING.json'
@@ -167,6 +169,8 @@ def test_external_no_site_execute_once_check_only_uses_original_v2_verifier():
     if (sys.version_info[:2]!=(3,12) or not packages.is_dir()
             or not (install/'readme.txt').is_file() or not jdk.is_dir()):
         pytest.skip('exact Python 3.12 site-packages, COMSOL readme, or JDK11 is unavailable')
+    if os.environ.get('COMSOL_MCP_REQUIRE_TMPDIR_ISOLATION') == '1' and Path(tempfile.gettempdir()).resolve() != Path('/private/tmp'):
+        pytest.skip('real no-site binding requires a direct /private/tmp namespace outside the isolated TMPDIR')
     root=Path(tempfile.mkdtemp(prefix='cv3-w24-external-checkonly-',dir='/private/tmp')).resolve()
     root.chmod(0o700)
     temp_root=root/'tmp';home=root/'empty-home'
@@ -277,7 +281,10 @@ else:
 
 @pytest.fixture
 def case(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix='cv3-bind-', dir='/private/tmp')).resolve()
+    temp_parent = Path(tempfile.gettempdir()).resolve()
+    original_path = binding.Path
+    monkeypatch.setattr(binding, 'Path', lambda value: temp_parent if value == '/private/tmp' else original_path(value))
+    root = Path(tempfile.mkdtemp(prefix='cv3-bind-', dir=temp_parent)).resolve()
     root.chmod(0o700)
     repo = root/'repo'; repo.mkdir()
     for directory in ('tools','tests','comsol_mcp'):
@@ -346,8 +353,14 @@ def test_w23_fresh_argv_approval_and_literal_identity(case):
     freeze={'fresh_runtime_binding':packet,'source_manifest_sha256':'s','read_only_call_plan':{},'approval_path_expected':str(approval_path)}
     argv=w23._native_argv(root/'freeze.json','f',approval_path,w23.SOURCE_MODEL,root/'work',root/'native',packet)
     assert '/fresh/python' in argv and str(w23.EXPECTED_PYTHON) not in argv
-    approval={'status':'ROOT_APPROVED_FOR_EXACT_FROZEN_CANDIDATE','activity_id':w23._activity(freeze),'candidate_id':w23.CANDIDATE_ID,'candidate_revision':w23.CANDIDATE_REVISION,'freeze_sha256':'f','source_manifest_sha256':'s','native_argv_sha256':w23.sha256_json(argv),'runtime_binding_sha256':packet['binding_sha256'],'max_owned_server_processes':1,'max_worker_sessions':1,'max_gui_processes':0,'max_study_run_calls':0,'max_solver_run_calls':0,'max_seconds_from_server_birth':1800,'cleanup_reserve_seconds':120,'retry_unknown_or_nonterminal_worker_request':False,'read_only_call_plan_sha256':w23.sha256_json({}),'exact_native_invocation':{'argv':argv,'cwd':str(w23.REPO),'environment':w23._native_environment(packet)}}
+    approval={'status':'ROOT_APPROVED_FOR_EXACT_FROZEN_CANDIDATE','activity_id':w23._activity(freeze),'candidate_id':w23.CANDIDATE_ID,'candidate_revision':w23.CANDIDATE_REVISION,'freeze_sha256':'f','source_manifest_sha256':'s','native_argv_sha256':w23.sha256_json(argv),'runtime_binding_sha256':packet['binding_sha256'],'max_owned_server_processes':1,'max_worker_sessions':1,'max_gui_processes':0,'max_study_run_calls':0,'max_solver_run_calls':0,'max_result_at_points_calls':8,'max_seconds_from_server_birth':1800,'cleanup_reserve_seconds':120,'retry_unknown_or_nonterminal_worker_request':False,'read_only_call_plan_sha256':w23.sha256_json({}),'exact_native_invocation':{'argv':argv,'cwd':str(w23.REPO),'environment':w23._native_environment(packet)}}
     w23._validate_approval(approval,freeze,'f',argv)
+    for value in (None, 7, 9):
+        bad=dict(approval)
+        if value is None: bad.pop('max_result_at_points_calls')
+        else: bad['max_result_at_points_calls']=value
+        with pytest.raises(RuntimeError,match='max_result_at_points_calls'):
+            w23._validate_approval(bad,freeze,'f',argv)
     script=root/'fresh-literal.zsh'
     header='\n'.join(['#!/bin/zsh','test -f '+shlex.quote(str(approval_path)),
                        'test ! -L '+shlex.quote(str(approval_path)),'cd '+shlex.quote(str(w23.REPO))])+'\n'
@@ -372,6 +385,8 @@ def test_w23_fresh_real_execute_prebirth_reaches_only_sentinel(monkeypatch):
     seed=os.environ.get('W23_OFFLINE_CLASS_TEST_SEED')
     if not seed:
         pytest.skip('actual SDK seed required; no fabricated class receipt')
+    if os.environ.get('COMSOL_MCP_REQUIRE_TMPDIR_ISOLATION') == '1' and Path(tempfile.gettempdir()).resolve() != Path('/private/tmp'):
+        pytest.skip('real prebirth binding requires a direct /private/tmp namespace outside the isolated TMPDIR')
     root=Path(tempfile.mkdtemp(prefix='cv3-w23-fresh-test-',dir='/private/tmp')).resolve();root.chmod(0o700)
     try:
         python=Path(os.sys.executable)
@@ -393,7 +408,7 @@ def test_w23_fresh_real_execute_prebirth_reaches_only_sentinel(monkeypatch):
                   'candidate_revision':w23.CANDIDATE_REVISION,'freeze_sha256':sha,'source_manifest_sha256':freeze['source_manifest_sha256'],
                   'native_argv_sha256':w23.sha256_json(argv),'runtime_binding_sha256':packet['binding_sha256'],
                   'max_owned_server_processes':1,'max_worker_sessions':1,'max_gui_processes':0,'max_study_run_calls':0,
-                  'max_solver_run_calls':0,'max_seconds_from_server_birth':1800,'cleanup_reserve_seconds':120,
+                  'max_solver_run_calls':0,'max_result_at_points_calls':8,'max_seconds_from_server_birth':1800,'cleanup_reserve_seconds':120,
                   'retry_unknown_or_nonterminal_worker_request':False,'read_only_call_plan_sha256':w23.sha256_json({}),
                   'exact_native_invocation':{'argv':argv,'cwd':str(w23.REPO),'environment':w23._native_environment(packet)},
                   'issued_by':'SYNTHETIC_UNIT_TEST_ONLY_NATIVE_BOUNDARY_REPLACED'}

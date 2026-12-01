@@ -135,7 +135,11 @@ def storage():
 if phase=='seed':
  home.mkdir(mode=0o700,exist_ok=False)
  assert not seed_path.exists() and not path.exists()
+ config_path=(home/'synthetic-user-config.json').absolute()
+ config_bytes=b'{"synthetic_only":true,"settings":{"display_units":"um","autosave":false}}\n'
+ with config_path.open('xb') as config_file: config_file.write(config_bytes)
  store=OperationStore(path); seed={'operations':{}}
+ seed['user_configuration']={'path':str(config_path),'sha256':hashlib.sha256(config_bytes).hexdigest()}
  for key,status in [('terminal','SUCCEEDED'),('unknown','UNKNOWN')]:
   op,replay=store.begin(request_id='w26-'+key,idempotency_key='w26-'+key,request_hash='hash-'+key,operation='synthetic.release.'+key,metadata={'synthetic_only':True})
   assert replay is False
@@ -151,6 +155,11 @@ if phase=='seed':
  print(json.dumps({'success':True,'phase':phase,'seed_sha256':hashlib.sha256(seed_path.read_bytes()).hexdigest(),'storage':seed['storage']}))
 else:
  seed=json.loads(seed_path.read_text()); before=storage()
+ config=seed.get('user_configuration')
+ config_verified=False
+ if config is not None:
+  assert hashlib.sha256(pathlib.Path(config['path']).read_bytes()).hexdigest()==config['sha256'], 'synthetic user configuration changed'
+  config_verified=True
  store=OperationStore(path)
  try:
   full_phase=phase in ('candidate-full','restored-full')
@@ -181,13 +190,15 @@ else:
   observation=store.get_operation(unknown['operation_id'])
   assert observation['status']=='UNKNOWN' and observation['finished_at'] is None
   assert observation['result']['safe_retry'] is False and observation['result']['requires_model_reconciliation'] is True
+  unknown_job=store.job(unknown['job_id'])
+  assert unknown_job['status']=='UNKNOWN'
   reconciled=[]
   if phase in ('candidate','candidate-full'):
    reconciled=store.reconcile_after_restart()
-   assert reconciled==[unknown['job_id']]
-   after=store.get_operation(unknown['operation_id'])
-   assert after['status']=='RECONCILING' and after['finished_at'] is None and after['result']==observation['result']
-   assert store.job(unknown['job_id'])['status']=='RECONCILING'
+   assert unknown['job_id'] not in reconciled
+   assert store.get_operation(unknown['operation_id'])==observation
+   assert store.job(unknown['job_id'])==unknown_job
+   assert all(store.job(job_id)['status']=='RECONCILING' for job_id in reconciled)
    assert store.get_operation(terminal['operation_id'])==old_terminal
    if not full_phase:
     assert store.db.execute('SELECT COUNT(*) FROM operations').fetchone()[0]==2
@@ -195,7 +206,7 @@ else:
   elif phase not in ('restored','restored-full'): raise AssertionError('unknown data phase')
  finally: store.close()
  after=storage()
- print(json.dumps({'success':True,'phase':phase,'before_storage':before,'after_storage':after,'reconciled_job_ids':reconciled,'old_data_verified':True,'idempotency_verified':True,'unknown_safe_retry_false_verified':True,'engine_scope':'NOT_INVOKED_FIXED_OPERATION_STORE_PROFILE'}))
+ print(json.dumps({'success':True,'phase':phase,'before_storage':before,'after_storage':after,'reconciled_job_ids':reconciled,'old_data_verified':True,'idempotency_verified':True,'unknown_safe_retry_false_verified':True,'user_config_preserved_verified':config_verified,'engine_scope':'NOT_INVOKED_FIXED_OPERATION_STORE_PROFILE'}))
 '''
 
 
@@ -572,7 +583,11 @@ class Lifecycle:
             raise self.release.ReleaseError("full backup is not bound to the exact registered MPH bytes")
         self.backup_verified = verified
         self.backup_manifest_sha256 = self.release.sha256_file(self.backup_manifest)
-        self.checked("candidate-code-reopen", py, DATA_SCRIPT, ["candidate-full", str(self.home), str(self.seed)])
+        candidate_data = self.checked("candidate-code-reopen", py, DATA_SCRIPT, ["candidate-full", str(self.home), str(self.seed)])
+        self.user_config_after_upgrade = candidate_data.get("user_config_preserved_verified") is True
+        if not self.user_config_after_upgrade:
+            self.failures.append("user-config-after-upgrade-unverified")
+            raise self.release.ReleaseError("synthetic user configuration was not verified after upgrade and backup")
         failure = self.process("controlled-failure", py, FAILURE_SCRIPT, [])
         if (failure.get("exit_code") != 73 or
                 failure.get("stdout", "").strip() != json.dumps({"controlled_failure": "w26-after-candidate-reopen"}) or
@@ -670,6 +685,9 @@ class Lifecycle:
                 self.verify_seed()
                 restored = self.checked("old-independent-reopen", py, DATA_SCRIPT,
                                         ["restored-full", str(self.restored_home), str(self.seed)])
+                self.user_config_after_rollback = restored.get("user_config_preserved_verified") is True
+                if not self.user_config_after_rollback:
+                    raise self.release.ReleaseError("synthetic user configuration was not verified after restore and rollback")
                 self.restored_pass = True
                 self.restored_storage = restored["before_storage"]
             except Exception as exc:
@@ -723,6 +741,13 @@ class Lifecycle:
                 "input_manifests": [{"path": str(self.evidence / name), "sha256": self.release.sha256_file(self.evidence / name)}
                                     for name in ("old-wheel-input.json", "candidate-wheel-input.json")],
                 "old_generated_seed_sha256": getattr(self, "seed_sha256", None),
+                "user_configuration": {
+                    "scope": "synthetic configuration retained in the original control home",
+                    "after_upgrade_and_backup": "PASS" if getattr(self, "user_config_after_upgrade", False) else "NOT_VERIFIED",
+                    "after_restore_and_rollback": "PASS" if getattr(self, "user_config_after_rollback", False) else "NOT_VERIFIED",
+                    "after_uninstall": "NOT_RUN",
+                    "included_in_full_backup": False,
+                },
                 "registered_model": self.project_artifact,
                 "backup_storage": self.backup_verified,
                 "full_restore": self.full_restore_receipt,

@@ -1116,6 +1116,7 @@ class _DaemonResourceWorker:
         self.parameters = {}
         self.comments = {}
         self.readback_override = None
+        self.inventory_complete = True
         self._event_callback = None
 
     def client(self):
@@ -1167,7 +1168,12 @@ class _DaemonResourceWorker:
             method = payload["method"]
             args = payload.get("args", [])
             handle = payload["handle"]
-            if method == "param" and handle.startswith("model:"):
+            if method in {"func", "component"} and handle.startswith("model:") and not args:
+                result = {"$worker_handle": f"{handle}:inventory:{method}",
+                          "generation": self.generation, "java_type": "List"}
+            elif method == "tags" and ":inventory:" in handle:
+                result = [] if self.inventory_complete else None
+            elif method == "param" and handle.startswith("model:"):
                 result = {"$worker_handle": f"{handle}:param", "generation": self.generation,
                           "java_type": "ParamCollection"}
             elif method == "feature" and handle.startswith("model:") and len(args) == 1:
@@ -1363,10 +1369,12 @@ def test_control_daemon_reserves_before_running_then_releases_only_after_termina
         job_id = result["execution"]["job_id"]
         job = daemon.store.job(job_id)
         assert result["success"] is True, result
-        assert len(daemon.worker.submitted) == 7
+        assert len(daemon.worker.submitted) == 12
         kinds = [kind for kind, _payload in daemon.worker.submitted]
-        assert kinds.count("model") == 1 and kinds.count("call") == 6
+        assert kinds.count("model") == 2  # inventory and parameter dispatch
         methods = [payload["method"] for kind, payload in daemon.worker.submitted if kind == "call"]
+        assert methods.count("func") == 1 and methods.count("component") == 1
+        assert methods.count("tags") == 2
         assert methods.count("set") == 1 and methods.count("get") == 1
         assert job["status"] == "SUCCEEDED"
         reservation_rows = [item for bound_job, item in resources._load_reservations(daemon.store.db).values()
@@ -1383,6 +1391,25 @@ def test_control_daemon_reserves_before_running_then_releases_only_after_termina
         assert len(reservation_indexes) == 2
         assert names.index("SUCCEEDED") < reservation_indexes[1] < names.index("W26DiskReservationReleased")
         assert "W26DiskReservationReleased" in names
+    finally:
+        daemon.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX trusted config and storage provider; Windows adapter NOT_RUN")
+def test_control_daemon_refuses_incomplete_external_function_inventory(tmp_path, monkeypatch):
+    from comsol_mcp import _g3_ops
+
+    monkeypatch.setattr(_g3_ops, "REQUIRES_ISOLATION", frozenset())
+    daemon, request, _project, _project_id, _profile, _config = _daemon_disk_environment(tmp_path)
+    daemon.worker.inventory_complete = False
+    try:
+        result = daemon.dispatch(request)
+        assert result["success"] is False
+        assert result["error"]["code"] == "PERMISSION_DENIED"
+        assert "External function inventory is incomplete" in result["error"]["message"]
+        methods = [payload["method"] for kind, payload in daemon.worker.submitted if kind == "call"]
+        assert "tags" in methods
+        assert "set" not in methods
     finally:
         daemon.close()
 
@@ -1610,7 +1637,7 @@ def test_control_daemon_unknown_keeps_reservation_across_restart(tmp_path, monke
     restarted = ControlDaemon(home, disk_resource_config=config_path)
     try:
         recovered = restarted.store.job(job_id)
-        assert recovered["status"] == "RECONCILING"
+        assert recovered["status"] == "UNKNOWN"
         reservation_rows = [item for bound_job, item in resources._load_reservations(restarted.store.db).values()
                             if bound_job == job_id]
         assert len(reservation_rows) == 1 and reservation_rows[0]["status"] == "RESERVED"
@@ -1958,7 +1985,7 @@ def test_memory_unknown_reservation_survives_restart_and_counts_other_projects(t
             restarted.store.db).values() if bound_job == job_id]
         assert len(rows) == 1 and rows[0]["status"] == "RESERVED"
         assert restarted._memory_resource_coordinator.active_reserved_bytes() == 1
-        assert restarted.store.job(job_id)["status"] == "RECONCILING"
+        assert restarted.store.job(job_id)["status"] == "UNKNOWN"
     finally:
         restarted.close()
 

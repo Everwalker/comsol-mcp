@@ -3,6 +3,8 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+import pytest
+
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import SessionLedger
 from comsol_mcp._execution_service import ExecutionService
@@ -18,7 +20,29 @@ class NoEngineSnapshot:
         raise AssertionError(f"unbound synthetic report must not snapshot model {model_tag}")
 
 
-def test_daemon_project_report_authorization_and_publication(tmp_path, monkeypatch):
+@pytest.fixture
+def synthetic_comsol_help_roots(monkeypatch):
+    from comsol_mcp import _managed_backend
+
+    monkeypatch.setattr(
+        _managed_backend,
+        "default_comsol_help_roots",
+        lambda project_root: (project_root,),
+    )
+
+
+@pytest.fixture
+def unbound_report_runtime(monkeypatch):
+    from comsol_mcp import _server
+
+    # This test uses a synthetic unbound session. Do not inherit a legacy
+    # process-global model left by an earlier test; monkeypatch restores it.
+    monkeypatch.setattr(_server.session_server, "_current_model", None)
+
+
+def test_daemon_project_report_authorization_and_publication(
+    tmp_path, monkeypatch, synthetic_comsol_help_roots, unbound_report_runtime
+):
     root = tmp_path / "projects"
     root.mkdir()
     service = ExecutionService(SessionLedger("report-session", "test-server"), NoEngineSnapshot(), project_root=root)
@@ -39,6 +63,7 @@ def test_daemon_project_report_authorization_and_publication(tmp_path, monkeypat
         }, "execution": {"project_id": project["project_id"], "session_id": "report-session",
                          "request_id": "report-request", "idempotency_key": "report-idempotency"}})
         assert result["success"] is True, result
+        assert service.ledger._models == {}, "synthetic report dispatch must remain unbound"
         assert result["data"]["numerical_verification_status"] == "UNVERIFIED"
         assert (project_root / "report.json").is_file()
         assert (project_root / "report.md").is_file()

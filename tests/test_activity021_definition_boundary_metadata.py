@@ -58,17 +58,33 @@ def test_actual020_all_three_jobs_and_field_unknown_flags_exact_source_replay(tm
     raw=json.loads(RAW.read_text());assert [r['whole_job']['status'] for r in raw]==['SUCCEEDED','SUCCEEDED','UNKNOWN']
     failed=[e for e in raw[2]['whole_job']['events'] if e['event']=='worker_request' and e['metadata'].get('phase')=='observed' and e['metadata']['reply'].get('ok') is False]
     assert len(failed)==1 and failed[0]['metadata']['metadata']['method']=='run';original=failed[0]['metadata']['reply'];assert original['failure']['execution_state_unknown'] is True and 'ewfd.Ex' in original['failure']['message']
+    # The current managed contract requires trusted_code when the synthetic
+    # model's external-function inventory is incomplete. Grant that authority
+    # through the real host and project gates so this replay reaches Worker.run.
+    monkeypatch.setenv('COMSOL_MCP_TRUSTED_CODE','1');monkeypatch.setenv('COMSOL_MCP_HOST_CONTROL','1')
     options={'expressions':list(runner.RAW_FIELD_EXPRESSIONS),'unit':list(runner.FIELD_REQUESTED_UNITS),'points':[{'x':8.0,'y':-8+16*i/320} for i in range(321)]}
     d,s,r,p,sdk,args,requests,used,faults,consume=_setup(tmp_path,monkeypatch,**options)
+    s.ledger.permissions.update({'trusted_code','host_control'})
+    grant=d.dispatch({'operation':'project.policy_set','arguments':{'project_id':p,'policy':{'permissions':['inspect','project_write','compute','trusted_code']},'authorization_ref':'source-replay-test-authority'},'execution':{'request_id':'source-replay-grant','idempotency_key':'source-replay-grant'}})
+    assert grant['success'] is True,grant
+    assert 'trusted_code' in d.project_authority.authorize_operation(p,'trusted_code')['policy']['permissions']
     transport=d.backend.worker._request;actual=[]
-    def replay(body,timeout_s=None):
+    def replay(body,timeout_s=None,**request_options):
         if body.get('method')=='run':
             result=copy.deepcopy(original);result['request_id']=body['request_id'];result['type']=body['type'];actual.append({'current_request':body,'original_actual020_reply':original,'source_rebased_reply':result});return result
-        return transport(body,timeout_s)
+        return transport(body)
     d.backend.worker._request=replay
     try:
         result=_call(d,r,p,args,'source020-new-field-reproduction-key',1)
         assert len(actual)==1 and result['success'] is False and result['error']['code']=='EXECUTION_STATE_UNKNOWN'
+        assert result['error']['safe_retry'] is False and s.ledger._models['Model'].revision==2
+        replayed=actual[0]['source_rebased_reply'];current=actual[0]['current_request']
+        assert current['type']=='call' and current['method']=='run'
+        assert actual[0]['original_actual020_reply']==original
+        assert replayed['request_id']==current['request_id'] and replayed['failure']==original['failure']
+        assert replayed['failure']['execution_state_unknown'] is True
+        assert any(q.get('method')=='create' and len(q.get('args',[]))>1 and q['args'][1]=='Interp' for q in requests)
+        assert any(q.get('method')=='remove' for q in requests)
         assert not any(q.get('method')=='getData' for q in requests)
         _capture('actual020-field-unknown-reproduction',{'source_only':True,'native':'NOT_RUN','actual020_three_jobs':raw,'transport_boundary_other_replies':'recorded019/syntheticfieldsetup; no actual definition/normal evidence','failed_run_reply_preserved':actual,'real_production_response':result,'consume':consume,'definitions':'NOT_RUN','normal_side':'NOT_RUN'})
     finally:d.close()

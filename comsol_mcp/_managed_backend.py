@@ -13,7 +13,6 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from typing import Any, Mapping
 from uuid import uuid4
@@ -106,18 +105,49 @@ def _t18_safe_diagnostics(value: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _t18_safe_snapshot(value: Any, model_tag: str) -> dict[str, Any]:
+def _t18_safe_snapshot(value: Any, model_tag: str, worker_identity: Any = None) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
     safe: dict[str, Any] = {}
     if value.get("model_tag") == model_tag:
         safe["model_tag"] = model_tag
     fingerprint = value.get("fingerprint")
-    if type(fingerprint) is str and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", fingerprint):
+    if type(fingerprint) is str and re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", fingerprint):
         safe["fingerprint"] = fingerprint
     counter = value.get("external_event_counter")
     if type(counter) is int and counter >= 0:
         safe["external_event_counter"] = counter
+    # Publish an epoch only if the Worker snapshot agrees with the backend's
+    # independently established connection identity.  Its raw endpoint stays
+    # private; the public server id is the connection-derived hash, never a
+    # value copied from the caller's ModelRef.
+    if isinstance(worker_identity, Mapping) and value.get("model_tag") == model_tag:
+        instance = value.get("instance_id")
+        generation = value.get("generation")
+        endpoint = value.get("server_instance_id")
+        server_id = worker_identity.get("server_instance_id")
+        if (type(instance) is str and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", instance)
+                and type(generation) is int and generation > 0
+                and value.get("worker_instance_id", instance) == instance
+                and worker_identity.get("worker_instance_id") == instance
+                and worker_identity.get("connection_epoch") == generation
+                and isinstance(endpoint, str) and endpoint
+                and worker_identity.get("endpoint") == endpoint
+                and type(server_id) is str and re.fullmatch(r"[0-9a-f]{64}", server_id)):
+            peer = worker_identity.get("observed_peer")
+            if isinstance(peer, Mapping):
+                address, port = peer.get("address"), peer.get("port")
+                version = worker_identity.get("remote_engine_version")
+                if isinstance(address, str) and type(port) is int and isinstance(version, str) and version:
+                    material = "\0".join((address, str(port), instance, str(generation), version))
+                    expected = hashlib.sha256(material.encode("utf-8")).hexdigest()
+                else:
+                    expected = None
+            else:
+                expected = hashlib.sha256(f"{endpoint}:{instance}:{generation}".encode()).hexdigest()
+            if expected == server_id:
+                safe.update(instance_id=instance, worker_instance_id=instance,
+                            generation=generation, server_instance_id=server_id)
     return safe
 
 
@@ -1355,8 +1385,16 @@ class ManagedBackend:
             if not root or not java:
                 raise ExecutionContractError("RUNTIME_CONFIGURATION_REQUIRED", "COMSOL_ROOT and COMSOL_JAVA_HOME must be configured")
             digest = hashlib.sha256(key.encode()).hexdigest()
-            lock_root = Path(tempfile.gettempdir()) / f"comsol-mcp-{os.getuid() if hasattr(os, 'getuid') else 'user'}"
-            self.server_lock = ProcessLock(lock_root / f"server-{digest}.lock")
+            from ._lock_coordination import check_legacy_lock, lock_root, prepare_lock_root
+            root_dir = lock_root()
+            prepare_lock_root(root_dir)
+            self.server_lock = ProcessLock(root_dir / f"server-{digest}.lock")
+            try:
+                check_legacy_lock(key, worker=False)
+            except Exception:
+                self.server_lock.close()
+                self.server_lock = None
+                raise
             prefs = os.environ.get("COMSOL_PREFS_DIR")
             paths = JavaWorkerPaths(Path(root), Path(java), Path(prefs) if prefs else None,
                                     project_root=self.project_root)
@@ -1550,6 +1588,10 @@ class ManagedBackend:
             supplied_args = arguments.get("arguments", {})
             if not isinstance(supplied_args, Mapping):
                 raise ExecutionContractError("INVALID_REQUEST", "registry call arguments must be an object")
+            if inner in {"code.inspect_run", "code_inspect_run"}:
+                project_id = execution.get("project_id")
+                if not isinstance(project_id, str) or not project_id.strip():
+                    raise ExecutionContractError("PROJECT_IDENTITY_REQUIRED", "code.inspect_run requires execution.project_id")
             if inner in {"metric.define", "metric.list", "metric.evaluate", "metric.remove", "metric.compare"}:
                 nested_identity = {"project_id", "session_id", "model_ref", "expected_revision", "idempotency_key", "request_id"}
                 present = sorted(nested_identity.intersection(supplied_args))
@@ -1789,10 +1831,20 @@ class ManagedBackend:
                 bound_model = self.worker.client().model(ref.model_tag)
                 _set_current_model(bound_model, origin="bound-request")
             actual = {"run_study_async": "run_study", "start_visible_main_workflow_async": "start_visible_main_workflow"}.get(operation, operation)
-            self._require_external_execution_authority(
-                actual, arguments, model_tag=ref.model_tag if ref is not None else None,
-                project_id=execution.get("project_id"),
-            )
+            # The stage queue is serialized throughout this preflight and the
+            # following dispatch.  Keep the actual Worker events and bind the
+            # inventory protocol to the already resolved Model handle/epoch.
+            if stage_marker is not None:
+                backend_binding["inventory_read"] = True
+            try:
+                self._require_external_execution_authority(
+                    actual, arguments, model_tag=ref.model_tag if ref is not None else None,
+                    project_id=execution.get("project_id"),
+                    bound_model=bound_model if stage_marker is not None else None,
+                )
+            finally:
+                if stage_marker is not None:
+                    backend_binding.pop("inventory_read", None)
             # Validate configured paths too, not only paths present in this request.
             # A pathless model_create does not consume either workflow path.
             if self.worker is not None and actual != "model_create":
@@ -1965,12 +2017,13 @@ class ManagedBackend:
         effect = str(EFFECTS.get(operation, "")).upper()
         return effect in {"EVALUATE", "COMPUTE"} and operation not in _EXTERNAL_SAFE_GEOMETRY_EVALUATIONS
 
-    def _external_function_present(self, model_tag: str) -> bool:
+    def _external_function_present(self, model_tag: str, *, bound_model: Any = None) -> bool:
         """Inventory model functions that can execute code in an external process."""
         from ._g2_engine import _call
-        from ._g3_common import bound_model, collection_spec, tag_list
+        from ._g3_common import bound_model as bound_model_fn, collection_spec, tag_list
 
-        model = bound_model(self.worker, model_tag)
+        model = bound_model if bound_model is not None else bound_model_fn(self.worker, model_tag)
+        model = getattr(model, "java", model)
         function_spec = collection_spec("func")
         scopes = [(model, _call(model, "func"))]
         component_list = _call(model, "component")
@@ -2078,7 +2131,8 @@ class ManagedBackend:
                                               arguments: Mapping[str, Any], *,
                                               model_tag: str | None,
                                               project_id: Any,
-                                              resolved_effect: str | None = None) -> None:
+                                              resolved_effect: str | None = None,
+                                              bound_model: Any = None) -> None:
         """Require project trusted_code when the bound model has external-code functions."""
         if not self._external_execution_required(
                 operation, arguments, resolved_effect=resolved_effect):
@@ -2136,7 +2190,8 @@ class ManagedBackend:
                 details={"operation_id": operation, "external_inventory": "UNKNOWN"},
             )
         try:
-            external_present = self._external_function_present(model_tag)
+            external_present = (self._external_function_present(model_tag, bound_model=bound_model)
+                                if bound_model is not None else self._external_function_present(model_tag))
         except Exception as exc:
             unknown = self._external_inventory_unknown_error(operation, exc)
             if unknown is not None:
@@ -2492,11 +2547,61 @@ class ManagedBackend:
                 reply.update({"ok": False, "code": reply.get("code", "COMPILE_ERROR"), "message": str(exc)})
                 return compile_result(description=description, worker_reply=reply)
         if operation in {"code.inspect_run", "code_inspect_run"}:
+            import sqlite3
+            from ._operation_store import JOB_LOG_RESPONSE_MAX_BYTES, _sqlite_byte_length_expr
+
+            project_id = execution.get("project_id")
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise ExecutionContractError("PROJECT_IDENTITY_REQUIRED", "code.inspect_run requires execution.project_id")
             job_id = self._g2_body(arguments).get("job_id", "")
-            job = self.store.job(job_id) if isinstance(job_id, str) and job_id else None
-            if job is None:
+            if not isinstance(job_id, str) or not job_id:
                 return {"success": False, "data": {}, "error": {"code": "NODE_NOT_FOUND", "message": "code run job not found", "safe_retry": False}}
-            return {"success": True, "data": {"job": job, "events": self.store.events(job_id)}, "execution": {"operation_id": operation_id}}
+            try:
+                with self.store.job_log_read_snapshot(
+                    job_id, project_id, max_binding_bytes=JOB_LOG_RESPONSE_MAX_BYTES,
+                ) as authorized:
+                    if not authorized:
+                        return {"success": False, "data": {}, "error": {"code": "NODE_NOT_FOUND", "message": "code run job not found", "safe_retry": False}}
+                    max_row_bytes = JOB_LOG_RESPONSE_MAX_BYTES
+                    if sqlite3.sqlite_version_info < (3, 43, 0):
+                        # job_for_status_wait's row guard requires octet_length.
+                        # Keep the same row budget using the legacy CAST probe
+                        # within this snapshot before reading the job instead.
+                        size_terms = []
+                        for table, alias in (("jobs", "j"), ("operations", "o")):
+                            for column in self.store.db.execute(f"PRAGMA table_info({table})"):
+                                name = column["name"]
+                                if table == "operations" and name == "result":
+                                    continue
+                                quoted = '"' + name.replace('"', '""') + '"'
+                                length = _sqlite_byte_length_expr(f"{alias}.{quoted}")
+                                size_terms.append(f"COALESCE({length},0)")
+                        probe = self.store.db.execute(
+                            "SELECT " + "+".join(size_terms) + " AS row_bytes "
+                            "FROM jobs j JOIN operations o ON o.operation_id=j.operation_id "
+                            "WHERE j.job_id=?", (job_id,),
+                        ).fetchone()
+                        if probe is None or probe["row_bytes"] > max_row_bytes:
+                            raise ValueError("job and operation row exceed the bounded read budget")
+                        max_row_bytes = None
+                    job = self.store.job_for_status_wait(
+                        job_id, max_inline_result_bytes=JOB_LOG_RESPONSE_MAX_BYTES // 16,
+                        max_row_bytes=max_row_bytes,
+                    )
+                    if job is None:
+                        raise ValueError("authorized job disappeared")
+                    events = self.store.job_log_page_bounded(
+                        job_id, 0, 100, max_response_bytes=JOB_LOG_RESPONSE_MAX_BYTES,
+                    )
+                    # The legacy result contained the first 100 events and has
+                    # no continuation field. Refuse a byte-budgeted prefix.
+                    if len(events) < 100 and self.store.job_log_page_bounded(
+                        job_id, len(events), 1, max_response_bytes=JOB_LOG_RESPONSE_MAX_BYTES,
+                    ):
+                        raise ValueError("code run event page exceeded its byte budget")
+                return {"success": True, "data": {"job": job, "events": events}, "execution": {"operation_id": operation_id}}
+            except Exception:
+                return {"success": False, "data": {}, "error": {"code": "EXECUTION_STATE_UNKNOWN", "message": "code run inspection could not be read safely", "safe_retry": False}}
         if operation in {"transaction_preview", "transaction.preview"}:
             data = preview_transaction(arguments.get("actions", []), arguments.get("invariants"), model_ref=execution.get("model_ref"))
             return {"success": True, "data": data, "execution": {"operation_id": operation_id}}
@@ -2812,6 +2917,8 @@ class ManagedBackend:
             raise ExecutionContractError("PERMISSION_DENIED", "artifact.register requires project_write permission")
         host_identity = local_artifact_host_identity()
         engine_host_identity = local_engine_host_identity(self.endpoint_key)
+        project_root_binding = self.project_root_binding
+        expected_project_identity = getattr(project_root_binding, "identity", None)
         record = register_project_artifact(
             self.project_root,
             self.store,
@@ -2825,6 +2932,8 @@ class ManagedBackend:
             registering_operation_id=operation_id,
             artifact_type=arguments.get("artifact_type"),
             format_version=arguments.get("format_version"),
+            project_root_binding=project_root_binding,
+            expected_project_identity=expected_project_identity,
         )
         return {
             "success": True,
@@ -4614,6 +4723,7 @@ class ManagedBackend:
             if body.get("mode") not in {"trusted", "execute"}:
                 raise ExecutionContractError("PERMISSION_DENIED", "code execution requires mode=trusted or mode=execute")
             before = self.worker.backend_snapshot(model_tag)
+            safe_before = _t18_safe_snapshot(before, model_tag, getattr(self, "worker_identity", None))
             predispatch_context = (
                 _new_local_predispatch_context(
                     worker=self.worker, request_id=operation_id, source_snapshot=snapshot,
@@ -4663,7 +4773,7 @@ class ManagedBackend:
                 )
                 data = execution_result(
                     description=description, worker_reply=safe_reply,
-                    before=_t18_safe_snapshot(before, model_tag), expected_model_tag=model_tag,
+                    before=safe_before, expected_model_tag=model_tag,
                 )
                 failure_code = reply["failure"]["code"]
                 if rejection == "request_serialization":
@@ -4716,7 +4826,7 @@ class ManagedBackend:
             try:
                 data = execution_result(
                     description=description, worker_reply=reply,
-                    before=_t18_safe_snapshot(before, model_tag), expected_model_tag=model_tag,
+                    before=safe_before, expected_model_tag=model_tag,
                 )
             except Exception as exc:
                 return _t18_unknown_java_result(
@@ -4740,8 +4850,8 @@ class ManagedBackend:
             try:
                 data = execution_result(
                     description=description, worker_reply=reply,
-                    before=_t18_safe_snapshot(before, model_tag),
-                    after=_t18_safe_snapshot(after, model_tag), expected_model_tag=model_tag,
+                    before=safe_before,
+                    after=_t18_safe_snapshot(after, model_tag, getattr(self, "worker_identity", None)), expected_model_tag=model_tag,
                 )
             except Exception as exc:
                 return _t18_unknown_java_result(

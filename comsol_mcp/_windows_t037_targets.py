@@ -808,6 +808,9 @@ class _HeldFiniteA:
         from ._windows_t037 import (T037SessionProcessFactory, NativeSuspendedChildLaunchError,
             _RetainedSuspendedChild, _NATIVE_SUSPENDED_CHILD_SEAL)
         from ._java_worker import PersistentJavaWorker
+        from ._session_server import ManagedServerHandle
+        from ._managed_stop_origin import (ManagedStopOrigin, _ORIGIN_SEAL,
+            _ORIGINAL_ORIGINS, _runtime_identity)
         from ._windows_owned_resources import registry_for
         from ._windows_job_limits import _original_job_close_call
         from ._windows_t037_primary import require_no_preparation
@@ -851,7 +854,34 @@ class _HeldFiniteA:
                 or child._thread_entry is None or child._thread_entry.state!='RELEASED'):
             _fail('FINITE_A_DEPENDENCY_NOT_TERMINAL', 'original never-resumed child/storage/entry retirement is not confirmed')
         owner=child._owner
-        if (type(owner) is not PersistentJavaWorker or owner._original_process_factory is not factory
+        if type(owner) is ManagedServerHandle:
+            key=self.binding[2];origin=self.daemon._managed_stop_origins.get(key)
+            if (type(origin) is not ManagedStopOrigin or origin._seal is not _ORIGIN_SEAL
+                    or origin not in _ORIGINAL_ORIGINS or origin.daemon is not self.daemon
+                    or origin.key!=key or (origin.project_id,origin.session_id)!=key
+                    or origin.session_id!=factory.session_id or origin.factory is not factory
+                    or origin.handle is not owner or origin.process is not child
+                    or origin.job is not job or origin.api is not api or origin.profile is not self.profile
+                    or origin.handoff_state!='CHILD_HANDLE_RETAINED'
+                    or origin.scm_binding is not self.binding[0]
+                    or origin.scm_binding is not self.daemon._windows_t037_scm_binding
+                    or origin.scm_runtime is not self.daemon._windows_t037_scm_runtime
+                    or origin.launcher is not self.daemon.session_server_launcher
+                    or origin.provider is not self.daemon._scoped_host_provider
+                    or self.daemon.project_authority.authorization_verifier is not origin.provider
+                    or self.daemon._session_server_handles.get(key) is not owner
+                    or self.daemon._session_runtime_configs.get(key) is not origin.runtime
+                    or key in self.daemon._session_worker_handles
+                    or owner.runtime_id!=origin.runtime.runtime_id
+                    or _runtime_identity(origin.runtime)!=origin.runtime_identity
+                    or _project_binding(self.profile,factory,self.daemon)!=self.record
+                    or owner.process is not child or owner.suspended_launch_recovery is not child
+                    or owner.retired is not True or child._original_role!='server'
+                    or getattr(child,'_resume_attempt',None) is not None
+                    or getattr(child,'_connected_b_observer',None) is not None
+                    or id(child) in getattr(api,'_connected_b_observers',{})):
+                _fail('FINITE_A_DEPENDENCY_OWNER_CHANGED', 'original Server handle/session retirement is not fully bound')
+        elif (type(owner) is not PersistentJavaWorker or owner._original_process_factory is not factory
                 or owner._process_factory is not factory or owner._process is not None
                 or owner._fixed_process is not None or owner._fixed_launch_owner is not None
                 or owner._startup_unknown is not None or owner._retirement_unknown is not None):

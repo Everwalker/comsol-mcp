@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import threading
 import time
@@ -4374,8 +4375,8 @@ def _runtime_context(project_id: str, session_id: str, *, pid: int, port: int, w
         installation_root=Path("/opt/comsol64"),
         java_executable=Path("/opt/comsol64/java/bin/java"),
         classpath=(Path("/opt/comsol64/plugins/client.jar"),),
-        preferences_dir=Path(f"/private/tmp/prefs-{pid}"),
-        session_state_root=Path(f"/private/tmp/session-state-{pid}"),
+        preferences_dir=Path(tempfile.gettempdir()) / f"prefs-{pid}",
+        session_state_root=Path(tempfile.gettempdir()) / f"session-state-{pid}",
     )
     if backend is None:
         backend = SimpleNamespace(
@@ -4387,7 +4388,7 @@ def _runtime_context(project_id: str, session_id: str, *, pid: int, port: int, w
     return SessionRuntimeContext(
         project_id=project_id,
         session_id=session_id,
-        project_root=Path(f"/private/tmp/workspace-{project_id}"),
+        project_root=Path(tempfile.gettempdir()) / f"workspace-{project_id}",
         runtime=runtime,
         endpoint=SessionEndpointIdentity(
             host="127.0.0.1", port=port, worker_epoch=1,
@@ -4489,7 +4490,7 @@ class _InvocationBackend:
         self.host_permission_ceiling = {"inspect", "project_write", "compute"}
         self.registry = {"test_session_engine_action": lambda _arguments: None}
         self.project_root_explicit = True
-        self.project_root = Path("/private/tmp") / f"{name}-project-root"
+        self.project_root = Path(tempfile.gettempdir()) / f"{name}-project-root"
         self.worker_identity = None
         self.invoke_hook = None
         self.calls = []
@@ -4724,7 +4725,7 @@ def test_job_reconcile_uses_durable_registered_worker_epoch(tmp_path):
         daemon.store.update_job(job_id, "UNKNOWN")
 
         result = daemon.dispatch({
-            "operation": "job.reconcile", "arguments": {"job_id": job_id}, "execution": {},
+            "operation": "job.reconcile", "arguments": {"job_id": job_id}, "execution": {"project_id": project_id},
         })
         assert result["success"] is True
         assert result["data"]["metadata"]["reconciled_quiescent"] is True
@@ -4744,7 +4745,7 @@ def test_job_reconcile_uses_durable_registered_worker_epoch(tmp_path):
         })
         daemon.store.update_job(mismatch["job_id"], "UNKNOWN")
         mismatch_result = daemon.dispatch({
-            "operation": "job.reconcile", "arguments": {"job_id": mismatch["job_id"]}, "execution": {},
+            "operation": "job.reconcile", "arguments": {"job_id": mismatch["job_id"]}, "execution": {"project_id": project_id},
         })
         assert mismatch_result["success"] is False
         assert mismatch_result["error"]["code"] == "WORKER_BINDING_MISMATCH"

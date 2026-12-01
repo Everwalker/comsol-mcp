@@ -48,12 +48,13 @@ def test_normal_factory_keeps_original_finite_reader_through_child_boundary(monk
         api = job_api(); factory._api = api
         api.hash_image = lambda path: factory.profile.server_image_sha256
         observed = []
-        def child_boundary(command, options, *, profile, job, role, session_factory):
+        def child_boundary(command, options, *, profile, job, role, session_factory, launch_inputs):
             readers = [r for r in targets._READS.values() if r.owner is factory]
             assert len(readers) == 1, 'normal factory must retain the original finite-A reader past preflight'
             reader, = readers
             assert not reader.retired and reader.pins and owned.registry_for(factory).unresolved()
             assert session_factory is factory and role == 'server' and job == 300
+            assert launch_inputs is None  # Legacy fixture reaches only the SDK boundary.
             observed.append(reader)
             raise _SoftwareBirthEnd('software child SDK boundary, no native child')
         api.create_suspended_appcontainer_child = child_boundary

@@ -5,7 +5,9 @@ from tests.test_managed_stop_origin import _original_scoped_chain, _start, _Soft
 
 
 def test_non_windows_start_with_existing_scoped_provider_keeps_original_launch_lane(monkeypatch):
-    with _original_scoped_chain(monkeypatch) as ctx:
+    # The prepared fixture now models Windows-only paths and child ownership;
+    # the console fixture supplies an inert macOS launcher and child table.
+    with _original_scoped_chain(monkeypatch, prepared=False) as ctx:
         daemon = ctx['daemon']
         # The real provider also serves unrelated model/artifact grants on Mac.
         # Remove the explicitly injected Windows SCM/profile test adapter.

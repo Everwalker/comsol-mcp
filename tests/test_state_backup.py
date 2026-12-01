@@ -862,6 +862,16 @@ def test_restore_stages_only_the_private_copy_if_source_changes_after_verificati
 def test_restore_stages_migration_preserves_prior_files_and_startup_does_not_replay(tmp_path):
     home = tmp_path / "control"
     successful_job, unknown_job, old_ref = _seed_home(home)
+    store = OperationStore(home / DATABASE_NAME)
+    try:
+        active, _ = store.begin(request_id="request-running", idempotency_key="idem-running",
+                                request_hash="hash-running", operation="study.run")
+        store.update_job(active["job_id"], "RUNNING")
+        session, _ = store.begin(request_id="request-session", idempotency_key="idem-session",
+                                 request_hash="hash-session", operation="session.connect")
+        store.update_job(session["job_id"], "UNKNOWN")
+    finally:
+        store.close()
     legacy = sqlite3.connect(home / DATABASE_NAME)
     legacy.execute("DROP TABLE resume_claims")
     legacy.commit()
@@ -916,7 +926,11 @@ def test_restore_stages_migration_preserves_prior_files_and_startup_does_not_rep
     daemon = ControlDaemon(home, worker=worker)
     try:
         assert daemon.store.job(successful_job)["status"] == "SUCCEEDED"
-        assert daemon.store.job(unknown_job)["status"] == "RECONCILING"
+        # A historical ordinary UNKNOWN is retained until its original Worker
+        # can be reconciled; startup must not turn it into a new dispatch.
+        assert daemon.store.job(unknown_job)["status"] == "UNKNOWN"
+        assert daemon.store.job(active["job_id"])["status"] == "RECONCILING"
+        assert daemon.store.job(session["job_id"])["status"] == "RECONCILING"
         assert daemon.running == {}
         assert worker.execution_calls == []
 

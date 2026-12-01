@@ -445,8 +445,9 @@ class _FakeBackend:
                 "model_ref": dict(model_ref)}
 
     @contextlib.contextmanager
-    def project_root_scope(self, binding: Any):
+    def project_root_scope(self, binding: Any, *, project_id: str):
         assert isinstance(binding, dict) and binding["project_id"] == PROJECT_ID
+        assert project_id == PROJECT_ID
         yield binding
 
     def stage_native_admission(self, *, binding: Any, plan: Any, stage: Any) -> dict[str, Any]:

@@ -1,75 +1,10 @@
-"""T35 — job.log payload budgets: oversized stored result vs event-page bytes.
+"""T35 job.log response-budget and stored-result memory regressions.
 
-Authored, NOT RUN (no pytest was executed against this file). Nothing here is
-a claim of runtime behaviour or a passed result until a pinned runner executes
-it against a frozen source snapshot.
-
-What is real (no blanket mocking):
-- The REAL unbound ``ControlDaemon._control_read`` (comsol_mcp/_control_daemon.py,
-  job_log branch after ``norm_op = operation.replace(".", "_")``) is invoked
-  through an inert receiver that binds the REAL unbound helpers ``_error`` and
-  ``_exception``. ``_log_exception`` is a no-I/O failure-only sentinel: the
-  real one appends to ``control-errors.log`` and must never be reached.
-- All durable state goes through REAL ``OperationStore`` paths — ``begin``,
-  ``add_event`` (the store's public event-append API; there is no method named
-  ``append_event``), ``update_job(..., result=...)``, ``job``, ``events`` —
-  on a fresh ``OperationStore(":memory:")`` per test with brand-new synthetic
-  job/event/result data. Read-only grounding also uses plain ``SELECT LENGTH``
-  / raw-column probes on the same store; nothing is pre-seeded by hand.
-
-HONESTY LIMITS — deliberately NOT verified by these tests:
-- This is NOT the real principal/wire: ``_control_read`` is called with the
-  unscoped default (``scoped_project_id=None``, the legacy private-caller
-  branch where ``job_snapshot`` is ``nullcontext(True)``). No gateway route,
-  no MCP wire, no daemon socket, no ProjectAuthority, no execution envelope,
-  and no authentication claim is exercised or implied. Outer authority for
-  these reads is characterized separately in
-  ``tests/test_t35_gateway_real_authority_20261112.py``.
-- Synthetic job-owned data only. No COMSOL, no Worker, no SSH, no real
-  database, no tmp_path/disk files, no threads/subprocesses, no deletes.
-  Nothing here touches previously rejected/fenced validation surfaces (WAL
-  guard, protected files, old Worker/SSH, real UNKNOWN jobs), and no rejected
-  result is reproduced or reused.
-- The current job_log branch (observed while authoring) unconditionally calls
-  ``self.store.job(job_id)`` before reading events, and
-  ``store.job`` -> ``_job`` -> ``get_operation`` -> ``_op`` ``json.loads`` the
-  ENTIRE stored operation result. Line numbers drift; nothing here embeds
-  them, and every "current behaviour" claim below is about the public shape
-  (``{"success": True, "data": {"job_id", "events", "next_offset"}}``), not
-  private structure.
-
-PROPOSED BUDGETS — pending adjudication, NOT an external specification:
-- ``PEAK_ALLOWANCE_BYTES`` (4 MiB) is a Python-allocator (tracemalloc)
-  regression bound for THESE synthetic pairs only, mirroring
-  ``tests/test_t35_result_payload_bound_20261112.py``; it is not a production
-  limit. tracemalloc does not measure SQLite C memory, RSS, or file size.
-- ``PROPOSED_MAX_PAGE_BYTES`` (4 MiB per single job.log response) and
-  ``PROPOSED_TOTAL_EVENT_BYTES`` (8 MiB total event payload across a job's
-  tiny-row ledger) are PROPOSED caps awaiting a project ruling on the
-  job.log page byte budget. They are asserted ONLY in the two clearly marked
-  RED tests. Nothing in this file claims a current API implements them.
-
-Expected outcomes and first-assertion attribution (on failure):
-- test 1 (GREEN control): semantic/offset/peak-baseline assertions.
-- test 2 (expected RED): every semantic assertion passes first; the FIRST
-  proposed-contract assertion reached is the peak-delta bound (the ~16 MiB
-  stored result materializes on every read via ``store.job``/``_job``/``_op``).
-- test 3 (expected RED): the audit-byte invariance assertion is checked
-  FIRST (it should stay GREEN — a read must never delete or rewrite audit
-  bytes); only then the fail-closed assertion (the oversized-metadata page
-  must not be served as a success envelope) and the EXECUTION_STATE_UNKNOWN
-  identifiability assertion. Today the page is served, so the fail-closed
-  assertion is the first proposed-contract assertion reached.
-- test 4 (GREEN control): limit=1 paging must stay lossless/dup-free with
-  contiguous ``next_offset`` and each page under the PROPOSED single-page cap.
-- test 5 (expected RED): the paging proof runs first; the FIRST proposed
-  assertion reached is that one job.log response must not exceed
-  ``PROPOSED_MAX_PAGE_BYTES`` (today one ``limit=3`` call returns the whole
-  ~9 MiB ledger in a single response).
-
-If tracemalloc is already tracing when a measurement starts, that test fails
-closed immediately and never stops foreign tracing state. Each test closes
-only its own ``":memory:"`` store.
+Tests use the real unbound private daemon read with synthetic stores. The
+legacy oversized event is seeded before trigger installation; gap, prefix,
+suffix and unchanged audit bytes are checked after migration. The tracemalloc
+bound concerns Python allocations in these tests, not SQLite C allocations or
+whole-process RSS. No principal, transport, COMSOL or real data is exercised.
 """
 
 from __future__ import annotations
@@ -90,6 +25,10 @@ if str(_REPO_ROOT) not in sys.path:
 
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._operation_store import OperationStore
+from tests.test_t35_joblog_prefix_before_oversize_20261113 import (
+    _bind_legacy_events,
+    _legacy_event_store,
+)
 
 MIB = 1024 * 1024
 
@@ -460,101 +399,51 @@ def test_t35jlb_oversized_stored_result_job_log_peak_delta_red() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. Proposed contract: preserve a readable small prefix, do not serve an
-#    oversized event, refuse at its continuation offset, and never change
-#    durable audit bytes. A direct refusal of the larger request is also safe.
+# 3. Historical oversized metadata is represented by a gap without changing
+#    audit bytes; the readable prefix and suffix remain reachable.
 # ---------------------------------------------------------------------------
 
-def test_t35jlb_single_oversized_event_metadata_fail_closed_audit_invariant_red() -> None:
-    """A nonempty prefix may be returned before an oversized row is refused."""
-    store = OperationStore(":memory:")
+def test_t35jlb_single_oversized_event_metadata_fail_closed_audit_invariant_red(tmp_path: Path) -> None:
+    """An oversized pre-trigger row remains durable and is never echoed."""
+    huge_padding = OVERSIZED_METADATA_MARKER + "M" * (
+        OVERSIZED_METADATA_CHARS - len(OVERSIZED_METADATA_MARKER))
+    store, ids = _legacy_event_store(tmp_path / "oversized-metadata.sqlite3", [
+        ("T35JlbSmallAuditEvent", json.dumps({"marker": "t35jlb-small-audit"})),
+        ("T35JlbOversizedAuditEvent", json.dumps({"marker": huge_padding[:64], "bulk": huge_padding})),
+        ("T35JlbSmallAfter", json.dumps({"marker": "t35jlb-small-after"})),
+    ])
+    del huge_padding
     try:
         receiver = _UnscopedReadReceiver(store)
         record = _start_job(store, tag="evt-oversized")
         job_id = record["job_id"]
-        _add_events(store, job_id, [("T35JlbSmallAuditEvent", {"marker": "t35jlb-small-audit"})])
-        huge_padding = OVERSIZED_METADATA_MARKER + "M" * (
-            OVERSIZED_METADATA_CHARS - len(OVERSIZED_METADATA_MARKER))
-        _add_events(store, job_id, [
-            ("T35JlbOversizedAuditEvent", {"marker": huge_padding[:64], "bulk": huge_padding}),
-        ])
-        del huge_padding
+        _bind_legacy_events(store, job_id, 3)
 
         lengths = _db_event_metadata_lengths(store, job_id)
-        assert len(lengths) == 2
-        assert lengths[0] < 4096
-        assert lengths[1] >= OVERSIZED_METADATA_CHARS
-        small_ground = store.events(job_id, 0, 1)
-        gc.collect()
-
+        assert len(lengths) == 3 and lengths[0] < 4096 and lengths[1] >= OVERSIZED_METADATA_CHARS
+        prefix = store.events(job_id, 0, 1)[0]
+        suffix = store.events(job_id, 2, 1)[0]
         audit_before = _audit_fingerprint(store, job_id)
 
-        # Positive control: the page excluding the oversized row is served.
         small_page = _job_log(receiver, job_id, offset=0, limit=1)
-        _assert_success_page_shape(small_page, job_id=job_id,
-                                   expected_events=small_ground, offset=0)
+        _assert_success_page_shape(small_page, job_id=job_id, expected_events=[prefix], offset=0)
 
-        # Exercise the page that contains the oversized row.
-        try:
-            response: dict[str, Any] | None = _job_log(receiver, job_id, offset=0, limit=100)
-            raised: tuple[str, str] | None = None
-        except Exception as exc:  # normalization for observation, not swallowing
-            response, raised = None, (type(exc).__name__, str(exc)[:4096])
+        response = _job_log(receiver, job_id, offset=0, limit=100)
+        assert response["success"] is True and response["data"]["next_offset"] == 3
+        first, gap, last = response["data"]["events"]
+        assert first == prefix and last == suffix and last["id"] == ids[2]
+        assert gap["record_type"] == "event_gap" and gap["id"] == ids[1]
+        assert gap["complete"] is False and gap["reason"] == "legacy_row_exceeds_raw_row_bound"
+        assert gap["stored_row_bytes"] >= lengths[1]
+        assert _response_bytes(response) <= PROPOSED_MAX_PAGE_BYTES
+        assert not _serialized_blob_contains(response, OVERSIZED_METADATA_MARKER)
 
-        # (a) audit bytes are untouched regardless of the read outcome
-        audit_after = _audit_fingerprint(store, job_id)
-        assert audit_after == audit_before, (
-            "a job.log read deleted or rewrote durable job_events audit bytes: "
-            f"before={audit_before['count']} rows sha256={audit_before['sha256']}, "
-            f"after={audit_after['count']} rows sha256={audit_after['sha256']}"
-        )
-        assert _db_event_metadata_lengths(store, job_id) == lengths, (
-            "event metadata lengths changed across the read"
-        )
-
-        # (b) A short success must contain exactly the preceding small row,
-        # stay within budget, and point at the oversized event. It cannot
-        # serve that event or silently advance past it.
-        if response is not None and response.get("success") is True:
-            _assert_success_page_shape(response, job_id=job_id,
-                                       expected_events=small_ground, offset=0)
-            assert _response_bytes(response) <= PROPOSED_MAX_PAGE_BYTES
-            try:
-                response = _job_log(receiver, job_id, offset=1, limit=100)
-                raised = None
-            except Exception as exc:
-                response, raised = None, (type(exc).__name__, str(exc)[:4096])
-            assert _audit_fingerprint(store, job_id) == audit_before
-
-        if response is not None and response.get("success") is True:
-            pytest.fail("the oversized event itself must not be returned in a success page")
-
-        # (c) identifiability of the fail-closed outcome, envelope or raise.
-        if raised is not None:
-            exc_type, exc_text = raised
-            assert "EXECUTION_STATE_UNKNOWN" in exc_text or "EXECUTION_STATE_UNKNOWN" in exc_type, (
-                f"the oversized-metadata read failed with {exc_type} instead of an "
-                f"identifiable EXECUTION_STATE_UNKNOWN fail-closed: {exc_text[:512]!r}"
-            )
-        else:
-            assert response is not None, (
-                "the oversized-metadata read neither returned an envelope nor raised"
-            )
-            error = _assert_refusal_shape(response, code="EXECUTION_STATE_UNKNOWN",
-                                          label="oversized event metadata page")
-            error_text = json.dumps(error, ensure_ascii=False, default=str)
-            assert len(error_text) < 64 * 1024, (
-                f"the refusal envelope itself is {len(error_text)} bytes; it must not "
-                "re-embed the oversized audit payload"
-            )
-            assert OVERSIZED_METADATA_MARKER not in error_text, (
-                "the oversized payload marker leaked into the refusal"
-            )
-
-        # Audit remains fully readable through the public path afterwards.
-        reread = _job_log(receiver, job_id, offset=0, limit=1)
-        _assert_success_page_shape(reread, job_id=job_id,
-                                   expected_events=small_ground, offset=0)
+        resumed = _job_log(receiver, job_id, offset=1, limit=100)
+        assert resumed["success"] is True and resumed["data"]["next_offset"] == 3
+        assert resumed["data"]["events"] == [gap, suffix]
+        assert not _serialized_blob_contains(resumed, OVERSIZED_METADATA_MARKER)
+        assert _audit_fingerprint(store, job_id) == audit_before
+        assert _db_event_metadata_lengths(store, job_id) == lengths
     finally:
         store.close()
 

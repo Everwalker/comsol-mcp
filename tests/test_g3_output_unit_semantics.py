@@ -13,7 +13,7 @@ from comsol_mcp._g3_ops import dispatch
 from comsol_mcp import _g3_results as results
 from comsol_mcp._execution_contract import ExecutionContractError
 from test_g3_results import _dispatch_public_result_evaluate, _raw_eval_stationary_fixture
-from test_g3_w17 import FWiredTree
+from test_g3_w17 import FList, FWiredTree
 
 
 EXPRESSION = "unfamiliar_output_field"
@@ -52,6 +52,40 @@ def _numbers(value: Any):
         yield value
 
 
+def _assert_unmapped_solution_refusal(action, tree, created):
+    with pytest.raises(ExecutionContractError) as exc:
+        action()
+    assert exc.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert not created and not tree.numerical_list.items
+
+
+def _assert_native_unit_readbacks(result, created, expected_native, *, role="primary"):
+    """Check the final property observation and its three binding snapshots."""
+    assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+    assert result["native_expression_units"] == expected_native
+
+    observation = result["expression_unit_observation"]
+    assert observation["chosen_getter"] == "getStringArray"
+    assert observation["getter_attempts"] == [
+        {"method": "getStringArray", "outcome": "returned"},
+    ]
+    evidence = result["native_result_binding_evidence"]
+    assert evidence["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING_READBACKS"
+    assert evidence["solution_axes_authority"] == (
+        "unchanged; binding readback does not establish outer/inner tuple axes"
+    )
+    reads = [row for row in evidence["readbacks"] if row["role"] == role]
+    assert [row["stage"] for row in reads] == [
+        "before_run", "before_payload_read", "after_payload_read",
+    ]
+    assert all(row["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING" for row in reads)
+    assert reads[1]["same_native_feature_pre_post"] is True
+    assert reads[2]["same_native_feature_pre_post"] is True
+    assert all(row["unit_readback"] == expected_native for row in reads)
+    assert all(row["unit_observation"]["chosen_getter"] == "getStringArray" for row in reads)
+    assert all(row["unit_observation"]["raw_property"] == observation["raw_property"] for row in reads)
+
+
 def _artifact_json(result: dict[str, Any], root: Path):
     path = Path(result["artifact"]["artifact_ref"])
     return json.loads((path if path.is_absolute() else root / path).read_text())
@@ -68,10 +102,12 @@ def test_normal_after_phase_value_units_all_surfaces(tmp_path: Path, surface: st
         saved = json.loads(target.read_text())
         values, metadata = saved["values"], saved["metadata"]
         unit = metadata["expression_units"][EXPRESSION]
+        evidence_result = metadata
     else:
         result = dispatch("result.evaluate", worker, "Model", {
             "spec": _spec(storage="artifact" if surface == "auto_json" else "inline"),
         })
+        evidence_result = result
         if surface == "auto_json":
             saved = _artifact_json(result, tmp_path)
             values, metadata = saved["values"], saved["metadata"]
@@ -82,7 +118,7 @@ def test_normal_after_phase_value_units_all_surfaces(tmp_path: Path, surface: st
                     else result["field_array"]["units"]["expression"][EXPRESSION])
     assert list(_numbers(values))
     assert all(math.isclose(v, math.atan2(4.0, 3.0)) for v in _numbers(values))
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(evidence_result, created, {EXPRESSION: "K"})
     assert not tree.numerical_list.items
     print(json.dumps({"surface": surface, "values": values, "unit": unit,
                       "native_property": metadata["expression_unit_observation"]["raw_property"]}))
@@ -156,7 +192,7 @@ def test_after_phase_known_radians_do_not_certify_unknown_native_property(tmp_pa
     assert field["metadata"]["unit_readback_scope"] == "native_numerical_feature_property"
     assert field["metadata"]["expression_unit_observation"] == result["expression_unit_observation"]
     assert field["metadata"]["value_unit_derivation"] == result["value_unit_derivation"]
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(result, created, native)
     assert ("set", ("unit", ["degC"])) in created[0].calls
     assert result["cleanup"]["removed"] and result["status"]["ok"]
     _assert_derivation(result)
@@ -178,7 +214,7 @@ def test_multiple_expression_positions_keep_raw_observation(tmp_path):
     assert rows[1]["duplicate_requested_expression_name"] is False
     assert result["field_array"]["shape"][0] == 2
     assert result["field_array"]["coords"]["expression"] == expressions
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(result, created, dict(zip(expressions, ["K", None])))
 
 
 def test_duplicate_expression_request_remains_refused_before_native(tmp_path):
@@ -284,18 +320,21 @@ def test_count_only_single_value_without_fieldarray_keeps_budget_and_output_unit
             rows = list(csv.DictReader(handle))
         assert len(rows) == 1 and rows[0]["unit"] == "rad"
         assert float(rows[0]["real"]) == pytest.approx(math.atan2(4, 3))
+        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 4
     else:
-        result = dispatch("result.evaluate", worker, "Model", {"spec": _spec(storage=storage)})
-        assert result["field_array"] is None
-        assert result["expression_units"] == {EXPRESSION: "rad"}
-        assert result["native_expression_units"] == {EXPRESSION: None}
-        assert result["result_budget"]["status"] == "PASS"
+        evaluation = dispatch("result.evaluate", worker, "Model", {"spec": _spec(storage=storage)})
+        assert evaluation["field_array"] is None
+        assert evaluation["expression_units"] == {EXPRESSION: "rad"}
+        assert evaluation["native_expression_units"] == {EXPRESSION: None}
+        assert evaluation["result_budget"]["status"] == "PASS"
         if storage == "artifact":
-            result = _artifact_json(result, tmp_path)["metadata"]
+            result = _artifact_json(evaluation, tmp_path)["metadata"]
             assert result["expression_units"] == {EXPRESSION: "rad"}
             assert result["native_expression_units"] == {EXPRESSION: None}
+        else:
+            result = evaluation
         _assert_derivation(result)
-    assert nodes[0].calls.count(("getStringArray", ("unit",))) == 1
+        _assert_native_unit_readbacks(evaluation, nodes, {EXPRESSION: None})
     assert nodes[0].calls.count(("getData", ())) == 1
     assert not tree.numerical.items
 
@@ -368,6 +407,10 @@ def test_managed_public_normal_eval_returns_phase_units_and_retains_native_evide
     from tools import run_native_w23_saved_mph_diagnostic as reader
 
     tree, nodes = _raw_eval_stationary_fixture(monkeypatch, count=1, point_count=1, values=[[[3.0]]])
+    # The managed evaluation authority gate requires a complete function
+    # inventory. This synthetic model has no global or component functions.
+    tree.model.collections["func"] = FList(node_type="Function")
+    tree.model.component("comp1").collections["func"] = FList(node_type="Function")
     original = tree.numerical.factory
 
     def factory(tag, kind):
@@ -390,8 +433,8 @@ def test_managed_public_normal_eval_returns_phase_units_and_retains_native_evide
         assert data["field_array"] is None
         assert data["result_budget"]["status"] == "PASS"
         assert data["cleanup"]["removed"] and data["status"]["ok"]
-        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 1
         assert nodes[0].calls.count(("getData", ())) == 1
+        _assert_native_unit_readbacks(data, nodes, {EXPRESSION: "K"})
         _assert_derivation(data)
     finally:
         daemon.close()
@@ -445,7 +488,7 @@ def test_post_phase_measure_division_unit_counter(tmp_path, branch):
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     assert all(math.isclose(v, expected) for v in _numbers(result["values"]))
     assert result["native_expression_units"] == {EXPRESSION: "K"}
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(result, created, {EXPRESSION: "K"})
     assert not tree.numerical_list.items
     print(json.dumps({"branch": branch, "values": result["values"],
                       "denominator": result["denominator_measure"],
@@ -463,6 +506,24 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
     tree, worker, created, spec, expected = _post_phase_tree(
         tmp_path, branch, measure=measure, binding=binding,
     )
+    if not binding:
+        if surface.startswith("export_"):
+            fmt = surface.removeprefix("export_")
+            path = tmp_path / f"postdivide.{fmt}"
+            _assert_unmapped_solution_refusal(
+                lambda: dispatch("result.field_export", worker, "Model", {
+                    "spec": spec, "format": fmt, "destination": str(path),
+                }), tree, created,
+            )
+            assert not path.exists()
+        else:
+            spec["storage"] = "artifact" if surface == "auto_json" else "inline"
+            _assert_unmapped_solution_refusal(
+                lambda: dispatch("result.evaluate", worker, "Model", {"spec": spec}),
+                tree, created,
+            )
+        return
+    evaluation = None
     if surface.startswith("export_"):
         fmt = surface.removeprefix("export_")
         path = tmp_path / f"postdivide.{fmt}"
@@ -476,14 +537,16 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
             assert all(float(row["real"]) == pytest.approx(expected) for row in rows)
             # Division precedes Python atan2; final radians are derived from
             # that scalar operation, never from native K or a guessed rad/M.
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
             assert not tree.numerical_list.items
             return
         saved = json.loads(path.read_text())
         values, result = saved["values"], saved["metadata"]
+        evaluation = result
     else:
         spec["storage"] = "artifact" if surface == "auto_json" else "inline"
         result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        evaluation = result
         if surface == "auto_json":
             saved = _artifact_json(result, tmp_path)
             values, result = saved["values"], saved["metadata"]
@@ -504,7 +567,7 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
         assert field["metadata"]["expression_unit_observation"] == result["expression_unit_observation"]
     else:
         assert field is None
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(evaluation, created, {EXPRESSION: "K"})
     assert not tree.numerical_list.items
 
 
@@ -571,6 +634,22 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
     tree.numerical_list.factory = factory
     _unit_leaf(tree, [None, "1"])
     spec["expressions"] = names
+    if not binding:
+        if surface.startswith("export_"):
+            fmt = surface.removeprefix("export_")
+            path = tmp_path / f"multi_unknown.{fmt}"
+            _assert_unmapped_solution_refusal(
+                lambda: dispatch("result.field_export", worker, "Model", {
+                    "spec": spec, "format": fmt, "destination": str(path),
+                }), tree, created,
+            )
+            assert not path.exists()
+        else:
+            _assert_unmapped_solution_refusal(
+                lambda: dispatch("result.evaluate", worker, "Model", {"spec": spec}),
+                tree, created,
+            )
+        return
     expected = dict(zip(names, [math.atan2(4, 3), math.pi / 2]))
     if surface.startswith("export_"):
         fmt = surface.removeprefix("export_")
@@ -585,11 +664,14 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
             assert {row["unit"] for row in rows} == {"rad"}
             for row in rows:
                 assert float(row["real"]) == pytest.approx(expected[row["expr"]])
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
             return
         saved = json.loads(path.read_text())
         values, result = saved["values"], saved["metadata"]
+        evaluation = result
     else:
         result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        evaluation = result
         values = result["values"]
     for index, name in enumerate(names):
         assert all(v == pytest.approx(expected[name]) for v in _numbers(values[index]))
@@ -599,5 +681,5 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
         assert result["field_array"]["units"]["expression"] == dict.fromkeys(names, "rad")
     else:
         assert result["field_array"] is None
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(evaluation, created, dict(zip(names, [None, "1"])))
     _assert_derivation(result, predivide=True)

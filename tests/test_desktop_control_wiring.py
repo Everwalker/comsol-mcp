@@ -237,12 +237,12 @@ def _desktop_read_fixture(tmp_path):
     service=_service(tmp_path)
     service.ledger.permissions.add('host_control')
     ref=service.bind_model('m')['execution']['model_ref']
-    daemon=ControlDaemon(tmp_path/'daemon',service=service)
+    daemon=ControlDaemon(tmp_path/'daemon',service=service,project_root=tmp_path.parent)
     daemon.backend.endpoint_key='127.0.0.1:2036'
     daemon.backend._bind_model_project(ref,'p')
     daemon.store.put_metadata('revisions',daemon.backend._model_project_key(ref),{'model_ref':ref,'project_id':'p','revision':0})
     # Project authorization is host-injected software fixture; no GUI/process exists.
-    daemon.project_authority.authorize_operation=lambda project,permission: {'workspace':str(tmp_path)} if project=='p' else (_ for _ in ()).throw(RuntimeError('foreign project'))
+    daemon.project_authority.authorize_operation=lambda project,permission: {'project_id':project,'workspace':str(tmp_path)} if project=='p' else (_ for _ in ()).throw(RuntimeError('foreign project'))
     return daemon,service,ref
 
 
@@ -383,10 +383,12 @@ def test_control_daemon_save_copy_publishes_only_under_running_migration_claim(t
         import comsol_mcp._artifact_store as artifact_store
         actual_publisher = artifact_store._publish_project_chunks_no_clobber
 
-        def install_foreign_leaf(root, relative, chunks, *, expected_sha256, expected_size):
+        def install_foreign_leaf(root, relative, chunks, *, expected_sha256, expected_size,
+                                 expected_project_identity=None):
             raced_destination.write_bytes(b"foreign winner")
             return actual_publisher(root, relative, chunks,
-                                    expected_sha256=expected_sha256, expected_size=expected_size)
+                                    expected_sha256=expected_sha256, expected_size=expected_size,
+                                    expected_project_identity=expected_project_identity)
 
         monkeypatch.setattr(artifact_store, "_publish_project_chunks_no_clobber", install_foreign_leaf)
         token = daemon._desktop_request_scope.set(raced_scope)

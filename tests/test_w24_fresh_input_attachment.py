@@ -6,14 +6,19 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 from tests.w24_attachment_fixture import attachment_case
+from tests.test_w24_cure_science_runner import w24_attachment_dir, w24_template_dir
 from tools import native_runtime_binding as binding
 from tools import w24_setup_input_attachment as attachment
 from tools import run_native_w24_static_shape_setup_campaign as campaign
 
 @pytest.fixture
+def tmp_path(w24_attachment_dir):
+    return w24_attachment_dir
+
+@pytest.fixture
 def fresh_case(attachment_case,monkeypatch):
     manifest=json.loads(attachment_case['manifest'].read_text())
-    scope=attachment.WORK;scope.chmod(0o700)
+    scope=attachment.WORK.parent;scope.chmod(0o700)
     repo=Path(__file__).resolve().parents[1]
     observed={'python':{'entry':'/synthetic/python','site_packages':'/synthetic/site'},'comsol':{'root':'/synthetic/comsol'},'jdk':{'home':'/synthetic/jdk'}}
     monkeypatch.setattr(binding,'observe',lambda *a,**k:copy.deepcopy(observed))

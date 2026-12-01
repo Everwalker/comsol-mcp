@@ -5,6 +5,8 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+import pytest
+
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._domain_outcome import STATE_SUCCEEDED, classify
 from comsol_mcp._execution_contract import SessionLedger
@@ -21,7 +23,29 @@ class NoEngineSnapshot:
         raise AssertionError(f"report dispatch must not snapshot model {model_tag}")
 
 
-def test_current_control_dispatch_separates_report_axes_and_project_write(tmp_path, monkeypatch):
+@pytest.fixture
+def synthetic_comsol_help_roots(monkeypatch):
+    from comsol_mcp import _managed_backend
+
+    monkeypatch.setattr(
+        _managed_backend,
+        "default_comsol_help_roots",
+        lambda project_root: (project_root,),
+    )
+
+
+@pytest.fixture
+def unbound_report_runtime(monkeypatch):
+    from comsol_mcp import _server
+
+    # This test uses a synthetic unbound session. Do not inherit a legacy
+    # process-global model left by an earlier test; monkeypatch restores it.
+    monkeypatch.setattr(_server.session_server, "_current_model", None)
+
+
+def test_current_control_dispatch_separates_report_axes_and_project_write(
+    tmp_path, monkeypatch, synthetic_comsol_help_roots, unbound_report_runtime
+):
     workspace_root = tmp_path / "projects"
     workspace_root.mkdir()
     service = ExecutionService(
@@ -81,6 +105,7 @@ def test_current_control_dispatch_separates_report_axes_and_project_write(tmp_pa
             },
         })
         assert report["success"] is True, report
+        assert service.ledger._models == {}, "synthetic report dispatch must remain unbound"
         data = report["data"]
         assert data["status"] == "INCOMPLETE"
         assert data["execution_status"] == "PASS"

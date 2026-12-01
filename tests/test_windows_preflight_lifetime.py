@@ -46,7 +46,7 @@ def test_actual_daemon_factory_survives_preflight_and_store_boundaries_gc(tmp_pa
     profile=win.WindowsT037ProfileV2(_profile(),'d'*64,{},'SOFTWARE_ONLY')
     daemon=ControlDaemon(tmp_path/'control');daemon._windows_t037_profile=profile
     monkeypatch.setattr(daemon,'_authorize_server_control',lambda *a:None)
-    monkeypatch.setattr(daemon,'_require_t037_policy',lambda *a:None) # Policy boundary only; never mint proof.
+    monkeypatch.setattr(daemon,'_require_t037_policy',lambda *a,**kw:None) # Policy boundary only; never mint proof.
     state,calls,refs,free=_sdk(monkeypatch,profile,unknown)
     monkeypatch.setattr(win,'os',SimpleNamespace(**dict(vars(os),name='nt')))
     original=win.T037SessionProcessFactory.preflight
@@ -57,6 +57,9 @@ def test_actual_daemon_factory_survives_preflight_and_store_boundaries_gc(tmp_pa
             with pytest.raises(Exception):original(factory)
         monkeypatch.setattr(win.T037SessionProcessFactory,'preflight',software_continuation)
     oldkey=('p','session-existing');other=daemon._new_t037_session_factory(*oldkey)
+    from tests.test_windows_scm_prebirth import running_factory_chain
+    scm_scope=running_factory_chain(daemon,other,tmp_path/'scm',monkeypatch,callback_hold_seconds=120)
+    scm_scope.__enter__()
     other_ref=weakref.ref(other);del other
     if boundary in {'conflict','reused'}:
         digest=canonical_request_hash('session.start',{'runtime_id':'r','options':{},'resources':{}},None,None,project_id='p')
@@ -87,14 +90,16 @@ def test_actual_daemon_factory_survives_preflight_and_store_boundaries_gc(tmp_pa
         else:assert calls==before # Empty temporary factory unregistered without native release retry.
         assert not other_ref()._closed
         daemon._close_t037_session_factory(oldkey)
-    finally:daemon.close()
+    finally:
+        scm_scope.__exit__(None,None,None)
+        daemon.close()
 
 
 def test_policy_refusal_precedes_factory_registration_and_native_effect(tmp_path,monkeypatch):
     from tests.test_windows_host_change import _profile
     daemon=ControlDaemon(tmp_path/'control');daemon._windows_t037_profile=win.WindowsT037ProfileV2(_profile(),'d'*64,{},'SOFTWARE_ONLY')
     monkeypatch.setattr(daemon,'_authorize_server_control',lambda *a:None)
-    monkeypatch.setattr(daemon,'_require_t037_policy',lambda *a:(_ for _ in ()).throw(ExecutionContractError('T037_POLICY_UNVERIFIED','policy refused')))
+    monkeypatch.setattr(daemon,'_require_t037_policy',lambda *a,**kw:(_ for _ in ()).throw(ExecutionContractError('T037_POLICY_UNVERIFIED','policy refused')))
     monkeypatch.setattr(win.T037SessionProcessFactory,'preflight',lambda *a:pytest.fail('native preflight occurred'))
     try:
         with pytest.raises(ExecutionContractError):daemon._dispatch_session_start({'project_id':'p','runtime_id':'r','idempotency_key':'k'}, {})

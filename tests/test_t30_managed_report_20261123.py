@@ -23,6 +23,12 @@ def project_lane(tmp_path, monkeypatch):
     project = created["data"]["project"]
     root = tmp_path / "workspace"
     service = ExecutionService(SessionLedger("report-session", "test-server"), object(), project_root=root)
+    from comsol_mcp import _managed_backend
+    monkeypatch.setattr(
+        _managed_backend,
+        "default_comsol_help_roots",
+        lambda project_root: (project_root,),
+    )
     backend = ManagedBackend(tmp_path / "backend", store, service=service, worker=object(),
                              registry={}, project_root=root)
     backend.project_authorizer = authority.authorize_operation

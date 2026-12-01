@@ -1,5 +1,5 @@
 """Actual owner/Worker/monitor/finalizer/run controls; native/OS boundaries fake."""
-import os,json,subprocess,copy
+import os,json,subprocess,copy,shutil
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -129,8 +129,15 @@ def test_real_run_daemon_none_ledger_IO_cannot_bypass_outer_owner_finally(owner4
     from uuid import uuid4
     from tools import run_native_resume_smoke as smoke
     owner_unused,clock,ps=owner4
-    work=Path('/private/tmp')/('comsol-mcp-w24-cure-software-lifecycle-'+str(uuid4()))
+    work=tmp_path/('comsol-mcp-w24-cure-software-lifecycle-'+str(uuid4()))
     evidence=tmp_path/'real-run-artifacts';owners=[];births=[]
+    # Keep the runner's prefix admission check, but bind this synthetic run to
+    # the test's private temp root rather than the native top-level work root.
+    code=runner.run.__code__;native_prefix='/private/tmp/comsol-mcp-w24-cure-'
+    assert code.co_consts.count(native_prefix)==1
+    private_prefix=str(tmp_path/'comsol-mcp-w24-cure-')
+    monkeypatch.setattr(runner.run,'__code__',code.replace(co_consts=tuple(
+        private_prefix if value==native_prefix else value for value in code.co_consts)))
     monkeypatch.setenv(runner.TRUSTED_CODE_STARTUP_ENV,'1')
     monkeypatch.setattr(runner,'_verify_offline_candidate_freeze',lambda *a:{'setup_contract':{'typed':'SOFTWARE_LIFECYCLE_INPUT_ONLY'},'birth_budget_s':1800.,'cleanup_reserve_s':600.,'candidate_id':'W24-COUPLED-SETUP-04','runtime_environment':{}})
     monkeypatch.setattr(runner,'_runtime_environment_preflight',lambda *a:{'status':'SOFTWARE_PREREADINESS_FIXTURE_ONLY','python_executable':'fixture','python_version':'fixture','installed_distributions_sha256':'fixture','production_registry':{'entry_count':0}})
@@ -160,16 +167,19 @@ def test_real_run_daemon_none_ledger_IO_cannot_bypass_outer_owner_finally(owner4
         ticks.append(delay);births[0].code=0
     monkeypatch.setattr(admission.time,'sleep',observed_only)
     args=SimpleNamespace(work=str(work),evidence=str(evidence),candidate_freeze='software-prereadiness-fixture',expected_candidate_sha256='not-a-native-approval')
-    result=runner.run(args)
-    assert len(births)==len(owners)==len(ticks)==1
-    owner=owners[0]
-    assert result['status']=='FAIL_OR_INCOMPLETE' and result['engine_births']==1
-    assert 'ORIGINAL_SDK_SERVER_STARTUP_FAILURE' in result['error']
-    assert str(owner.first_cause)=='ORIGINAL_SDK_SERVER_STARTUP_FAILURE_BEFORE_DAEMON'
-    assert any('DAEMON_NONE_LEDGER_IO_FAILED' in e['error'] for e in owner.diagnostic_errors)
-    assert result['coupled_owner_final_observation']['status']=='TERMINAL_REAPED_AND_ORIGINAL_GROUPS_ABSENT'
-    assert id(owner) not in admission._RETAINED_OWNERS
-    assert (evidence/'summary.json').is_file()
+    try:
+        result=runner.run(args)
+        assert len(births)==len(owners)==len(ticks)==1
+        owner=owners[0]
+        assert result['status']=='FAIL_OR_INCOMPLETE' and result['engine_births']==1
+        assert 'ORIGINAL_SDK_SERVER_STARTUP_FAILURE' in result['error']
+        assert str(owner.first_cause)=='ORIGINAL_SDK_SERVER_STARTUP_FAILURE_BEFORE_DAEMON'
+        assert any('DAEMON_NONE_LEDGER_IO_FAILED' in e['error'] for e in owner.diagnostic_errors)
+        assert result['coupled_owner_final_observation']['status']=='TERMINAL_REAPED_AND_ORIGINAL_GROUPS_ABSENT'
+        assert id(owner) not in admission._RETAINED_OWNERS
+        assert (evidence/'summary.json').is_file()
+    finally:
+        if work.exists():shutil.rmtree(work)
 
 
 def test_actual_cleanup_late_probe_stops_signals_but_postcap_same_owner_observation_can_close(owner4,monkeypatch):

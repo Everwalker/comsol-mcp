@@ -20,6 +20,7 @@ from comsol_mcp._operation_store import IdempotencyConflict, OperationStore
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import SessionLedger
 from comsol_mcp._execution_service import ExecutionService
+from comsol_mcp._java_worker import _SOURCE_BINDING_WORKER_BUILD_ID
 from tools import run_native_w24_static_shape_science as science
 from tools import run_native_w24_static_shape_sensitivity_science as sensitivity_science
 from tools.run_native_w24_static_shape_setup import StaticShapeManagedRunner, prepare_project_sources
@@ -491,15 +492,21 @@ class _ProductionRouteWorker:
                 "external_event_counter": 0}
 
     def execute_java(self, model_tag, source_artifact, entrypoint, arguments, *, request_id=None,
-                     expected_source_sha256=None):
-        source_sha256 = hashlib.sha256(Path(source_artifact).read_bytes()).hexdigest()
+                     source_bytes=None, expected_source_sha256=None):
+        if not isinstance(source_bytes, bytes):
+            raise AssertionError("synthetic Worker did not receive the bound Java source bytes")
+        source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         if expected_source_sha256 != source_sha256:
             raise AssertionError("synthetic Worker received an unbound or changed Java source")
 
         def success(readback):
-            return {"ok": True, "status": "SUCCEEDED", "result": {
+            return {"ok": True, "status": "SUCCEEDED", "type": "code_execute",
+                    "request_id": request_id, "_source_binding_verified": True,
+                    "source_sha256": source_sha256, "entrypoint": entrypoint,
+                    "model_tag": model_tag, "result": {
                 "executed": True, "model_tag": model_tag, "source_sha256": source_sha256,
-                "entrypoint": entrypoint, "readback": readback}}
+                "entrypoint": entrypoint, "worker_build_id": _SOURCE_BINDING_WORKER_BUILD_ID,
+                "worker_instance_id": "synthetic-worker-stub", "readback": readback}}
 
         if entrypoint == "W24StaticShapeReadback#run":
             with self.state["lock"]:

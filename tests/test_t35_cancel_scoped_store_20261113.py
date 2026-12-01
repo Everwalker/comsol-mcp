@@ -1,27 +1,15 @@
 """T35 — PROPOSED scoped ``cancel_queued`` store-consistency tests (2026-11-13).
 
-Status: PROPOSED-INTERFACE RED.  Every test here exercises an additive
-signature that does NOT exist on ``OperationStore`` today::
+These tests exercise the scoped store signature::
 
     store.cancel_queued(job_id, reason='...', *,
                         project_id=..., enforce_project_binding=True)
 
-The method actually shipped in ``comsol_mcp/_operation_store.py`` is
-``cancel_queued(self, job_id: str, reason: str = "cancelled by user")`` with no
-project kwargs.  The expectation on first execution of this file is therefore
-an interface RED, exactly one per proposed call:
-
-* ``TypeError: OperationStore.cancel_queued() got an unexpected keyword
-  argument 'project_id'`` — success, cross-project, diverged-sides, and
-  non-bool-enforce cases (they name ``project_id`` in the call).
-* ``TypeError: ... unexpected keyword argument 'enforce_project_binding'`` —
-  the strict missing-scope case (it names only ``enforce_project_binding``).
-
-The rejection controls deliberately do NOT catch ``TypeError``: a missing
-interface must surface as TypeError (interface RED) and must never be
-laundered into a "reasonable rejection".  A rejected scoped call is accepted
-only as ``False``, a ``(False, code, record)`` tuple, or a ``ValueError`` —
-no future error class or code name is hardcoded — and each accepted rejection
+The rejection controls deliberately do NOT catch unexpected ``TypeError``:
+a missing interface must surface and never be laundered into a reasonable
+rejection. A rejected scoped call is accepted as ``False``, a ``(False, code,
+record)`` tuple, or a ``ValueError``. Only the non-bool flag case additionally
+accepts the exact documented TypeError validation message. Each rejection
 is then required to leave the durable job row, the raw operation row (the
 nested operation side), the event log, and the read-snapshot binding flags
 byte-identical, with ``store.db.in_transaction is False``.
@@ -40,12 +28,8 @@ Scope and honesty boundaries (do not over-read these tests):
 * The genuine dynamic A→B product counterexample (a live job re-bound while a
   cancel races it) is out of scope for this static in-memory file and was
   recorded separately by the parent review; nothing here substitutes for it.
-* Known taxonomy risk (recorded, not worked around): ``list_jobs`` already
-  raises ``TypeError("enforce_project_binding must be a boolean")`` for a
-  non-bool strict flag.  This file follows the delegation's acceptance set
-  (``False``/``ValueError`` only).  If the final scoped-cancel API reuses the
-  TypeError precedent, the non-bool case below must be revisited together
-  with the RED-detection rule — not silently widened to accept TypeError.
+* The exact non-bool TypeError follows the store's documented convention; an
+  unexpected keyword TypeError still fails the tests.
 """
 
 from __future__ import annotations
@@ -127,11 +111,11 @@ def _full_snapshot(store, job_id, operation_id, project_ids):
     }
 
 
-def _assert_rejected_without_write(store, job_id, operation_id, project_ids, invoke):
-    """A scoped rejection is legitimate only as False / (False, ...) / ValueError.
+def _assert_rejected_without_write(store, job_id, operation_id, project_ids, invoke, *, expected_type_error=None):
+    """Check the documented rejection and prove the entire store is unchanged.
 
-    ``TypeError`` and every other exception intentionally propagate: the
-    current absence of the proposed kwargs must stay an interface RED and is
+    Unexpected ``TypeError`` and every other exception intentionally propagate: the
+    absence of the scoped kwargs must remain an interface failure and is
     never a product isolation result.  After an accepted rejection shape, the
     store must show zero mutation and no leftover transaction BEFORE the
     rejection is counted as reasonable.
@@ -140,6 +124,10 @@ def _assert_rejected_without_write(store, job_id, operation_id, project_ids, inv
     try:
         outcome = invoke()
     except ValueError:
+        outcome = _VALUE_ERROR_REJECTION
+    except TypeError as exc:
+        if expected_type_error is None or str(exc) != expected_type_error:
+            raise
         outcome = _VALUE_ERROR_REJECTION
     rejected = (
         outcome is _VALUE_ERROR_REJECTION
@@ -150,7 +138,7 @@ def _assert_rejected_without_write(store, job_id, operation_id, project_ids, inv
         pytest.fail(
             "proposed scoped cancel_queued must reject with False, a "
             "(False, code, record) tuple, or ValueError — observed "
-            f"{outcome!r}; TypeError deliberately propagates as interface RED"
+            f"{outcome!r}; unexpected TypeError still propagates"
         )
     after = _full_snapshot(store, job_id, operation_id, project_ids)
     assert after == before, (
@@ -180,8 +168,7 @@ def test_t35_proposed_scoped_cancel_success_same_project(store):
     )
     assert strict_queued_before.total == 1
 
-    # First execution reaches this line and raises TypeError ('project_id')
-    # — the intended interface RED for the not-yet-existing kwarg.
+    # Missing scoped kwargs remain an uncaught interface error.
     ok, code, _record = store.cancel_queued(
         job_id, reason=CANCEL_REASON, project_id=PROJ_A, enforce_project_binding=True
     )
@@ -325,9 +312,8 @@ def test_t35_proposed_strict_mode_missing_scope_rejected(store):
 def test_t35_proposed_strict_mode_non_bool_enforce_rejected(store):
     """PROPOSED RED: a non-bool enforce flag must deny and write nothing.
 
-    Acceptance is False/ValueError per the delegation; see the module docstring
-    for the recorded risk that the sibling ``list_jobs`` strict path today
-    rejects a non-bool flag with TypeError instead.
+    The exact TypeError for a non-bool flag is also accepted, matching the
+    store's explicit validation contract without hiding a missing keyword.
     """
     metadata = {"project_id": PROJ_A}
     job_id, operation_id = _seed_queued_pair(store, metadata)
@@ -343,6 +329,7 @@ def test_t35_proposed_strict_mode_non_bool_enforce_rejected(store):
             project_id=PROJ_A,
             enforce_project_binding="yes",
         ),
+        expected_type_error="enforce_project_binding must be a boolean",
     )
 
     job_row, op_row = _raw_rows(store, job_id, operation_id)

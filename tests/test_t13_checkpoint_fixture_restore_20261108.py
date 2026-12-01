@@ -9,8 +9,8 @@ proxy's routing __setattr__/__getattr__; the fixture now saves and restores
 the exact triple itself.  These tests assert, without weakening anything:
 
 - the pointer holder is one and the same session_server object across tests,
-- each fixture call leaves the process pointer exactly at the pre-collection
-  baseline before the next test's fixture installs fresh values,
+- each fixture call leaves the process pointer exactly at the module's first
+  execution baseline before the next test's fixture installs fresh values,
 - a normal invoke does not persistently change the installed pointer,
 - the generator exception path (GeneratorExit at yield) restores the same
   triple, even after a mid-call pointer mutation.
@@ -24,8 +24,8 @@ from comsol_mcp import _g2_checkpoint_ops as ops
 from comsol_mcp._server import session_server
 from tests.test_unit_c_checkpoint_diff import env, invoke
 
-# Captured at collection, before any test in this session has run a fixture.
-BASELINE_POINTER = ops.pointer()
+# Collection may precede other modules that change the process pointer.
+BASELINE_POINTER = None
 _baseline_seen = []
 _holders = []
 
@@ -36,6 +36,9 @@ def capture_pointer_before_env():
     # so this records exactly what the just-finished previous env fixture left
     # behind (and what the current env fixture is about to save).
     holder, values = ops.pointer()
+    global BASELINE_POINTER
+    if BASELINE_POINTER is None:
+        BASELINE_POINTER = (holder, values)
     assert holder is session_server
     _holders.append(holder)
     _baseline_seen.append(values)
@@ -59,7 +62,7 @@ def test_env_installs_pointer_visible_through_same_proxy(env, tmp_path):
 
 def test_exact_triple_restored_between_env_tests(env, tmp_path):
     # this test's env fixture just saved what the previous env fixture left:
-    # exact restoration of the pre-collection triple between tests
+    # exact restoration of the first execution triple between tests
     assert _baseline_seen[-1] == BASELINE_POINTER[1]
     assert all(h is session_server for h in _holders) and len(_holders) >= 2
     holder, values = ops.pointer()

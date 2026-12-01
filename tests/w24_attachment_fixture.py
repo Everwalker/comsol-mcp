@@ -92,7 +92,7 @@ def attachment_case(tmp_path, monkeypatch):
     roles = {"root_review": str(review), "template_receipt": str(receipt_path),
              "build_readback": str(build_reopen[0]), "reopen_readback": str(build_reopen[1]),
              "preservation_manifest": str(preservation), "operations_db": str(db)}
-    manifest_root = Path(__file__).resolve().parents[1] / "test-attachment-manifests"
+    manifest_root = tmp_path / "test-attachment-manifests"
     manifest_root.mkdir(exist_ok=True)
     manifest = manifest_root / (uuid.uuid4().hex + ".json")
     manifest.write_text(json.dumps({"schema": attachment.SCHEMA, "files": [row(p) for p in files], "roles": roles}))

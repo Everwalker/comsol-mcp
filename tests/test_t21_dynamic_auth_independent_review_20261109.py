@@ -184,11 +184,11 @@ def pair(tmp_path):
         daemon.close()
 
 
-def test_catalog_declares_nine_implemented_dynamic_operations() -> None:
-    # _g3_ops.EFFECTS carries exactly the nine implemented dynamic adapters;
+def test_catalog_declares_ten_implemented_dynamic_operations() -> None:
+    # _g3_ops.EFFECTS carries exactly the ten implemented dynamic adapters;
     # the registry adds exactly two more envelope entries with effect DYNAMIC.
-    assert len(CATALOG_DYNAMIC) == 9
-    assert len(DYNAMIC_G3) == 9
+    assert len(CATALOG_DYNAMIC) == 10
+    assert len(DYNAMIC_G3) == 10
     registry_dynamic = sorted(o for o, e in ((oid, entry.effect)
                                              for oid, entry in _g2_registry.BY_ID.items())
                                if e == "DYNAMIC")

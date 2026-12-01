@@ -4,7 +4,7 @@ Two independently reproduced defects are pinned here, both on the public
 ``registry_call`` entrypoint of the real :class:`ControlDaemon`:
 
 * RED (before the conservative repair): every statically ``DYNAMIC`` operation
-  — the nine implemented G3 ``*_manage`` adapters plus the ``api.invoke`` /
+  — the implemented G3 ``*_manage`` adapters plus the ``api.invoke`` /
   ``registry.call`` catalogue entries — resolved to *no* enforced project
   effect mapping, so an already ``project_write``-authorized project was
   refused with ``PROJECT_SCOPE_UNSUPPORTED`` before any Worker dispatch
@@ -65,6 +65,9 @@ DYNAMIC_BODIES: dict[str, dict[str, Any]] = {
     "definition.pair_manage": {"action": "inspect", "path": {
         "segments": [{"collection": "component", "tag": "comp1"},
                      {"collection": "pair", "tag": "pairA"}]}},
+    "material.group_manage": {"action": "inspect", "group": "def", "path": {
+        "segments": [{"collection": "component", "tag": "comp1"},
+                     {"collection": "material", "tag": "mat1"}]}},
     "parameter.case_manage": {"action": "list", "group": "g1", "case_tag": "case01"},
     "physics.multiphysics_manage": {"action": "inspect", "path": {
         "segments": [{"collection": "multiphysics", "tag": "mp1"}]}},
@@ -284,8 +287,15 @@ def make_harness(tmp_path: Path, name: str, monkeypatch, final_grants: list[str]
                                    "coordSystem": FList("coordSystem", witness),
                                    "cpl": FList("cpl", witness), "geom": FList("geom", witness),
                                    "selection": FList("selection", witness),
+                                   "material": FList("material", witness),
                                    "physics": FList("physics", witness)})
     model.collections["component"].items["comp1"] = component
+    groups = FList("propertyGroup", witness)
+    groups.items["def"] = FNode(tag="def", type_id="PropertyGroup", container="propertyGroup",
+                                witness=witness)
+    component.collections["material"].items["mat1"] = FNode(
+        tag="mat1", type_id="Material", container="material", witness=witness,
+        collections={"propertyGroup": groups})
     for collection, tag, type_id in (("pair", "pairA", "Contact"),
                                      ("coordSystem", "sys1", "Cylindrical"),
                                      ("cpl", "cpl1", "IdentityMapping")):
@@ -404,6 +414,21 @@ def test_inspection_only_project_is_refused_with_zero_engine_calls(tmp_path, mon
         # and nothing was durably admitted for later dispatch
         assert "execution" not in result, result
         assert harness.operation_rows() == before
+    finally:
+        harness.daemon.close()
+
+
+@pytest.mark.parametrize("operation", ["material.group_manage", "physics.multiphysics_manage"])
+def test_inspection_only_project_cannot_remove_dynamic_nodes(tmp_path, monkeypatch, operation):
+    harness = make_harness(tmp_path, f"remove-{operation.replace('.', '_')}", monkeypatch, WRITE_ONLY)
+    try:
+        body = {**DYNAMIC_BODIES[operation], "action": "remove"}
+        result = harness.call(operation, body, f"remove-{operation}")
+        assert result["success"] is False, result
+        assert harness.error_code(result) == "PERMISSION_DENIED", result
+        assert "project_write" in result["error"]["message"], result
+        assert harness.witness.calls == []
+        assert "execution" not in result
     finally:
         harness.daemon.close()
 
@@ -595,8 +620,9 @@ def test_daemon_effect_mapping_equals_the_trusted_backend_tables():
     assert backend_map["DYNAMIC"] == _G3_CATALOG_EFFECTS["DYNAMIC"]
 
 
-def test_every_dynamic_operation_requires_the_write_grant_and_never_inspect():
-    assert len(DYNAMIC_G3_OPERATIONS) == 9
+def test_every_dynamic_catalog_operation_maps_to_the_write_grant():
+    assert len(DYNAMIC_G3_OPERATIONS) == 10
+    assert set(DYNAMIC_BODIES) == set(DYNAMIC_G3_OPERATIONS)
     for operation in DYNAMIC_G3_OPERATIONS:
         assert _g3_ops.is_implemented(operation)
         assert _g2_registry.BY_ID[operation].effect == "DYNAMIC"

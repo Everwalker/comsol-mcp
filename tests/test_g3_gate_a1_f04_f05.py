@@ -51,6 +51,12 @@ class _DummyWorker:
         self.submitted.append((kind, dict(payload)))
         return {"ok": True, "status": "SUCCEEDED", "result": None}
 
+    def client(self):
+        from types import SimpleNamespace
+        empty = SimpleNamespace(tags=lambda: [])
+        return SimpleNamespace(model=lambda _tag: SimpleNamespace(
+            func=lambda: empty, component=lambda: empty))
+
 
 # ===========================================================================
 # F04: Method Mutation Witness and Signature Tests

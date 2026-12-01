@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -49,10 +49,101 @@ class _SoftwareChild:
 
 
 @contextmanager
-def _original_scoped_chain(monkeypatch, *, native_child_profile=False):
+def _prepared_scoped_chain(monkeypatch):
+    """Original installer and qualification chain using only inert SDK fixtures."""
+    import ctypes
+    import socket
+    import subprocess
+    from tests._prepared_launch_software_fixture import enter_test
+    from tests.test_windows_native_child_lifecycle import server_case
+
+    def deny_external(*_args, **_kwargs):
+        pytest.fail("managed-stop fixture must not use native, subprocess, or network effects")
+
+    monkeypatch.setattr(ctypes, "WinDLL", deny_external, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", deny_external)
+    monkeypatch.setattr(subprocess, "run", deny_external)
+    monkeypatch.setattr(socket, "create_connection", deny_external)
+    base = Path(tempfile.mkdtemp(prefix="mso-prepared-"))
+    daemon = None
+    try:
+        with ExitStack() as stack:
+            enter_test(stack)
+            original_init = ControlDaemon.__init__
+
+            def init_with_project_root(instance, *args, **kwargs):
+                kwargs.setdefault("project_root", base)
+                original_init(instance, *args, **kwargs)
+
+            with monkeypatch.context() as setup:
+                setup.setattr(ControlDaemon, "__init__", init_with_project_root)
+                _factory, api, model, processes, launcher, runtime, _observations = server_case(
+                    monkeypatch, base / "sdk", controller=True,
+                )
+            env = api._prepared_fixture
+            daemon, project_id, _originals = env.public_controller(launcher)
+            driver = env._full_c_software_driver
+            launcher.process_identity_reader = driver.identity
+            launcher.listener_reader = driver.listeners
+            # Each synthetic Server receives a fresh Job handle, as Windows
+            # would provide after the preceding original factory is retired.
+            from comsol_mcp._windows_job_limits import EXTENDED_LIMIT
+            from comsol_mcp._windows_t037_native import DWORD
+            job_handles = iter(range(300, 320))
+            job_limits = {}
+
+            def create_job(*_args):
+                handle = next(job_handles)
+                job_limits[handle] = bytes(EXTENDED_LIMIT())
+                return handle
+
+            def set_job(handle, _kind, data, size):
+                job_limits[handle] = ctypes.string_at(data, size)
+                return 1
+
+            def query_job(handle, _kind, data, size, written):
+                ctypes.memmove(data, job_limits[handle], size)
+                ctypes.cast(written, ctypes.POINTER(DWORD)).contents.value = size
+                return 1
+
+            api.k.CreateJobObjectW = create_job
+            api.k.SetInformationJobObject = set_job
+            api.k.QueryInformationJobObject = query_job
+            daemon._managed_stop_test_runtime_id = "fixture-runtime"
+            profile = env.profile
+            host = profile.host_resource_profile
+            scope = {
+                "schema": "comsol-mcp-managed-stop-scope/1",
+                "runtime_id": {"id": "fixture-runtime",
+                               "class": "comsol_mcp._session_context.SessionRuntimeConfig"},
+                "platform": "windows", "ownership_mode": "originalManagedLifetime",
+                "host_source": {"t037_source_sha256": profile.source_sha256,
+                                "host_resource_profile_sha256": host.sha256, "host_id": host.host_id},
+            }
+
+            class Children:
+                def __getitem__(self, pid):
+                    return next(child for child in reversed(processes) if child.pid == pid)
+
+            yield {"base": base, "daemon": daemon, "provider": daemon._scoped_host_provider,
+                   "profile": profile, "runtime": runtime, "project_id": project_id,
+                   "children": Children(), "authorization_ref": "local-test-operator",
+                   "stop_scope": scope, "sdk_api": api, "sdk_model": model,
+                   "sdk_driver": driver}
+    finally:
+        if daemon is not None:
+            daemon.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@contextmanager
+def _original_scoped_chain(monkeypatch, *, native_child_profile=False, prepared=True):
     """Real daemon/SCM/origin/launcher functions with explicit software OS seams."""
-    root_parent = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path(tempfile.gettempdir())
-    base = Path(tempfile.mkdtemp(prefix="mso-", dir=root_parent))
+    if prepared:
+        with _prepared_scoped_chain(monkeypatch) as context:
+            yield context
+        return
+    base = Path(tempfile.mkdtemp(prefix="mso-"))
     os.chmod(base, 0o700)
     daemon = provider = service = None
     scm = _ScmApi()
@@ -139,7 +230,7 @@ def _original_scoped_chain(monkeypatch, *, native_child_profile=False):
                               wrapper_schema=win.PROFILE_SCHEMA_V3)
         daemon._windows_t037_profile = profile
         daemon._windows_t037_profile_path = "SOFTWARE_PINNED_T037_PROFILE"
-        daemon._require_t037_policy = lambda _operation: None
+        daemon._require_t037_policy = lambda _operation, **_kwargs: None
         monkeypatch.setattr(win, "load_trusted_profile", lambda _path: profile)
         monkeypatch.setattr(T037SessionProcessFactory, "preflight", lambda _self: None)
 
@@ -236,7 +327,7 @@ def _original_scoped_chain(monkeypatch, *, native_child_profile=False):
 
 
 def test_non_windows_console_start_without_scoped_provider_remains_baseline_compatible(monkeypatch):
-    with _original_scoped_chain(monkeypatch) as ctx:
+    with _original_scoped_chain(monkeypatch, prepared=False) as ctx:
         daemon = ctx["daemon"]
         daemon._windows_t037_profile = None
         daemon._windows_t037_profile_path = None
@@ -264,11 +355,38 @@ def test_non_windows_console_start_without_scoped_provider_remains_baseline_comp
         assert getattr(daemon, "_managed_stop_origins", {}) == {}
 
 
+def test_windows_start_without_prepared_manifest_refuses_before_child_creation(monkeypatch):
+    with _original_scoped_chain(monkeypatch, prepared=False) as ctx:
+        result = _start(ctx["daemon"], ctx["project_id"], "managed-stop-missing-manifest")
+        assert result["success"] is False
+        assert result["error"]["code"] == "SERVER_START_FAILED"
+        assert result["error"]["cause_type"] == "OwnedServerError"
+        assert result["data"]["server_birth_performed"] is False
+        assert ctx["children"] == {}
+        origin = ctx["daemon"]._managed_stop_origins[(ctx["project_id"], result["data"]["session_id"])]
+        assert origin.handoff_state == "ROOTED_BEFORE_LAUNCH" and origin.handle is None
+
+
+def test_scoped_stop_reference_does_not_authorize_project_policy_change(monkeypatch):
+    with _original_scoped_chain(monkeypatch, prepared=False) as ctx:
+        project_id = ctx["project_id"]
+        result = ctx["daemon"].dispatch({
+            "operation": "project.policy_set",
+            "arguments": {"project_id": project_id,
+                          "policy": {"permissions": ["inspect", "project_write", "compute"]},
+                          "authorization_ref": ctx["authorization_ref"],
+                          "idempotency_key": "managed-stop-policy-denied"},
+            "execution": {"project_id": project_id, "idempotency_key": "managed-stop-policy-denied"},
+        })
+        assert result["success"] is False
+        assert result["error"]["code"] == "AUTHORIZATION_REQUIRED"
+
+
 def _start(daemon, project_id, key):
     return daemon.dispatch({
         "operation": "session.start",
         "arguments": {"project_id": project_id, "idempotency_key": key,
-                       "runtime_id": "comsol64"},
+                       "runtime_id": getattr(daemon, "_managed_stop_test_runtime_id", "comsol64")},
         "execution": {},
     })
 
@@ -284,6 +402,33 @@ def _stop(daemon, project_id, session_id, authorization_ref, key):
 
 def _install_software_native_api(monkeypatch, ctx):
     """Use the production sealed-child implementation with test-only OS APIs."""
+    if "sdk_driver" in ctx:
+        from comsol_mcp import _windows_t037_acl as acl
+
+        api, driver = ctx["sdk_api"], ctx["sdk_driver"]
+        events = api._software_handle_events
+
+        def refuse_acl(*_args, **_kwargs):
+            raise win.WindowsT037Error("CHILD_ACL_RIGHTS_REFUSED", "software-only child ACL refusal")
+
+        def fail_termination(handle, _code):
+            events.append(("terminate", handle))
+            raise RuntimeError("software-only exact-handle termination failure")
+
+        class State:
+            def __getitem__(self, key):
+                assert key == "alive"
+                return driver.states[id(api)]["current_record"]["alive"]
+
+            def __setitem__(self, key, value):
+                assert key == "alive" and value is False
+                driver.states[id(api)]["current_record"]["alive"] = False
+                ctx["sdk_model"]["alive"] = False
+
+        monkeypatch.setattr(acl, "check_suspended_child_dacl", refuse_acl)
+        monkeypatch.setattr(api, "terminate_process", fail_termination)
+        return api, events, State()
+
     from types import SimpleNamespace
     from tests.test_windows_suspended_ownership import _launch_api
 
@@ -318,23 +463,11 @@ def test_original_scm_factory_birth_and_normal_stop_share_one_exact_origin(monke
         stopped = []
         for index in range(2):
             started = _start(daemon, project_id, f"managed-stop-start-{index}")
-            assert started["success"] is True, started
+            assert started["success"] is True, started.get("error")
             session_id = started["data"]["session_id"]
             origin = daemon._managed_stop_origins[(project_id, session_id)]
             assert origin.handoff_state == "READY"
             assert origin.scope == ctx["stop_scope"]
-
-            denied_policy = daemon.dispatch({
-                "operation": "project.policy_set",
-                "arguments": {"project_id": project_id,
-                              "policy": {"permissions": ["inspect", "project_write", "compute"]},
-                              "authorization_ref": stop_ref,
-                              "idempotency_key": f"managed-stop-policy-denied-{index}"},
-                "execution": {"project_id": project_id,
-                              "idempotency_key": f"managed-stop-policy-denied-{index}"},
-            })
-            assert denied_policy["success"] is False
-            assert denied_policy["error"]["code"] == "AUTHORIZATION_REQUIRED"
 
             # session.stop consults only the scoped verifier; it never calls
             # the provider's always-false legacy project-policy callback.
@@ -366,6 +499,7 @@ def test_original_scm_factory_birth_and_normal_stop_share_one_exact_origin(monke
             assert stop_ref.casefold() not in serialized
             assert "authorization_ref_sha256" in serialized
             stopped.append(result)
+            origin.factory.close()
 
         # A cached terminal delivery is not a fresh stop authorization/effect.
         ctx["provider"].close()
@@ -422,7 +556,7 @@ def test_original_scm_origin_handoff_and_scoped_stop_clean_actual_sealed_child(m
         state["alive"] = False
         stopped = _stop(daemon, project_id, session_id, ctx["authorization_ref"],
                         "managed-stop-native-child-stop")
-        assert stopped["success"] is True, stopped
+        assert stopped["success"] is True, (stopped.get("error"), stopped.get("data"))
         evidence = stopped["data"]["native_child_exit_evidence"]
         assert evidence["never_resumed_native_child"] is True
         assert evidence["exit_confirmed"] is True and evidence["child_reaped"] is True
@@ -508,6 +642,57 @@ def test_native_cleanup_unknown_retry_does_not_repeat_termination_effect(monkeyp
         assert terminal["success"] is True, terminal
         assert process._closed
         assert sum(isinstance(item, tuple) and item[0] == "terminate" for item in events) == initial_terminations
+
+
+def test_deferred_server_cleanup_refuses_changed_origin_or_unconfirmed_state(monkeypatch):
+    from comsol_mcp._windows_t037_b_observation import _OriginalBObserver
+    from comsol_mcp._windows_t037_targets import _finish_deferred_finite_a
+
+    with _original_scoped_chain(monkeypatch, native_child_profile=True) as ctx:
+        api, events, state = _install_software_native_api(monkeypatch, ctx)
+        daemon, project_id = ctx["daemon"], ctx["project_id"]
+        started = _start(daemon, project_id, "managed-stop-deferred-binding-start")
+        session_id = started["data"]["session_id"]
+        key = (project_id, session_id)
+        origin = daemon._managed_stop_origins[key]
+        factory, handle = origin.factory, origin.handle
+        child = handle.process
+        state["alive"] = False
+        assert daemon.session_server_launcher.stop(handle)["exit_confirmed"] is True
+        held, job = factory._held_static_a, factory._job
+        pins = held.reader.registry.unresolved()
+        original_events = tuple(events)
+        unknown_b = _OriginalBObserver.__new__(_OriginalBObserver)
+        unknown_b.state = "UNKNOWN"
+
+        for drift in ("origin", "handle", "factory", "session", "runtime", "retired", "exit", "b_unknown"):
+            with monkeypatch.context() as changed:
+                if drift == "origin":
+                    changed.delitem(daemon._managed_stop_origins, key)
+                elif drift == "handle":
+                    changed.setattr(origin, "handle", replace(handle))
+                elif drift == "factory":
+                    changed.setattr(origin, "factory", object())
+                elif drift == "session":
+                    changed.setattr(origin, "session_id", "different-session")
+                elif drift == "runtime":
+                    changed.setitem(daemon._session_runtime_configs, key, object())
+                elif drift == "retired":
+                    changed.setattr(handle, "retired", False)
+                elif drift == "exit":
+                    changed.setattr(child, "returncode", None)
+                else:
+                    changed.setattr(child, "_connected_b_observer", unknown_b, raising=False)
+                with pytest.raises(ExecutionContractError):
+                    _finish_deferred_finite_a(factory)
+                assert held.state == "UNKNOWN" and not held.reader.retired
+                assert held.reader.registry.unresolved() == pins
+                assert all(entry.state == "ACQUIRED" for entry in pins)
+                assert factory._job is job and tuple(events) == original_events
+                assert unknown_b.state == "UNKNOWN"
+
+        factory.close()
+        assert held.reader.retired and factory._closed
 
 
 def test_origin_copy_and_map_removal_fail_closed_without_reconstructing_owner(monkeypatch):

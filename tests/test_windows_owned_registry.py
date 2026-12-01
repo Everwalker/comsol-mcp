@@ -37,9 +37,10 @@ def _actual_gate(monkeypatch,original):
 def test_prechild_original_returns_are_owned_before_any_subsequent_validation(monkeypatch,tmp_path,fault):
     original=acl.check_suspended_child_dacl
     profile,api,events,state=_launch_api(monkeypatch,cleanup_fail=True);_actual_gate(monkeypatch,original)
-    normal=api.close_handle
+    normal=api.close_handle;attempts=[]
     def close(handle):
         value=getattr(handle,'value',handle)
+        attempts.append(value)
         if value==(55 if fault=='current_token' else 100) and fault!='attribute_abort':raise OSError('native release failed')
         return normal(handle)
     api.close_handle=close
@@ -52,6 +53,18 @@ def test_prechild_original_returns_are_owned_before_any_subsequent_validation(mo
         api.k.DeleteProcThreadAttributeList=delete;api._attribute_list=win._Win32LaunchApi._attribute_list.__get__(api)
     launcher=OwnedServerLauncher(process_factory=lambda *a,**k:_create(profile,api),platform_name='darwin')
     with pytest.raises(OwnedServerError) as captured:launcher.start(_startup_runtime(tmp_path),'project','session')
+    if fault=='current_token':
+        # Current-token release is now after child birth; preserve both original
+        # owners when that close cannot be confirmed, and never retry it.
+        assert captured.value.uncertain and captured.value.handle is not None and 'CREATE_SUSPENDED' in events
+        child=captured.value.handle.process
+        assert api._retained_children[id(child)] is child and not child._resume_attempted
+        entry,=tuple(e for e in _ancillary_entries(api) if e.label=='birth_OpenProcessToken')
+        assert entry.value==55 and entry.state=='UNKNOWN' and attempts.count(55)==1
+        before=list(attempts)
+        with pytest.raises(OwnedServerError):launcher.stop(captured.value.handle)
+        assert attempts==before and api._retained_children[id(child)] is child and not child._closed
+        return
     assert not captured.value.uncertain and captured.value.handle is None and 'CREATE_SUSPENDED' not in events
     entries=_ancillary_entries(api);assert len(entries)==1 and entries[0].state=='UNKNOWN'
     assert entries[0].label=={'current_token':'current_token','owned_stdio':'owned_stdio_source','attribute_abort':'attribute_list'}[fault]

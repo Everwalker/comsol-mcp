@@ -1320,6 +1320,7 @@ def test_no_resume_entry_keeps_existing_known_cleanup_path(monkeypatch, tmp_path
         assert not registry_for(api).unresolved()
 
 
+@pytest.mark.parametrize("use_retired_worker_branch", [True], ids=["retired-worker"])
 def test_original_worker_late_exit_noeffect_witness(monkeypatch, tmp_path, use_retired_worker_branch):
     """Use the original Worker transfer/close after a no-effect child times out."""
     assert type(use_retired_worker_branch) is bool

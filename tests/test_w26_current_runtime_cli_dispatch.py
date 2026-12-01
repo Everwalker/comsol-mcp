@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def _run_child(code: str, *args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TMPDIR"] = "/private/tmp"
     return subprocess.run(
         [sys.executable, "-c", code, *args],
         cwd=ROOT,
@@ -60,7 +59,7 @@ native_births = []
 actor.subprocess.Popen = lambda *args, **kwargs: native_births.append((args, kwargs))
 prior_umask = os.umask(0o077)
 try:
-    with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         try:
             actor.execute(root, root / "binding.json", "0" * 64)

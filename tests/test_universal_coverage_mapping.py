@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,20 @@ def add_progress(data):
     next(g for g in data["gap_list_for_main_agent"] if g["id"] == "GAP-API-SURFACE").update(
         current_status="FAIL", evidence_refs=["fixture://api-gap-failure"])
     data["future_progress"] = {"status": "FAIL", "evidence_refs": ["fixture://preserve-unknown-field"]}
+
+
+def test_catalog_actions_and_summary_match_without_rebuilding(stored):
+    data, _ = stored
+    operations = coverage.read_json(coverage.CATALOG)["operations"]
+    catalog = {row["operation_id"]: row for row in operations}
+    actions = {row["operation_id"]: row for row in data["actions"]}
+    assert set(actions) == set(catalog)
+    for operation_id in ("job.log.event.read", "job.result.read"):
+        assert actions[operation_id]["input"] == coverage.operation_input_summary(catalog[operation_id])
+        assert actions[operation_id]["model_binding"] == coverage.binding_summary(catalog[operation_id], operation_id)
+    summary = data["catalog_summary"]
+    assert summary["static_route_counts"] == dict(Counter(row["actual_route"]["primary_route"] for row in actions.values()))
+    assert summary["current_acceptance_status_counts"] == dict(Counter(row["actual_route"]["status"] for row in actions.values()))
 
 
 def test_write_refuses_frozen_mapping_before_build_and_preserves_exact_bytes(stored, capsys):

@@ -127,11 +127,21 @@ class WorkerOutcomeParamNode(ParamNode):
         return self.outcome
 
 
+class TagCollection:
+    def __init__(self, nodes):
+        self.nodes = dict(nodes)
+
+    def tags(self):
+        return list(self.nodes)
+
+
 class ComponentNode:
     def __init__(self, functions):
         self.functions = dict(functions)
 
-    def func(self, tag):
+    def func(self, tag=None):
+        if tag is None:
+            return TagCollection(self.functions)
         return self.functions[tag]
 
 
@@ -141,10 +151,14 @@ class ModelNode:
         self.components = {"comp1": ComponentNode(component_functions or {})}
         self.param_node = param or ParamNode()
 
-    def func(self, tag):
+    def func(self, tag=None):
+        if tag is None:
+            return TagCollection(self.global_functions)
         return self.global_functions[tag]
 
-    def component(self, tag):
+    def component(self, tag=None):
+        if tag is None:
+            return TagCollection(self.components)
         return self.components[tag]
 
     def param(self):
@@ -198,7 +212,7 @@ class JavaHandleTestWorker:
         if method == "functionNames" and self.inject_method is not None:
             injected, self.inject_method = self.inject_method, None
             RemoteJava(self, payload["handle"], self.generation, "FunctionFeature").__getattr__(injected)()
-        if isinstance(result, (ModelNode, ComponentNode, FunctionNode, ParamNode)):
+        if isinstance(result, (ModelNode, ComponentNode, FunctionNode, ParamNode, TagCollection)):
             handle = self.handle_by_identity.get(id(result))
             if handle is None:
                 handle = f"h-{len(self.objects)}"
@@ -605,9 +619,10 @@ def test_execution_service_read_effect_keeps_failed_sample_batches_and_ledger_cl
 def test_g3_function_evaluate_route_preserves_mixed_rows_and_clean_failed_outcome(tmp_path, monkeypatch):
     data = function_evaluate_failure_batch(all_failed=False)
     service, model_ref = execution_service(tmp_path)
+    worker = Worker(ModelNode(global_functions={"f1": analytic(argunit=("",))}))
     backend = ManagedBackend(
         tmp_path / "home", OperationStore(tmp_path / "operations.sqlite3"),
-        service=service, worker=object(), registry={}, project_root=tmp_path,
+        service=service, worker=worker, registry={}, project_root=tmp_path,
     )
     monkeypatch.setitem(_g3_ops.DISPATCH, "function.evaluate", lambda _worker, _tag, _body: data)
     monkeypatch.setattr(_g3_ops, "REQUIRES_ISOLATION", frozenset())
@@ -656,7 +671,10 @@ def test_missing_interpolation_arity_is_a_read_only_validation_refusal(tmp_path,
     assert result["data"]["status"] == "REFUSED"
     assert result["data"]["witness"]["mutation_issued"] is False
     assert ledger_state(service, model_ref) == before
-    assert node.calls[:3] == [("getType", ()), ("functionNames", ()), ("hasProperty", ("nargs",))]
+    assert node.calls[:4] == [
+        ("getType", ()),  # external-function inventory preflight
+        ("getType", ()), ("functionNames", ()), ("hasProperty", ("nargs",)),
+    ]
     backend.close()
 
 
@@ -692,6 +710,7 @@ def test_unsupported_derivative_is_a_real_remote_validation_refusal(tmp_path, mo
     witness = result["data"]["witness"]
     assert witness["mutation_issued"] is False
     assert [row["method"] for row in worker.dispatches] == [
+        "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
         "func", "getType", "functionNames", "hasProperty", "getValueType", "getStringArray",
     ]
     assert all(row["is_mutation"] is False for row in witness["dispatches"])
@@ -728,6 +747,7 @@ def test_full_remote_java_handle_sample_is_observed_without_revision_change(tmp_
     witness = result["data"]["domain_outcome"]["witness"]
     assert witness["mutation_issued"] is False
     assert [row["method"] for row in worker.dispatches] == [
+        "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
         "func", "getType", "functionNames", "hasProperty", "getValueType",
         "getStringArray", "param", "evaluateComplex", "evaluateUnit",
     ]
@@ -938,7 +958,10 @@ def test_multiname_refusal_is_read_only_through_managed_java_route(tmp_path, mon
     assert result["error"]["stage"] == "validation"
     assert result["data"]["status"] == "REFUSED"
     assert result["data"]["witness"]["mutation_issued"] is False
-    assert [row["method"] for row in worker.dispatches] == ["func", "getType", "functionNames"]
+    assert [row["method"] for row in worker.dispatches] == [
+        "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
+        "func", "getType", "functionNames",
+    ]
     assert ledger_state(service, model_ref) == before
     backend.close()
 
@@ -1036,7 +1059,9 @@ def test_function_evaluate_wrong_revision_and_missing_permission_are_rejected(tm
         backend._invoke_g3_model("function.evaluate", model_ref, arguments,
                                  {**base, "expected_revision": 0}, "function-evaluate-preflight", "session")
     assert denied.value.code == "PERMISSION_DENIED"
-    assert worker.dispatches == []
+    assert [row["method"] for row in worker.dispatches] == [
+        "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
+    ] * 2
     assert ledger_state(service, model_ref) == (0, False, "stable-model-fingerprint")
     backend.close()
 

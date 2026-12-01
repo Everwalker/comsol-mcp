@@ -16,6 +16,7 @@ class AllSelection(Selection):
         if len(args)==1:self.d=args[0]
         elif args:self.g,self.d=args
         return self.g if not args else self
+    def inputDimension(self):return self.d
     def all(self):self._guard('all',());self.ids=[1,3,5];return self
 
 
@@ -67,6 +68,7 @@ def _actual_entry_reference(tmp_path):
     f['activity_id']=runner.ACTIVITY_ID;f['candidate_id']=runner.CANDIDATE_ID;f['candidate_revision']=runner.CANDIDATE_REVISION
     a=json.loads(json.dumps(a).replace(str(old),current))
     a['activity_id']=runner.ACTIVITY_ID;a['candidate_id']=runner.CANDIDATE_ID;a['candidate_revision']=runner.CANDIDATE_REVISION
+    a['max_result_at_points_calls']=len(f['read_only_call_plan']['ordered_point_slots'])
     a['native_argv_sha256']=runner.sha256_json(m['exact_native_invocation']['argv'])
     a['exact_native_invocation']={
         'argv':m['exact_native_invocation']['argv'],
@@ -86,6 +88,8 @@ def test_actual_r14_literal_mismatch_reproduced_and_original_four_arg_guard_pass
     assert receipt['actual_approval_path']==f['approval_path_expected']
     wrong=copy.deepcopy(a);wrong['native_argv_sha256']='0'*64
     with pytest.raises(RuntimeError):runner._validate_literal_capture_entry(p,m,wrong,f,m['freeze']['sha256'])
+    wrong=copy.deepcopy(a);wrong['max_result_at_points_calls']-=1
+    with pytest.raises(RuntimeError,match='max_result_at_points_calls'):runner._validate_literal_capture_entry(p,m,wrong,f,m['freeze']['sha256'])
 
 @pytest.mark.parametrize('fault',['approval-test','symlink-test','cwd','extraexec','expansion'])
 def test_actual_fixed_script_guards_cannot_be_hidden_by_matching_metadata(tmp_path,fault):

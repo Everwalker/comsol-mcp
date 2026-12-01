@@ -572,8 +572,8 @@ def test_managed_execute_mismatch_is_unknown_without_post_action_worker_reads(tm
     assert worker.calls == [("snapshot", "m"), ("execute", "m")]
 
 
-@pytest.mark.parametrize("failure_kind", ["pre_dispatch", "compile_error"])
-def test_managed_execute_preserves_proven_pre_model_failures_without_after_snapshot(tmp_path, failure_kind):
+@pytest.mark.parametrize("failure_kind", ["pre_dispatch", "compile_error", "unwitnessed_exception"])
+def test_managed_execute_classifies_worker_failures_without_after_snapshot(tmp_path, failure_kind):
     source = tmp_path / "Recipe.java"
     source.write_text("public class Recipe {}\n", encoding="utf-8")
 
@@ -592,14 +592,23 @@ def test_managed_execute_preserves_proven_pre_model_failures_without_after_snaps
 
         def execute_java(self, tag, path, entrypoint, arguments, **kwargs):
             self.calls.append(("execute", tag))
-            if failure_kind == "pre_dispatch":
-                raise WorkerFailure({"ok": False, "status": "FAILED", "code": "WORKER_SOURCE_BINDING_UNAVAILABLE",
-                    "source_operation_dispatched": False, "execution_state_unknown": False,
-                    "failure": {"code": "WORKER_SOURCE_BINDING_UNAVAILABLE",
-                                "source_operation_dispatched": False, "execution_state_unknown": False}})
-            return {"ok": False, "status": "FAILED", "failure": {
+            if failure_kind in {"pre_dispatch", "unwitnessed_exception"}:
+                code = ("SOURCE_HASH_MISMATCH" if failure_kind == "pre_dispatch"
+                        else "WORKER_SOURCE_BINDING_UNAVAILABLE")
+                reply = {"ok": False, "status": "FAILED", "type": "code_execute",
+                    "request_id": kwargs["request_id"], "code": code,
+                    "source_operation_dispatched": False, "execution_state_unknown": False, "safe_retry": False,
+                    "failure": {"code": code,
+                                "source_operation_dispatched": False, "execution_state_unknown": False,
+                                "safe_retry": False}}
+                if failure_kind == "unwitnessed_exception":
+                    raise WorkerFailure(reply)
+                return reply
+            return {"ok": False, "status": "FAILED", "type": "code_execute",
+                    "request_id": kwargs["request_id"], "failure": {
                 "code": "COMPILE_ERROR", "message": "syntax error", "diagnostics": [],
-                "execution_state_unknown": False,
+                "execution_state_unknown": False, "source_sha256": kwargs["expected_source_sha256"],
+                "entrypoint": entrypoint,
             }}
 
     worker = Worker()
@@ -613,8 +622,14 @@ def test_managed_execute_preserves_proven_pre_model_failures_without_after_snaps
     }, f"known-{failure_kind}")
 
     assert result["success"] is False
+    if failure_kind == "unwitnessed_exception":
+        assert result["data"]["execution_state_unknown"] is True
+        assert result["error"]["safe_retry"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert worker.calls == [("snapshot", "m"), ("execute", "m")]
+        return
     assert result["data"]["execution_state_unknown"] is False
     assert result["error"]["safe_retry"] is (failure_kind == "compile_error")
     assert result["error"]["code"] == ("COMPILE_ERROR" if failure_kind == "compile_error"
-                                         else "WORKER_SOURCE_BINDING_UNAVAILABLE")
+                                         else "SOURCE_HASH_MISMATCH")
     assert worker.calls == [("snapshot", "m"), ("execute", "m")]

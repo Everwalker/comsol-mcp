@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Mapping
 
 import pytest
@@ -598,23 +599,53 @@ def test_chain_c_fixture_live_without_an_engine_is_blocked(tmp_path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     run_dir = tmp_path / "blocked"
-    reply = subprocess.run(_driver_args(run_dir, "--live", "--host", "127.0.0.1", "--port", str(port)),
-                           cwd=ROOT, capture_output=True, text=True, timeout=600, env=_clean_env())
-    assert reply.returncode == 3, reply.stdout + reply.stderr
-    receipt = json.loads((run_dir / "chain_c_fixture_receipt.json").read_text(encoding="utf-8"))
-    assert receipt["exit_code"] == 3
-    statuses = {row["status"] for row in receipt["steps"]}
-    assert "BLOCKED" in statuses or "FAILED" in statuses, receipt["steps"]
-    codes = {row.get("error_code") for row in receipt["steps"]}
-    assert codes & BLOCKED_CODES, codes
-    assert not receipt["mph"]["exists"], "a blocked build must not claim a model file"
-    assert receipt["mph"]["sha256"] is None
-    # The build blocks before the result-node step, so that step is "not_reached"
-    # (never "not_requested", which would mean the caller opted out).
-    assert receipt["result_nodes"]["mode"] == "not_reached", receipt["result_nodes"]
-    assert receipt["derived_values"] == receipt["result_nodes"], "one object, one source"
-    assert receipt["external_blockers"] == [], "a blocked build is not an external blocker"
-    assert (run_dir / "primary.engine.log").is_file()
+    control_home = run_dir / "mcp-home" / "control-private"
+    control_home.mkdir(mode=0o700, parents=True)
+    env = _clean_env()
+    env.pop("COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG", None)
+    env["COMSOL_SERVER_MCP_CONTROL_MODE"] = "attach-only"
+    daemon = None
+    try:
+        # The test owns the daemon handle; attach-only prevents the stdio host
+        # from spawning an untracked replacement if the daemon fails.
+        with (run_dir / "control-daemon.log").open("w", encoding="utf-8") as log:
+            daemon = subprocess.Popen(
+                [sys.executable, "-m", "comsol_mcp._control_daemon", "--home", str(control_home)],
+                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+            endpoint = control_home / "control.json"
+            deadline = time.monotonic() + 15
+            while not endpoint.is_file() and daemon.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert endpoint.is_file(), "test-owned control daemon did not become ready"
+            assert json.loads(endpoint.read_text(encoding="utf-8"))["pid"] == daemon.pid
+            reply = subprocess.run(_driver_args(run_dir, "--live", "--host", "127.0.0.1", "--port", str(port)),
+                                   cwd=ROOT, capture_output=True, text=True, timeout=600, env=env)
+        assert reply.returncode == 3, reply.stdout + reply.stderr
+        receipt = json.loads((run_dir / "chain_c_fixture_receipt.json").read_text(encoding="utf-8"))
+        assert receipt["exit_code"] == 3
+        statuses = {row["status"] for row in receipt["steps"]}
+        assert "BLOCKED" in statuses or "FAILED" in statuses, receipt["steps"]
+        codes = {row.get("error_code") for row in receipt["steps"]}
+        assert codes & BLOCKED_CODES, codes
+        assert not receipt["mph"]["exists"], "a blocked build must not claim a model file"
+        assert receipt["mph"]["sha256"] is None
+        # The build blocks before the result-node step, so that step is "not_reached"
+        # (never "not_requested", which would mean the caller opted out).
+        assert receipt["result_nodes"]["mode"] == "not_reached", receipt["result_nodes"]
+        assert receipt["derived_values"] == receipt["result_nodes"], "one object, one source"
+        assert receipt["external_blockers"] == [], "a blocked build is not an external blocker"
+        assert (run_dir / "primary.engine.log").is_file()
+    finally:
+        if daemon is not None:
+            if daemon.poll() is None:
+                daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait(timeout=10)
+                raise AssertionError("test-owned control daemon did not terminate promptly")
 
 
 def test_chain_c_fixture_self_check_is_green_offline():

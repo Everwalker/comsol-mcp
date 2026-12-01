@@ -20,6 +20,7 @@ from comsol_mcp._execution_contract import (
 from comsol_mcp._execution_service import ExecutionService
 from comsol_mcp._operation_store import IdempotencyConflict, OperationStore
 from tests.test_g3_6_defects_d01_d06 import _registered_force_stop_fixture
+from tests.test_g3_5_w19_control import _FakeInventoryWorker, _bind_test_model_to_project, _project_for_jobs
 
 
 class MockAdapter:
@@ -43,14 +44,19 @@ def test_status_querying_under_active_computation(tmp_path):
     daemon = ControlDaemon(
         tmp_path,
         service=service,
+        worker=_FakeInventoryWorker(),
+        project_root=tmp_path,
         registry={"run_study": slow_solve},
     )
     try:
+        project_id = _project_for_jobs(daemon)
+        _bind_test_model_to_project(daemon, ref, project_id)
         # Dispatch with short rpc_timeout_s to return immediately as pending/running
         submit_res = daemon.dispatch({
             "operation": "run_study",
             "arguments": {},
             "execution": {
+                "project_id": project_id,
                 "model_ref": ref,
                 "expected_revision": 0,
                 "rpc_timeout_s": 0.05,
@@ -69,6 +75,7 @@ def test_status_querying_under_active_computation(tmp_path):
             status_res = daemon.dispatch({
                 "operation": "job_status",
                 "arguments": {"job_id": job_id},
+                "execution": {"project_id": project_id},
             })
             t1 = time.perf_counter()
             assert status_res["success"] is True
@@ -79,6 +86,7 @@ def test_status_querying_under_active_computation(tmp_path):
         wait_res = daemon.dispatch({
             "operation": "job_wait",
             "arguments": {"job_id": job_id, "timeout_s": 5.0},
+            "execution": {"project_id": project_id},
         })
         assert wait_res["success"] is True
         assert wait_res["data"]["status"] == "SUCCEEDED"
@@ -170,13 +178,18 @@ def test_idempotent_recovery_and_collision(tmp_path):
     daemon = ControlDaemon(
         tmp_path,
         service=service,
+        worker=_FakeInventoryWorker(),
+        project_root=tmp_path,
         registry={"run_study": counting_worker},
     )
     try:
+        project_id = _project_for_jobs(daemon)
+        _bind_test_model_to_project(daemon, ref, project_id)
         req1 = {
             "operation": "run_study",
             "arguments": {"study": "std1"},
             "execution": {
+                "project_id": project_id,
                 "model_ref": ref,
                 "expected_revision": 0,
                 "request_id": "req-idem-100",
@@ -198,6 +211,7 @@ def test_idempotent_recovery_and_collision(tmp_path):
             "operation": "run_study",
             "arguments": {"study": "std_DIFFERENT"},  # Different arguments!
             "execution": {
+                "project_id": project_id,
                 "model_ref": ref,
                 "expected_revision": 0,
                 "request_id": "req-idem-101",
@@ -293,9 +307,10 @@ def test_dual_runtime_isolation_and_cross_rejection(tmp_path):
 # D08: Cancellation Capability Disclosure
 # ===========================================================================
 
-def test_cancellation_capabilities_disclosure(tmp_path):
+def test_cancellation_capabilities_disclosure(tmp_path, monkeypatch):
     """D08: server_info and job_cancel disclose structured cancellation capabilities."""
-    daemon = ControlDaemon(tmp_path)
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    daemon = ControlDaemon(tmp_path, project_root=tmp_path)
     try:
         # 1. Check server_info
         info_res = daemon.dispatch({"operation": "server_info"})
@@ -311,13 +326,15 @@ def test_cancellation_capabilities_disclosure(tmp_path):
         assert health_res["data"]["cancellation_capabilities"] == caps
 
         # 3. Check job_cancel on running job
-        rec, _ = daemon.store.begin(request_id="r_c1", idempotency_key="k_c1", request_hash="h_c1", operation="op_c1")
+        project_id = _project_for_jobs(daemon, host_control=True)
+        rec, _ = daemon.store.begin(request_id="r_c1", idempotency_key="k_c1", request_hash="h_c1", operation="op_c1", metadata={"project_id": project_id})
         job_id = rec["job_id"]
         daemon.store.update_job(job_id, "RUNNING")
 
         cancel_res = daemon.dispatch({
             "operation": "job_cancel",
             "arguments": {"job_id": job_id, "reason": "test cancel routes"},
+            "execution": {"project_id": project_id},
         })
         assert cancel_res["success"] is True
         data = cancel_res["data"]

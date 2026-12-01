@@ -285,6 +285,11 @@ def begin_registered_overwrite(
     model_ref: Mapping[str, Any], source_revision: int,
     old_sha256: str, old_identity: Mapping[str, Any], old_artifact_relative_path: str,
     new_sha256: str, new_size_bytes: int, source_identity: Mapping[str, Any],
+    owned_source_root: str | os.PathLike[str] | None = None,
+    expected_source_identity: Mapping[str, Any] | None = None,
+    expected_source_root_identity: Mapping[str, Any] | None = None,
+    project_root_binding: Any = None,
+    expected_project_identity: tuple[int, ...] | None = None,
     _api: Any = None, _pin_parent: Callable[..., Any] | None = None,
     _publisher: Callable[..., Mapping[str, Any]] | None = None,
 ) -> WindowsModelPublication:
@@ -298,14 +303,29 @@ def begin_registered_overwrite(
         raise _contract("INVALID_REQUEST", "model overwrite requires exact SHA-256 and positive sizes")
     destination = _canonical_relative(destination)
     old_artifact_relative_path = _canonical_relative(old_artifact_relative_path)
+    if (project_root_binding is None) != (expected_project_identity is None):
+        raise _contract("INVALID_REQUEST", "Windows overwrite requires both project binding and expected identity")
+    if project_root_binding is not None:
+        from ._artifact_store import _assert_project_root_name_identity
+        if (tuple(project_root_binding.identity) != tuple(expected_project_identity)
+                or os.path.normcase(os.path.abspath(os.fspath(project_root_binding.path)))
+                != os.path.normcase(os.path.abspath(os.fspath(project_root)))):
+            raise _contract("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "Windows overwrite binding differs from admission")
+        _assert_project_root_name_identity(project_root_binding)
     root = Path(project_root).resolve(strict=True)
     source_path = Path(source).resolve(strict=True)
+    source_root = root if owned_source_root is None else Path(owned_source_root).resolve(strict=True)
     try:
-        source_relative = source_path.relative_to(root).as_posix()
+        source_relative = source_path.relative_to(source_root).as_posix()
     except ValueError as exc:
-        raise _contract("ACCESS_VIOLATION", "new saved MPH source must be project-local") from exc
-    if source_relative == destination or not source_path.is_file() or source_path.is_symlink():
-        raise _contract("ACCESS_VIOLATION", "new saved MPH source is not a distinct project-local regular file")
+        raise _contract("ACCESS_VIOLATION", "new saved MPH source is outside its authorized root") from exc
+    if owned_source_root is not None:
+        from ._artifact_store import _verify_owned_private_source
+        _verify_owned_private_source(source_root, source_path, expected_source_root_identity,
+                                     expected_source_identity)
+    if ((source_root == root and source_relative == destination)
+            or not source_path.is_file() or source_path.is_symlink()):
+        raise _contract("ACCESS_VIOLATION", "new saved MPH source is not a distinct regular file")
     from ._artifact_store import project_root_identity
     selected_api = _api if _api is not None else _API()
     parent_factory = _pin_parent or pinned_parent
@@ -319,6 +339,13 @@ def begin_registered_overwrite(
     try:
         selected_api, parent, parts, binding = parent_context.__enter__()
         entered = True
+        if expected_project_identity is not None:
+            selected_api.verify_named_binding(binding)
+            root_name = os.path.normcase(os.path.abspath(os.fspath(root)))
+            identities = [tuple(identity) for path, identity in binding
+                          if os.path.normcase(os.path.abspath(os.fspath(path))) == root_name]
+            if identities != [tuple(expected_project_identity)]:
+                raise _contract("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "Windows overwrite parent is not under the admitted project root")
         destination_leaf = parts[-1]
         backup_name = ".model-overwrite-old-" + secrets.token_hex(16) + ".mph"
         if selected_api.exists_child(parent, backup_name):
@@ -329,7 +356,6 @@ def begin_registered_overwrite(
         if (not _identity_matches(old_actual, old_identity) or old_hash != old_sha256
                 or old_size != old_identity.get("size") or old_actual[4] != 1):
             raise _contract("ARTIFACT_CHANGED", "registered destination changed before exact-handle overwrite")
-        source_relative = source_path.relative_to(root).as_posix()
         backup_relative = str(PurePosixPath(*parts[:-1], backup_name))
         journal_id = secrets.token_hex(16)
         journal = {
@@ -355,6 +381,7 @@ def begin_registered_overwrite(
             "new_sha256": new_sha256,
             "new_size_bytes": new_size_bytes,
             "new_source_relative_path": source_relative,
+            "new_source_private_root": str(source_root) if owned_source_root is not None else None,
             "new_source_identity": dict(source_identity),
             "new_published_identity": None,
             "atomic_new_file_publication": True,
@@ -378,8 +405,14 @@ def begin_registered_overwrite(
             publisher = publish_project_file_no_clobber
         else:
             publisher = _publisher
-        published = publisher(root, destination, source_path,
-                              expected_sha256=new_sha256, expected_size=new_size_bytes)
+        publisher_options = {"expected_sha256": new_sha256, "expected_size": new_size_bytes}
+        if expected_project_identity is not None:
+            publisher_options["expected_project_identity"] = expected_project_identity
+        if owned_source_root is not None:
+            publisher_options.update(owned_source_root=source_root,
+                                     expected_source_identity=expected_source_identity,
+                                     expected_source_root_identity=expected_source_root_identity)
+        published = publisher(root, destination, source_path, **publisher_options)
         published_identity = published.get("file_identity") if isinstance(published, Mapping) else None
         if not isinstance(published_identity, Mapping):
             raise _contract("ARTIFACT_IDENTITY_MISMATCH", "no-clobber publisher did not return target identity")

@@ -92,6 +92,13 @@ def test_registered_initial_stage_accepts_complete_fake_worker_output(tmp_path):
         assert result is not None
         assert result["success"] is True, {"result": result, "attempt": value["attempt"],
                                             "transport": value["transport_requests"][-8:]}
+        for kind in ("code_compile", "code_execute"):
+            with pytest.raises(AssertionError, match="refuses source-bound/code execution requests"):
+                value["worker"]._request(
+                    {"type": kind, "request_id": f"fixture-refusal-{kind}"},
+                    timeout_s=None, require_source_binding=True,
+                    before_dispatch=lambda: None, predispatch_context=object(),
+                )
         assert result["data"]["acceptance_status"] == "INITIAL_OUTPUT_ACCEPTED"
         assert result["data"]["initial_output_acceptance"]["status"] == "PASS"
         assert result["data"]["initial_output_acceptance"]["scope"] == "INITIAL_OUTPUT_AND_SOURCE_ARTIFACT_ONLY"

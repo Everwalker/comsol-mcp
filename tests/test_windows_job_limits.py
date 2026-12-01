@@ -283,58 +283,26 @@ def test_actual_owned_server_controller_store_failed_job_no_child_on_config_faul
 
 
 def test_actual_controller_store_child_unknown_and_explicit_cleanup_retains_job_owner(tmp_path,monkeypatch):
-    from comsol_mcp._session_server import OwnedServerLauncher
-    from tests.test_session_server_control import _make_daemon,_start,_stop
-    from tests.test_windows_network_intent import network_profile_and_plan
-    p,value,events,state,sdk=prepared_child_api(monkeypatch,cleanup_fail=True)
-    # The fixed-listener consumer now requires a complete intent and the actual
-    # controller session. Keep those gates real; old single-leaf/profile and a
-    # hardcoded foreign session refused before reaching this Job-owner control.
-    host,_=network_profile_and_plan()
-    p=replace(p,host_resource_profile=host)
-    factories=[];scm_scopes=[]
-    class OriginalSessionLauncher(OwnedServerLauncher):
-        def start(self,runtime,project_id,session_id,**kwargs):
-            original=win.T037SessionProcessFactory(p,session_id,api=value)
-            monkeypatch.setattr(original,'preflight',lambda:None)  # SOFTWARE policy continuation only.
-            factories.append(original)
-            from tests.test_windows_scm_prebirth import running_factory_chain
-            prior_profile=daemon._windows_t037_profile
-            daemon._windows_t037_profile=p
-            daemon._session_t037_process_factories[(project_id,session_id)]=original
-            scope=running_factory_chain(daemon,original,tmp_path/'scm-chain',monkeypatch)
-            scope.__enter__();scm_scopes.append(scope)
-            try:
-                return super().start(runtime,project_id,session_id,process_factory=original,**kwargs)
-            finally:
-                # Restore this old cleanup-route fixture's controller profile;
-                # new births now refuse the changed binding, while exact owned
-                # never-resumed cleanup must remain available independently.
-                daemon._windows_t037_profile=prior_profile
-                scm_scopes.pop();scope.__exit__(None,None,None)
-    launcher=OriginalSessionLauncher(platform_name='darwin')
-    # Session infrastructure filesystem OS dependency is shared module os; restore normal OS after call via local proxy.
-    import os
-    monkeypatch.setattr(win,'os',SimpleNamespace(**dict(vars(os),name='nt')))
-    daemon,project,*_=_make_daemon(tmp_path,monkeypatch,server_launcher=launcher)
-    try:
-        started=_start(daemon,project);assert not started['success']
-        factory,=factories
+    from tests.test_managed_stop_origin import (_prepared_scoped_chain, _install_software_native_api,
+                                                _start, _stop)
+    with _prepared_scoped_chain(monkeypatch) as ctx:
+        value,events,state=_install_software_native_api(monkeypatch,ctx)
+        daemon,project=ctx['daemon'],ctx['project_id']
+        started=_start(daemon,project,'owned-job-start');assert not started['success']
         sid=started['data']['session_id'];key=(project,sid);handle=daemon._session_server_handles[key]
+        factory=daemon._session_t037_process_factories[key]
         assert daemon.store.job(started['execution']['job_id'])['status']=='UNKNOWN'
-        assert handle.process._job_handle==factory._job==300 and not handle.process._resume_attempted
-        assert sdk.ids==[456] and owned.registry_for(value).unresolved()
+        assert handle.process._job_handle is factory._job and not handle.process._resume_attempted
+        assert value._job_process_ids(factory._job)==[handle.process.pid] and owned.registry_for(value).unresolved()
         with pytest.raises(ExecutionContractError):factory.close()
-        failed=_stop(daemon,project,sid,key='owned-job-cleanup-failure')
+        failed=_stop(daemon,project,sid,ctx['authorization_ref'],'owned-job-cleanup-failure')
         assert not failed['success'] and daemon._session_server_handles[key] is handle
-        state['cleanup_fail']=False;state['alive']=False;sdk.ids=[]  # SDK observes exit and empty Job; no termination retry.
-        stopped=_stop(daemon,project,sid,key='owned-job-cleanup-confirmed')
-        assert stopped['success'] and sdk.ids==[] and handle.process._closed
-        factory.close();assert sdk.calls[-1]==('close',300)
+        terminations=sum(isinstance(e,tuple) and e[0]=='terminate' for e in events)
+        state['alive']=False  # Observe the original exit; no termination retry.
+        stopped=_stop(daemon,project,sid,ctx['authorization_ref'],'owned-job-cleanup-confirmed')
+        assert stopped['success'] and handle.process._closed
+        assert sum(isinstance(e,tuple) and e[0]=='terminate' for e in events)==terminations
         assert not owned.registry_for(value).unresolved()
-    finally:
-        for scope in reversed(scm_scopes):scope.__exit__(None,None,None)
-        daemon.close()
 
 
 @pytest.mark.parametrize('raw',[None,0,-1,True,'300',2**64-1,2**64,SimpleNamespace(value=300),C.c_void_p(None)])

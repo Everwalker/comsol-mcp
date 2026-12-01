@@ -21,7 +21,7 @@ from ._g2_engine import _call, property_set
 from ._g3_common import bound_model, call_probe, node_type, tag_list, validate_tag
 from ._g3_results import dataset_solution_indices, result_at_points
 from ._job_project_scope import consistent_project_id
-from ._operation_store import JOB_EVENT_MAX_ROW_BYTES, TERMINAL
+from ._operation_store import JOB_EVENT_MAX_ROW_BYTES, TERMINAL, _sqlite_byte_length_expr
 
 
 SOLUTION_FIELDS = frozenset({"dataset", "solution", "inner", "outer", "time", "frequency", "parameters"})
@@ -904,6 +904,70 @@ def _same_progress_binding(metadata: Mapping[str, Any], expected: Mapping[str, A
                for key in _PROGRESS_BINDING_FIELDS)
 
 
+def _matching_compaction_witness(job: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
+                                 capture_events: Sequence[Mapping[str, Any]]) -> bool:
+    """Check continuity against the durable records, not an anti-tamper seal."""
+    witnesses = [event for event in events if event.get("event") == "JobCacheCompacted"]
+    if len(witnesses) != 1:
+        return False
+    witness = witnesses[0]
+    metadata = witness.get("metadata")
+    job_metadata = job.get("metadata")
+    cleanup = job_metadata.get("cleanup") if isinstance(job_metadata, Mapping) else None
+    operation = job.get("operation")
+    if (not isinstance(metadata, Mapping) or not isinstance(cleanup, Mapping)
+            or not isinstance(operation, Mapping)
+            or set(metadata) != {"at", "operation_id", "terminal_status", "preserved"}
+            or not isinstance(cleanup.get("cleaned_at"), str) or not cleanup.get("cleaned_at")
+            or not isinstance(cleanup.get("preserved"), list) or not cleanup.get("preserved")
+            or any(not isinstance(item, str) or not item for item in cleanup["preserved"])
+            or witness.get("job_id") != job.get("job_id")
+            or metadata.get("operation_id") != job.get("operation_id")
+            or metadata.get("at") != cleanup["cleaned_at"]
+            or metadata.get("terminal_status") != job.get("status")
+            or cleanup.get("prior_status") != job.get("status")
+            or operation.get("status") != job.get("status")
+            or not _typed_value_equal(metadata.get("preserved"), cleanup["preserved"])
+            or type(witness.get("id")) is not int):
+        return False
+    return all(type(event.get("id")) is int and event["id"] < witness["id"]
+               for event in capture_events)
+
+
+def _compaction_witnesses_in_snapshot(store: Any, job_id: str) -> list[dict[str, Any]]:
+    """Read up to two witnesses in the existing snapshot, including past a cursor.
+
+    The frozen event prefix still determines the page and its digests. The
+    current job tombstone can postdate that prefix, so its continuity witness
+    must be checked separately in the same transaction. Limit both row count
+    and metadata bytes; two rows are enough to reject an ambiguous witness.
+    """
+    metadata_bytes = _sqlite_byte_length_expr("metadata")
+    event_bytes = _sqlite_byte_length_expr("event")
+    job_id_bytes = _sqlite_byte_length_expr("job_id")
+    # SQLite measures text in the database encoding (17 bytes in UTF-8,
+    # 34 in UTF-16), so preserve witness matches in either encoding.
+    encoding = store.db.execute("PRAGMA encoding").fetchone()[0]
+    witness_bytes = len("JobCacheCompacted".encode(encoding))
+    rows = store.db.execute(
+        f"SELECT id, job_id, CASE WHEN {metadata_bytes} <= ? "
+        "THEN metadata ELSE NULL END AS metadata FROM job_events "
+        f"WHERE CASE WHEN {job_id_bytes} = ? THEN job_id = ? ELSE 0 END "
+        f"AND CASE WHEN {event_bytes} = ? "
+        "THEN event = 'JobCacheCompacted' ELSE 0 END ORDER BY id LIMIT 2",
+        (_MAX_LOG_EVENT_ROW_BYTES, len(job_id.encode(encoding)), job_id, witness_bytes),
+    ).fetchall()
+    witnesses = []
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata"])
+        except (TypeError, ValueError, RecursionError):
+            metadata = None
+        witnesses.append({"id": row["id"], "job_id": row["job_id"],
+                          "event": "JobCacheCompacted", "metadata": metadata})
+    return witnesses
+
+
 def _progress_log_summary(job: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
                           project_id: str) -> dict[str, Any]:
     """Verify the exact job-bound capture and its bounded chunks in a frozen snapshot.
@@ -955,11 +1019,20 @@ def _progress_log_summary(job: Mapping[str, Any], events: Sequence[Mapping[str, 
     # inequality check in force.  The exemption authenticates nothing: every
     # other condition here and every downstream 12-field event-binding,
     # lifecycle, chunk, base64, digest and receipt check runs unchanged
-    # against the durable operation-side execution.
+    # against the durable operation-side execution. A matching compaction
+    # witness is also required; it is consistency evidence, not a seal.
     compacted_capture_continuity = (
         _compacted_flat_job_claim(job, project_id)
         and _job_project_binding(job, project_id)
     )
+    cleanup = job_metadata.get("cleanup") if isinstance(job_metadata, Mapping) else None
+    compacted_marker = isinstance(cleanup, Mapping) and cleanup.get("metadata_compacted") is True
+    has_witness = any(event.get("event") == "JobCacheCompacted" for event in events)
+    if ((compacted_marker or has_witness)
+            and (not compacted_capture_continuity
+                 or not _matching_compaction_witness(job, events, capture_events))):
+        return {"status": "UNKNOWN", "text": None,
+                "reason": "compaction witness does not match the durable job and operation cleanup binding"}
     # Preserve producer-compatible ordinary equality for the rest of the
     # execution mapping, but compare the model and revision identity subset
     # by type and value. Compaction deliberately removes job execution and
@@ -1225,9 +1298,10 @@ def solver_log_read(store: Any, project_id: Any, arguments: Mapping[str, Any]) -
     progress and exception views are all computed inside the same snapshot
     before returning; any escaping exception is rolled back by the context.
 
-    Only the selected page rows plus bounded progress/exception evidence are
-    retained; a valid row set larger than ``_MAX_LOG_PAGE_JSON_BYTES`` yields
-    a non-empty shorter page with a cursor at the exact next offset (the
+    Only the selected page rows plus bounded progress/exception evidence and
+    at most two compaction witness rows are retained; a valid row set larger
+    than ``_MAX_LOG_PAGE_JSON_BYTES`` yields a non-empty shorter page with a
+    cursor at the exact next offset (the
     caller's limit is retained).  Progress evidence beyond
     ``_MAX_LOG_PROGRESS_JSON_BYTES`` degrades to an honest UNKNOWN diagnostic
     instead of retaining unbounded history.  These ceilings and
@@ -1354,7 +1428,10 @@ def solver_log_read(store: Any, project_id: Any, arguments: Mapping[str, Any]) -
                                                f"{_MAX_LOG_PROGRESS_JSON_BYTES}-byte budget; the capture is "
                                                "not certified and no complete progress output is claimed"}
             else:
-                solver_output_log = _progress_log_summary(job, accumulator.progress_events or [], project)
+                progress_events = accumulator.progress_events or []
+                if progress_events and job.get("status") in TERMINAL:
+                    progress_events = progress_events + _compaction_witnesses_in_snapshot(store, job_id)
+                solver_output_log = _progress_log_summary(job, progress_events, project)
             exception_chain = (_stored_result_exception_chain(job) or accumulator.exception_candidate
                                or _stored_result_error_summary(job)
                                or {"status": "NOT_CAPTURED", "source": None, "items": []})

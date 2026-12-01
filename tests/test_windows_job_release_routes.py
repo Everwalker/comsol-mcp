@@ -29,36 +29,28 @@ def release_route(route,value,entry,scope):
 
 
 @pytest.mark.parametrize('route',['close_job','retry_owned','entry_release','registry_release','drain','captured_closer'])
-def test_actual_controller_unknown_child_all_original_release_exits_deny_then_confirmed_cleanup(tmp_path,monkeypatch,route):
-    p,value,events,state,sdk=controls.prepared_child_api(monkeypatch,cleanup_fail=True)
-    registry=owned.registry_for(value);scope=registry.scope()
-    from tests.test_windows_network_intent import network_profile_and_plan
-    host,_=network_profile_and_plan();p=replace(p,host_resource_profile=host)
-    factories=[]
-    class OriginalSessionLauncher(OwnedServerLauncher):
-        def start(self,runtime,project_id,session_id,**kwargs):
-            original=win.T037SessionProcessFactory(p,session_id,api=value)
-            monkeypatch.setattr(original,'preflight',lambda:None)  # SOFTWARE policy continuation only.
-            factories.append(original)
-            from tests.test_windows_scm_prebirth import running_factory_chain
-            prior_profile=daemon._windows_t037_profile
-            daemon._windows_t037_profile=p
-            daemon._session_t037_process_factories[(project_id,session_id)]=original
-            with running_factory_chain(daemon,original,tmp_path/'scm-chain',monkeypatch):
-                try:
-                    return super().start(runtime,project_id,session_id,process_factory=original,**kwargs)
-                finally:
-                    # Leave this cleanup-route fixture's original project
-                    # provider/profile intact. The stopped SCM binding refuses
-                    # further births without blocking exact owned cleanup.
-                    daemon._windows_t037_profile=prior_profile
-    monkeypatch.setattr(win,'os',SimpleNamespace(**dict(vars(os),name='nt')))
-    launcher=OriginalSessionLauncher(platform_name='darwin')
-    daemon,project,*_=_make_daemon(tmp_path,monkeypatch,server_launcher=launcher)
-    try:
-        result=_start(daemon,project);sid=result['data']['session_id'];key=(project,sid)
-        factory,=factories
+def test_actual_controller_unknown_child_release_attempts_remain_fenced_after_exit(tmp_path,monkeypatch,route):
+    from tests.test_managed_stop_origin import (_prepared_scoped_chain, _install_software_native_api,
+                                                _start as start_prepared, _stop as stop_prepared)
+    with _prepared_scoped_chain(monkeypatch) as ctx:
+        value,events,state=_install_software_native_api(monkeypatch,ctx)
+        daemon,project=ctx['daemon'],ctx['project_id']
+        registry=owned.registry_for(value);scope=registry.scope()
+        sdk=SimpleNamespace(ids=None,calls=[])
+        original_ids=value._job_process_ids
+        value._job_process_ids=lambda job:original_ids(job) if sdk.ids is None else list(sdk.ids)
+        original_close=value.k.CloseHandle
+        def close(handle):
+            if getattr(handle,'value',handle)==300:sdk.calls.append(('close',300))
+            return original_close(handle)
+        value.k.CloseHandle=close
+        def _stop(daemon,project,sid,*,key):
+            return stop_prepared(daemon,project,sid,ctx['authorization_ref'],key)
+        result=start_prepared(daemon,project,'close-route-start-'+route)
+        sid=result['data']['session_id'];key=(project,sid)
+        factory=daemon._session_t037_process_factories[key]
         handle=daemon._session_server_handles[key];child=handle.process
+        sdk.ids=[child.pid]
         entry=next(e for e in registry.unresolved() if e.label=='owned_session_job')
         handle_ref=weakref.ref(handle);factory_ref=weakref.ref(factory);child_ref=weakref.ref(child)
         assert child.poll() is None and sdk.ids==[456] and not child._resume_attempted
@@ -82,7 +74,7 @@ def test_actual_controller_unknown_child_all_original_release_exits_deny_then_co
         assert not failed['success'] and child.poll() is None and sdk.ids==[456]
         with pytest.raises(ExecutionContractError) as denied:registry.retry_owned(entry,value)
         assert denied.value is first_cause and sdk.calls.count(('close',300))==before
-        state['cleanup_fail']=False;state['alive']=False  # Child exit is known; whole Job is not empty yet.
+        state['alive']=False  # Child exit is known; whole Job is not empty yet.
         lifecycle_before=daemon.session_lifecycle.get(project,sid)
         stopped=_stop(daemon,project,sid,key='close-route-confirmed-exit-'+route)
         # Child exit alone cannot complete the whole session's UNKNOWN Job.
@@ -110,35 +102,28 @@ def test_actual_controller_unknown_child_all_original_release_exits_deny_then_co
         queries=[];original_ids=value._job_process_ids
         def ids(job):queries.append(job);return original_ids(job)
         value._job_process_ids=ids
-        # A new public cleanup request lets this original factory reconcile
-        # only its pre-SDK deferral after all terminal/empty observations.
+        # The v4 held-A owner requires the original Job to remain untouched.
+        # Earlier release attempts made its entry UNKNOWN, so even a known
+        # child exit and empty Job must not clear that owner or retry a close.
         completed=_stop(daemon,project,sid,key='close-route-session-terminal-'+route)
-        assert entry.state=='RELEASED' and queries==[300]
-        assert sdk.calls==before_reconcile+[('close',300)]
-        before_reconcile=list(sdk.calls)
-        value._job_process_ids=lambda *a:pytest.fail('confirmed released HANDLE queried during reconcile')
-        assert completed['success'] and completed['data']['state']=='STOPPED'
-        assert completed['data']['server_stopped'] is True
-        assert completed['data']['native_child_exit_evidence']['exit_confirmed'] is True
-        terminal=daemon.session_lifecycle.get(project,sid)
-        assert terminal['state']=='STOPPED' and terminal['revision']==lifecycle_before['revision']+1
-        assert daemon.store.get_operation(completed['execution']['operation_id'])['status']=='SUCCEEDED'
-        assert daemon.store.job(completed['execution']['job_id'])['status']=='SUCCEEDED'
-        assert key not in daemon._session_server_handles and key not in daemon._session_t037_process_factories
-        factory.close();factory.close()
-        assert factory._closed and factory._job is None and not value._job_limit_bindings
-        # New cleanup completes CAS/unregistration without rewriting/reexecuting
-        # any earlier UNKNOWN receipt, including idempotent public replays.
+        assert not completed['success'] and completed['error']['execution_state_unknown'] is True
+        assert completed['data']['job_retained'] and completed['data']['server_handle_preserved']
+        assert entry.state=='UNKNOWN' and entry.error is first_cause and not queries
+        assert sdk.calls==before_reconcile and events==child_events
+        assert daemon._session_server_handles[key] is handle_ref() is handle
+        assert daemon._session_t037_process_factories[key] is factory_ref() is factory
+        held=factory._held_static_a
+        assert held.state=='UNKNOWN' and not held._deferred_finish_entered
+        assert registry.unresolved()==(entry,) and sdk.calls.count(('close',300))==0
+        assert daemon.session_lifecycle.get(project,sid)==lifecycle_before
         assert _stop(daemon,project,sid,key='close-route-cleanup-failure-'+route)==failed
         assert _stop(daemon,project,sid,key='close-route-confirmed-exit-'+route)==stopped
         for operation_id,original in unknown_receipts.items():
             assert daemon.store.get_operation(operation_id)==original
             old_job=daemon.store.operation_job(operation_id)
             assert old_job['status']=='UNKNOWN' and old_job['result']==original['result']
-        assert daemon.session_lifecycle.get(project,sid)==terminal
-        assert sdk.calls==before_reconcile and events==child_events and not registry.unresolved()
-        assert entry.error is first_cause and sdk.calls.count(('close',300))==1
-    finally:daemon.close()
+        assert sdk.calls==before_reconcile and events==child_events
+
 
 
 @pytest.mark.parametrize('route',['close_job','retry_owned','entry_release','registry_release','drain','captured_closer'])

@@ -877,14 +877,18 @@ def test_live_project_module_injection_is_rejected_after_initial_archive_audit(
 
     archive_root = Path.cwd().resolve()
     assert Path(comsol_mcp.__file__).resolve().is_relative_to(archive_root)
-    assert _audit_loaded_project_modules(archive_root)["comsol_mcp"] == str(Path(comsol_mcp.__file__).resolve())
+    def comsol_modules() -> dict[str, Any]:
+        return {name: module for name, module in sys.modules.items()
+                if name == "comsol_mcp" or name.startswith("comsol_mcp.")}
+
+    assert _audit_loaded_project_modules(archive_root, comsol_modules())["comsol_mcp"] == str(Path(comsol_mcp.__file__).resolve())
     injected = types.ModuleType("comsol_mcp.late_project_module")
     injected.__file__ = str(tmp_path / "live-checkout" / "comsol_mcp" / "late_project_module.py")
     (tmp_path / "live-checkout" / "comsol_mcp").mkdir(parents=True)
     Path(injected.__file__).write_text("# injected escape fixture\n")
     monkeypatch.setitem(sys.modules, "comsol_mcp.late_project_module", injected)
     with pytest.raises(Exception, match="loaded project module escaped the archive"):
-        _audit_loaded_project_modules(archive_root)
+        _audit_loaded_project_modules(archive_root, comsol_modules())
 
 
 def test_late_import_through_live_package_path_is_rejected(
@@ -903,7 +907,10 @@ def test_late_import_through_live_package_path_is_rejected(
         escaped = importlib.import_module("comsol_mcp.late_import_escape")
         assert Path(escaped.__file__).resolve() == (live_package / "late_import_escape.py").resolve()
         with pytest.raises(Exception, match="package search path escaped the archive|module escaped the archive"):
-            _audit_loaded_project_modules(archive_root)
+            _audit_loaded_project_modules(archive_root, {
+                name: module for name, module in sys.modules.items()
+                if name == "comsol_mcp" or name.startswith("comsol_mcp.")
+            })
     finally:
         sys.modules.pop("comsol_mcp.late_import_escape", None)
         monkeypatch.setattr(comsol_mcp, "__path__", original_path)
@@ -1035,7 +1042,7 @@ def _run_fresh_control_daemon_public_dispatch_smoke(
 
 
 def test_real_control_daemon_public_dispatch_binds_exact_popen_without_comsol(
-    tmp_path: Any,
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = Path.cwd().resolve()
     manifest_path = repository / ".w23_published_archive_manifest.json"
@@ -1044,7 +1051,9 @@ def test_real_control_daemon_public_dispatch_binds_exact_popen_without_comsol(
         published = subprocess.run(["git", "rev-parse", "origin/main"], cwd=repository,
                                    capture_output=True, text=True, check=False, timeout=20)
         assert published.returncode == 0, published.stderr
-        archive_root = Path("/private/tmp") / f"comsol-mcp-w23-full3d-smoke-{uuid4().hex}"
+        from tools import run_native_w23_full3d_setup as runner
+        archive_root = tmp_path / f"comsol-mcp-w23-full3d-smoke-{uuid4().hex}"
+        monkeypatch.setattr(runner, "EVIDENCE_PREFIX", str(tmp_path / "comsol-mcp-w23-full3d-"))
         archive_export = export_published_archive(
             repo=repository, destination=archive_root, base_commit=published.stdout.strip())
     else:
@@ -1115,7 +1124,6 @@ def test_real_control_daemon_public_dispatch_binds_exact_popen_without_comsol(
 def test_job_ledger_pages_real_public_control_daemon_sqlite_route(tmp_path: Path) -> None:
     from comsol_mcp._control_daemon import ControlDaemon
 
-    project_id = "w23-public-route-project"
     project_root = tmp_path / "projects"
     project_root.mkdir()
     daemon = ControlDaemon(tmp_path / "control-home", project_root=project_root)
@@ -1143,6 +1151,18 @@ def test_job_ledger_pages_real_public_control_daemon_sqlite_route(tmp_path: Path
 
     route = DirectPublicControlRoute()
     try:
+        created = daemon.project_authority.dispatch("project.create", {
+            "label": "w23-public-route-project", "workspace": "w23-public-route-project",
+            "policy": {"permissions": ["inspect", "project_write", "compute"]},
+        })
+        assert created["success"] is True
+        project_id = created["data"]["project"]["project_id"]
+        unregistered = daemon.dispatch({
+            "operation": "job.list", "arguments": {"project_id": "unregistered-project", "limit": 1},
+            "execution": {"project_id": "unregistered-project"},
+        })
+        assert unregistered["success"] is False
+        assert unregistered["error"]["code"] == "PROJECT_NOT_FOUND"
         for index in range(1007):
             seed_job(index, project=project_id, status="SUCCEEDED")
         seed_job(2000, project="w23-other-project", status="RUNNING")

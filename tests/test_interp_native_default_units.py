@@ -9,6 +9,10 @@ from tests.test_g3_results import _requested_unit_point_tree, FInterp, _real_pub
 
 def complete_tree(monkeypatch):
     tree, nodes, args = _requested_unit_point_tree(monkeypatch)
+    # The shared synthetic tree models one component and no external functions.
+    tree.model.collections['func'] = type(tree.components)()
+    for component in tree.components.items.values():
+        component.collections['func'] = type(tree.components)()
     info = tree.solver.solution_info
     info.props['getOuterSolnum'] = [1]; info.getSolnum = lambda outer, strict: [1]
     args['spec']['expressions'] = ['emw.neff_1']; args['spec']['units'] = ['']

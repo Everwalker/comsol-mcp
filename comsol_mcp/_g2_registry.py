@@ -571,23 +571,23 @@ class ActionEntry:
                     "project_policy": "permissions and scheduler timeout caps only; unsupported resource/data policy fields are refused",
                     "model_attribution": "explicit outer execution.project_id at model create/adopt; legacy untagged revisions remain UNATTRIBUTED",
                 })
-            if self.operation_id == "job.cleanup":
-                result["runtime_dispatch_contract"].update({
-                    "scope": "explicit job_ids only; every selected job must be terminal and have no linked job dependency",
-                    "project_scope": "when outer execution.project_id is supplied it must match each selected job's recorded project_id",
-                    "purged": "job-row request/cache metadata only",
-                    "preserved": ["operation and idempotency record", "result", "job event audit", "formal artifacts", "checkpoints"],
-                })
-                result["output_contract"] = "ActionResult data: cleaned_job_ids:string[], cleaned_count:integer; a repeated cleanup is an idempotent no-op."
-                result["data_schema"] = {
-                    "type": "object",
-                    "required": ["cleaned_job_ids", "cleaned_count"],
-                    "properties": {
-                        "cleaned_job_ids": {"type": "array", "items": {"type": "string"}},
-                        "cleaned_count": {"type": "integer", "minimum": 0},
-                    },
-                    "additionalProperties": False,
-                }
+        if self.operation_id == "job.cleanup":
+            result["runtime_dispatch_contract"].update({
+                "scope": "explicit job_ids only; every selected job must be terminal and have no linked job dependency",
+                "project_scope": "outer execution.project_id is required and must match each selected job's recorded project_id",
+                "purged": "job-row request/cache metadata only",
+                "preserved": ["operation and idempotency record", "result", "job event audit", "formal artifacts", "checkpoints"],
+            })
+            result["output_contract"] = "ActionResult data: cleaned_job_ids:string[], cleaned_count:integer; a repeated cleanup is an idempotent no-op."
+            result["data_schema"] = {
+                "type": "object",
+                "required": ["cleaned_job_ids", "cleaned_count"],
+                "properties": {
+                    "cleaned_job_ids": {"type": "array", "items": {"type": "string"}},
+                    "cleaned_count": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            }
         if self.operation_id in {"job.list", "job.log"}:
             result["runtime_dispatch_contract"]["cursor"] = (
                 "Base-10, zero-based offset encoded as a string; cursor is mutually exclusive with offset"

@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from comsol_mcp._artifact_store import ArtifactStore, artifact_read
+from comsol_mcp._artifact_store import ArtifactStore, artifact_read, authorized_artifact_project_scope
 from comsol_mcp._execution_contract import ExecutionContractError
+from comsol_mcp._project_root import open_project_root_binding
 
 
 class _Worker:
@@ -87,10 +88,19 @@ def test_artifact_read_rejects_unregistered_file(tmp_path: Path) -> None:
         artifact_read(worker, None, {"path": "manual_user_file.txt", "offset": 0, "length": 12})
     assert exc.value.code == "ACCESS_VIOLATION"
 
-    # But once registered, it can be read
+    # The legacy process-global index alone is not project authorization.
     ArtifactStore.register_artifact(unregistered)
-    res = artifact_read(worker, None, {"path": "manual_user_file.txt", "offset": 0, "length": 12})
-    assert base64.b64decode(res["data_base64"]).decode("utf-8") == "user content"
+    with pytest.raises(ExecutionContractError) as exc:
+        artifact_read(worker, None, {"path": "manual_user_file.txt", "offset": 0, "length": 12})
+    assert exc.value.code == "ACCESS_VIOLATION"
+    binding = open_project_root_binding(tmp_path)
+    try:
+        with authorized_artifact_project_scope("test-project", binding):
+            ArtifactStore.register_artifact(unregistered)
+            res = artifact_read(worker, None, {"path": "manual_user_file.txt", "offset": 0, "length": 12})
+            assert base64.b64decode(res["data_base64"]).decode("utf-8") == "user content"
+    finally:
+        binding.close()
 
 
 

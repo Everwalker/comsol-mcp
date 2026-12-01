@@ -459,7 +459,11 @@ def build_tree(*, times: Sequence[float] | None = None, feature_times: Any = Non
     geometries = register(FList())
     geometries.items["geom1"] = geometry
 
-    component = register(FNode(tag="comp1", type_id="Component", collections={"geom": geometries}))
+    # The fake has no external functions, but it still exposes both inventory
+    # collections so production can establish that fact rather than guessing.
+    component_functions = register(FList())
+    model_functions = register(FList())
+    component = register(FNode(tag="comp1", type_id="Component", collections={"geom": geometries, "func": component_functions}))
     components = register(FList(factory=lambda tag, *args: component))
     for tag in component_tags:
         components.items[tag] = component
@@ -522,7 +526,7 @@ def build_tree(*, times: Sequence[float] | None = None, feature_times: Any = Non
                                      collections={"dataset": datasets, "numerical": numerical}))
     model = register(FModel(tag="Model", type_id="Model", collections={
         "result": results_node, "component": components, "modelNode": model_nodes,
-        "sol": solvers, "study": studies,
+        "sol": solvers, "study": studies, "func": model_functions,
     }))
 
     tree = Tree(model=model, results_node=results_node, datasets=datasets, numerical=numerical,
@@ -541,6 +545,20 @@ def build_tree(*, times: Sequence[float] | None = None, feature_times: Any = Non
 
     numerical.factory = _make_interp
     return tree
+
+
+def test_fake_function_inventory_is_explicit_and_missing_inventory_fails_closed():
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree()
+    backend = object.__new__(ManagedBackend)
+    assert backend._external_function_present("Model", bound_model=tree.model) is False
+    tree.model.collections["func"].items["external1"] = FNode(tag="external1", type_id="External")
+    assert backend._external_function_present("Model", bound_model=tree.model) is True
+    tree.model.collections["func"].items.clear()
+    del tree.components.items["comp1"].collections["func"]
+    with pytest.raises(ExecutionContractError):
+        backend._external_function_present("Model", bound_model=tree.model)
 
 
 def default_values(expressions: Sequence[str] = ("T",), *, times: Sequence[float] | None = None,

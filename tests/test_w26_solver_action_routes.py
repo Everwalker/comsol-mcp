@@ -195,6 +195,10 @@ def test_solver_write_and_grid_actions_cross_managed_dispatch(tmp_path, monkeypa
 
     daemon, _project_root, model_execution = _make_daemon(tmp_path, with_model=True)
     direct, step = _direct_node(), _study_step()
+    from types import SimpleNamespace
+    java = daemon.backend.worker.client().model("m1").java
+    monkeypatch.setattr(java, "func", staticmethod(lambda: SimpleNamespace(tags=lambda: [])), raising=False)
+    monkeypatch.setattr(java, "component", staticmethod(lambda: SimpleNamespace(tags=lambda: [])), raising=False)
     engine_model, source_solver = _state_model(direct=direct, target=step)
     monkeypatch.setattr(solver_ops, "bound_model", lambda *_: engine_model)
     monkeypatch.setattr(solver_ops, "dataset_solution_indices", lambda *_args, **_kwargs: _indices())

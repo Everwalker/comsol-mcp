@@ -127,7 +127,18 @@ def test_actual018_replayed_getters_real_solutionbinding_and_public_g3_restore_n
             assert body[key] is False
         assert body['outer_indices'] == body['inner_indices'] == body['solnum_pairs'] == []
         assert body['dataset_binding']['binding_complete'] is True
-        assert body['solver_sequence_parameter_observation'] == source['original_frequency_projection']['raw_worker_sequence_parameter_observation']
+        observation = body['solver_sequence_parameter_observation']
+        original_observation = copy.deepcopy(
+            source['original_frequency_projection']['raw_worker_sequence_parameter_observation'])
+        # Bind the historical 6.4 transcript and current 6.3/6.4 API wording
+        # separately; every other recorded getter value and provenance stays exact.
+        assert original_observation['get_size_multi_getter']['semantics'] == '[local solution count in multisolution, total solution number count] per COMSOL 6.4 doc7714/chunk23082'
+        assert original_observation['solution_info_count_scope']['getOuterSolnum_semantics'] == 'empty means no outer parameter/values per COMSOL 6.4 doc7709/chunk23066'
+        original_observation['get_size_multi_getter']['semantics'] = '[local solution count in multisolution, total solution number count] per official COMSOL 6.3/6.4 SolverSequence API docs'
+        original_observation['solution_info_count_scope']['getOuterSolnum_semantics'] = 'empty means no outer parameter/values per official COMSOL 6.3/6.4 SolutionInfo API docs'
+        assert observation == original_observation
+        assert observation['get_size_multi_getter']['raw'] == [1, 1]
+        assert observation['solution_info_count_scope']['getOuterSolnum'] == []
         inventory = _frequency_inventory(source, body)
         count = runner.protocol.resolve_main_frequency_dataset(inventory['study_inventory'], inventory['dataset_inventory'])
         assert count['status'] == 'PASS_EXACT_ATTACHED_MAIN_COUNT_SINGLETON'
@@ -199,9 +210,19 @@ def test_actual018_public_units_revision_negative_stops_before_worker_submit(tmp
             args['spec']['units'] = ['A/m']
             with pytest.raises(RuntimeError, match='allowlist'):
                 _call(daemon, ref, project, args, 'bad-units', 0)
+            assert len(sdk.calls) == before
         else:
             response = _call(daemon, ref, project, args, 'bad-revision', 1)
             assert response['success'] is False
-        assert len(sdk.calls) == before and not nodes and service.ledger._models['Model'].revision == 0
+            assert response['error']['code'] == 'REVISION_CONFLICT'
+            preflight_calls = sdk.calls[before:]
+            assert preflight_calls
+            assert all(
+                row['type'] in {'health', 'model'}
+                or (row['type'] == 'call' and row['method'] in {'func', 'component', 'tags'}
+                    and row.get('args', []) in ([], ['comp1']))
+                for row in preflight_calls
+            ), preflight_calls
+        assert not nodes and not tree.numerical.items and service.ledger._models['Model'].revision == 0
     finally:
         daemon.close()

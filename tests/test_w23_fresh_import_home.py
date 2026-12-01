@@ -18,18 +18,23 @@ def test_actual_import_roots_and_model_load_logger_beforebirth(mode):
     repo = runner.REPO
     source = repo / "comsol_mcp/_server.py"
     before = hashlib.sha256(source.read_bytes()).hexdigest()
-    with tempfile.TemporaryDirectory(prefix="w23-import-home-", dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="w23-import-home-", dir=tempfile.gettempdir()) as directory:
         namespace = Path(directory)
         namespace.chmod(0o700)
         correct = namespace / "work/mcp-home"
         wrong = namespace / "wrong-home"
         env = dict(os.environ, PYTHONPATH=str(repo), PYTHONDONTWRITEBYTECODE="1",
+                   TMPDIR=str(Path(tempfile.gettempdir()).resolve()),
                    COMSOL_SERVER_MCP_HOME=str(correct if mode == "correct" else wrong))
         program = '''
 import json,logging,os,sys
 from pathlib import Path
 os.umask(0o077)
 from tools import run_native_w23_saved_mph_diagnostic as runner
+from tools import native_runtime_binding
+real_path = native_runtime_binding.Path
+temp_parent = Path(os.environ["TMPDIR"]).resolve()
+native_runtime_binding.Path = lambda value: temp_parent if value == "/private/tmp" else real_path(value)
 namespace=Path(sys.argv[1]); mode=sys.argv[2]
 if mode == "late_import":
     from comsol_mcp import _server
@@ -80,11 +85,16 @@ def test_fresh_root_approval_requires_exact_import_home():
         "candidate_id": runner.CANDIDATE_ID, "candidate_revision": runner.CANDIDATE_REVISION,
         "freeze_sha256": "freeze", "source_manifest_sha256": "source", "native_argv_sha256": runner.sha256_json(argv),
         "max_owned_server_processes": 1, "max_worker_sessions": 1, "max_gui_processes": 0,
-        "max_study_run_calls": 0, "max_solver_run_calls": 0, "max_seconds_from_server_birth": int(runner.MAX_BIRTH_SECONDS),
+        "max_study_run_calls": 0, "max_solver_run_calls": 0, "max_result_at_points_calls": 8,
+        "max_seconds_from_server_birth": int(runner.MAX_BIRTH_SECONDS),
         "cleanup_reserve_seconds": int(runner.CLEANUP_RESERVE_SECONDS), "retry_unknown_or_nonterminal_worker_request": False,
         "read_only_call_plan_sha256": runner.sha256_json({}), "runtime_binding_sha256": "binding",
         "exact_native_invocation": {"argv": argv, "cwd": str(runner.REPO), "environment": runner._native_environment(binding)}}
     runner._validate_approval(approval, freeze, "freeze", argv)
+    missing = dict(approval)
+    missing.pop("max_result_at_points_calls")
+    with pytest.raises(RuntimeError, match="max_result_at_points_calls"):
+        runner._validate_approval(missing, freeze, "freeze", argv)
     approval["exact_native_invocation"]["environment"]["COMSOL_SERVER_MCP_HOME"] = str(runner.REPO / "comsol-server-home")
     with pytest.raises(RuntimeError, match="exact_native_invocation.environment"):
         runner._validate_approval(approval, freeze, "freeze", argv)

@@ -1,84 +1,12 @@
-"""T35 — bounded job.log: independent adversarial synthetic edges (2026-11-13).
+"""T35 bounded job.log adversarial tests using synthetic state.
 
-Author-final bytes were frozen before the parent corrected SQL-trace and
-fixture assumptions. These revised bytes have not yet been run; see the pinned
-receipt for any subsequently observed result.
-
-Independence: this file is self-contained. It does not import, exec, or reuse
-helpers from the two frozen author tests
-(``test_joblog_budget_author_667f55a3`` / ``test_joblog_project_edges_author_761d9282``)
-and it does not load any rejected/sealed test. It mirrors only their public
-conventions (unbound ``ControlDaemon`` helpers, inert receivers, ``_error``
-envelope shape). It calls NO proposed-new store method directly: the durable
-primitives touched are exactly the pre-existing public API the daemon itself
-uses — ``begin``, ``add_event``, ``update_job``, ``job``, ``events`` — plus the
-unbound ``ControlDaemon._control_read`` / ``_dispatch_admitted`` / ``_error`` /
-``_exception`` / ``_timeouts``.
-
-What is real (no blanket mocking):
-- Two REAL routes, both unbound (no ControlDaemon instance):
-  1. ``ControlDaemon._dispatch_admitted`` with legacy ``job_log``: the
-     CONTROL_READS branch -> ``_SCOPED_LEGACY_JOB_READS`` -> module-level
-     ``_authorize_cached_job_read`` -> REAL ``_control_read`` with a non-None
-     ``scoped_project_id`` (the store's scoped, bounded binding snapshot).
-  2. REAL ``ControlDaemon._control_read`` called DIRECTLY with the dotted
-     ``"job.log"`` name and the default unscoped ``scoped_project_id=None``
-     (the legacy private-caller branch, without principal authentication).
-- Each test uses a fresh ``OperationStore(":memory:")``; the raw UTF-8
-  escape-expansion case updates its own synthetic event with parameterized SQL.
-- SQL ordering is observed with ``sqlite3.Connection.set_trace_callback`` on
-  each test's fresh ``:memory:`` connection. SQLite expands bound parameters;
-  the callback must never be attached to real data. Fixture writes occur
-  before attachment, no payload is intentionally printed, and the callback is
-  detached in ``finally``. Selected SQL is checked for a binding query, event
-  probes and absence of a result-column read; this is not a universal query
-  monitor, OS sandbox or principal-authentication proof.
-
-Enumerated expectations pinned/claimed here:
-- Cross-project non-leakage: an A-bound job read through an outer B envelope
-  (fake authority grants B) collapses to the plain identical not-found refusal
-  before ANY ``job_events`` SQL and before any result-column path, with no
-  sentinel echo; a missing/empty outer project is refused with ZERO SQL on the
-  connection.
-- First-row oversized refusal (proposed): a single event whose durable
-  metadata alone exceeds the 4 MiB proposed page budget must not be served as
-  a success page; because one row cannot be short-paged, the only conforming
-  outcomes are an explicit refusal with an empty data envelope (no payload
-  echo); an empty successful page would silently skip evidence and is rejected.
-- UTF-8 vs escaped: raw UTF-8 JSON strictly under 4 MiB but strictly over
-  4 MiB once re-serialized with the transport encoder
-  (``json.dumps(..., allow_nan=False)``, default ``ensure_ascii=True``) must
-  not be silently served over budget: short-page or explicit no-echo refusal.
-- A >4 MiB event name with small metadata must fail closed without fetching
-  that row's body, while an offset past it can still return later events.
-- Multi-row full traversal using only ``data.next_offset`` with one fixed
-  limit is lossless/dup-free, and the raw durable ledger bytes are unchanged
-  (ledger hash stable) across the whole walk.
-
-HONESTY LIMITS — deliberately NOT verified here:
-- The fake authority grants whatever it is asked and only records the call.
-  It is NOT a real principal, NOT authentication, NOT the real
-  ProjectAuthority; the unscoped direct ``_control_read`` route is the legacy
-  private-caller branch only. No gateway route, no MCP wire, no daemon socket,
-  no WAL/RSS claim, no Worker, no COMSOL, no SSH, no real database, no disk
-  files, no threads/subprocesses, no deletes, no reuse of old resources or
-  previously rejected fenced surfaces.
-- All measured byte counts are Python-level serializations (transport-style
-  ``json.dumps``) or SQL ``LENGTH(CAST(... AS BLOB))`` probes of this in-memory
-  store. SQLite C allocations, WAL, RSS, and process memory are NOT bounded or
-  claimed by these numbers.
-
-PROPOSED BUDGETS — pending adjudication, NOT an assumed spec:
-- ``PROPOSED_MAX_PAGE_BYTES`` (4 MiB per single job.log response) is a proposed
-  operational budget, not a user-specified public API guarantee. Relevant
-  assertions require an explicit refusal or a nonempty lossless short page.
-
-Selected checks cover authorization/binding/content order, denial before
-event/result SQL, scoped and unscoped reads, raw UTF-8 escape expansion,
-oversized names/metadata, and actual byte-driven short-page continuation.
-
-The tests attach their observer only to connections that they themselves
-created, not to a previously configured or shared connection.
+The scoped cases exercise the real unbound dispatcher with fake authority;
+the unscoped cases exercise the private read branch without authentication.
+Oversized historical rows are seeded before store migration installs the
+write trigger. Pages must be bounded, describe omitted rows as gaps, avoid
+payload echo, and keep subsequent rows reachable. SQL traces observe only
+these test-owned databases. No COMSOL, real principal, transport or whole-
+process memory acceptance is claimed.
 """
 
 from __future__ import annotations
@@ -86,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -96,6 +25,10 @@ if str(_REPO_ROOT) not in sys.path:
 
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._operation_store import OperationStore
+from tests.test_t35_joblog_prefix_before_oversize_20261113 import (
+    _bind_legacy_events,
+    _legacy_event_store,
+)
 
 MIB = 1024 * 1024
 
@@ -373,13 +306,16 @@ def test_t35jla_t1_scoped_positive_control_authority_bind_content_sql_order() ->
         probe_idx = trace.first_index("FROM jobs j JOIN operations o")
         events_reads = trace.events_reads()
         assert probe_idx >= 0, "the durable binding gate must issue its metadata-only SQL probe"
-        assert "length(CAST(" in trace.statements[probe_idx]
+        byte_length_expr = (
+            "octet_length(" if sqlite3.sqlite_version_info >= (3, 43, 0) else "length(CAST("
+        )
+        assert byte_length_expr in trace.statements[probe_idx]
         assert "job_events" not in trace.statements[probe_idx]
         assert not _RESULT_TOKEN_RE.search(trace.statements[probe_idx]), (
             "the binding probe must select metadata columns only"
         )
         assert len(events_reads) >= 2 and re.search(r"\bLIMIT\s+100\s+OFFSET\s+0\b", events_reads[0], re.I)
-        assert "length(CAST(" in events_reads[0]
+        assert byte_length_expr in events_reads[0]
         events_idx = trace.statements.index(events_reads[0])
         assert probe_idx < events_idx
         assert not any(_RESULT_TOKEN_RE.search(statement) for statement in trace.selects())
@@ -539,7 +475,10 @@ def test_t35jla_t4_legacy_unscoped_read_is_sql_bounded_and_validated() -> None:
         _assert_success_page(page, job_id=job_id, expected_events=ground[0:7], offset=0)
         events_reads = trace.events_reads()
         assert events_reads and re.search(r"\bLIMIT\s+7\s+OFFSET\s+0\b", events_reads[0], re.I)
-        assert "length(CAST(" in events_reads[0]
+        byte_length_expr = (
+            "octet_length(" if sqlite3.sqlite_version_info >= (3, 43, 0) else "length(CAST("
+        )
+        assert byte_length_expr in events_reads[0]
         assert not any(_RESULT_TOKEN_RE.search(statement) for statement in trace.selects())
 
         trace.reset()
@@ -566,26 +505,25 @@ def test_t35jla_t4_legacy_unscoped_read_is_sql_bounded_and_validated() -> None:
 # oversized-name row skipped via offset never enters the response bytes.
 # ---------------------------------------------------------------------------
 
-def test_t35jla_t5_large_name_small_metadata_row_bounded_and_unechoed_when_skipped() -> None:
+def test_t35jla_t5_large_name_small_metadata_row_bounded_and_unechoed_when_skipped(tmp_path: Path) -> None:
     """Legacy direct ``_control_read`` branch, synthetic data only; no real
     principal/MCP/WAL/RSS. Pins observed behaviour, does not endorse it.
 
-    Observation (pinned, not endorsed): the store schema and ``add_event``
-    validate NO event-name size, so one row's BYTES stay unbounded; only the
-    row COUNT is SQL-bounded. The proposed per-row/per-page byte budget is
-    exercised in T6/T7, not here.
+    A pre-trigger legacy name is represented by a gap, with its following
+    rows still reachable and the oversized name absent from the response.
     """
     name_sentinel = "T35JLA-T5-BIGNAME-e0b7"
-    store = OperationStore(":memory:")
+    huge_name = name_sentinel + ("N" * (5 * MIB - len(name_sentinel)))
+    store, ids = _legacy_event_store(tmp_path / "t5.sqlite3", [
+        (huge_name, json.dumps({"small": 1})),
+        *((f"T35JlaT5Small{index}", json.dumps({"index": index})) for index in range(4)),
+    ])
     trace: _SqlTrace | None = None
     try:
         receiver = _BranchReceiver(store)
         record = _start_job(store, tag="t5-blename", project_id=None)
         job_id = record["job_id"]
-        huge_name = name_sentinel + ("N" * (5 * MIB - len(name_sentinel)))
-        store.add_event(job_id, huge_name, {"small": 1})
-        for index in range(4):
-            store.add_event(job_id, f"T35JlaT5Small{index}", {"index": index})
+        _bind_legacy_events(store, job_id, 5)
         huge_name_bytes = store.db.execute(
             "SELECT length(CAST(event AS BLOB)) FROM job_events WHERE job_id=? ORDER BY id LIMIT 1",
             (job_id,),
@@ -603,16 +541,19 @@ def test_t35jla_t5_large_name_small_metadata_row_bounded_and_unechoed_when_skipp
             "an offset-skipped oversized-name row leaked into the response bytes"
         )
 
-        # Reading the huge row itself still goes through a bounded SQL window.
+        # Reading the huge row returns its gap without fetching the payload.
         trace.reset()
         head = ControlDaemon._control_read(
             receiver, "job.log", {"job_id": job_id, "offset": 0, "limit": 1},  # type: ignore[arg-type]
         )
-        assert head.get("success") is False and head.get("data") == {}
-        assert head["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
-        assert head["error"]["safe_retry"] is False
+        assert head["success"] is True and head["data"]["next_offset"] == 1
+        gap, = head["data"]["events"]
+        assert gap["record_type"] == "event_gap" and gap["id"] == ids[0]
+        assert gap["complete"] is False
+        assert gap["reason"] == "legacy_row_exceeds_raw_row_bound"
+        assert gap["stored_row_bytes"] > PROPOSED_MAX_PAGE_BYTES
         assert name_sentinel not in json.dumps(head, default=str)
-        assert len(trace.events_reads()) == 1 and "length(CAST(" in trace.events_reads()[0]
+        assert len(trace.events_reads()) == 1 and "LIMIT 1 OFFSET 0" in trace.events_reads()[0].upper()
         assert not store.db.in_transaction
     finally:
         if trace is not None:
@@ -621,95 +562,71 @@ def test_t35jla_t5_large_name_small_metadata_row_bounded_and_unechoed_when_skipp
 
 
 # ---------------------------------------------------------------------------
-# T6 EXPECTED RED — raw UTF-8 JSON under the proposed 4 MiB budget but over it
-# once the transport encoder ASCII-escapes: the response must be short-paged
-# or explicitly refused with no payload echo. Today the whole row is served.
+# T6 — raw UTF-8 JSON under 4 MiB but over it after transport escaping is
+# represented by an explicit gap without echoing the payload.
 # ---------------------------------------------------------------------------
 
-def test_t35jla_t6_utf8_under_budget_but_escaped_over_budget_must_not_be_served() -> None:
+def test_t35jla_t6_utf8_under_budget_but_escaped_over_budget_must_not_be_served(tmp_path: Path) -> None:
     """Legacy direct ``_control_read`` branch, synthetic data only; byte numbers
     only — the payload is never printed. No real principal/MCP/WAL/RSS claim.
 
-    FIRST proposed assertion reached on RED: a served page's transport bytes
-    must be <= PROPOSED_MAX_PAGE_BYTES. The preconditions and the lossless
-    round-trip (if served) are checked first and pass today.
+    The pre-trigger row remains intact while the bounded page describes the
+    omitted event and advances its offset.
     """
     marker = "T35JLA-T6-UTF8-5d19"
-    store = OperationStore(":memory:")
+    payload = {"marker": marker, "filler": "\u952e" * 700_000}
+    raw_json = json.dumps(payload, ensure_ascii=False)
+    raw_utf8_bytes = len(raw_json.encode("utf-8"))
+    escaped_utf8_bytes = len(json.dumps(payload, allow_nan=False).encode("utf-8"))
+    assert raw_utf8_bytes < PROPOSED_MAX_PAGE_BYTES < escaped_utf8_bytes
+    store, ids = _legacy_event_store(tmp_path / "t6.sqlite3", [("T35JlaT6Utf8Event", raw_json)])
     try:
         receiver = _BranchReceiver(store)
         record = _start_job(store, tag="t6-utf8", project_id=None)
         job_id = record["job_id"]
 
-        # One CJK char: 3 UTF-8 bytes raw, 6 escaped chars. 700_000 chars ->
-        # ~2.1 MB raw vs ~4.2 MB escaped: strictly under, then strictly over.
-        payload = {"marker": marker, "filler": "\u952e" * 700_000}
-        raw_utf8_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        escaped_utf8_bytes = len(json.dumps(payload, allow_nan=False).encode("utf-8"))
-        assert raw_utf8_bytes < PROPOSED_MAX_PAGE_BYTES < escaped_utf8_bytes, (
-            f"fixture must straddle the budget raw={raw_utf8_bytes} escaped={escaped_utf8_bytes}"
-        )
-        store.add_event(job_id, "T35JlaT6Utf8Event", {"marker": "fixture-placeholder"})
-        raw_json = json.dumps(payload, ensure_ascii=False)
-        assert store.db.execute("UPDATE job_events SET metadata=? WHERE job_id=?", (raw_json, job_id)).rowcount == 1
+        _bind_legacy_events(store, job_id, 1)
         stored = _stored_blob_bytes(store, job_id)
         assert len(stored) == 1 and stored[0] == raw_utf8_bytes < PROPOSED_MAX_PAGE_BYTES
 
         page = ControlDaemon._control_read(
             receiver, "job.log", {"job_id": job_id, "offset": 0, "limit": 100},  # type: ignore[arg-type]
         )
-        if page.get("success") is True:
-            events = page["data"]["events"]
-            # If anything is served it must be lossless (never a silent
-            # truncation), and under the proposed page budget.
-            assert events and events[0]["metadata"]["marker"] == marker, (
-                "a served row must round-trip exactly; no silent truncation"
-            )
-            served_bytes = _transport_bytes(page)
-            assert served_bytes <= PROPOSED_MAX_PAGE_BYTES, (
-                f"PROPOSED contract: a {served_bytes}-byte escaped page exceeds the "
-                f"{PROPOSED_MAX_PAGE_BYTES}-byte budget and must be short-paged instead "
-                "(first proposed assertion; expected RED on the current candidate)"
-            )
-        else:
-            # The only conforming alternative: explicit refusal, no echo.
-            error = page.get("error") if isinstance(page.get("error"), dict) else {}
-            assert page.get("data") == {} and error.get("code"), (
-                f"refusal must carry a code and empty data, got {page!r}"
-            )
-            assert marker not in json.dumps(page, sort_keys=True, default=str), (
-                "refusal must not echo the payload"
-            )
+        assert page["success"] is True and page["data"]["next_offset"] == 1
+        gap, = page["data"]["events"]
+        assert gap["record_type"] == "event_gap" and gap["id"] == ids[0]
+        assert gap["complete"] is False and gap["reason"] == "row_exceeds_response_budget"
+        assert _transport_bytes(page) <= PROPOSED_MAX_PAGE_BYTES
+        assert marker not in json.dumps(page, sort_keys=True, default=str)
+        assert store.db.execute("SELECT metadata FROM job_events WHERE id=?", (ids[0],)).fetchone()[0] == raw_json
         assert not store.db.in_transaction
     finally:
         store.close()
 
 
 # ---------------------------------------------------------------------------
-# T7 EXPECTED RED — first-row oversized: one row whose durable metadata alone
-# exceeds the page budget cannot be short-paged, so fail-closed is the only
-# conforming outcome: explicit refusal, empty data, zero payload echo.
+# T7 — an oversized historical first row becomes a gap; the suffix remains
+# reachable without echoing the oversized payload.
 # ---------------------------------------------------------------------------
 
-def test_t35jla_t7_oversized_first_row_must_fail_closed_without_echo() -> None:
+def test_t35jla_t7_oversized_first_row_must_fail_closed_without_echo(tmp_path: Path) -> None:
     """Legacy direct ``_control_read`` branch, synthetic data only; byte numbers
     only — the payload is never printed. No real principal/MCP/WAL/RSS claim.
 
-    FIRST proposed assertion reached on RED: the read must NOT succeed with an
-    over-budget single-row page (and today it does, echoing the durable
-    metadata marker). Lossless-if-served and the durable byte facts are
-    asserted first and pass today.
+    A gap explicitly identifies the omitted row and preserves the offset of
+    the following event; the durable oversized metadata is never echoed.
     """
     marker = "T35JLA-T7-OVERSIZED-8f60"
     filler_chars = 9_500_000
-    store = OperationStore(":memory:")
+    store, ids = _legacy_event_store(tmp_path / "t7.sqlite3", [
+        ("T35JlaT7OversizedEvent", json.dumps({"marker": marker, "filler": "q" * filler_chars})),
+        ("T35JlaT7TinyAfter", json.dumps({"index": 1})),
+    ])
     try:
         receiver = _BranchReceiver(store)
         record = _start_job(store, tag="t7-oversized", project_id=None)
         job_id = record["job_id"]
-        store.add_event(job_id, "T35JlaT7OversizedEvent",
-                        {"marker": marker, "filler": "q" * filler_chars})
-        store.add_event(job_id, "T35JlaT7TinyAfter", {"index": 1})
+        _bind_legacy_events(store, job_id, 2)
         stored = _stored_blob_bytes(store, job_id)
         assert len(stored) == 2 and stored[0] > PROPOSED_MAX_PAGE_BYTES, (
             f"the first durable row must alone exceed the proposed budget: {stored!r}"
@@ -718,10 +635,17 @@ def test_t35jla_t7_oversized_first_row_must_fail_closed_without_echo() -> None:
         page = ControlDaemon._control_read(
             receiver, "job.log", {"job_id": job_id, "offset": 0, "limit": 100},  # type: ignore[arg-type]
         )
-        assert page.get("success") is False and page.get("data") == {}
-        assert page["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
-        assert page["error"]["safe_retry"] is False
+        assert page["success"] is True and page["data"]["next_offset"] == 2
+        gap, suffix = page["data"]["events"]
+        assert gap["record_type"] == "event_gap" and gap["id"] == ids[0]
+        assert gap["complete"] is False and gap["reason"] == "legacy_row_exceeds_raw_row_bound"
+        assert suffix == store.events(job_id, 1, 1)[0] and suffix["id"] == ids[1]
+        assert _transport_bytes(page) <= PROPOSED_MAX_PAGE_BYTES
         assert marker not in json.dumps(page, sort_keys=True, default=str)
+        resumed = ControlDaemon._control_read(
+            receiver, "job.log", {"job_id": job_id, "offset": 1, "limit": 100},  # type: ignore[arg-type]
+        )
+        _assert_success_page(resumed, job_id=job_id, expected_events=[suffix], offset=1)
         assert not store.db.in_transaction
     finally:
         store.close()

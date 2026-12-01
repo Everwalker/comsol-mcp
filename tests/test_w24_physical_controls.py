@@ -382,8 +382,9 @@ class _HarmlessControlWorker:
         return _ControlRouteSnapshot().model_snapshot(model_tag)
 
     def execute_java(self, model_tag, source_artifact, entrypoint, arguments, *, request_id=None,
-                     expected_source_sha256=None):
-        source_sha256 = hashlib.sha256(Path(source_artifact).read_bytes()).hexdigest()
+                     source_bytes=None, expected_source_sha256=None):
+        assert source_artifact == Path(source_artifact).name and isinstance(source_bytes, bytes)
+        source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         if expected_source_sha256 != source_sha256:
             raise AssertionError("synthetic Worker received an unbound or changed Java source")
         action = arguments["action"]
@@ -423,7 +424,9 @@ class _HarmlessControlWorker:
             }
             java = {"executed": True, "model_tag": model_tag, "source_sha256": source_sha256,
                     "entrypoint": entrypoint, "readback": receipt}
-            return {"ok": True, "status": "SUCCEEDED", "result": {**java, "readback": java}}
+            return {"ok": True, "status": "SUCCEEDED", "type": "code_execute", "request_id": request_id,
+                    "_source_binding_verified": True, "source_sha256": source_sha256,
+                    "entrypoint": entrypoint, "model_tag": model_tag, "result": {**java, "readback": java}}
         case_id = ("maxwell_ramp_hold_control" if action == "capture_maxwell_control"
                    else "gel_stress_free_control")
         artifact = _v2_control_artifact(case_id)
@@ -446,7 +449,9 @@ class _HarmlessControlWorker:
         }
         java = {"executed": True, "model_tag": model_tag, "source_sha256": source_sha256,
                 "entrypoint": entrypoint, "readback": receipt}
-        return {"ok": True, "status": "SUCCEEDED", "result": {**java, "readback": java}}
+        return {"ok": True, "status": "SUCCEEDED", "type": "code_execute", "request_id": request_id,
+                "_source_binding_verified": True, "source_sha256": source_sha256,
+                "entrypoint": entrypoint, "model_tag": model_tag, "result": {**java, "readback": java}}
 
 
 @pytest.mark.parametrize("action", ["capture_maxwell_control", "capture_gel_control"])

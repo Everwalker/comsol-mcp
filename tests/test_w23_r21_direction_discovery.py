@@ -279,9 +279,11 @@ def test_active_node_inspect_catalog_copies_keep_count_and_publish_identity_mode
     )
     catalogs = [(root / rel).read_bytes() for rel in rels]
     parsed = [json.loads(raw) for raw in catalogs]
-    for catalog in parsed:
-        assert catalog["operation_count"] == 273
-        assert len(catalog["operations"]) == 273
+    # The two active copies include the later bounded job-read operations;
+    # the full-project execution contract is the older frozen catalog.
+    for catalog, expected_count in zip(parsed, (275, 275, 273)):
+        assert catalog["operation_count"] == expected_count
+        assert len(catalog["operations"]) == expected_count
         rows = [row for row in catalog["operations"]
                 if row.get("operation_id") == "node.inspect"]
         assert len(rows) == 1
@@ -294,6 +296,9 @@ def test_active_node_inspect_catalog_copies_keep_count_and_publish_identity_mode
         assert schema["properties"]["include_properties"] == {"type": "boolean"}
         assert "include_properties" not in schema["required"]
     assert catalogs[0] == catalogs[1]
+    active_ids = {row["operation_id"] for row in parsed[0]["operations"]}
+    frozen_ids = {row["operation_id"] for row in parsed[2]["operations"]}
+    assert active_ids - frozen_ids == {"job.log.event.read", "job.result.read"}
 
 
 def test_real_science_dispatch_guard_and_registered_control_daemon_accept_synthetic_read(tmp_path, monkeypatch):

@@ -406,8 +406,9 @@ class _FakeBackend:
                 "model_ref": dict(model_ref)}
 
     @contextlib.contextmanager
-    def project_root_scope(self, binding: Any):
+    def project_root_scope(self, binding: Any, *, project_id: str):
         assert isinstance(binding, dict) and binding["project_id"] == PROJECT_ID
+        assert project_id == PROJECT_ID
         yield binding
 
     # --- fake native admission (explicit fixture, never native proof) -----

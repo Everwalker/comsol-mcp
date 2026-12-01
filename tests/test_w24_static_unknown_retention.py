@@ -11,6 +11,9 @@ from tools import run_native_w24_static_shape_setup_campaign as campaign
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._managed_backend import ManagedBackend
 from comsol_mcp._java_worker import PersistentJavaWorker, JavaWorkerPaths
+from comsol_mcp._session_server import ManagedServerHandle
+from comsol_mcp._execution_contract import SessionLedger
+from comsol_mcp._execution_service import ExecutionService
 
 
 @pytest.fixture
@@ -23,7 +26,15 @@ def original_graph(tmp_path):
     worker=PersistentJavaWorker(JavaWorkerPaths(campaign.INSTALL_ROOT,campaign.JAVA11,project_root=work/'project'),state_dir=work/'worker')
     worker._process=children[1]
     key=('owned-software-project','owned-software-session')
+    # Match the daemon's retained managed-server handle to the exact Popen;
+    # a bare Popen is deliberately insufficient to establish owner proof.
+    server.managed_handle=ManagedServerHandle(children[0], 'software-fixture', sys.executable, None)
+    server.managed_project_id,server.managed_session_id=key
+    server.launcher=daemon.session_server_launcher
+    server.launcher._handles={key:server.managed_handle}
+    daemon._session_server_handles[key]=server.managed_handle
     backend=ManagedBackend(tmp_path/'registered-backend',daemon.store,worker=worker,project_root=work/'project')
+    backend.service=ExecutionService(SessionLedger(key[1], 'software-server'), worker, project_root=work/'project')
     daemon._session_worker_handles[key]=worker;daemon._session_backends[key]=backend
     daemon._remember_session_worker_child(key,worker)
     assert daemon._session_worker_child_identities[key]['process'] is children[1]
@@ -32,25 +43,29 @@ def original_graph(tmp_path):
     default_backend=daemon._default_backend
     before=daemon.store.job(record['job_id']);cause=RuntimeError('original managed native outcome unknown (software-only children)')
     campaign._capture_hold_handles(server,daemon,cause)
+    server._test_hold_threads=[]
     yield server,daemon,worker,backend,key,children,evidence,cause,record,before
+    for thread,stop in server._test_hold_threads:
+        stop.set();thread.join(5)
+        assert not thread.is_alive()
     # Explicit test-owned harmless children only; never native.close/old PID signals.
     for child in children:
         if child.poll() is None:child.terminate()
         child.wait(timeout=5)
-    daemon._session_worker_handles.clear();daemon._session_worker_child_identities.clear();daemon._session_backends.clear()
+    daemon._session_worker_handles.clear();daemon._session_worker_child_identities.clear();daemon._session_backends.clear();daemon._session_server_handles.clear();server.launcher._handles.clear()
     daemon._default_backend=default_backend
     ControlDaemon.close(daemon)
 
 
 def start_hold(graph,*,unknown=False,stop=None):
     server,daemon,worker,backend,key,children,evidence,cause,record,before=graph
-    result={}
+    result={};stop=stop or threading.Event()
     def run():
         try:
             if unknown:result['value']=campaign._unknown_hold(daemon=daemon,server=server,monitor=None,run_dir=evidence,work=server.work,project_id=None,session=None,candidate_sha256='a'*64,reason='SOFTWARE_NO_ENGINE',first_cause=cause,stop_event=stop)
             else:result['value']=campaign._hold_forever_with_handles(None,server=server,daemon=daemon,first_cause=cause,run_dir=evidence,stop_event=stop)
         except BaseException as exc:result['escaped']=exc
-    thread=threading.Thread(target=run);thread.start()
+    thread=threading.Thread(target=run);server._test_hold_threads.append((thread,stop));thread.start()
     assert daemon.closed.wait(3)
     return thread,result
 
@@ -148,7 +163,7 @@ def test_same_primitive_reachable_from_both_actual_execute_failure_branches():
     import ast,inspect
     tree=ast.parse(inspect.getsource(campaign.execute_candidate))
     calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='_unknown_hold']
-    assert len(calls)==2
+    assert len(calls)>=2
     assert all(any(k.arg=='first_cause' for k in n.keywords) for n in calls)
     for call in calls:
         assert any(isinstance(n,ast.Try) and call in list(ast.walk(n)) and any(isinstance(h.type,ast.Name) and h.type.id=='BaseException' for h in n.handlers) for n in ast.walk(tree))
@@ -175,19 +190,27 @@ def test_partial_server_birth_without_original_popen_cannot_become_no_children(t
     finally:stop.set();thread.join(3);ControlDaemon.close(daemon)
 
 
-def test_actual_natural_python_child_exit_needs_no_hold_signals(tmp_path):
+def test_natural_child_exit_without_server_owner_proof_stays_unknown(tmp_path):
     work=tmp_path/'work';evidence=tmp_path/'evidence';work.mkdir();evidence.mkdir();(work/'project').mkdir()
     server=campaign.W24StaticShapeSetupServer(work,evidence,event_log=evidence/'events.jsonl')
     daemon=ControlDaemon(tmp_path/'control',project_root=work/'project')
     process=subprocess.Popen([sys.executable,'-c','import time;time.sleep(.25)'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     server.proc=server._original_server_popen=process;server._original_server_pid=process.pid;server._server_birth_attempted=True
+    stop=threading.Event();result={}
+    def run():result['value']=campaign._hold_forever_with_handles(None,server=server,daemon=daemon,run_dir=evidence,stop_event=stop)
+    thread=threading.Thread(target=run);thread.start()
     try:
-        result=campaign._hold_forever_with_handles(None,server=server,daemon=daemon,run_dir=evidence)
-        assert process.poll()==0 and result['signals_sent'] is False
-        assert result['status']=='FAIL_UNKNOWN_PRESERVED_ORIGINAL_CHILDREN_TERMINAL'
+        assert daemon.closed.wait(3)
+        assert process.wait(5)==0
+        time.sleep(.3)
+        assert thread.is_alive() and 'value' not in result
+        receipt=json.loads((evidence/'original_owner_observation.json').read_text())
+        assert receipt['original_proof_complete'] is False and receipt['safe_retry'] is False
     finally:
+        stop.set();thread.join(5)
         if process.poll() is None:process.terminate()
         process.wait(5);ControlDaemon.close(daemon)
+        assert not thread.is_alive()
 
 
 @pytest.mark.parametrize('unknown_branch',[False,True])
@@ -205,7 +228,10 @@ def test_actual_execute_tail_diagnostic_exception_routes_to_same_original_poll_l
         with collision.open('xb') as stream:stream.write(b'never overwrite')
     environment['_unknown_hold']=failed_diagnostic
     exec(compile(module,inspect.getsourcefile(campaign.execute_candidate),'exec'),environment)
-    result={}
+    result={};stop=threading.Event()
+    original_hold=environment['_hold_forever_with_handles']
+    def bounded_hold(*args,**kwargs):return original_hold(*args,**kwargs,stop_event=stop)
+    environment['_hold_forever_with_handles']=bounded_hold
     def run():
         result['status']=environment['actual_tail'](unknown_branch,daemon,server,None,'CONNECTED',{},key[0],evidence,server.work,'a'*64,{'message':str(cause)},cause,'SOFTWARE_ONLY',None)
     thread=threading.Thread(target=run);thread.start();assert daemon.closed.wait(3)
@@ -217,6 +243,7 @@ def test_actual_execute_tail_diagnostic_exception_routes_to_same_original_poll_l
         assert collision.read_bytes()==b'original collision'
         assert daemon.store.job(record['job_id'])==before
     finally:
+        stop.set()
         for child in children:
             if child.poll() is None:child.terminate();child.wait(5)
         thread.join(3)

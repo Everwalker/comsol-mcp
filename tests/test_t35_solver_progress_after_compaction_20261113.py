@@ -1,5 +1,5 @@
-"""T35 proposed contract: a real synthetic progress capture stays readable and
-verifiable across ``OperationStore.compact_terminal_job_metadata`` (authored, NOT run).
+"""T35 contract: a synthetic progress capture stays readable and verifiable
+across ``OperationStore.compact_terminal_job_metadata``.
 
 Scope and honesty boundaries (binding for every test in this file):
 
@@ -55,17 +55,8 @@ Scope and honesty boundaries (binding for every test in this file):
   validate, and must not be cited as validating, real project authorization.
 - No module constant in ``comsol_mcp._g3_solver_ops`` or
   ``comsol_mcp._operation_store`` is patched or lowered anywhere in this file.
-- Expected first failure when eventually run: against the pre-candidate
-  reader whose ``_job_project_binding`` still requires a nested job
-  ``metadata.execution`` claim (the behaviour recorded in
-  ``tests/test_t35_compacted_solver_read_20261112.py``), the first
-  post-compaction owning-project ``solver_log_read`` call in
-  ``test_t35_pac_failed_job_progress_capture_survives_compaction`` raises
-  ``PreWriteRefusal`` with code ``PROJECT_IDENTITY_MISMATCH`` before any
-  integrity assertion below it executes.  The foreign-refusal, conflicting-
-  receipt and lossy-chunk tests are expected to pass both before and after
-  the candidate and guard the candidate against over-relaxing the binding or
-  re-certifying corrupted receipts.
+- The foreign-refusal, conflicting-receipt and lossy-chunk tests guard
+  against over-relaxing the binding or re-certifying corrupted receipts.
 """
 from __future__ import annotations
 
@@ -115,7 +106,7 @@ def _start_job(store: OperationStore, *, project: str, tag: str) -> dict:
     certifiable capture (model/revision fields included from the start)."""
     record, reused = store.begin(
         request_id=f"t35-pac-req-{tag}", idempotency_key=f"t35-pac-key-{tag}",
-        request_hash=f"t35-pac-hash-{tag}", operation="study.run",
+        request_hash=hashlib.sha256(f"t35-pac-hash-{tag}".encode()).hexdigest(), operation="study.run",
         metadata={"project_id": project, "operation": "study.run", "arguments": {},
                   "execution": {"project_id": project, "session_id": SESSION,
                                 "model_ref": dict(MODEL_REF),
@@ -464,7 +455,11 @@ def test_t35_pac_conflicting_completion_receipt_fails_closed_across_compaction()
                                                 extra_completion=True)
         _finish(store, record, status="FAILED", result=FAILED_RESULT)
         before_rows = _stored_rows(store, job_id)
-        assert len(before_rows) == 8
+        assert [row["event"] for row in before_rows] == [
+            "COMSOLProgressCaptureRequested", "COMSOLProgressCaptureActivated",
+            "COMSOLProgressChunk", "COMSOLProgressChunk", "COMSOLProgressChunk",
+            "COMSOLProgressCaptureCompleted", "COMSOLProgressCaptureCompleted",
+        ]
         assert (len([row for row in before_rows
                      if row["event"] == "COMSOLProgressCaptureCompleted"]) == 2)
 
@@ -474,7 +469,7 @@ def test_t35_pac_conflicting_completion_receipt_fails_closed_across_compaction()
 
         assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
         after_rows = _stored_rows(store, job_id)
-        assert len(after_rows) == 9
+        assert after_rows[:-1] == before_rows and after_rows[-1]["event"] == "JobCacheCompacted"
         after = ops.solver_log_read(store, PROJECT_A, {"job_id": job_id, "limit": 100})
         assert after["job_status"] == "FAILED"
         assert after["event_count"] == len(after_rows)
@@ -505,7 +500,11 @@ def test_t35_pac_lossy_chunk_digest_fails_closed_across_compaction() -> None:
                                                 corrupt_chunk_index=1)
         _finish(store, record, status="SUCCEEDED", result=SUCCEEDED_RESULT)
         before_rows = _stored_rows(store, job_id)
-        assert len(before_rows) == 5
+        assert [row["event"] for row in before_rows] == [
+            "COMSOLProgressCaptureRequested", "COMSOLProgressCaptureActivated",
+            "COMSOLProgressChunk", "COMSOLProgressChunk", "COMSOLProgressChunk",
+            "COMSOLProgressCaptureCompleted",
+        ]
 
         before = ops.solver_log_read(store, PROJECT_A, {"job_id": job_id, "limit": 100})
         assert before["solver_output_log"]["status"] == "UNKNOWN"
@@ -513,7 +512,7 @@ def test_t35_pac_lossy_chunk_digest_fails_closed_across_compaction() -> None:
 
         assert store.compact_terminal_job_metadata([job_id], project_id=PROJECT_A) == [job_id]
         after_rows = _stored_rows(store, job_id)
-        assert len(after_rows) == 6
+        assert after_rows[:-1] == before_rows and after_rows[-1]["event"] == "JobCacheCompacted"
         after = ops.solver_log_read(store, PROJECT_A, {"job_id": job_id, "limit": 100})
         assert after["job_status"] == "SUCCEEDED"
         assert after["event_count"] == len(after_rows)

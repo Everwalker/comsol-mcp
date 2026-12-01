@@ -24,6 +24,106 @@ INITIAL_JOB_EVENT_SNAPSHOT_PAGE_SIZE = 1000
 INITIAL_JOB_EVENT_SNAPSHOT_MAX_PAGES = 128
 
 
+class _StageInventoryReads:
+    """Track only inventory reads rooted in one phase's actual Model handle.
+
+    Each subsequent handle and tag must originate in the matching successful
+    Worker reply.  This protocol never authorizes a mutation and cannot extend
+    beyond the solve preflight or across a Worker generation.
+    """
+
+    def __init__(self, model_handle: str, generation: int) -> None:
+        self.model_handle = model_handle
+        self.generation = generation
+        self.roles = {model_handle: ("scope", None)}
+        self.component_tags: set[str] = set()
+        self.function_tags: dict[str, set[str]] = {}
+        self.components: dict[str, str] = {}
+        self.functions: dict[tuple[str, str], str] = {}
+        self.function_types: dict[str, str] = {}
+        self.components_enumerated = False
+        self.pending: dict[str, tuple[dict[str, Any], str]] = {}
+
+    def observe(self, event: Mapping[str, Any]) -> None:
+        request_id = event["request_id"]
+        metadata = event["metadata"]
+        from ._java_worker import _request_hash
+        if (metadata.get("request_id") != request_id or metadata.get("type") != "call"
+                or event.get("request_hash") != _request_hash(metadata)):
+            raise ValueError("inventory Worker request hash or identity differs")
+        receiver, method, args = metadata["handle"], metadata["method"], metadata["args"]
+        if metadata.get("generation") != self.generation:
+            raise ValueError("inventory Worker generation changed")
+        role, parent = self.roles.get(receiver, (None, None))
+        if event.get("phase") == "submitted":
+            action = None
+            if role == "scope" and method == "func" and args == []:
+                action = "functions"
+            elif receiver == self.model_handle and method == "component" and args == []:
+                action = "components"
+            elif (receiver == self.model_handle and method == "component" and len(args) == 1
+                  and isinstance(args[0], str) and args[0] in self.component_tags):
+                action = "component"
+            elif (role == "scope" and method == "func" and len(args) == 1
+                  and isinstance(args[0], str) and args[0] in self.function_tags.get(receiver, set())):
+                action = "function"
+            elif role in {"functions", "components"} and method == "tags" and args == []:
+                action = "tags"
+            elif role == "function" and method == "getType" and args == []:
+                action = "type"
+            if action is None or self.pending or request_id in self.pending:
+                raise ValueError("Worker inventory read is outside the bound handle/tag protocol")
+            self.pending[request_id] = (dict(metadata), action)
+            return
+        previous = self.pending.pop(request_id, None)
+        if previous is None or previous[0] != dict(metadata):
+            raise ValueError("inventory observation does not match its submitted Worker request")
+        if event.get("phase") in {"unknown", "unresponsive"}:
+            return
+        if event.get("phase") != "observed":
+            raise ValueError("unexpected inventory Worker event phase")
+        reply = event.get("reply")
+        if not isinstance(reply, Mapping) or reply.get("ok") is not True:
+            return  # The ordinary inventory path handles the failed reply.
+        action = previous[1]
+        result = reply.get("result")
+        if action in {"functions", "components", "component", "function"}:
+            if (not isinstance(result, Mapping) or not isinstance(result.get("$worker_handle"), str)
+                    or not result["$worker_handle"] or result.get("generation") != self.generation):
+                raise ValueError("inventory Worker reply lacks its bound handle")
+            handle = result["$worker_handle"]
+            new_role = ("scope", None) if action == "component" else (action, receiver)
+            if handle in self.roles and self.roles[handle] != new_role:
+                raise ValueError("inventory Worker returned an ambiguous handle")
+            self.roles[handle] = new_role
+            if action == "component":
+                self.components[args[0]] = handle
+            elif action == "function":
+                self.functions[(receiver, args[0])] = handle
+        elif action == "tags":
+            if (not isinstance(result, (list, tuple))
+                    or any(not isinstance(tag, str) or not tag for tag in result)):
+                raise ValueError("inventory Worker returned malformed tags")
+            if role == "components":
+                self.component_tags = set(result)
+                self.components_enumerated = True
+            else:
+                self.function_tags[parent] = set(result)
+        elif action == "type" and result is not None and str(result):
+            self.function_types[receiver] = str(result)
+
+    def complete(self) -> bool:
+        if self.pending or not self.components_enumerated or set(self.components) != self.component_tags:
+            return False
+        scopes = {self.model_handle, *self.components.values()}
+        if set(self.function_tags) != scopes:
+            return False
+        expected = {(scope, tag) for scope in scopes for tag in self.function_tags[scope]}
+        return (set(self.functions) == expected
+                and set(self.function_types) == set(self.functions.values())
+                and all(kind not in {"External", "MATLAB"} for kind in self.function_types.values()))
+
+
 class StageWorkerDispatchGate:
     """Bind a stage dispatch to the real RemoteModel/Study Worker handles.
 
@@ -47,6 +147,7 @@ class StageWorkerDispatchGate:
         self.submitted_ids: set[str] = set()
         self.run_submitted = False
         self.save_submitted = False
+        self.inventory_reads: _StageInventoryReads | None = None
 
     @staticmethod
     def _handle_result(event: Mapping[str, Any]) -> tuple[str, int] | None:
@@ -127,11 +228,25 @@ class StageWorkerDispatchGate:
             raise ValueError("Worker request hash is missing or malformed")
 
         event_phase = event.get("phase")
+        if backend_binding.get("inventory_read") is True:
+            if (phase != "solve" or self.run_submitted
+                    or backend_binding.get("request_id") != stage_request_id
+                    or backend_binding.get("operation_id") != self.operation_id):
+                raise ValueError("Worker inventory is only allowed before the stage solve")
+            if self.inventory_reads is None:
+                self.inventory_reads = _StageInventoryReads(model_handle, generation)
+            if event_phase == "submitted":
+                self.submitted_ids.add(request_id)
+            elif request_id not in self.submitted_ids:
+                raise ValueError("Worker inventory event has no submitted RPC")
+            self.inventory_reads.observe(event)
+            return None
         if event_phase == "submitted":
             self.submitted_ids.add(request_id)
             if method == "run":
                 if (phase != "solve" or receiver not in self.study_handles or args
-                        or self.run_submitted):
+                        or self.run_submitted
+                        or (self.inventory_reads is not None and not self.inventory_reads.complete())):
                     raise ValueError("Study.run does not target the one resolved stage study or is duplicated")
                 self.run_submitted = True
                 return {
@@ -1880,6 +1995,7 @@ def validate_initial_output_acceptance(
         required_ids = set(specs)
         actual_ids = set(event_index)
         auxiliary_rows = evidence.get("worker_auxiliary_requests")
+        inventory_events: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
         declared_aux_ids = ([row.get("worker_request_id") for row in auxiliary_rows
                              if isinstance(row, Mapping)] if isinstance(auxiliary_rows, list) else [])
         extra_ids = actual_ids - required_ids
@@ -1912,12 +2028,13 @@ def validate_initial_output_acceptance(
                     context = event.get("w21_backend_binding")
                     phase = context.get("phase") if isinstance(context, Mapping) else None
                     expected_model_handle = phase_model_handles.get(phase)
-                    safe = (safe and method_name in {"getFilePath", "label", "study"}
-                            and method_args == expected_args
-                            and isinstance(handle, str) and bool(handle)
+                    inventory = isinstance(context, Mapping) and context.get("inventory_read") is True
+                    safe = (safe and isinstance(handle, str) and bool(handle)
                             and isinstance(expected_model_handle, str)
-                            and handle == expected_model_handle
-                            and payload.get("generation") == worker_epoch)
+                            and payload.get("generation") == worker_epoch
+                            and ((inventory and phase == "solve" and isinstance(method_args, list))
+                                 or (not inventory and method_name in {"getFilePath", "label", "study"}
+                                     and method_args == expected_args and handle == expected_model_handle)))
                 else:
                     safe = False
                 if not safe or not _initial_event_pair_matches(
@@ -1931,10 +2048,11 @@ def validate_initial_output_acceptance(
                     backend_binding = terminal.get("w21_backend_binding")
                     phase = backend_binding.get("phase") if isinstance(backend_binding, Mapping) else None
                     expected_revision = root_binding_revisions.get(phase)
+                    inventory = isinstance(backend_binding, Mapping) and backend_binding.get("inventory_read") is True
                     if (terminal.get("kind") == "call"
                             and (not isinstance(backend_binding, Mapping)
                                  or backend_binding.get("model_handle") != phase_model_handles.get(phase)
-                                 or terminal.get("metadata", {}).get("handle") != phase_model_handles.get(phase))):
+                                 or (not inventory and terminal.get("metadata", {}).get("handle") != phase_model_handles.get(phase)))):
                         missing.append("auxiliary Worker receiver matches the correlated Model handle for its phase")
                         break
                     stage_request_id = (f"{binding.get('attempt_id')}:{phase}"
@@ -1953,6 +2071,24 @@ def validate_initial_output_acceptance(
                                 expected_revision=expected_revision, save_target_path=save_target_path)):
                         missing.append("auxiliary root Worker request has the exact stage binding")
                         break
+                if (isinstance(event.get("w21_backend_binding"), Mapping)
+                        and event["w21_backend_binding"].get("inventory_read") is True):
+                    inventory_events.extend(phases["submitted"] + phases["observed"])
+
+        if inventory_events:
+            try:
+                solve_submit = event_index[solve_id]["submitted"][0][0]["id"]
+                inventory = _StageInventoryReads(phase_model_handles["solve"], worker_epoch)
+                for row, event in sorted(inventory_events, key=lambda item: item[0]["id"]):
+                    context = event.get("w21_backend_binding")
+                    if (row["id"] >= solve_submit or not isinstance(context, Mapping)
+                            or context.get("inventory_read") is not True):
+                        raise ValueError("inventory event is outside the pre-solve protocol")
+                    inventory.observe(event)
+                if not inventory.complete():
+                    raise ValueError("inventory did not completely enumerate safe functions")
+            except (KeyError, TypeError, ValueError):
+                missing.append("complete bound external-function inventory before stage solve")
 
         if solve_id is not None and save_id is not None:
             # The canonical order is preflight -> solve -> output read chain ->

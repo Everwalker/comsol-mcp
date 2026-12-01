@@ -311,7 +311,99 @@ def _model_publication_test_parent(root, destination, *, add_file, _api):
     value = parent.stat(follow_symlinks=False)
     if parent.is_symlink() or not parent.is_dir():
         raise OSError("unsafe test parent")
-    yield _api, parent, parts, [(parent, (int(value.st_dev), int(value.st_ino)))]
+    root_stat = Path(root).stat(follow_symlinks=False)
+    binding = [(Path(root), (int(root_stat.st_dev), int(root_stat.st_ino)))]
+    if parent != Path(root):
+        binding.append((parent, (int(value.st_dev), int(value.st_ino))))
+    yield _api, parent, parts, binding
+
+
+@pytest.mark.parametrize("swap_when", ["before_call", "during_parent_open"])
+def test_windows_overwrite_rejects_replaced_admitted_root(tmp_path, swap_when):
+    from comsol_mcp._project_root import open_project_root_binding
+    from comsol_mcp._windows_model_publish import begin_registered_overwrite
+
+    root = tmp_path / "workspace"
+    replacement = tmp_path / "replacement"
+    (root / "out").mkdir(parents=True)
+    (replacement / "out").mkdir(parents=True)
+    old = root / "out" / "model.mph"
+    old.write_bytes(b"original model")
+    source = root / "source.mph"
+    source.write_bytes(b"new model")
+    (replacement / "out" / "model.mph").write_bytes(b"replacement sentinel")
+    old_stat = old.stat()
+    binding = open_project_root_binding(root)
+
+    def swap():
+        os.rename(root, tmp_path / "admitted")
+        os.rename(replacement, root)
+
+    @contextmanager
+    def open_replacement(*args, **kwargs):
+        swap()
+        with _model_publication_test_parent(*args, **kwargs) as result:
+            yield result
+
+    if swap_when == "before_call":
+        swap()
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            begin_registered_overwrite(
+                root, "out/model.mph", source, operation_store=None, project_id="p", operation_id="o",
+                request_id="r", model_ref={}, source_revision=0,
+                old_sha256=hashlib.sha256(b"original model").hexdigest(),
+                old_identity={"device": old_stat.st_dev, "inode": old_stat.st_ino, "size": old_stat.st_size},
+                old_artifact_relative_path="registered.mph",
+                new_sha256=hashlib.sha256(b"new model").hexdigest(), new_size_bytes=9,
+                source_identity={}, project_root_binding=binding, expected_project_identity=binding.identity,
+                _api=_ModelPublicationApi(),
+                _pin_parent=open_replacement if swap_when == "during_parent_open" else _model_publication_test_parent,
+            )
+        assert error.value.code in {"ACCESS_VIOLATION", "PROJECT_WORKSPACE_IDENTITY_MISMATCH"}
+        assert (root / "out" / "model.mph").read_bytes() == b"replacement sentinel"
+        assert sorted(str(path.relative_to(root)) for path in root.rglob("*")) == ["out", "out/model.mph"]
+    finally:
+        binding.close()
+
+
+def test_windows_overwrite_accepts_same_name_in_private_staging(tmp_path):
+    from comsol_mcp._host_scoped_provider import verify_private_path_security
+    from comsol_mcp._project_root import open_project_root_binding
+    from comsol_mcp._windows_model_publish import begin_registered_overwrite
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    target = root / "model.mph"
+    target.write_bytes(b"original model")
+    old = target.stat()
+    scratch = tmp_path / "private"
+    scratch.mkdir(mode=0o700)
+    source = scratch / "model.mph"
+    source.write_bytes(b"new model")
+    source.chmod(0o600)
+    scratch_identity = verify_private_path_security(scratch, directory=True)["identity"]
+    source_identity = verify_private_path_security(source, directory=False)["identity"]
+    binding = open_project_root_binding(root)
+    store = OperationStore(tmp_path / "publication.sqlite3")
+    try:
+        transaction = begin_registered_overwrite(
+            root, "model.mph", source, operation_store=store, project_id="p", operation_id="o",
+            request_id="r", model_ref={}, source_revision=0,
+            old_sha256=hashlib.sha256(b"original model").hexdigest(),
+            old_identity={"device": old.st_dev, "inode": old.st_ino, "size": old.st_size},
+            old_artifact_relative_path="registered.mph",
+            new_sha256=hashlib.sha256(b"new model").hexdigest(), new_size_bytes=9,
+            source_identity=source_identity, owned_source_root=scratch,
+            expected_source_identity=source_identity, expected_source_root_identity=scratch_identity,
+            project_root_binding=binding, expected_project_identity=binding.identity,
+            _api=_ModelPublicationApi(), _pin_parent=_model_publication_test_parent,
+        )
+        assert transaction.commit()["status"] == "COMMITTED"
+        assert target.read_bytes() == b"new model"
+    finally:
+        binding.close()
+        store.close()
 
 
 class _WindowsModelModuleOS:
@@ -616,9 +708,9 @@ def test_save_overwrite_restores_original_when_registration_fails(monkeypatch, e
     assert getattr(error.value, "code", None) == "EXECUTION_STATE_UNKNOWN"
     assert target.read_bytes() == original
     assert env["store"].get_metadata("artifacts", first["artifact_id"]) is not None
-    receipts = list(env["root"].glob("model-save-*/failure_receipt.json"))
-    assert len(receipts) == 1
-    assert json.loads(receipts[0].read_text())["stage"] == "register"
+    receipt = Path(error.value.details["failure_receipt"])
+    assert not receipt.is_relative_to(env["root"])
+    assert json.loads(receipt.read_text())["stage"] == "register"
 
 
 def test_save_overwrite_readback_mismatch_atomically_restores_original(monkeypatch, env):
@@ -628,29 +720,25 @@ def test_save_overwrite_readback_mismatch_atomically_restores_original(monkeypat
     old_bytes = target.read_bytes()
     env["worker"].models["m"]._save_payload = b"new saved bytes with injected readback mismatch"
 
-    import comsol_mcp._artifact_store as artifact_store
-
-    real_hash = artifact_store._hash_regular_artifact
+    real_hash = models._hash_named_in_directory
     target_reads = 0
 
-    def inject_one_published_readback_mismatch(path):
+    def inject_one_published_readback_mismatch(directory_fd, name):
         nonlocal target_reads
-        digest, identity = real_hash(Path(path))
-        if Path(path) == target:
+        digest, identity = real_hash(directory_fd, name)
+        if name == target.name:
             target_reads += 1
-            # First read is the registered-target preflight; second is the
-            # post-exchange readback that must trigger a rollback.
-            if target_reads == 2:
+            if target_reads == 1:
                 return digest, {**identity, "size": identity["size"] + 1}
         return digest, identity
 
-    monkeypatch.setattr(artifact_store, "_hash_regular_artifact", inject_one_published_readback_mismatch)
+    monkeypatch.setattr(models, "_hash_named_in_directory", inject_one_published_readback_mismatch)
     with pytest.raises(Exception) as error:
         models.save_model(env["worker"], "m", _args(env["context"], destination="exports/model.mph", overwrite=True))
     assert getattr(error.value, "code", None) == "OVERWRITE_ROLLED_BACK"
     assert target.read_bytes() == old_bytes
     assert hashlib.sha256(target.read_bytes()).hexdigest() == first["sha256"]
-    assert target_reads >= 3  # the rollback readback saw the restored file
+    assert target_reads >= 2  # the rollback readback saw the restored file
     assert not list((env["root"] / "exports").glob(".model-save-*.partial"))
     assert env["store"].get_metadata("artifacts", first["artifact_id"]) is not None
 
@@ -662,17 +750,15 @@ def test_save_overwrite_failed_atomic_rollback_retains_exact_backup_and_unknown_
     old_bytes = target.read_bytes()
     env["worker"].models["m"]._save_payload = b"new bytes with rollback interruption"
 
-    import comsol_mcp._artifact_store as artifact_store
-
-    real_hash = artifact_store._hash_regular_artifact
+    real_hash = models._hash_named_in_directory
     target_reads = 0
 
-    def inject_post_exchange_readback_mismatch(path):
+    def inject_post_exchange_readback_mismatch(directory_fd, name):
         nonlocal target_reads
-        digest, identity = real_hash(Path(path))
-        if Path(path) == target:
+        digest, identity = real_hash(directory_fd, name)
+        if name == target.name:
             target_reads += 1
-            if target_reads == 2:
+            if target_reads == 1:
                 return digest, {**identity, "size": identity["size"] + 1}
         return digest, identity
 
@@ -686,7 +772,7 @@ def test_save_overwrite_failed_atomic_rollback_retains_exact_backup_and_unknown_
             return real_exchange(directory_fd, first_name, second_name)
         raise OSError("injected rollback exchange interruption")
 
-    monkeypatch.setattr(artifact_store, "_hash_regular_artifact", inject_post_exchange_readback_mismatch)
+    monkeypatch.setattr(models, "_hash_named_in_directory", inject_post_exchange_readback_mismatch)
     monkeypatch.setattr(models, "_exchange_names", interrupt_rollback)
     with pytest.raises(Exception) as error:
         models.save_model(env["worker"], "m", _args(env["context"], destination="exports/model.mph", overwrite=True))
@@ -1456,17 +1542,15 @@ def test_control_daemon_model_routes_and_recipe_use_durable_worker_execution(tmp
         old_target_bytes = target_path.read_bytes()
         worker.models[target_tag]._save_payload = b"new bytes with durable rollback interruption"
 
-        import comsol_mcp._artifact_store as artifact_store
-
-        real_hash = artifact_store._hash_regular_artifact
+        real_hash = models._hash_named_in_directory
         target_reads = 0
 
-        def inject_exchange_readback_mismatch(path):
+        def inject_exchange_readback_mismatch(directory_fd, name):
             nonlocal target_reads
-            digest, identity = real_hash(Path(path))
-            if Path(path) == target_path:
+            digest, identity = real_hash(directory_fd, name)
+            if name == target_path.name:
                 target_reads += 1
-                if target_reads == 2:
+                if target_reads == 1:
                     return digest, {**identity, "size": identity["size"] + 1}
             return digest, identity
 
@@ -1480,7 +1564,7 @@ def test_control_daemon_model_routes_and_recipe_use_durable_worker_execution(tmp
                 return real_exchange(directory_fd, first_name, second_name)
             raise OSError("injected durable rollback interruption")
 
-        monkeypatch.setattr(artifact_store, "_hash_regular_artifact", inject_exchange_readback_mismatch)
+        monkeypatch.setattr(models, "_hash_named_in_directory", inject_exchange_readback_mismatch)
         monkeypatch.setattr(models, "_exchange_names", interrupt_exchange_rollback)
         failed_save = _dispatch_managed(daemon, "model.save", {
             "destination": "exports/rollback-target.mph", "overwrite": True,

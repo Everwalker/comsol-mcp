@@ -500,8 +500,9 @@ def test_full_original_SCM_daemon_factory_A_success_then_original_Job_and_B_issu
         assert factory._job is None and factory._api is None and not owned.registry_for(factory).unresolved()
         api=job_api();factory._api=api
         api.hash_image=lambda path:factory.profile.server_image_sha256
-        def B_boundary(command,options,*,profile,job,role,session_factory):
+        def B_boundary(command,options,*,profile,job,role,session_factory,launch_inputs):
             assert session_factory is factory and job==300 and role=='server'
+            assert launch_inputs is None  # Legacy fixture reaches only the SDK boundary.
             limits.require_configured_job(api,job,profile)
             # Unimplemented child SDK is not simulated as B passed. Exercise
             # the unchanged actual issuer refusal; no capability registration.

@@ -15,6 +15,12 @@ class Snapshot:
         return {"model_tag": tag, "fingerprint": "fp", "external_event_counter": 0}
 
 
+class EmptyInventoryModel:
+    def func(self): return self
+    def component(self): return self
+    def tags(self): return []
+
+
 def test_external_change_capability_is_explicitly_scope_limited(tmp_path):
     backend = ManagedBackend(tmp_path, OperationStore(tmp_path / "operations.sqlite3"))
     try:
@@ -62,13 +68,20 @@ def test_unconnected_local_workflow_tools_and_path_boundary(tmp_path):
         daemon.close()
 
 
-def test_async_public_study_uses_serial_synchronous_callback(tmp_path):
+def test_async_public_study_uses_serial_synchronous_callback(tmp_path, monkeypatch):
     service = ExecutionService(SessionLedger("s", "srv"), Snapshot(), project_root=tmp_path)
     ref = service.bind_model("m")["execution"]["model_ref"]
     calls = []
     daemon = ControlDaemon(tmp_path, service=service, registry={
         "run_study_async": lambda args: pytest.fail("legacy background thread path must not run"),
         "run_study": lambda args: calls.append(args) or {"success": True, "data": {}}})
+    class Worker:
+        def client(self): return self
+        def model(self, _tag): return EmptyInventoryModel()
+        def operation_context(self, *_args, **_kwargs): return nullcontext()
+    import comsol_mcp._server as server
+    monkeypatch.setattr(server, "_current_model", getattr(server, "_current_model", None))
+    daemon.backend.worker = Worker()
     try:
         result = daemon.dispatch({"operation": "run_study_async", "arguments": {"study_tag": "std1"},
                                   "execution": {"model_ref": ref, "expected_revision": 0}})
@@ -103,7 +116,7 @@ def test_private_w21_stage_marker_binds_project_reply_without_changing_generic_c
 
             def model(self, _tag):
                 generation = self.model_generation + self.model_generation_offset
-                return type("BoundModel", (), {"_handle": "model-h", "_generation": generation})()
+                return type("BoundModel", (EmptyInventoryModel,), {"_handle": "model-h", "_generation": generation})()
 
             def operation_context(self, *_args, **_kwargs):
                 return nullcontext()

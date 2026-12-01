@@ -1,8 +1,10 @@
 """Source controls: original019 SDK replies, real production ticket algorithms.
 
-Only the source transport correlation/handle generations/model identity are
-rebased. Original failure flags stay verbatim. Non-Hz Interp replies have no
-actual019 evidence and are explicitly synthetic, never native/science proof.
+Recorded Activity 019 reply values and failure flags stay verbatim; only
+transport correlation, handle generations, and model identity are rebased.
+The missing function-inventory exchange is synthetic and covers only the fake
+empty function collections. Non-Hz Interp replies are synthetic, never native
+or science proof.
 """
 import copy,json,os,importlib.util
 from pathlib import Path
@@ -27,12 +29,23 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
     if owned:service.ledger.model_ownership['Model']='mcp_owned'
     service.ledger._models['Model'].revision=1
     service.ledger._models['Model'].fingerprint=HZ['snapshots'][0]['fingerprint']
+    # This fake model deliberately has no External/MATLAB function nodes at
+    # either model or component scope; the production gate must still read the
+    # complete inventory because this project has no trusted_code grant.
     allpairs=HZ['all_typed_worker_pairs']
     selected=allpairs if dataset=='dset1' else next(p for p in PORTS if p['activity']=='019' and p['dataset']==dataset)['all_original_typed_worker_pairs']
     def pairs_by(rows):
         return [(p.get('observed_event') or p['observed_event'])['metadata'] for p in rows]
     records=pairs_by(selected);base=pairs_by(allpairs);requests=[];used=[];faults=[];consume=[]
     aliases={}
+    model_handle=None
+    component_list_handle='activity019-inventory-components'
+    model_functions_handle='activity019-inventory-model-functions'
+    component_tags=list(tree.components.items)
+    component_handles={tag:'activity019-inventory-component:'+tag for tag in component_tags}
+    component_functions_handles={tag:'activity019-inventory-component-functions:'+tag for tag in component_tags}
+    inventory_step='await_model'
+    inventory_component_index=0
     oldrequest=sdk.request
     def rebase(reply,body):
         reply=copy.deepcopy(reply);reply['request_id']=body['request_id'];reply['type']=body['type']
@@ -46,10 +59,51 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
         if body['type']=='model_snapshot':
             reply['result']['model_tag']='Model';reply['result']['tag']='Model';reply['result']['server_instance_id']='public-test-epoch';reply['result']['generation']=1;reply['result']['instance_id']='synthetic-point-worker';reply['result']['worker_instance_id']='synthetic-point-worker'
         return reply
-    def transport(body,timeout_s=None):
+    def inventory_reply(body):
+        nonlocal inventory_step,inventory_component_index
+        if body.get('type')!='call' or not isinstance(model_handle,str):return None
+        handle=body.get('handle');method=body.get('method');a=body.get('args',[])
+        scope=None;result=None
+        if inventory_step=='model_functions' and handle==model_handle and method=='func' and not a:
+            inventory_step='component_list'
+            scope='model_function_collection';result={'$worker_handle':model_functions_handle,'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
+        elif inventory_step=='component_list' and handle==model_handle and method=='component' and not a:
+            inventory_step='component_tags'
+            scope='component_collection';result={'$worker_handle':component_list_handle,'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
+        elif inventory_step=='component_tags' and handle==component_list_handle and method=='tags' and not a:
+            inventory_step='component_access' if component_tags else 'model_function_tags'
+            scope='component_tags';result=component_tags
+        elif inventory_step=='component_access' and component_tags and handle==model_handle and method=='component' and a==[component_tags[inventory_component_index]]:
+            tag=component_tags[inventory_component_index];inventory_step='component_functions_collection'
+            scope='component:'+tag;result={'$worker_handle':component_handles[tag],'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
+        elif inventory_step=='component_functions_collection' and component_tags and handle==component_handles[component_tags[inventory_component_index]] and method=='func' and not a:
+            tag=component_tags[inventory_component_index]
+            scope='component_function_collection:'+tag
+            result={'$worker_handle':component_functions_handles[tag],'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
+            inventory_component_index+=1;inventory_step='component_access' if inventory_component_index<len(component_tags) else 'model_function_tags'
+        elif inventory_step=='model_function_tags' and handle==model_functions_handle and method=='tags' and not a:
+            scope='function_tags:model';result=[];inventory_component_index=0
+            inventory_step='component_function_tags' if component_tags else 'done'
+        elif inventory_step=='component_function_tags' and component_tags and handle==component_functions_handles[component_tags[inventory_component_index]] and method=='tags' and not a:
+            tag=component_tags[inventory_component_index];scope='function_tags:component:'+tag;result=[]
+            inventory_component_index+=1;inventory_step='component_function_tags' if inventory_component_index<len(component_tags) else 'done'
+        if scope is None:return None
+        reply={'ok':True,'status':'SUCCEEDED','request_id':body['request_id'],'type':body['type'],'result':result}
+        used.append({'current_request':copy.deepcopy(body),'original_observed':None,'rebased_reply':copy.deepcopy(reply),
+                     'synthetic_missing_native_reply':True,'synthetic_external_function_inventory':True,
+                     'synthetic_inventory_scope':scope,
+                     'synthetic_inventory_provenance':'activity015_fake_tree_empty_model_and_component_function_collections'})
+        return reply
+    def transport(body,*,timeout_s=None,require_source_binding=False,before_dispatch=None,predispatch_context=None):
+        nonlocal model_handle,inventory_step
+        if (require_source_binding or body.get('type') in {'code_compile','code_execute'}
+                or before_dispatch is not None or predispatch_context is not None):
+            raise AssertionError('Activity 019 synthetic transport does not implement source-bound/code dispatch')
         requests.append(copy.deepcopy(body))
         from comsol_mcp._ephemeral_result_ticket import current_scope
         sdk.scope=current_scope() or sdk.scope
+        inventory=inventory_reply(body)
+        if inventory is not None:return inventory
         method=body.get('method');a=body.get('args',[])
         member_receivers={r['metadata'].get('handle') for r in records if r['metadata'].get('method')=='tags' and r['reply'].get('result')==['std1']}
         member_target=not fault or fault['kind']!='member' or bool(aliases.get(body.get('handle'),{body.get('handle')}) & member_receivers)
@@ -88,6 +142,9 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
         if body['type']=='call' and dataset=='dset1' and not synthetic:
             assert exact,('RECORDED_RECEIVER_MISMATCH',body)
         original=(exact or candidates)[0];reply=rebase(original['reply'],body)
+        if body['type']=='model' and isinstance(reply.get('result'),dict):
+            model_handle=reply['result'].get('$worker_handle')
+            if inventory_step=='await_model':inventory_step='model_functions'
         value=reply.get('result')
         if isinstance(value,dict) and '$worker_handle' in value:
             possible=exact or candidates
@@ -122,6 +179,17 @@ def _run(tmp_path,monkeypatch,**options):
     d,s,r,p,sdk,a,requests,used,faults,consume=_setup(tmp_path,monkeypatch,**options)
     try:
         response=_call(d,r,p,a,'source019-new-key',1)
+        inventory=[row for row in used if row.get('synthetic_external_function_inventory')]
+        expected_components=list(sdk.tree.components.items)
+        assert inventory
+        expected_scopes={'model_function_collection','component_collection','component_tags','function_tags:model'}
+        for tag in expected_components:
+            expected_scopes.update({'component:'+tag,'component_function_collection:'+tag,'function_tags:component:'+tag})
+        assert expected_scopes<={row['synthetic_inventory_scope'] for row in inventory}
+        assert any(row['synthetic_inventory_scope']=='function_tags:model' and row['rebased_reply']['result']==[] for row in inventory)
+        assert any(row['synthetic_inventory_scope']=='component_tags' and row['rebased_reply']['result']==expected_components for row in inventory)
+        for tag in expected_components:
+            assert any(row['synthetic_inventory_scope']=='function_tags:component:'+tag and row['rebased_reply']['result']==[] for row in inventory)
         _save('debug-last-response-'+options.get('dataset','dset1'),{'response':response,'requests':requests,'consume':consume})
         return response,s.ledger._models['Model'].revision,requests,used,faults,consume
     finally:d.close()
@@ -133,7 +201,7 @@ def test_real019_hz_r12_private_consume_pass_and_revision_stable(tmp_path,monkey
     assert consume[-1]['actual_original_consume_result'] is True and not consume[-1]['invalid_before']
     assert response['data']['solution_axes']['pair_mapping_complete'] is False
     assert response['data']['field_array'] is None
-    assert not any(r['synthetic_missing_native_reply'] for r in used)
+    assert not any(r['synthetic_missing_native_reply'] and not r.get('synthetic_external_function_inventory') for r in used)
     _save('new-hz-complete-private-scope',{'source_only':True,'native':'NOT_RUN','response':response,'requests':requests,'replay':used,'consume':consume})
 
 def test_old_r11_real019_hz_unknown_flag_preserved_and_revision_increment(tmp_path,monkeypatch):
@@ -172,7 +240,7 @@ def test_remaining_seven_slots_recorded_metadata_synthetic_interp_scope(tmp_path
     assert consume[-1]['actual_original_consume_result'] is True
     assert response['data']['solution_axes']['pair_mapping_complete'] is False
     assert response['data']['field_array'] is None
-    assert any(r['synthetic_missing_native_reply'] for r in used)
+    assert any(r['synthetic_missing_native_reply'] and not r.get('synthetic_external_function_inventory') for r in used)
     optional=[r for r in used if r['current_request'].get('method')=='getSolnums']
     if 'mode_point' in slot:
         assert len(optional)==1 and optional[0]['rebased_reply']['ok'] is True and optional[0]['rebased_reply']['result']==[]

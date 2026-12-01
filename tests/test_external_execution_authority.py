@@ -75,6 +75,11 @@ class ExternalExecutionAuthorityTests(unittest.TestCase):
         self.assertTrue(value._external_function_present("external"))
         self.assertTrue(value._external_function_present("matlab"))
 
+    def test_inventory_uses_java_receiver_of_bound_model_wrapper(self):
+        value = object.__new__(ManagedBackend)
+        value.worker = Worker({"plain": SimpleNamespace(java=Model())})
+        self.assertFalse(value._external_function_present("plain"))
+
     def test_external_execution_requires_both_permission_scopes(self):
         for session_trusted, project_trusted in ((False, False), (False, True), (True, False), (True, True)):
             with self.subTest(session=session_trusted, project=project_trusted):

@@ -37,7 +37,8 @@ class _EventInsertFaultConnection:
             self.observed.append('job-update')
         elif sql.startswith("UPDATE operations SET status='UNKNOWN'"):
             self.observed.append('operation-update')
-        elif sql.startswith('INSERT INTO job_events') and "'UNKNOWN'" in sql:
+        elif (sql.startswith('INSERT INTO job_events')
+              and ("'UNKNOWN'" in sql or (args and 'UNKNOWN' in args[0]))):
             self.observed.append('unknown-event-fault')
             self.hit = True
             raise InjectedPersistenceFailure('synthetic failure before event insertion')

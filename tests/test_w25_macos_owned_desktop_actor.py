@@ -15,6 +15,24 @@ from tools import w25_macos_owned_desktop_actor as actor
 from comsol_mcp._desktop_service import DesktopOperationError, WindowIdentity
 
 
+def _use_test_namespace(monkeypatch, parent):
+    monkeypatch.setattr(actor, "Path", lambda value: parent if value == "/private/tmp" else Path(value))
+
+
+def _normalize_vanished_inventory_processes(monkeypatch):
+    # Darwin can return ESRCH for an unrelated process during the full inventory.
+    # Translate only that case to the psutil exception the actor already handles.
+    import psutil
+    for name in ("getpgid", "getsid"):
+        original = getattr(os, name)
+        def checked(pid, original=original):
+            try:
+                return original(pid)
+            except ProcessLookupError as exc:
+                raise psutil.NoSuchProcess(pid) from exc
+        monkeypatch.setattr(actor.os, name, checked)
+
+
 class _Clock:
     def __init__(self):
         self.value = 0.0
@@ -324,13 +342,14 @@ def test_official_command_template_is_exact_blank_desktop_and_isolated(tmp_path)
     assert actor._sha(actor._json_bytes(argv)) == actor._sha(actor._json_bytes(actor._exact_argv(tmp_path)))
 
 
-def test_private_root_requires_fresh_namespace_owner_and_mode(tmp_path):
+def test_private_root_requires_fresh_namespace_owner_and_mode(tmp_path, monkeypatch):
     invalid = tmp_path / "cvw25-macos-1234abcd"
     invalid.mkdir(mode=0o700)
     with pytest.raises(RuntimeError, match="/private/tmp"):
         actor._secure_root(invalid)
 
-    root = Path("/private/tmp") / f"cvw25-macos-{uuid.uuid4().hex[:8]}"
+    _use_test_namespace(monkeypatch, tmp_path)
+    root = tmp_path / f"cvw25-macos-{uuid.uuid4().hex[:8]}"
     root.mkdir(mode=0o700)
     try:
         os.chmod(root, 0o700)
@@ -345,8 +364,9 @@ def test_private_root_requires_fresh_namespace_owner_and_mode(tmp_path):
         root.rmdir()
 
 
-def test_retained_r5_install_root_requires_exact_private_namespace_and_mode():
-    invalid = Path("/private/tmp") / f"cvw26-lifecycle-{uuid.uuid4().hex[:8]}"
+def test_retained_r5_install_root_requires_exact_private_namespace_and_mode(tmp_path, monkeypatch):
+    _use_test_namespace(monkeypatch, tmp_path)
+    invalid = tmp_path / f"cvw26-lifecycle-{uuid.uuid4().hex[:8]}"
     invalid.mkdir(mode=0o700)
     try:
         with pytest.raises(RuntimeError, match="cvw26-r5install"):
@@ -354,7 +374,7 @@ def test_retained_r5_install_root_requires_exact_private_namespace_and_mode():
     finally:
         invalid.rmdir()
 
-    root = Path("/private/tmp") / f"cvw26-r5install-{uuid.uuid4().hex[:8]}"
+    root = tmp_path / f"cvw26-r5install-{uuid.uuid4().hex[:8]}"
     root.mkdir(mode=0o700)
     try:
         identity = actor._secure_installed_root(root)[1]
@@ -493,7 +513,8 @@ def test_log_drainer_never_writes_past_combined_cap(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="process-group identity uses Darwin psutil/os APIs")
-def test_owned_python_sleeper_is_revalidated_and_stopped_through_original_popen():
+def test_owned_python_sleeper_is_revalidated_and_stopped_through_original_popen(monkeypatch):
+    _normalize_vanished_inventory_processes(monkeypatch)
     child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
@@ -527,9 +548,11 @@ def test_live_original_owner_retains_harmless_popen_through_unknown_fault(tmp_pa
     evidence.mkdir(mode=0o700)
     owner = actor.W25OriginalProcessOwner(tmp_path, logs / "stdout", logs / "stderr")
     owner.open_logs()
-    child = owner.popen([sys.executable, "-I", "-c", "import time; print('owned', flush=True); time.sleep(1.2)"],
+    child = owner.popen([sys.executable, "-I", "-B", "-c", "import time; print('owned', flush=True); time.sleep(1.2)"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        cwd=str(tmp_path), env={"PATH": os.defpath}, start_new_session=True,
+                        cwd=str(tmp_path), env={"PATH": os.defpath, "TMPDIR": os.environ.get("TMPDIR", str(tmp_path)),
+                                                "PYTHONDONTWRITEBYTECODE": "1",
+                                                "COMSOL_MCP_LOCK_ROOT": os.environ.get("COMSOL_MCP_LOCK_ROOT", str(tmp_path / "locks"))}, start_new_session=True,
                         close_fds=True, bufsize=0)
     assert owner.process is child and type(child) is subprocess.Popen and child.poll() is None
     assert owner._original_popen is child

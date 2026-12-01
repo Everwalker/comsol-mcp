@@ -1169,12 +1169,18 @@ def _native_mesh_response_worker_epoch(
                 or not isinstance(audit.get("worker_instance_id"), str) or not audit["worker_instance_id"]
                 or audit.get("instance_id") != audit["worker_instance_id"]
                 or type(audit.get("generation")) is not int or audit["generation"] <= 0
-                or not isinstance(audit.get("server_instance_id"), str) or not audit["server_instance_id"]):
+                or not isinstance(audit.get("server_instance_id"), str)
+                or audit["server_instance_id"] != model_ref.get("server_instance_id")):
             _mesh_fail("MESH_NATIVE_WORKER_EPOCH_INVALID", "mesh source lacks exact actual Worker audit")
         epochs.append({"instance_id": audit["worker_instance_id"], "generation": audit["generation"],
                        "server": audit["server_instance_id"]})
     if epochs[0] != epochs[1]:
         _mesh_fail("MESH_NATIVE_WORKER_EPOCH_CHANGED", "mesh source Worker epoch changed during native readback")
+    worker_result = data.get("worker", {}).get("result")
+    if (not isinstance(worker_result, dict)
+            or worker_result.get("worker_instance_id") != epochs[0]["instance_id"]
+            or worker_result.get("model_tag") != model_ref.get("model_tag")):
+        _mesh_fail("MESH_NATIVE_WORKER_EPOCH_INVALID", "Java receipt does not match the observed Worker epoch")
     return epochs[0]
 
 

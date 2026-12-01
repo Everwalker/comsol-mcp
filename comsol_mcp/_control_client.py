@@ -5,8 +5,11 @@ No transport error triggers a second submission or terminates an engine.
 """
 from __future__ import annotations
 
+from ._code_identity import LOADED_CODE_IDENTITY
+
 import json
 import os
+import re
 import stat
 from pathlib import Path
 import subprocess
@@ -25,6 +28,49 @@ class ControlStartupError(RuntimeError):
     def __init__(self, message: str, *, action: str | None = None) -> None:
         super().__init__(message)
         self.action = action
+
+
+class ControlCodeIdentityError(ControlStartupError):
+    """An authenticated daemon cannot be proved to use this client's code."""
+
+    attach_only = False
+
+
+def _valid_owner(pid, start_epoch_ms) -> bool:
+    # Match the SCM endpoint contract, including its JSON-safe epoch bound.
+    return (
+        isinstance(pid, int) and not isinstance(pid, bool) and 0 < pid <= 0xFFFFFFFF
+        and isinstance(start_epoch_ms, int) and not isinstance(start_epoch_ms, bool)
+        and 0 < start_epoch_ms <= 0x1FFFFFFFFFFFFF
+    )
+
+
+def _require_matching_code(result: dict, endpoint: dict) -> None:
+    data = result.get("data")
+    data = data if isinstance(data, dict) else {}
+    observed = data.get("code_identity")
+    reported_pid = data.get("control_pid")
+    reported_birth = data.get("control_start_epoch_ms")
+    endpoint_pid = endpoint.get("pid")
+    endpoint_birth = endpoint.get("process_start_epoch_ms")
+    owner_matches = (
+        _valid_owner(endpoint_pid, endpoint_birth)
+        and _valid_owner(reported_pid, reported_birth)
+        and reported_pid == endpoint_pid and reported_birth == endpoint_birth
+    )
+    valid_identity = isinstance(observed, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", observed) is not None
+    if valid_identity and observed == LOADED_CODE_IDENTITY and owner_matches:
+        return
+    observed = observed if valid_identity else "missing-or-invalid"
+    pid = endpoint.get("pid") if type(endpoint.get("pid")) is int else "unknown"
+    birth = endpoint.get("process_start_epoch_ms") if type(endpoint.get("process_start_epoch_ms")) is int else "unknown"
+    jobs = data.get("active_jobs")
+    activity = "reported-active" if isinstance(jobs, list) and jobs else "not-proven-idle"
+    raise ControlCodeIdentityError(
+        f"Control code or owner identity mismatch (client={LOADED_CODE_IDENTITY}, daemon={observed}, "
+        f"owner_pid={pid}, owner_start_epoch_ms={birth}, jobs={activity}); "
+        "no further replacement or automatic shutdown attempted. Reconcile the existing owner."
+    )
 
 
 class ScmAttachError(ControlStartupError):
@@ -113,7 +159,15 @@ def _read_endpoint(home: Path) -> dict | None:
         return None
     if path.is_symlink():
         raise RuntimeError("Control endpoint must not be a symlink")
-    return json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict)
+            or set(data) != {"port", "token", "pid", "process_start_epoch_ms"}
+            or not isinstance(data["port"], int) or isinstance(data["port"], bool)
+            or not 1 <= data["port"] <= 65535
+            or not isinstance(data["token"], str) or not data["token"]
+            or not _valid_owner(data["pid"], data["process_start_epoch_ms"])):
+        raise RuntimeError("Invalid control endpoint")
+    return data
 
 
 def _alive(pid: int, expected_start_epoch_ms: int | None = None) -> bool:
@@ -185,7 +239,11 @@ def _ensure_control() -> dict:
             result = _request(endpoint, {"operation": "session_health", "arguments": {}, "execution": {}}, 1.0)
             if not isinstance(result, dict) or result.get("success") is not True:
                 raise ScmAttachError()
+            _require_matching_code(result, endpoint)
             return endpoint
+        except ControlCodeIdentityError as exc:
+            exc.attach_only = True
+            raise
         except Exception:
             # Native/private causes stay with their original reader. Neither
             # endpoint bytes nor transport exception text enter public errors.
@@ -202,7 +260,11 @@ def _ensure_control() -> dict:
             result = _request(endpoint, {"operation": "session_health", "arguments": {}, "execution": {}}, 1.0)
             if not isinstance(result, dict) or result.get("success") is not True:
                 raise LocalAttachOnlyError()
+            _require_matching_code(result, endpoint)
             return endpoint
+        except ControlCodeIdentityError as exc:
+            exc.attach_only = True
+            raise
         except Exception:
             # Never expose endpoint/token/path or the transport exception.
             raise LocalAttachOnlyError() from None
@@ -211,9 +273,12 @@ def _ensure_control() -> dict:
     if endpoint:
         try:
             result = _request(endpoint, {"operation": "session_health", "arguments": {}, "execution": {}}, 1.0)
-            if result.get("success"):
+            if isinstance(result, dict) and result.get("success") is True:
+                _require_matching_code(result, endpoint)
                 return endpoint
         except ControlPrivacyError:
+            raise
+        except ControlCodeIdentityError:
             raise
         except Exception:
             pass
@@ -238,9 +303,13 @@ def _ensure_control() -> dict:
         endpoint = _read_endpoint(home)
         if endpoint:
             try:
-                if _request(endpoint, {"operation": "session_health", "arguments": {}, "execution": {}}, 0.5).get("success"):
+                result = _request(endpoint, {"operation": "session_health", "arguments": {}, "execution": {}}, 0.5)
+                if isinstance(result, dict) and result.get("success") is True:
+                    _require_matching_code(result, endpoint)
                     return endpoint
             except ControlPrivacyError:
+                raise
+            except ControlCodeIdentityError:
                 raise
             except Exception:
                 pass
@@ -287,7 +356,10 @@ def _not_submitted(exc, execution):
             # ensure_control may have started a daemon before discovering
             # that it is not ready. This describes the requested operation
             # only and makes no claim about control-daemon startup effects.
-            "control_startup_outcome": "NOT_ATTEMPTED" if isinstance(exc, (ScmAttachError, LocalAttachOnlyError)) else "UNRESOLVED",
+            "control_startup_outcome": "NOT_ATTEMPTED" if (
+                isinstance(exc, (ScmAttachError, LocalAttachOnlyError))
+                or isinstance(exc, ControlCodeIdentityError) and exc.attach_only
+            ) else "UNRESOLVED",
         },
     }
 

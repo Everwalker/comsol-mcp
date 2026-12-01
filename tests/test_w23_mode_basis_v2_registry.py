@@ -45,7 +45,8 @@ class _Snapshot:
 
 
 class _Model:
-    java = SimpleNamespace(tag=lambda: "m")
+    java = SimpleNamespace(tag=lambda: "m", func=lambda: SimpleNamespace(tags=lambda: []),
+                           component=lambda: SimpleNamespace(tags=lambda: []))
 
 
 class _Client:
@@ -110,6 +111,9 @@ def test_v2_managed_entrypoints_share_normal_route_and_evaluate_ticket(tmp_path,
         project, model_ref = _project_bound_model_ref(daemon, f"v2-{outer}", monkeypatch)
         request, definition = _managed_request(project["project_id"], model_ref)
         calls = _install_native_test_doubles(monkeypatch, request)
+        empty = SimpleNamespace(tags=lambda: [])
+        monkeypatch.setattr(_g3_common, "bound_model", lambda *_: SimpleNamespace(
+            func=lambda: empty, component=lambda: empty))
         isolation_calls = []
         monkeypatch.setattr(daemon.backend, "_require_g2_isolation",
                             lambda: isolation_calls.append(True) or {"status": "TEST_ONLY_RECEIPT"})
@@ -141,8 +145,10 @@ def test_v2_evaluate_without_owned_server_receipt_refuses_before_worker_native_d
         request, definition = _managed_request(project["project_id"], model_ref)
         native_calls = _install_native_test_doubles(monkeypatch, request)
         bound_model_calls = []
-        monkeypatch.setattr(_g3_common, "bound_model",
-                            lambda *_args, **_kwargs: bound_model_calls.append(True) or {"model_tag": "m"})
+        empty = SimpleNamespace(tags=lambda: [])
+        monkeypatch.setattr(_g3_common, "bound_model", lambda *_args, **_kwargs:
+                            bound_model_calls.append(True) or SimpleNamespace(
+                                func=lambda: empty, component=lambda: empty))
         from comsol_mcp import _managed_backend
         monkeypatch.setattr(_managed_backend, "configured_receipt", lambda: None)
         gate_calls = []
@@ -159,7 +165,7 @@ def test_v2_evaluate_without_owned_server_receipt_refuses_before_worker_native_d
         assert response["error"]["code"] == "ISOLATION_PROOF_REQUIRED"
         assert gate_calls == [True]
         assert native_calls == []
-        assert bound_model_calls == []
+        assert bound_model_calls == [True]  # Inventory only; no numerical dispatch.
         state = daemon.service.ledger._state_for(model_ref_from_mapping(model_ref))
         assert state.revision == 0 and state.dirty is False
     finally:

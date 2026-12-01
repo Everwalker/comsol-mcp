@@ -98,7 +98,9 @@ def _install_native_evidence(monkeypatch, *, mode_frequency_hz=193.1e12,
                              capture_value=-0.5, capture_unit="W/m", capture_dimension=1):
     definition = _definition()
     calls = []
-    monkeypatch.setattr(_g3_common, "bound_model", lambda _worker, _tag: object())
+    empty = SimpleNamespace(tags=lambda: [])
+    monkeypatch.setattr(_g3_common, "bound_model", lambda _worker, _tag: SimpleNamespace(
+        func=lambda: empty, component=lambda: empty))
 
     def solution_info(_model, source, *, label):
         frequency = mode_frequency_hz if label == "reference_mode" else 193.1e12
@@ -263,7 +265,8 @@ def test_managed_entrypoints_use_one_native_route_and_keep_evaluate_gates(tmp_pa
             return {"model_tag": tag, "server_instance_id": "server", "fingerprint": "fp", "external_event_counter": 0}
 
     class Model:
-        java = SimpleNamespace(tag=lambda: "m")
+        java = SimpleNamespace(tag=lambda: "m", func=lambda: SimpleNamespace(tags=lambda: []),
+                               component=lambda: SimpleNamespace(tags=lambda: []))
 
     class Client:
         def model(self, tag):
@@ -318,7 +321,8 @@ def test_evaluate_routes_refuse_without_owned_server_receipt_before_native_dispa
             return {"model_tag": tag, "server_instance_id": "server", "fingerprint": "fp", "external_event_counter": 0}
 
     class Model:
-        java = SimpleNamespace(tag=lambda: "m")
+        java = SimpleNamespace(tag=lambda: "m", func=lambda: SimpleNamespace(tags=lambda: []),
+                               component=lambda: SimpleNamespace(tags=lambda: []))
 
     class Client:
         def model(self, tag):
@@ -364,7 +368,8 @@ def test_neighboring_result_evaluate_keeps_normal_evaluate_ticket_when_receipt_i
             return {"model_tag": tag, "server_instance_id": "server", "fingerprint": "fp", "external_event_counter": 0}
 
     class Model:
-        java = SimpleNamespace(tag=lambda: "m")
+        java = SimpleNamespace(tag=lambda: "m", func=lambda: SimpleNamespace(tags=lambda: []),
+                               component=lambda: SimpleNamespace(tags=lambda: []))
 
     class Client:
         def model(self, tag):

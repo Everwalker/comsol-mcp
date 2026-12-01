@@ -3,7 +3,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 import hashlib
-from contextlib import contextmanager
+import json
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -137,7 +138,14 @@ class _Worker:
     def client(self):
         class _Model:
             def __init__(self, tag):
-                self.java = type("JavaTag", (), {"tag": lambda _self: tag})()
+                class EmptyInventory:
+                    def tags(self):
+                        return []
+                self.java = type("JavaTag", (), {
+                    "tag": lambda _self: tag,
+                    "func": lambda _self: EmptyInventory(),
+                    "component": lambda _self: EmptyInventory(),
+                })()
 
         class _Client:
             def model(self, tag):
@@ -440,17 +448,20 @@ def test_resume_backend_loads_fresh_tag_and_keeps_failed_source_model_bound(tmp_
 
 
 def test_resume_study_callback_uses_checkpoint_sha256_returned_by_creator(tmp_path, monkeypatch):
-    from comsol_mcp import _g3_ops
+    from comsol_mcp import _comsol_progress_capture, _g3_ops
 
     daemon, _worker, _service, _project_id, _source_job_id, _source, model_ref, _args, _checkpoint = _resume_fixture(tmp_path)
     backend = daemon.backend
     backend._require_g2_isolation = lambda: {"verified": True}
     backend._preflight_study_resume = lambda *args: {"preflight": "ok"}
-    created = {"checkpoint_id": "checkpoint-callback", "path": "/tmp/checkpoint.mph",
+    created = {"checkpoint_id": "checkpoint-callback", "path": str(tmp_path / "checkpoint.mph"),
                "sha256": "a" * 64, "restore_scope": {}}
     backend._commit_study_resume_snapshot = lambda *args: dict(created)
     monkeypatch.setattr(_g3_ops, "REQUIRES_ISOLATION",
                         frozenset(_g3_ops.REQUIRES_ISOLATION - {"study.run"}))
+    # This callback unit exercises checkpoint provenance; it has no native
+    # Worker progress sink. Progress capture is validated by its own suite.
+    monkeypatch.setattr(_comsol_progress_capture, "ComsolProgressCapture", lambda *args, **kwargs: nullcontext())
     monkeypatch.setitem(_g3_ops.DISPATCH, "study.run",
                         lambda _worker, _tag, _arguments: {
                             "ok": True, "status": "APPLIED", "applied": [{"method": "run"}],
@@ -459,14 +470,23 @@ def test_resume_study_callback_uses_checkpoint_sha256_returned_by_creator(tmp_pa
                         })
     ref = daemon.service.ledger._state_for(model_ref_from_mapping(model_ref)).ref
     try:
+        run_arguments = {"study": {"tag": "std1"}, "recovery_policy": {"mode": "restart_from_checkpoint"}}
+        execution = {"project_id": _project_id, "session_id": "session", "model_ref": model_ref,
+                     "expected_revision": 0, "request_id": "resume-callback-request",
+                     "idempotency_key": "resume-callback-key"}
+        operation, _ = daemon.store.begin(
+            request_id="resume-callback-request", idempotency_key="resume-callback-key",
+            request_hash=hashlib.sha256(b"resume-callback-request").hexdigest(), operation="study.run",
+            metadata={"operation": "study.run", "arguments": run_arguments,
+                      "project_id": _project_id, "execution": execution},
+        )
+        daemon.store.update_job(operation["job_id"], "RUNNING")
         result = backend._invoke_g3_model(
             "study.run", ref,
-            {"study": {"tag": "std1"}, "recovery_policy": {"mode": "restart_from_checkpoint"}},
-            {"session_id": "session", "model_ref": model_ref, "expected_revision": 0,
-             "request_id": "resume-callback-request"},
-            "resume-callback-operation", "session",
+            run_arguments, execution,
+            operation["operation_id"], "session",
         )
-        assert result["success"] is True, result
+        assert result["success"] is True, json.dumps(result, indent=2)
         assert result["data"]["resume_checkpoint"] == {
             "checkpoint_id": "checkpoint-callback",
             "sha256": "a" * 64,

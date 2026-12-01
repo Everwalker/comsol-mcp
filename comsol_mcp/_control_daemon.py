@@ -1,6 +1,8 @@
 """Durable job control with one serial engine queue and responsive cached reads."""
 from __future__ import annotations
 
+from ._code_identity import LOADED_CODE_IDENTITY
+
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -1081,6 +1083,10 @@ class ControlDaemon:
                 if not isinstance(inner, str) or not isinstance(inner_args, dict):
                     break
                 nested_operation, nested_arguments = inner, inner_args
+            if nested_operation in {"code.inspect_run", "code_inspect_run"}:
+                project_id = execution.get("project_id")
+                if not isinstance(project_id, str) or not project_id.strip():
+                    raise ExecutionContractError("PROJECT_IDENTITY_REQUIRED", "code.inspect_run requires execution.project_id")
             if nested_operation in {"model.inspect", "model_inspect"} and isinstance(nested_arguments, dict):
                 self._validate_model_inspect_refresh_binding(
                     nested_operation, nested_arguments, execution,
@@ -5373,7 +5379,6 @@ class ControlDaemon:
             if binding.get("attribution") != "PROJECT_BOUND" or binding.get("project_id") != project_id:
                 raise DesktopOperationError("MODEL_IDENTITY_MISMATCH", "capture ModelRef is not bound to the requested project", safe_retry=False)
             project = self.project_authority.authorize_operation(project_id, "project_write")
-            root = Path(project["workspace"]).resolve(strict=True)
             host_identity = local_artifact_host_identity()
             engine_identity = local_engine_host_identity(capture["backend"].endpoint_key)
         except DesktopOperationError:
@@ -5384,39 +5389,50 @@ class ControlDaemon:
         if suffix is None:
             raise DesktopOperationError("CAPTURE_FORMAT_UNSUPPORTED", "only PNG or BMP window capture bytes can be registered", side_effect_started=True, safe_retry=False)
         source_relative = "desktop-capture-" + hashlib.sha256(context.operation_id.encode("utf-8")).hexdigest()[:32] + suffix
-        published = publish_parameter_table_bytes_no_clobber(root, source_relative, payload)
-        if published.get("sha256") != digest or published.get("size_bytes") != len(payload):
-            raise DesktopOperationError("CAPTURE_REGISTRATION_UNKNOWN", "project publisher did not verify captured bytes", side_effect_started=True, safe_retry=False)
-        registered = register_project_artifact(
-            root, self.store, source_relative,
-            project_id=project_id,
-            role="desktop_capture",
-            classification="project_private",
-            host_identity=host_identity,
-            engine_host_identity=engine_identity,
-            request_id=context.request_id,
-            registering_operation_id=context.operation_id,
-            artifact_type="image/png" if suffix == ".png" else "image/bmp",
-            format_version="desktop-window-capture/1",
-            provenance_fields={
-                "window_identity_fingerprint": value.get("window_identity_fingerprint"),
-                "target_model_ref": ref.as_dict(),
-                "capture_region": "window",
-                "capture_scope": "target_window",
-                "capture_profile_id": value.get("profile_id"),
-                "width": width,
-                "height": height,
-                "format": value.get("format"),
-            },
-        )
-        if (registered.get("sha256") != digest or registered.get("size") != len(payload)
-                or registered.get("artifact_id") != digest):
-            raise DesktopOperationError("CAPTURE_REGISTRATION_UNKNOWN", "registered capture receipt differs from exact source bytes", side_effect_started=True, safe_retry=False)
-        return {"artifact_id": registered["artifact_id"], "sha256": digest, "size": len(payload),
-                "path": registered["path"], "role": registered["role"],
-                "classification": registered["classification"],
-                "window_identity_fingerprint": value.get("window_identity_fingerprint"),
-                "target_model_ref": ref.as_dict()}
+        try:
+            workspace_binding = self.project_authority.bind_project_workspace(project)
+        except Exception as exc:
+            raise DesktopOperationError("CAPTURE_REGISTRATION_UNKNOWN", f"capture project/runtime binding could not be verified: {type(exc).__name__}", side_effect_started=True, safe_retry=False) from exc
+        with capture["backend"].project_root_scope(workspace_binding, project_id=project_id) as root:
+            expected_project_identity = tuple(workspace_binding.identity)
+            published = publish_parameter_table_bytes_no_clobber(
+                root, source_relative, payload,
+                expected_project_identity=expected_project_identity,
+            )
+            if published.get("sha256") != digest or published.get("size_bytes") != len(payload):
+                raise DesktopOperationError("CAPTURE_REGISTRATION_UNKNOWN", "project publisher did not verify captured bytes", side_effect_started=True, safe_retry=False)
+            registered = register_project_artifact(
+                root, self.store, source_relative,
+                project_id=project_id,
+                role="desktop_capture",
+                classification="project_private",
+                host_identity=host_identity,
+                engine_host_identity=engine_identity,
+                request_id=context.request_id,
+                registering_operation_id=context.operation_id,
+                artifact_type="image/png" if suffix == ".png" else "image/bmp",
+                format_version="desktop-window-capture/1",
+                provenance_fields={
+                    "window_identity_fingerprint": value.get("window_identity_fingerprint"),
+                    "target_model_ref": ref.as_dict(),
+                    "capture_region": "window",
+                    "capture_scope": "target_window",
+                    "capture_profile_id": value.get("profile_id"),
+                    "width": width,
+                    "height": height,
+                    "format": value.get("format"),
+                },
+                project_root_binding=workspace_binding,
+                expected_project_identity=expected_project_identity,
+            )
+            if (registered.get("sha256") != digest or registered.get("size") != len(payload)
+                    or registered.get("artifact_id") != digest):
+                raise DesktopOperationError("CAPTURE_REGISTRATION_UNKNOWN", "registered capture receipt differs from exact source bytes", side_effect_started=True, safe_retry=False)
+            return {"artifact_id": registered["artifact_id"], "sha256": digest, "size": len(payload),
+                    "path": registered["path"], "role": registered["role"],
+                    "classification": registered["classification"],
+                    "window_identity_fingerprint": value.get("window_identity_fingerprint"),
+                    "target_model_ref": ref.as_dict()}
 
     def _authorize_desktop_save_copy(self, project_id, destination):
         from ._artifact_store import ArtifactStore
@@ -5910,9 +5926,21 @@ class ControlDaemon:
             # private directories or calls a process API when its policy is
             # not natively verified.
             self._require_t037_policy("session.start", runtime_id=runtime_id)
+            from ._windows_t037 import (
+                ERROR_POLICY_UNVERIFIED, PROFILE_SCHEMA_V2, PROFILE_SCHEMA_V3,
+                PROFILE_SCHEMA_V4, WindowsT037ProfileV2,
+            )
+            profile = self._windows_t037_profile
+            profile_schema = getattr(profile, "wrapper_schema", None)
+            if (type(profile) is not WindowsT037ProfileV2
+                    or profile_schema not in (PROFILE_SCHEMA_V2, PROFILE_SCHEMA_V3, PROFILE_SCHEMA_V4)):
+                raise ExecutionContractError(
+                    ERROR_POLICY_UNVERIFIED, "session.start requires a recognized T037 wrapper schema",
+                    stage="validation", details={"policy_state": "UNVERIFIED",
+                        "reason_codes": ["T037_PROFILE_SCHEMA_UNVERIFIED"], "dispatch_performed": False},
+                )
             t037_factory = self._new_t037_session_factory(project_id, session_id)
-            from ._windows_t037 import PROFILE_SCHEMA_V4
-            if self._windows_t037_profile.wrapper_schema != PROFILE_SCHEMA_V4:
+            if profile_schema != PROFILE_SCHEMA_V4:
                 try:
                     t037_factory.preflight()
                 except BaseException:
@@ -5986,7 +6014,7 @@ class ControlDaemon:
                 startup_observation_persist_error_type = type(exc).__name__
                 raise
 
-        if t037_factory is not None and self._windows_t037_profile.wrapper_schema == PROFILE_SCHEMA_V4:
+        if t037_factory is not None and profile_schema == PROFILE_SCHEMA_V4:
             try:
                 project = self.project_authority.get_project(project_id)
                 project_root = Path(project["workspace"]).resolve(strict=True)
@@ -12399,8 +12427,12 @@ class ControlDaemon:
         profile = self._windows_t037_profile
         if profile is None:
             return
-        from ._windows_t037 import ERROR_POLICY_UNVERIFIED, WindowsT037Observer, PROFILE_SCHEMA_V4
-        if profile.wrapper_schema == PROFILE_SCHEMA_V4:
+        from ._windows_t037 import (
+            ERROR_POLICY_UNVERIFIED, PROFILE_SCHEMA_V2, PROFILE_SCHEMA_V3,
+            PROFILE_SCHEMA_V4, WindowsT037Observer, WindowsT037ProfileV2,
+        )
+        profile_schema = getattr(profile, "wrapper_schema", None)
+        if type(profile) is WindowsT037ProfileV2 and profile_schema == PROFILE_SCHEMA_V4:
             from ._windows_t037_qualification_run import require_live_c
             require_live_c(self, runtime_id=runtime_id, live=True)
             return
@@ -12441,6 +12473,11 @@ class ControlDaemon:
                     else:
                         owner.released = True
                         self._t037_policy_observation_owner = None
+        if (type(profile) is not WindowsT037ProfileV2
+                or profile_schema not in (PROFILE_SCHEMA_V2, PROFILE_SCHEMA_V3)):
+            state = "UNVERIFIED"
+            if not reasons:
+                reasons = ["T037_PROFILE_SCHEMA_UNVERIFIED"]
         if state != "VERIFIED" or reasons:
             raise ExecutionContractError(
                 ERROR_POLICY_UNVERIFIED,
@@ -13756,6 +13793,8 @@ class ControlDaemon:
             with self.lock:
                 active = list(self.running)
             return {"success": True, "data": {"status": "READY", "control_pid": os.getpid(),
+                "code_identity": LOADED_CODE_IDENTITY,
+                "control_start_epoch_ms": getattr(self, "_control_start_epoch_ms", None),
                 "worker_connected": self.backend.cached.get("connected", False),
                 "worker": dict(self.worker_health), "session": dict(self.backend.cached), "active_jobs": active,
                 "cancellation_capabilities": {
@@ -14830,11 +14869,15 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
     try:
         server.daemon_threads = True
         temporary = home / "control.json.tmp"
-        endpoint = {"port": server.server_port, "token": token, "pid": os.getpid()}
         start_epoch_ms = (scm_publisher._namespace.birth if scm_publisher is not None
                           else process_identity(os.getpid())["start_epoch_ms"])
-        if isinstance(start_epoch_ms, int):
-            endpoint["process_start_epoch_ms"] = start_epoch_ms
+        if type(start_epoch_ms) is not int or not 1 <= start_epoch_ms <= 2**53 - 1:
+            if scm_publisher is None:
+                server.server_close()
+            raise RuntimeError("control process birth is unavailable; endpoint was not published")
+        endpoint = {"port": server.server_port, "token": token, "pid": os.getpid(),
+                    "process_start_epoch_ms": start_epoch_ms}
+        daemon._control_start_epoch_ms = start_epoch_ms
         daemon_identity = {
             "schema": _CONTROL_DAEMON_IDENTITY_SCHEMA,
             "event": "DAEMON_READY",

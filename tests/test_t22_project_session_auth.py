@@ -145,41 +145,39 @@ class ProjectSessionAuthTests(unittest.TestCase):
         self.handler_calls.append((model_tag, dict(arguments)))
         return {"status": "APPLIED", "action": arguments.get("action"), "memory_fake": True}
 
-    def test_direct_and_registry_inspect_reach_handler_for_both_operations(self):
+    def test_inspect_reaches_handler_with_project_and_session_write(self):
         for operation in OPERATIONS:
             for route in ("direct", "registry", "operation_call"):
                 with self.subTest(operation=operation, route=route):
                     daemon, backend, _ledger, _ref, execution = self._harness(
-                        {"inspect"}, {"inspect"},
+                        {"project_write"}, {"project_write"},
                     )
                     body = self._body(operation, "inspect")
                     result = self._dispatch(daemon, backend, route, operation, body, execution)
                     self.assertTrue(result["success"])
                     self.assertEqual(len(self.handler_calls), 1)
                     self.assertEqual(self.handler_calls[-1][1]["action"], "inspect")
-                    self.assertEqual(daemon.project_authority.calls, [(PROJECT_ID, "inspect")])
+                    self.assertEqual(daemon.project_authority.calls, [(PROJECT_ID, "project_write")])
                     self.handler_calls.clear()
 
-    def test_project_only_and_session_only_inspect_grants_do_not_bypass_either_gate(self):
-        body = self._body("material.group_manage", "inspect")
-
-        # Project-only inspect passes the project gate, then the real session
-        # service refuses before the fake handler is entered.
-        daemon, backend, _ledger, _ref, execution = self._harness({"inspect"}, set())
-        with self.assertRaises(ExecutionContractError) as raised:
-            self._dispatch(daemon, backend, "direct", "material.group_manage", body, execution)
-        self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
-        self.assertEqual(daemon.project_authority.calls, [(PROJECT_ID, "inspect")])
-        self.assertEqual(self.handler_calls, [])
-
-        # Session-only inspect is refused by the project gate on the nested
-        # registry route; the managed backend and handler are never called.
-        daemon, backend, _ledger, _ref, execution = self._harness(set(), {"inspect"})
-        with self.assertRaises(ExecutionContractError) as raised:
-            self._dispatch(daemon, backend, "registry", "material.group_manage", body, execution)
-        self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
-        self.assertEqual(daemon.project_authority.calls, [(PROJECT_ID, "inspect")])
-        self.assertEqual(self.handler_calls, [])
+    def test_inspect_requires_write_at_both_authorization_gates(self):
+        for operation in OPERATIONS:
+            for route in ("direct", "registry", "operation_call"):
+                for project_permissions, session_permissions in (
+                    ({"project_write"}, {"inspect"}),
+                    ({"inspect"}, {"project_write"}),
+                ):
+                    with self.subTest(operation=operation, route=route,
+                                      project=project_permissions, session=session_permissions):
+                        daemon, backend, _ledger, _ref, execution = self._harness(
+                            project_permissions, session_permissions,
+                        )
+                        with self.assertRaises(ExecutionContractError) as raised:
+                            self._dispatch(daemon, backend, route, operation,
+                                           self._body(operation, "inspect"), execution)
+                        self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
+                        self.assertEqual(daemon.project_authority.calls, [(PROJECT_ID, "project_write")])
+                        self.assertEqual(self.handler_calls, [])
 
     def test_valid_write_reaches_handler_only_with_project_and_session_write(self):
         operation = "material.group_manage"

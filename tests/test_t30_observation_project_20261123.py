@@ -188,5 +188,27 @@ def test_convergence_resolution_inherits_only_outer_project_context(
                 })
             assert coarsening["numerical_verification_status"] == "FAIL"
             assert coarsening["model_validated"] is False
+
+            for axis, values in (
+                ("mesh_size_metric", (0.1, 0.05, 0.075)),
+                ("time_step", (0.02, 0.01, 0.015)),
+                ("tolerance", (1e-3, 5e-4, 7.5e-4)),
+            ):
+                reversal_refs = []
+                for index, value in enumerate(values):
+                    case = dict(store.get_metadata("artifacts", refs[index]["convergence_id"]))
+                    case["convergence_id"] = f"reversal-{axis}-{index}"
+                    case["tolerance"] = 1e-3
+                    case[axis] = value
+                    case["max_element_volume"] = case["mesh_size_metric"] ** 3
+                    case.pop("sha256")
+                    case["sha256"] = convergence.digest(case)
+                    store.persist_artifact(case["convergence_id"], case)
+                    reversal_refs.append({"convergence_id": case["convergence_id"], "sha256": case["sha256"]})
+                with observation_context(store, model_ref, 0, producer["operation_id"], project_id=context_project):
+                    reversal = validate_convergence(worker, "model", {"cases": reversal_refs})
+                assert reversal["numerical_verification_status"] == "FAIL"
+                assert reversal["analysis"]["trend"] == "refinement_reversal"
+                assert reversal["model_validated"] is False
     finally:
         store.close()

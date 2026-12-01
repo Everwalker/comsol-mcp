@@ -12,6 +12,15 @@ from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from tools.w23_original_owner_hold import W23OriginalOwnerHold, REQUEST_NAME, ONCE_NAME
+from tools import w23_original_owner_hold as owner_module
+
+
+@pytest.fixture(autouse=True)
+def private_test_namespace(monkeypatch):
+    # Keep the real canonical-path, mode, inode and owner checks under TMPDIR.
+    temp_parent = Path(tempfile.gettempdir()).resolve()
+    original_path = owner_module.Path
+    monkeypatch.setattr(owner_module, "Path", lambda value: temp_parent if value == "/private/tmp" else original_path(value))
 
 
 class Child:
@@ -44,7 +53,7 @@ def write(path, value):
 
 @pytest.fixture
 def holder():
-    with tempfile.TemporaryDirectory(prefix="w23-owned-holder-", dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="w23-owned-holder-", dir=tempfile.gettempdir()) as directory:
         root = Path(directory);root.chmod(0o700)
         evidence=root/"evidence";evidence.mkdir(mode=0o700)
         signals=[]; server_child=Child(31001, signals); worker_child=Child(31002, signals)
@@ -201,7 +210,7 @@ def test_actual_control_daemon_monitor_fenced_and_durable_unknown_unchanged(tmp_
     import time
     from tests.test_g3_model_delivery import _environment
     from tests.test_artifact_preview import _store_snapshot
-    with tempfile.TemporaryDirectory(prefix="w23-real-monitor-",dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="w23-real-monitor-",dir=tempfile.gettempdir()) as directory:
         root=Path(directory);root.chmod(0o700);evidence=root/"evidence";evidence.mkdir(mode=0o700)
         daemon,worker,service,project,workspace,ref,install=_environment(tmp_path)
         signals=[];server_child=Child(32001,signals);worker_child=Child(32002,signals)
@@ -232,7 +241,7 @@ def test_actual_control_daemon_monitor_fenced_and_durable_unknown_unchanged(tmp_
 
 def test_real_harmless_python_children_stop_by_original_popen_only(tmp_path):
     import psutil
-    with tempfile.TemporaryDirectory(prefix="w23-holder-real-",dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="w23-holder-real-",dir=tempfile.gettempdir()) as directory:
         root=Path(directory);root.chmod(0o700);evidence=root/"evidence";evidence.mkdir(mode=0o700)
         children=[subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]) for _ in range(2)]
         try:
@@ -316,7 +325,7 @@ def test_harmless_worker_birth_handle_retained_before_worker_diagnostics(holder)
 @pytest.mark.parametrize("fault",["clock","fence_once","fence_always","receipt_always","proof_interrupt","sleep_interrupt"])
 def test_actual_original_children_retained_across_secondary_diagnostics(tmp_path,monkeypatch,fault):
     import time
-    with tempfile.TemporaryDirectory(prefix="w23-secondary-owner-",dir="/private/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="w23-secondary-owner-",dir=tempfile.gettempdir()) as directory:
         root=Path(directory);root.chmod(0o700);evidence=root/"evidence";evidence.mkdir(mode=0o700)
         children=[subprocess.Popen([sys.executable,"-c","import time;time.sleep(.8)"]) for _ in range(2)]
         owner=W23OriginalOwnerHold(binding={"namespace":str(root),"activity_id":str(uuid4()),"binding_sha256":"b"*64},freeze_sha256="c"*64,source_sha256="d"*64,evidence=evidence,writer=write)
@@ -364,9 +373,14 @@ def test_runner_terminal_clock_failure_returns_fail_with_unknown_unchanged(holde
     root,prepared,server,worker,daemon,signals,original=holder
     worker=Worker(prepared._worker_process);server.worker=worker;daemon.worker=worker;daemon.backend.worker=worker
     def body(*args):
-        owner=args[-1];owner.summary={"error":"first native failure","unknown":{"status":"UNKNOWN","safe_retry":False},"cleanup_status":"CLEANUP_UNVERIFIED","birth_inclusive_budget":{"birth_epoch":1}}
+        owner=args[-1];owner.summary={"status":"FAIL_OR_INCOMPLETE","error":"first native failure","unknown":{"status":"UNKNOWN","safe_retry":False},"cleanup_status":"CLEANUP_UNVERIFIED","birth_inclusive_budget":{"birth_epoch":1}}
         owner.bind_server(server);owner.capture_server();owner.bind_worker(worker);owner.capture_worker(prepared._births["worker"]);owner.bind_daemon(daemon);owner.capture_attach();owner.cause(original)
-        server.proc.code=0;worker._process.code=0
+        observe=owner.observe
+        def first_observation_before_exit():
+            observed=observe()
+            server.proc.code=0;worker._process.code=0
+            return observed
+        owner.observe=first_observation_before_exit
         return owner.summary
     monkeypatch.setattr(runner,"_execute_native_campaign_body",body)
     monkeypatch.setattr(runner.time,"time",lambda:(_ for _ in ()).throw(OSError("terminal clock diagnostic")))

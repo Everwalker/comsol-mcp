@@ -262,12 +262,12 @@ QABS_EXPRESSION_API_POLICY = {
 # on every route. A caller-supplied source label is not source-byte evidence.
 CV_RADIATION_JAVA_SOURCE = {
     "source_artifact": "NativeW23RadiationGeometryV2.java",
-    "source_sha256": "a8b57d82fdb3d6551e21e725f5abc1d2dbc34486efcbef835338a83fd1db05af",
+    "source_sha256": "c3d3859ce4553ca49661d9d9c70b201acea9d711da5757dfb579e44eb1bd899c",
     "entrypoint": "NativeW23RadiationGeometryV2#run",
 }
 CV_FIELD_JAVA_SOURCE = {
     "source_artifact": "NativeW23Full3DFixture.java",
-    "source_sha256": "e9f451b874352f8a647b745922114319e6472696f60fd74a376d9b8600183543",
+    "source_sha256": "297bac788cf340fd9d6d9aa2b158a3eb3b626a9de01db18dc2e9c7e95ec6c9df",
     "entrypoint": "NativeW23Full3DFixture#run",
 }
 
@@ -3205,6 +3205,9 @@ def dispatch_public_managed_route(
     if timeout <= 0.0 or interval <= 0.0:
         _fail("managed-route timeout and poll interval must be positive")
     raw_request = dict(request)
+    request_execution = raw_request.get("execution")
+    wait_execution = ({"project_id": request_execution["project_id"]}
+                      if isinstance(request_execution, Mapping) and "project_id" in request_execution else {})
     try:
         initial = daemon.dispatch(raw_request)
     except BaseException as exc:
@@ -3237,7 +3240,7 @@ def dispatch_public_managed_route(
                         "arguments": {"job_id": job_id,
                                       "timeout_s": min(remaining, max(interval, 1.0)),
                                       "poll_interval_s": min(interval, 1.0)},
-                        "execution": {}}
+                        "execution": dict(wait_execution)}
         try:
             observed = daemon.dispatch(wait_request)
         except BaseException as exc:

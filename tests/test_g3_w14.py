@@ -949,11 +949,33 @@ class TestSequenceCreate:
         expect_error("NODE_NOT_FOUND", call, "geometry.sequence_create", worker,
                      {"component": "comp9", "tag": "geom1", "dimension": 3})
 
-    def test_dimension_readback_mismatch_is_reported_as_execution_state_unknown(self):
+    def test_dimension_readback_mismatch_is_reported_as_partial_failure(self):
+        worker, _, comp = world()
+        comp.collections["geom"].factory = lambda tag, *args: geometry(tag, sdim=2)
+        result = call("geometry.sequence_create", worker,
+                      {"component": "comp1", "tag": "geom1", "dimension": 3})
+        assert result["status"] == "PARTIAL_FAILURE"
+        assert result["partial_change"] is True
+        assert result["execution_state_unknown"] is False
+        assert result["failed"][0]["code"] == "DIMENSION_READBACK_MISMATCH"
+        assert result["dimension_readback"] == 2
+        assert comp.collections["geom"].items["geom1"].calls == [("getSDim", ())]
+
+    def test_out_of_range_dimension_readback_is_reported_as_partial_failure(self):
         worker, _, comp = world()
         comp.collections["geom"].factory = lambda tag, *args: geometry(tag, sdim=99)
-        expect_error("EXECUTION_STATE_UNKNOWN", call, "geometry.sequence_create", worker,
-                     {"component": "comp1", "tag": "geom1", "dimension": 3})
+        result = call("geometry.sequence_create", worker,
+                      {"component": "comp1", "tag": "geom1", "dimension": 3})
+        assert result["status"] == "PARTIAL_FAILURE"
+        assert result["created"] is True and result["partial_change"] is True
+        assert result["execution_state_unknown"] is False
+        assert result["failed"][0]["code"] == "DIMENSION_READBACK_MISMATCH"
+        assert result["dimension_readback"] == 99
+        assert {entry["probe"] for entry in result["not_executed"]} == {
+            "lengthUnit", "isAxisymmetric", "feature.tags",
+        }
+        assert all(entry["dispatched"] is False for entry in result["not_executed"])
+        assert comp.collections["geom"].items["geom1"].calls == [("getSDim", ())]
 
     def test_missing_required_field_is_refused(self):
         worker, _, _ = world()

@@ -5,6 +5,11 @@ import pytest
 from tools import w24_setup_input_attachment as attachment
 from tools import run_native_w24_cure_science as science
 from tests.w24_attachment_fixture import attachment_case
+from tests.test_w24_cure_science_runner import w24_attachment_dir, w24_template_dir
+
+@pytest.fixture
+def tmp_path(w24_attachment_dir):
+    return w24_attachment_dir
 
 @pytest.fixture(autouse=True)
 def portable_case(attachment_case, monkeypatch):
@@ -54,6 +59,10 @@ def test_duplicate_json_keys_are_rejected_before_gate():
     p = manifest_file({});p.write_text('{"schema":1,"schema":2}')
     with pytest.raises(attachment.AttachmentError,match="duplicate"):
         attachment.validate_attachment(p,RECEIPT)
+
+def test_manifest_outside_synthetic_candidate_scope_is_rejected():
+    with pytest.raises(attachment.AttachmentError, match="manifest outside private candidate scope"):
+        attachment.validate_attachment(Path(__file__).resolve(), RECEIPT)
 
 def test_actual_physical_configuration_or_mesh_gate_failure_cannot_enter_normalized_readiness(monkeypatch):
     from tools import run_native_w24_cure_preflight as preflight

@@ -9,12 +9,10 @@ MCP limit. No daemon, solver, Worker, COMSOL, network or disk database.
 from __future__ import annotations
 
 import json
-import pytest  # pyright: ignore[reportMissingImports]
-
 from comsol_mcp._operation_store import OperationStore
 
 
-def test_valid_raw_metadata_can_be_refused_even_when_normalized_envelope_fits():
+def test_valid_legacy_raw_metadata_is_an_explicit_gap_even_when_normalized_envelope_fits():
     store = OperationStore(':memory:')
     try:
         project = 't35-raw-shrink-project'
@@ -44,12 +42,18 @@ def test_valid_raw_metadata_can_be_refused_even_when_normalized_envelope_fits():
 
         with store.job_log_read_snapshot(job_id, project, max_binding_bytes=max_bytes) as bound:
             assert bound is True
-            prefix = store.job_log_page_bounded(job_id, 0, 3, max_response_bytes=max_bytes)
+            prefix = store.job_log_page_bounded(job_id, 0, 1, max_response_bytes=max_bytes)
             assert [event['event'] for event in prefix] == ['SyntheticPrefix']
-            with pytest.raises(ValueError, match='exceeds the response byte budget'):
-                store.job_log_page_bounded(job_id, 1, 3, max_response_bytes=max_bytes)
+            gap = store.job_log_page_bounded(job_id, 1, 1, max_response_bytes=max_bytes)
+            assert gap == [{'record_type': 'event_gap', 'id': raw_row['id'], 'job_id': job_id,
+                            'complete': False, 'reason': 'row_exceeds_response_budget',
+                            'stored_row_bytes': sum(len(str(raw_row[k]).encode('utf-8'))
+                                                    for k in ('job_id', 'event', 'metadata', 'created_at')
+                                                    if raw_row[k] is not None)}]
             suffix = store.job_log_page_bounded(job_id, 2, 3, max_response_bytes=max_bytes)
             assert [event['event'] for event in suffix] == ['SyntheticSuffix']
+        assert dict(store.db.execute('SELECT id,job_id,event,metadata,created_at FROM job_events WHERE id=?',
+                                     (raw_row['id'],)).fetchone()) == raw_row
         assert not store.db.in_transaction
     finally:
         store.close()

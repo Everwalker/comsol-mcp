@@ -1,54 +1,9 @@
-"""T35 witness slice: the ``JobCacheCompacted`` event is a post-compaction
-continuity signal, NOT an authorization or anti-tamper marker (authored, NOT run).
+"""T35 compaction-witness continuity tests on synthetic in-memory stores.
 
-This file is written alongside, and never modifies, the author originals
-``tests/test_t35_solver_progress_after_compaction_20261113.py`` (whose fixture
-helpers are reused here by import) and ``tests/test_t35_progress_compaction_strict_20261113.py``.
-It adds exactly the witness-contract cases the author tests do not yet cover.
-
-Source-identity honesty (binding): while this file was authored, sibling agents
-were concurrently editing the whole files ``comsol_mcp/_operation_store.py``
-(their ``cancel_queued`` work; this file read only ``add_event`` and
-``compact_terminal_job_metadata`` by name) and ``comsol_mcp/_g3_solver_ops.py``
-(read only ``_progress_log_summary`` and ``solver_log_read`` by name). Neither
-whole file has a frozen identity, and nothing here was executed, so no test in
-this file is a run-proof against any pinned source revision; expectations below
-describe the behaviour observed at read time only.
-
-Scope and honesty boundaries for every test here:
-
-- Fresh layers only: every job is a brand-new synthetic capture written into a
-  fresh ``OperationStore(":memory:")`` ledger (real ``begin``/``add_event``/
-  ``finish`` plus one real task-owned ``compact_terminal_job_metadata``), read
-  through the real in-process ``solver_log_read``. No daemon, ControlDaemon,
-  Worker, COMSOL, model, engine, SSH, endpoint, network, credential, durable
-  on-disk database, pre-existing job or UNKNOWN job is touched, and no module
-  constant in either production module is patched or lowered.
-- The only deliberate row-level writes are plain ``UPDATE`` statements against
-  the in-memory rows this file's own compaction just created — exactly the
-  privilege level of any same-level database writer. That is the point: the
-  ``JobCacheCompacted`` row is forgeable at rest, so a reader may use it as a
-  continuity witness (matching ``operation_id``, terminal status and cleanup
-  time against the job-view ``cleanup`` tombstone) but must never treat its
-  presence as a tamper-proof seal, as project authorization, or as proof about
-  real principals, concurrent writers or durable storage. Authorization lives
-  one layer above ``solver_log_read``; its absence of a marker authorizes
-  nothing either way.
-- Expected first failure if eventually run: the two positives
-  (``test_t35_wit_genuine_real_compaction_fresh_read_stays_captured`` and
-  ``test_t35_wit_pre_compaction_cursor_continuation_stays_captured_outside_frozen_prefix``)
-  are expected RED now: at read time ``_progress_log_summary`` requires the
-  operation ``metadata.execution`` and the job ``metadata.execution`` to be
-  equal mappings while ``compact_terminal_job_metadata`` drops the job-side
-  ``execution`` by design, so the first post-compaction ``CAPTURED`` assertion
-  fails on an actual ``UNKNOWN`` with reason "durable job and operation do not
-  share a complete project/model/revision binding". The witness-tamper
-  negatives are expected to pass now only vacuously — that same UNKNOWN gate
-  already blocks every post-compaction ``CAPTURED`` claim regardless of the
-  witness state — so a GREEN there today proves nothing about witness
-  validation; their real value is that once compaction-compatible certification
-  lands, tampered witnesses must still refuse the ``CAPTURED`` claim while the
-  forged rows stay readable verbatim for audit.
+Real compaction and solver_log_read are exercised, including a cursor frozen
+before compaction and deliberately forged witness fields. The witness is a
+continuity signal, not authorization or a tamper-proof seal. These tests do not
+exercise a daemon, real principal, COMSOL, or durable on-disk state.
 """
 from __future__ import annotations
 
@@ -72,6 +27,11 @@ from tests.test_t35_solver_progress_after_compaction_20261113 import (
 
 FORGED_OPERATION_ID = "t35-wit-forged-operation-id"
 FORGED_CLEANED_AT = "2000-01-01T00:00:00Z"
+
+
+@pytest.fixture(params=("FAILED", "SUCCEEDED"))
+def terminal_status(request) -> str:
+    return request.param
 
 
 def _compacted_witness_row(store: OperationStore, job_id: str) -> dict:

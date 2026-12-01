@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from comsol_mcp._g3_ops import dispatch
+from comsol_mcp._execution_contract import ExecutionContractError
 from test_g3_w17 import FWiredTree
 
 
@@ -61,11 +62,43 @@ def _evaluate(worker, **options):
     }})
 
 
+def _assert_native_unit_readbacks(result, created, expressions, *, native_unit="K"):
+    """Check the final unit source and the three binding snapshots around it."""
+    expected_native = dict.fromkeys(expressions, native_unit)
+    assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+    assert result["native_expression_units"] == expected_native
+
+    observation = result["expression_unit_observation"]
+    assert observation["chosen_getter"] == "getStringArray"
+    assert observation["getter_attempts"] == [
+        {"method": "getStringArray", "outcome": "returned"},
+    ]
+    raw_property = observation["raw_property"]
+    assert raw_property["items"] == [
+        {"kind": "string", "value": native_unit} for _ in expressions
+    ]
+
+    evidence = result["native_result_binding_evidence"]
+    assert evidence["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING_READBACKS"
+    assert evidence["solution_axes_authority"] == (
+        "unchanged; binding readback does not establish outer/inner tuple axes"
+    )
+    primary = [row for row in evidence["readbacks"] if row["role"] == "primary"]
+    assert [row["stage"] for row in primary] == [
+        "before_run", "before_payload_read", "after_payload_read",
+    ]
+    assert all(row["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING" for row in primary)
+    assert primary[1]["same_native_feature_pre_post"] is True
+    assert primary[2]["same_native_feature_pre_post"] is True
+    assert all(row["unit_observation"]["chosen_getter"] == "getStringArray" for row in primary)
+    assert all(row["unit_observation"]["raw_property"] == raw_property for row in primary)
+
+
 def _observe(case, result, tree, created, expected_current, reference, inputs):
     actual = list(_numbers(result["values"]))
     assert result["status"]["ok"] is True
     assert not tree.numerical_list.items
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(result, created, [EXPRESSION])
     print("CONTRACT_COUNTER " + json.dumps({
         "case": case, "actual_values": result["values"],
         "reference": reference, "historical_formula": expected_current,
@@ -265,7 +298,10 @@ def test_normal_aggregate_all_modes_and_orders(tmp_path, branch, mode, order):
     assert result["status"]["ok"] and not tree.numerical_list.items
     assert result["field_array"]["values"] == result["values"]
     assert result["field_array"]["is_complex"] is (mode == "preserve")
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    native_unit = "1" if order == "before" and mode == "phase" else "K"
+    _assert_native_unit_readbacks(
+        result, created, spec["expressions"], native_unit=native_unit,
+    )
     for node in created:
         assert node.calls.count(("run", ())) == 1
         if node.type_id == "EvalGlobal":
@@ -339,6 +375,23 @@ def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, su
     import csv
     from pathlib import Path
     tree, worker, created, spec, expected = _dynamic_fixture(tmp_path, branch, "phase", binding=binding)
+    if not binding:
+        # Three synthetic inner values need their (outer, inner, solnum)
+        # mapping. The stationary count-only witness is singleton-only here.
+        with pytest.raises(ExecutionContractError) as exc:
+            if surface in {"json", "csv"}:
+                target = tmp_path / f"after.{surface}"
+                dispatch("result.field_export", worker, "Model", {
+                    "spec": spec, "format": surface, "destination": str(target),
+                })
+            else:
+                spec["storage"] = surface
+                dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        assert exc.value.code == "SOLUTION_AXES_UNVERIFIED"
+        assert not created and not tree.numerical_list.items
+        if surface in {"json", "csv"}:
+            assert not target.exists()
+        return
     if surface in {"json", "csv"}:
         target = tmp_path / f"after.{surface}"
         dispatch("result.field_export", worker, "Model", {"spec": spec, "format": surface, "destination": str(target)})
@@ -347,13 +400,18 @@ def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, su
                 rows = list(csv.DictReader(stream))
             assert [float(row["real"]) for row in rows] == pytest.approx(list(_numbers(expected)))
             assert {row["unit"] for row in rows} == {"rad"}
+            # Export evaluates through the same four unit reads; JSON and
+            # inline surfaces below retain the detailed binding transcript.
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
             assert not tree.numerical_list.items
             return
         saved = json.loads(target.read_text())
         values, result = saved["values"], saved["metadata"]
+        evidence_result = result
     else:
         spec["storage"] = surface
         result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        evidence_result = result
         if surface == "artifact":
             path = Path(result["artifact"]["artifact_ref"])
             saved = json.loads((path if path.is_absolute() else tmp_path / path).read_text())
@@ -366,7 +424,7 @@ def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, su
     assert result["value_unit_derivation"]["preprocessing"]["measure_division_applied"] is True
     assert result["value_unit_derivation"]["native_unit_conversion"] == "UNVERIFIED"
     assert (result.get("field_array") is not None) is binding
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 1
+    _assert_native_unit_readbacks(evidence_result, created, spec["expressions"])
     assert not tree.numerical_list.items
 
 

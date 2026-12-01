@@ -8,6 +8,11 @@ import pytest
 from comsol_mcp import _control_client as client
 
 
+def _healthy():
+    return {"success": True, "data": {"code_identity": client.LOADED_CODE_IDENTITY,
+                                      "control_pid": 1234, "control_start_epoch_ms": 202}}
+
+
 @pytest.fixture
 def private_log_preflight(monkeypatch):
     """These transport/flag tests already stub home and endpoint admission.
@@ -125,7 +130,7 @@ def test_dead_endpoint_with_failed_health_probe_keeps_spawn_route(monkeypatch, t
     probes = []
     def fake_request(target, payload, timeout):
         probes.append(payload["operation"])
-        return {"success": False} if len(probes) == 1 else {"success": True}
+        return {"success": False} if len(probes) == 1 else _healthy()
     monkeypatch.setattr(client, "_request", fake_request)
     monkeypatch.setattr(client, "_alive", lambda *args: False)
     spawns = []
@@ -139,10 +144,29 @@ def test_healthy_existing_auto_control_is_attached_without_spawn(monkeypatch, tm
     monkeypatch.setattr(client, "_is_windows", lambda: False)
     endpoint = {"pid": 1234, "port": 4321, "token": "secret", "process_start_epoch_ms": 202}
     monkeypatch.setattr(client, "_read_endpoint", lambda home: endpoint)
-    monkeypatch.setattr(client, "_request", lambda *args: {"success": True})
+    monkeypatch.setattr(client, "_request", lambda *args: _healthy())
     monkeypatch.setattr(client, "_alive", lambda *args: pytest.fail("healthy attachment must not consult liveness"))
     monkeypatch.setattr(client.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("healthy daemon must be attached"))
     assert client.ensure_control() is endpoint
+
+
+@pytest.mark.parametrize("identity", [None, "sha256:" + "0" * 64], ids=["missing", "mismatch"])
+def test_auto_control_refuses_unproven_code_identity_without_replacement(monkeypatch, tmp_path, identity):
+    endpoint = {"pid": 1234, "port": 4321, "token": "secret", "process_start_epoch_ms": 202}
+    health = {"success": True, "data": {"control_pid": 1234, "control_start_epoch_ms": 202}}
+    if identity is not None:
+        assert identity != client.LOADED_CODE_IDENTITY
+        health["data"]["code_identity"] = identity
+    calls = []
+    monkeypatch.setattr(client, "control_home", lambda: tmp_path)
+    monkeypatch.setattr(client, "_is_windows", lambda: False)
+    monkeypatch.setattr(client, "_read_endpoint", lambda home: endpoint)
+    monkeypatch.setattr(client, "_request", lambda _endpoint, payload, _timeout: calls.append(payload["operation"]) or health)
+    monkeypatch.setattr(client, "_alive", lambda *args: pytest.fail("identity mismatch must not proceed to replacement"))
+    monkeypatch.setattr(client, "_spawn_control_daemon", lambda *args: pytest.fail("identity mismatch must not spawn"))
+    with pytest.raises(client.ControlCodeIdentityError):
+        client.ensure_control()
+    assert calls == ["session_health"]
 
 
 def test_spawn_control_uses_lexical_virtualenv_interpreter(monkeypatch, tmp_path):
@@ -163,17 +187,17 @@ def test_spawn_control_uses_lexical_virtualenv_interpreter(monkeypatch, tmp_path
 
 
 def test_healthy_existing_windows_control_is_attached_without_spawn(monkeypatch, tmp_path):
-    endpoint = {"pid": 1234, "port": 4321, "token": "secret"}
+    endpoint = {"pid": 1234, "port": 4321, "token": "secret", "process_start_epoch_ms": 202}
     monkeypatch.setattr(client, "control_home", lambda: tmp_path)
     monkeypatch.setattr(client, "_is_windows", lambda: True)
     monkeypatch.setattr(client, "_read_endpoint", lambda home: endpoint)
-    monkeypatch.setattr(client, "_request", lambda *args: {"success": True})
+    monkeypatch.setattr(client, "_request", lambda *args: _healthy())
     monkeypatch.setattr(client.subprocess, "Popen", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("healthy daemon must be attached")))
     assert client.ensure_control() is endpoint
 
 
 def test_windows_spawn_requests_breakaway_detached_process_group(monkeypatch, tmp_path, private_log_preflight):
-    endpoint = {"pid": 1234, "port": 4321, "token": "secret"}
+    endpoint = {"pid": 1234, "port": 4321, "token": "secret", "process_start_epoch_ms": 202}
     popen_calls = []
 
     class Child:
@@ -183,7 +207,7 @@ def test_windows_spawn_requests_breakaway_detached_process_group(monkeypatch, tm
     monkeypatch.setattr(client, "_is_windows", lambda: True)
     reads = iter([None, endpoint])
     monkeypatch.setattr(client, "_read_endpoint", lambda home: next(reads))
-    monkeypatch.setattr(client, "_request", lambda *args: {"success": True})
+    monkeypatch.setattr(client, "_request", lambda *args: _healthy())
     monkeypatch.setattr(client.subprocess, "Popen", lambda *args, **kwargs: popen_calls.append((args, kwargs)) or Child())
     monkeypatch.setattr(client.time, "sleep", lambda _: None)
     assert client.ensure_control() is endpoint
@@ -377,7 +401,7 @@ def test_operation_rpc_failures_after_successful_health_remain_unknown_once(
         operation = payload["operation"]
         request_operations.append(operation)
         if operation == "session_health":
-            return {"success": True}
+            return _healthy()
         raise failure_factory()
 
     monkeypatch.setattr(client, "control_home", lambda: tmp_path)
@@ -449,3 +473,69 @@ def test_public_mcp_adapter_preserves_pre_dispatch_envelope(monkeypatch, tmp_pat
     assert result.structuredContent["data"]["operation_dispatched"] is False
     assert result.structuredContent["data"]["execution_state_unknown"] is False
     assert result.structuredContent["data"]["dispatch_stage"] == "pre_dispatch"
+
+
+@pytest.mark.parametrize("mode", ["attach-only", "auto"])
+@pytest.mark.parametrize("changes", [
+    {"pid": 0, "process_start_epoch_ms": 0}, {"pid": -1}, {"pid": 2**32},
+    {"process_start_epoch_ms": 0}, {"process_start_epoch_ms": -1},
+    {"process_start_epoch_ms": 2**53}, {"port": 0}, {"port": 65536},
+    {"port": True}, {"token": ""}, {"token": None}, {"extra": "unexpected"},
+])
+def test_local_endpoint_file_rejects_invalid_shape_without_replacement(monkeypatch, tmp_path, mode, changes):
+    endpoint = _write_endpoint(tmp_path)
+    endpoint.update(changes)
+    (tmp_path / "control.json").write_text(json.dumps(endpoint), encoding="utf-8")
+    monkeypatch.delenv("COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG", raising=False)
+    monkeypatch.setenv("COMSOL_SERVER_MCP_CONTROL_MODE", mode)
+    monkeypatch.setattr(client, "control_home", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(client, "_is_windows", lambda: False)
+    calls = []
+    monkeypatch.setattr(client, "_request", lambda *args: calls.append("request"))
+    monkeypatch.setattr(client, "_alive", lambda *args: calls.append("alive"))
+    monkeypatch.setattr(client, "_spawn_control_daemon", lambda *args: calls.append("spawn"))
+
+    result = client.dispatch("registry_list", {}, {"request_id": "r", "idempotency_key": "k"})
+    assert result["error"]["code"] == "CONTROL_REQUEST_NOT_SUBMITTED"
+    assert result["data"]["operation_dispatched"] is False
+    assert result["error"]["safe_retry"] is False
+    assert calls == []
+    assert not (tmp_path / "control.log").exists()
+
+
+@pytest.mark.parametrize("mode", ["attach-only", "auto"])
+@pytest.mark.parametrize("pid,birth", [
+    (0, 0), (0, 202), (-1, 202), (2**32, 202), (True, 202),
+    (1234, 0), (1234, -1), (1234, 2**53), (1234, True),
+])
+def test_matching_invalid_endpoint_and_health_owner_is_never_accepted(monkeypatch, tmp_path, mode, pid, birth):
+    # Bypass file admission to independently exercise the authenticated health gate.
+    endpoint = {"pid": pid, "process_start_epoch_ms": birth, "port": 4321, "token": "test"}
+    health = {"success": True, "data": {"code_identity": client.LOADED_CODE_IDENTITY,
+                                        "control_pid": pid, "control_start_epoch_ms": birth}}
+    monkeypatch.delenv("COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG", raising=False)
+    monkeypatch.setenv("COMSOL_SERVER_MCP_CONTROL_MODE", mode)
+    monkeypatch.setattr(client, "control_home", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(client, "_read_endpoint", lambda _home: endpoint)
+    calls = []
+    monkeypatch.setattr(client, "_request", lambda _endpoint, payload, _timeout: calls.append(payload["operation"]) or health)
+    monkeypatch.setattr(client, "_alive", lambda *args: calls.append("alive"))
+    monkeypatch.setattr(client, "_spawn_control_daemon", lambda *args: calls.append("spawn"))
+
+    result = client.dispatch("registry_list", {}, {"request_id": "r", "idempotency_key": "k"})
+    assert result["error"]["type"] == "ControlCodeIdentityError"
+    assert result["data"]["operation_dispatched"] is False
+    assert calls == ["session_health"]
+    assert not (tmp_path / "control.log").exists()
+    if mode == "attach-only":
+        assert result["data"]["control_startup_outcome"] == "NOT_ATTEMPTED"
+
+
+@pytest.mark.parametrize("pid,birth", [(1, 1), (2**32 - 1, 2**53 - 1)])
+def test_owner_contract_accepts_bounded_positive_endpoints_and_health(tmp_path, pid, birth):
+    endpoint = {"pid": pid, "process_start_epoch_ms": birth, "port": 65535, "token": "test"}
+    (tmp_path / "control.json").write_text(json.dumps(endpoint), encoding="utf-8")
+    assert client._read_endpoint(tmp_path) == endpoint
+    health = {"data": {"code_identity": client.LOADED_CODE_IDENTITY,
+                       "control_pid": pid, "control_start_epoch_ms": birth}}
+    client._require_matching_code(health, endpoint)
