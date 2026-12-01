@@ -219,6 +219,14 @@ def _completed_native_pair(monkeypatch, tmp_path):
         {"pid": worker_owner.pid, "state": "ESTABLISHED", "local_endpoint": "127.0.0.1:50000",
          "remote_endpoint": "127.0.0.1:56389", "endpoint": "127.0.0.1:50000->127.0.0.1:56389"},
     ])
+    # This legacy HANDLE fixture predates prepared launch/network intent. Keep
+    # its ownership tests scoped to the exact original launch; prepared T037
+    # command reconstruction is covered separately by the Fix 10 regressions.
+    from comsol_mcp import _session_server
+    def original_fixture_command(_directories, **kwargs):
+        assert kwargs.get("process_factory") is factory
+        return list(server_owner.argv)
+    monkeypatch.setattr(_session_server, "build_server_command", original_fixture_command)
     return profile, api, factory, server_process, worker_process, server_owner, worker_owner, backend, worker, service, context
 
 

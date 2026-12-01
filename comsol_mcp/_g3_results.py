@@ -536,10 +536,21 @@ def call_probe(node: Any, method: str, *args: Any,
                include_engine_failure_details: bool = False) -> dict[str, Any]:
     """Keep the shared optional-probe contract while fencing result attempts."""
     if _active_unknown_dispatch_attempt() is None:
-        return _common_call_probe(
-            node, method, *args,
-            include_engine_failure_details=include_engine_failure_details,
-        )
+        try:
+            return {"ok": True, "value": getattr(node, method)(*args), "error": None}
+        except Exception as exc:
+            if _worker_failure_unknown(exc) or error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                raise
+            if include_engine_failure_details:
+                error = describe_engine_failure(exc, method)
+            else:
+                error = {
+                    "code": error_code_of(exc),
+                    "message": f"COMSOL {method} probe failed: {type(exc).__name__}",
+                    "allowlist_entry_required": method if allowlist_rejected(exc) else None,
+                    "execution_state_unknown": False,
+                }
+            return {"ok": False, "value": None, "error": error, "execution_state_unknown": False}
     try:
         return {"ok": True, "value": _call(node, method, *args), "error": None}
     except Exception as exc:
@@ -1179,7 +1190,9 @@ def _coordinate_context(
     if binding_type is None:
         try:
             binding_type = _call(dataset_node, "getType")
-        except Exception:
+        except Exception as exc:
+            if _worker_failure_unknown(exc):
+                raise
             binding_type = None
     if isinstance(dataset_binding, Mapping) and dataset_binding.get("binding_complete") is not True:
         # The resolver is authoritative for every dataset type.  Falling back
@@ -1262,14 +1275,18 @@ def _coordinate_context(
         components = _record(model, "component", errors=errors)
         try:
             component_tags = tag_list(components) if components is not None else []
-        except ExecutionContractError:
+        except ExecutionContractError as exc:
+            if _worker_failure_unknown(exc):
+                raise
             component_tags = []
         if len(component_tags) == 1:
             comp_node = _call(model, "component", component_tags[0])
             geometries = _record(comp_node, "geom", errors=errors)
             try:
                 geometry_tags = tag_list(geometries) if geometries is not None else []
-            except ExecutionContractError:
+            except ExecutionContractError as exc:
+                if _worker_failure_unknown(exc):
+                    raise
                 geometry_tags = []
             if len(geometry_tags) == 1:
                 context.update(component=component_tags[0], geometry=geometry_tags[0],
@@ -1346,7 +1363,9 @@ def _require_solution(model: Any, solution_tag: str, errors: list[dict[str, Any]
     solutions = _record(model, "sol", errors=errors)
     try:
         tags = tag_list(solutions) if solutions is not None else []
-    except ExecutionContractError:
+    except ExecutionContractError as exc:
+        if _worker_failure_unknown(exc):
+            raise
         tags = []
     if solution_tag not in tags:
         raise node_not_found(
@@ -1360,7 +1379,9 @@ def _study_steps(model: Any, study_tag: str, errors: list[dict[str, Any]]) -> tu
     studies = _record(model, "study", errors=errors)
     try:
         study_tags = tag_list(studies) if studies is not None else []
-    except ExecutionContractError:
+    except ExecutionContractError as exc:
+        if _worker_failure_unknown(exc):
+            raise
         study_tags = []
     if study_tag not in study_tags:
         return [], "the associated study does not exist in this model"
@@ -1432,7 +1453,9 @@ def _resolve_solution_axis(model: Any, feature: Any, request: Mapping[str, Any],
     solutions = _record(model, "sol", errors=errors)
     try:
         solution_tags = tag_list(solutions) if solutions is not None else []
-    except ExecutionContractError:
+    except ExecutionContractError as exc:
+        if _worker_failure_unknown(exc):
+            raise
         solution_tags = []
     if solution_tag not in solution_tags:
         raise node_not_found(
@@ -1601,6 +1624,9 @@ def _sample_with_feature(feature: Any, request: Mapping[str, Any], dataset_node:
     try:
         series, solution_count = _normalise_samples(raw, expressions, len(points))
     except ExecutionContractError as exc:
+        # getData completed; the failure is local validation of its payload,
+        # not an unresolved Worker request.
+        exc._result_read_completed = True
         data_readback_error = exc
         raise
     finally:
@@ -1917,6 +1943,7 @@ def sample_path(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     }
     payload: dict[str, Any] | None = None
     engine_error: dict[str, Any] | None = None
+    unresolved_worker = False
     solution_count: int | None = None
     time_steps: int | None = None
 
@@ -1928,7 +1955,12 @@ def sample_path(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
         payload["ephemeral_feature"]["tag"] = ephemeral_tag
         solution_count = int(payload.get("solution_axis", {}).get("stored_solutions") or 0) or None
         time_steps = payload.get("time_steps")
-    except ExecutionContractError as exc:
+    except Exception as exc:
+        if _worker_failure_unknown(exc) and not getattr(exc, "_result_read_completed", False):
+            unresolved_worker = True
+            raise
+        if not isinstance(exc, ExecutionContractError):
+            raise
         engine_error = {"code": exc.code, "message": str(exc), "safe_retry": exc.safe_retry}
         if not cleanup["created"]:
             # The create call failed: reconcile whether a node appeared anyway.
@@ -1939,7 +1971,7 @@ def sample_path(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
             except ExecutionContractError:
                 cleanup["reconciled"] = None
     finally:
-        if cleanup["created"]:
+        if cleanup["created"] and not unresolved_worker:
             _remove_ephemeral(numerical_list, ephemeral_tag, cleanup, read_errors)
 
     readback_state = (payload or {}).get("coordinate_readback")
@@ -2885,7 +2917,9 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
     def _read(node: Any, method: str, *args: Any) -> Any:
         try:
             return _call_recorded(node, method, *args, errors=read_errors)
-        except ExecutionContractError:
+        except ExecutionContractError as exc:
+            if _worker_failure_unknown(exc):
+                raise
             return None
 
     pvals = _read(sol_node, "getPVals")
@@ -2936,6 +2970,8 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
             level_names = list(typed_binding.get("level_names", []))
             read_errors.extend(list(typed_binding.get("read_errors", [])))
         except ExecutionContractError as exc:
+            if _worker_failure_unknown(exc):
+                raise
             read_errors.append({"method": "SolutionInfo", "code": exc.code, "message": str(exc)})
     elif sol_info is not None:
         # Legacy workers expose only getOuterSolnum/getMaxInner.  Keep this

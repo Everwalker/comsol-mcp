@@ -6858,14 +6858,21 @@ class ControlDaemon:
                     credentials=credentials, rpc_timeout_s=timeouts["rpc_timeout_s"],
                     project_permissions=project_record.get("policy", {}).get("permissions", []),
                     server_ownership=server_ownership, owned_process=owned_process,
+                    owned_server_handle=owned_server_handle,
                     worker_process_factory=t037_factory,
                 )
                 dispatched = True
                 worker = attached["worker"]
                 self._session_worker_handles[(project_id, session_id)] = worker
                 self._remember_session_worker_child((project_id, session_id), worker)
-                peer = attached["peer"]
                 reply = attached["reply"]
+                from ._java_worker import _structured_worker_unknown
+                if _structured_worker_unknown(reply):
+                    raise SessionConnectFailure(
+                        "EXECUTION_STATE_UNKNOWN", "Worker connect result is unresolved",
+                        safe_retry=False, uncertain=True, dispatched=True, worker=worker, reply=reply,
+                    )
+                peer = attached["peer"]
                 identity = attached["worker_identity"]
                 endpoint_identity = SessionEndpointIdentity(
                     host, port, reply["generation"], observed_peer=peer, owned_process=owned_process,
@@ -6924,10 +6931,13 @@ class ControlDaemon:
                         execution_state_unknown=True, safe_retry=False), "UNKNOWN")
                 runtime_meta = exc.runtime_metadata or {}
                 remote_reply = exc.reply or {}
+                from ._java_worker import _structured_worker_unknown
+                verified_reply = {} if _structured_worker_unknown(remote_reply) else remote_reply
+                verified_runtime = {} if _structured_worker_unknown(runtime_meta) else runtime_meta
                 self._bind_session_job_to_worker(
                     record, project_id=project_id, session_id=session_id,
-                    worker_instance_id=remote_reply.get("instance_id") or runtime_meta.get("instance_id"),
-                    worker_epoch=remote_reply.get("generation") or runtime_meta.get("generation"),
+                    worker_instance_id=verified_reply.get("instance_id") or verified_runtime.get("instance_id"),
+                    worker_epoch=verified_reply.get("generation") or verified_runtime.get("generation"),
                 )
                 uncertain = exc.uncertain
                 retirement_error = None
@@ -6950,16 +6960,16 @@ class ControlDaemon:
                         # upgrades an identity that this path could not verify.
                         self._remember_session_worker_child((project_id, session_id), worker)
                     state = "UNKNOWN"
-                    client_state = "CONNECTED" if remote_reply.get("connected") is True or runtime_meta.get("connected") is True else "UNKNOWN"
-                    worker_id = remote_reply.get("instance_id") or runtime_meta.get("instance_id")
-                    epoch = remote_reply.get("generation") or runtime_meta.get("generation")
+                    client_state = "CONNECTED" if verified_reply.get("connected") is True or verified_runtime.get("connected") is True else "UNKNOWN"
+                    worker_id = verified_reply.get("instance_id") or verified_runtime.get("instance_id")
+                    epoch = verified_reply.get("generation") or verified_runtime.get("generation")
                     server_id = None
-                    if remote_reply.get("connected") is True and isinstance(remote_reply.get("engine_version"), str):
-                        peer = remote_reply.get("observed_peer")
+                    if verified_reply.get("connected") is True and isinstance(verified_reply.get("engine_version"), str):
+                        peer = verified_reply.get("observed_peer")
                         if isinstance(peer, Mapping):
                             try:
                                 server_id = ManagedBackend._session_server_instance_id(
-                                    CanonicalSocket(peer["address"], peer["port"]), remote_reply,
+                                    CanonicalSocket(peer["address"], peer["port"]), verified_reply,
                                 )
                             except Exception:
                                 server_id = None
@@ -9607,6 +9617,7 @@ class ControlDaemon:
 
     def _read_session_job_requests(self, worker: Any, job: Mapping[str, Any],
                                    recovery_record: Mapping[str, Any], *, timeout: float) -> dict[str, Any]:
+        from ._java_worker import _control_reply_unresolved
         submissions, reason = self._session_job_worker_submissions(job)
         if reason is not None:
             return {"requests": [], "terminal": False, "reason": reason}
@@ -9619,12 +9630,29 @@ class ControlDaemon:
         with scope:
             for submitted in submissions:
                 request_id = submitted["request_id"]
+                kind = submitted.get("kind")
+                check_latch = getattr(worker, "_raise_if_operation_unknown", None)
+                if callable(check_latch):
+                    try:
+                        check_latch()
+                    except Exception:
+                        observations.append({"request_id": request_id, "kind": kind, "status": "UNKNOWN",
+                                             "terminal": False, "reason": "PRIOR_OPERATION_LATCH"})
+                        continue
+                remember = getattr(worker, "_remember_submitted_request_type", None)
+                if callable(remember) and not remember(request_id, kind):
+                    observations.append({"request_id": request_id, "kind": kind, "status": "UNKNOWN",
+                                         "terminal": False, "request_type_match": False})
+                    continue
                 try:
                     reply = worker.status(request_id, timeout_s=timeout)
                 except Exception as exc:
-                    observations.append({"request_id": request_id, "kind": submitted.get("kind"),
+                    observation = {"request_id": request_id, "kind": kind,
                                          "status": "UNKNOWN", "terminal": False,
-                                         "error_type": type(exc).__name__})
+                                         "error_type": type(exc).__name__}
+                    if getattr(exc, "reply", {}).get("code") == "WORKER_RESPONSE_TYPE_MISMATCH":
+                        observation["request_type_match"] = False
+                    observations.append(observation)
                     continue
                 if not isinstance(reply, Mapping):
                     observations.append({"request_id": request_id, "kind": submitted.get("kind"),
@@ -9633,12 +9661,9 @@ class ControlDaemon:
                     continue
                 status = reply.get("status")
                 exact_id = reply.get("request_id") == request_id
-                exact_kind = submitted.get("kind") in (None, "") or reply.get("type") == submitted.get("kind")
-                terminal = status in {"SUCCEEDED", "FAILED"} and exact_id and exact_kind
-                terminal = terminal and (
-                    (status == "SUCCEEDED" and "result" in reply)
-                    or (status == "FAILED" and isinstance(reply.get("failure"), Mapping))
-                )
+                exact_kind = isinstance(kind, str) and bool(kind) and reply.get("type") == kind
+                unresolved = _control_reply_unresolved(reply, "status", request_id, kind)
+                terminal = status in {"SUCCEEDED", "FAILED"} and not unresolved
                 if terminal:
                     terminal_replies[request_id] = dict(reply)
                 safe_reply = self._redact_session_worker_event(dict(reply))
@@ -9646,7 +9671,7 @@ class ControlDaemon:
                     "request_id": request_id,
                     "kind": submitted.get("kind"),
                     "source_operation_id": submitted.get("source_operation_id"),
-                    "status": status if isinstance(status, str) else "UNKNOWN",
+                    "status": status if not unresolved else "UNKNOWN",
                     "terminal": bool(terminal),
                     "request_id_match": exact_id,
                     "request_type_match": exact_kind,
@@ -9684,6 +9709,10 @@ class ControlDaemon:
             reply = metadata.get("reply")
             if not isinstance(reply, Mapping):
                 return {}, "OBSERVED_WORKER_REPLY_MISSING"
+            from ._java_worker import _protocol_worker_unknown
+            if (metadata.get("status") == "UNKNOWN"
+                    or _protocol_worker_unknown(reply, connect_result=submitted.get("kind") == "connect")):
+                return {}, "OBSERVED_WORKER_REPLY_UNRESOLVED"
             status = reply.get("status")
             if (reply.get("request_id") != request_id
                     or reply.get("type") != submitted.get("kind")
@@ -9742,6 +9771,12 @@ class ControlDaemon:
             return None, "SOURCE_OPERATION_NO_LONGER_UNRESOLVED"
         raw_ref = execution.get("model_ref")
         expected_revision = execution.get("expected_revision")
+        from ._g3_ops import execution_effect
+        source_name = source_operation.get("operation")
+        source_arguments = metadata.get("arguments")
+        if source_name in {"operation_call", "registry_call"} and isinstance(source_arguments, Mapping):
+            source_name = source_arguments.get("operation_id")
+        is_read = execution_effect(source_name) == "READ"
         if not isinstance(raw_ref, Mapping):
             return None, "MODEL_REF_BINDING_MISSING"
         if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 0:
@@ -9761,12 +9796,13 @@ class ControlDaemon:
             return None, "ORIGINAL_MODEL_EXECUTION_EVIDENCE_MISSING"
         recorded_revision = original_execution.get("revision")
         recorded_dirty = original_execution.get("dirty")
-        if (isinstance(recorded_revision, bool) or not isinstance(recorded_revision, int)
+        if (isinstance(recorded_revision, bool) or not isinstance(recorded_revision, int) or recorded_revision < 0
                 or type(recorded_dirty) is not bool):
             return None, "ORIGINAL_MODEL_REVISION_EVIDENCE_MALFORMED"
         revision_delta = recorded_revision - expected_revision
         if not ((revision_delta == 0 and recorded_dirty is False)
-                or (revision_delta == 1 and recorded_dirty is True)):
+                or (not is_read and revision_delta == 1 and recorded_dirty is True)
+                or (is_read and revision_delta == 0)):
             return None, "MODEL_REVISION_TRANSITION_NOT_PROVEN"
 
         service = context.service
@@ -11528,6 +11564,7 @@ class ControlDaemon:
                     project_permissions=project_record.get("policy", {}).get("permissions", []),
                     existing_worker=worker, server_ownership=lifecycle["server_ownership"],
                     owned_process=owned_process,
+                    owned_server_handle=owned_server_handle,
                     worker_process_factory=self._session_t037_process_factories.get((project_id, session_id)),
                 )
                 reply, peer = attached["reply"], attached["peer"]
@@ -11604,7 +11641,7 @@ class ControlDaemon:
                     }, safe_retry=exc.safe_retry)
                     return self._finish(record, result, "FAILED")
                 if (context is not None or detached or attached is not None or not preflight_confirmed
-                        or (isinstance(exc, SessionConnectFailure) and exc.dispatched)):
+                        or (isinstance(exc, SessionConnectFailure) and (exc.dispatched or exc.uncertain))):
                     try:
                         unknown = self._updated_session_lifecycle(
                             lifecycle, state="UNKNOWN", client_state="UNKNOWN",
@@ -12490,12 +12527,29 @@ class ControlDaemon:
 
         def retain_worker_event(event):
             nonlocal evidence_bytes
+            from ._java_worker import _protocol_worker_unknown
             if event["event"] != "worker_request":
                 return
             metadata = event["metadata"]
             retained = {"event": "worker_request", "metadata": {
-                key: metadata[key] for key in ("request_id", "phase", "status") if key in metadata
+                key: metadata[key] for key in ("request_id", "phase", "status", "kind") if key in metadata
             }}
+            reply = metadata.get("reply")
+            if isinstance(reply, Mapping):
+                projection = {key: reply[key] for key in ("ok", "request_id", "type", "status",
+                              "execution_state_unknown") if key in reply}
+                if "result" in reply:
+                    result = reply["result"]
+                    projection["result"] = ({key: result[key] for key in
+                        ("connected", "server", "generation", "instance_id", "engine_version") if key in result}
+                        if metadata.get("kind") == "connect" and isinstance(result, Mapping) else None)
+                failure = reply.get("failure")
+                if isinstance(failure, Mapping):
+                    projection["failure"] = {key: failure[key] for key in ("code", "execution_state_unknown")
+                                             if key in failure}
+                if _protocol_worker_unknown(reply, connect_result=metadata.get("kind") == "connect"):
+                    projection["execution_state_unknown"] = True
+                retained["metadata"]["reply"] = projection
             evidence_bytes += len(json.dumps(retained, ensure_ascii=True, allow_nan=False).encode("ascii"))
             if evidence_bytes > _JOB_RECONCILIATION_EVIDENCE_MAX_BYTES:
                 raise EvidenceLimitExceeded
@@ -12529,22 +12583,14 @@ class ControlDaemon:
         # A fully observed request set can be reconciled from durable event
         # evidence alone. This path does not consult any Worker and also
         # applies to project-bound records without a durable Worker binding.
-        submitted_ids = {
-            event.get("metadata", {}).get("request_id")
-            for event in events
-            if event.get("event") == "worker_request"
-            and event.get("metadata", {}).get("phase") == "submitted"
-            and isinstance(event.get("metadata", {}).get("request_id"), str)
-            and event.get("metadata", {}).get("request_id")
-        }
-        observed_ids = {
-            event.get("metadata", {}).get("request_id")
-            for event in events
-            if event.get("event") == "worker_request"
-            and event.get("metadata", {}).get("phase") == "observed"
-            and event.get("metadata", {}).get("status") in {"SUCCEEDED", "FAILED"}
-        }
-        if submitted_ids and submitted_ids.issubset(observed_ids):
+        submitted_ids, _kinds, completed, _damaged, malformed = self._reconciliation_worker_evidence(events)
+        if malformed:
+            # The lost identity cannot be queried or repaired by observing the
+            # other requests. Record that uncertainty without contacting a Worker.
+            return self._reconcile(job, events=events, project_id=project_id,
+                                   event_count=event_count, last_event_id=last_event_id,
+                                   events_sha256=events_sha256)
+        if submitted_ids and all(identifier in completed for identifier in submitted_ids):
             return self._reconcile(job, events=events, project_id=project_id,
                                    event_count=event_count, last_event_id=last_event_id,
                                    events_sha256=events_sha256)
@@ -14980,35 +15026,136 @@ class ControlDaemon:
             },
         }
 
+    @staticmethod
+    def _reconciliation_worker_evidence(events):
+        from ._java_worker import _control_reply_unresolved, _task_reply_unresolved
+        kinds = {}
+        conflicts = set()
+        malformed = 0
+        for event in events:
+            metadata = event.get("metadata", {})
+            if event.get("event") != "worker_request" or metadata.get("phase") != "submitted":
+                continue
+            identifier, kind = metadata.get("request_id"), metadata.get("kind")
+            if not isinstance(identifier, str) or not identifier:
+                malformed += 1
+                continue
+            if identifier in kinds and kinds[identifier] != kind:
+                conflicts.add(identifier)
+            else:
+                kinds[identifier] = kind
+        for identifier in conflicts:
+            kinds[identifier] = ""  # Never recover a conflicting durable kind from the cache.
+        completed, damaged = {}, set(conflicts)
+        for event in events:
+            metadata = event.get("metadata", {})
+            identifier, status = metadata.get("request_id"), metadata.get("status")
+            if (event.get("event") != "worker_request" or metadata.get("phase") != "observed"
+                    or not isinstance(identifier, str) or identifier not in kinds):
+                continue
+            kind, reply = kinds[identifier], metadata.get("reply")
+            if status in ("QUEUED", "RUNNING"):
+                if (identifier in completed or metadata.get("kind") != kind
+                        or _control_reply_unresolved(reply, "status", identifier, kind)
+                        or reply.get("status") != status):
+                    completed.pop(identifier, None)
+                    damaged.add(identifier)
+                continue
+            if status not in ("SUCCEEDED", "FAILED"):
+                completed.pop(identifier, None)
+                damaged.add(identifier)
+                continue
+            valid = (identifier not in conflicts and isinstance(kind, str) and bool(kind)
+                     and metadata.get("kind") == kind and isinstance(reply, Mapping)
+                     and reply.get("status") == status
+                     and not _task_reply_unresolved(reply, identifier, kind))
+            if valid:
+                completed[identifier] = status
+                damaged.discard(identifier)
+            else:
+                completed.pop(identifier, None)
+                damaged.add(identifier)
+        return list(kinds), kinds, completed, damaged, malformed
+
     def _reconcile(self, job, *, events, project_id, event_count, last_event_id,
                    events_sha256):
         # Query existing Java request ids only. Never submit the lost callback.
-        ids = list(dict.fromkeys(event["metadata"].get("request_id") for event in events if event["event"] == "worker_request" and event["metadata"].get("phase") == "submitted"))
-        completed = {event["metadata"]["request_id"]: event["metadata"]["status"] for event in events
-                     if event["event"] == "worker_request" and event["metadata"].get("phase") == "observed"
-                     and event["metadata"].get("request_id") and event["metadata"].get("status") in {"SUCCEEDED", "FAILED"}}
+        from ._java_worker import _control_reply_unresolved
+        ids, kinds, completed, damaged, malformed = self._reconciliation_worker_evidence(events)
         pending_ids = [identifier for identifier in ids if identifier not in completed]
-        if pending_ids and self.worker is None:
+        worker = self.worker if pending_ids and not malformed else None
+        if pending_ids and not malformed and worker is None:
             return {"success": False, "data": job, "error": {
                 "code": "EXECUTION_STATE_UNKNOWN",
                 "message": "the job's bound Worker is unavailable for reconciliation",
                 "safe_retry": False,
             }}
         observed = []
-        for identifier in ids:
-            if identifier in completed:
-                # A replacement Worker cannot know the old request IDs. The
-                # committed completion observation remains valid evidence that
-                # this particular API call returned before the old Worker died.
-                observed.append({"request_id": identifier, "status": completed[identifier], "source": "durable_worker_observation"})
-            else:
-                try:
-                    observed.append(self.worker.status(identifier))
-                except Exception:
-                    observed.append({"request_id": identifier, "status": "UNKNOWN", "message": "worker request status unavailable"})
+        prior_unknown = False
+        with ExitStack() as observation_scope:
+            operation_context = getattr(worker, "operation_context", None)
+            current_context = getattr(getattr(worker, "_operation_context", None), "value", None)
+            if callable(operation_context) and current_context is None:
+                operation_id = f"reconcile:{uuid4().hex}"
+                # The generated id belongs only to this observation pass. Do
+                # not retain its latch after the per-call scope has ended.
+                def forget_reconciliation_latch():
+                    unknowns = getattr(worker, "_unknown_operations", None)
+                    if isinstance(unknowns, dict):
+                        unknowns.pop(operation_id, None)
+                observation_scope.callback(forget_reconciliation_latch)
+                observation_scope.enter_context(operation_context(operation_id))
+            for identifier in ids:
+                if identifier in completed:
+                    # A replacement Worker cannot know the old request IDs. The
+                    # committed completion observation remains valid evidence that
+                    # this particular API call returned before the old Worker died.
+                    observed.append({"request_id": identifier, "status": completed[identifier], "source": "durable_worker_observation"})
+                elif malformed:
+                    observed.append({"request_id": identifier, "status": "UNKNOWN",
+                                     "reason": "MALFORMED_SUBMITTED_REQUEST_ID"})
+                elif prior_unknown:
+                    observed.append({"request_id": identifier, "status": "UNKNOWN",
+                                     "reason": "PRIOR_OPERATION_LATCH"})
+                else:
+                    try:
+                        check_latch = getattr(worker, "_raise_if_operation_unknown", None)
+                        if callable(check_latch):
+                            try:
+                                check_latch()
+                            except Exception:
+                                prior_unknown = True
+                                observed.append({"request_id": identifier, "status": "UNKNOWN",
+                                                 "reason": "PRIOR_OPERATION_LATCH"})
+                                continue
+                        kind = kinds.get(identifier)
+                        known = getattr(worker, "_known_requests", {}).get(identifier)
+                        known_type = getattr(worker, "_known_request_type", None)
+                        if kind is None:
+                            kind = known_type(identifier) if callable(known_type) else (
+                                known.get("type") if isinstance(known, Mapping) else None)
+                        remember = getattr(worker, "_remember_submitted_request_type", None)
+                        if callable(remember) and not remember(identifier, kind):
+                            raise ValueError("submitted request type is unavailable or conflicts")
+                        reply = worker.status(identifier)
+                        if _control_reply_unresolved(reply, "status", identifier, kind):
+                            prior_unknown = True
+                            observed.append({"request_id": identifier, "status": "UNKNOWN",
+                                             "message": "worker request status is unresolved"})
+                        else:
+                            observed.append(reply)
+                            if reply.get("status") in {"SUCCEEDED", "FAILED"}:
+                                damaged.discard(identifier)
+                    except Exception:
+                        prior_unknown = True
+                        observed.append({"request_id": identifier, "status": "UNKNOWN", "message": "worker request status unavailable"})
+        observed.extend({"status": "UNKNOWN", "reason": "MALFORMED_SUBMITTED_REQUEST_ID",
+                         "source": "durable_worker_submission"} for _ in range(malformed))
         active = any(item.get("status") in {"QUEUED", "RUNNING"} for item in observed)
-        quiescent = bool(ids) and len(observed) == len(ids) and all(item.get("status") in {"SUCCEEDED", "FAILED"} for item in observed)
-        status = "RECONCILING" if active else "UNKNOWN"
+        uncertain = bool(damaged or malformed) or any(item.get("status") not in {"QUEUED", "RUNNING", "SUCCEEDED", "FAILED"}
+                        for item in observed)
+        quiescent = not damaged and not malformed and bool(ids) and len(observed) == len(ids) and all(item.get("status") in {"SUCCEEDED", "FAILED"} for item in observed)
+        status = "RECONCILING" if active and not uncertain else "UNKNOWN"
         self.project_authority.authorize_operation(project_id, "project_write")
         outcome, updated = self.store.update_reconciliation_scoped(
             job, project_id, status,

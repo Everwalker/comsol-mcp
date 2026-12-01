@@ -13,7 +13,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -56,7 +56,7 @@ def _single_reply_socket(reply_factory):
                 auth = json.loads(stream.readline())
                 if not auth.get("token"):
                     raise AssertionError("Worker did not authenticate the socket request")
-                stream.write(b'{"ok":true,"generation":5}\n')
+                stream.write(b'{"ok":true,"type":"authenticated","generation":5}\n')
                 stream.flush()
                 body = json.loads(stream.readline())
                 requests.append(body)
@@ -89,6 +89,115 @@ def _socket_backed_worker(tmp_path, reply_factory):
         thread.join(timeout=2)
         if errors:
             raise AssertionError(f"fake Worker socket failed: {errors[0]}") from errors[0]
+
+
+@pytest.mark.parametrize("damage", ["explicit", "nested_details", "nested_health", "missing_status", "invalid_ok", "invalid_connected", "missing_instance"])
+def test_unverified_health_never_changes_memory_or_endpoint_generation(tmp_path, damage):
+    def response(_body):
+        reply = {"ok": True, "status": "HEALTHY", "generation": 99,
+                 "connected": True, "instance_id": "unverified", "server": "127.0.0.1:32001"}
+        if damage == "explicit":
+            reply["execution_state_unknown"] = True
+        elif damage == "nested_details":
+            reply["details"] = {"execution_state_unknown": True}
+        elif damage == "nested_health":
+            reply["health"] = {"details": {"status": "UNKNOWN"}}
+        elif damage == "missing_status":
+            reply.pop("status")
+        elif damage == "invalid_ok":
+            reply["ok"] = False
+        elif damage == "invalid_connected":
+            reply["connected"] = "yes"
+        else:
+            reply.pop("instance_id")
+        return reply
+
+    with _socket_backed_worker(tmp_path, response) as (worker, received):
+        endpoint = worker.state_dir / "worker_endpoint.json"
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text(json.dumps({"generation": 5}), encoding="utf-8")
+        with worker.operation_context("unverified-health"):
+            with pytest.raises(JavaWorkerError) as first:
+                worker.runtime_metadata()
+            assert first.value.execution_state_unknown is True
+            with pytest.raises(JavaWorkerError) as blocked:
+                worker.health()
+            assert blocked.value is first.value
+        assert worker.generation == 5
+        assert json.loads(endpoint.read_text(encoding="utf-8"))["generation"] == 5
+        assert [item["type"] for item in received] == ["health"]
+
+
+@pytest.mark.parametrize("path", ["submit", "client"])
+def test_connect_result_unknown_latches_before_identity_or_generation(tmp_path, path):
+    def response(body):
+        return {"ok": True, "type": "connect", "request_id": body["request_id"],
+                "status": "SUCCEEDED", "result": {
+                    "connected": True, "generation": 99, "instance_id": "unverified",
+                    "server": "127.0.0.1:32001", "engine_version": "6.4.0.293",
+                    "execution_state_unknown": True}}
+
+    with _socket_backed_worker(tmp_path, response) as (worker, received):
+        endpoint = worker.state_dir / "worker_endpoint.json"
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text(json.dumps({"generation": 5}), encoding="utf-8")
+        events = []
+        with worker.operation_context("unknown-connect", on_request_event=events.append):
+            if path == "submit":
+                result = worker.submit("connect", {}, request_id="connect-id", rpc_timeout_s=1)
+                assert result["execution_state_unknown"] is True
+            else:
+                with pytest.raises(JavaWorkerError) as raised:
+                    worker.client().connect(32001, "127.0.0.1", request_id="connect-id", rpc_timeout_s=1)
+                assert raised.value.execution_state_unknown is True
+            with pytest.raises(JavaWorkerError):
+                worker.health()
+        assert worker.generation == 5
+        assert json.loads(endpoint.read_text(encoding="utf-8"))["generation"] == 5
+        assert [item["type"] for item in received] == ["connect"]
+        observed = next(event for event in events if event["phase"] == "observed")
+        assert observed["status"] == "UNKNOWN"
+        assert observed["reply"]["status"] == "SUCCEEDED"
+        assert observed["reply"]["execution_state_unknown"] is True
+
+
+def test_user_result_uncertainty_named_data_is_not_worker_uncertainty(tmp_path):
+    payload = {"execution_state_unknown": True, "details": {"status": "UNKNOWN"}}
+    def response(body):
+        return {"ok": True, "type": body["type"], "request_id": body["request_id"],
+                "status": "SUCCEEDED", "result": payload}
+    with _socket_backed_worker(tmp_path, response) as (worker, received):
+        with worker.operation_context("ordinary-result"):
+            result = worker.submit("call", {"method": "getData"}, request_id="user-data", rpc_timeout_s=1)
+            assert java_worker._decode_reply(result, worker) == payload
+        assert len(received) == 1
+
+
+@pytest.mark.parametrize("mode", ["RUNNING", "QUEUED", "missing_type", "invalid_ok", "explicit_unknown"])
+def test_correlated_status_active_or_unknown_over_real_socket(tmp_path, mode):
+    def response(body):
+        reply = {"ok": True, "request_id": body["request_id"], "type": "call",
+                 "status": mode if mode in {"RUNNING", "QUEUED"} else "RUNNING"}
+        if mode == "missing_type":
+            reply.pop("type")
+        elif mode == "invalid_ok":
+            reply["ok"] = False
+        elif mode == "explicit_unknown":
+            reply["details"] = {"execution_state_unknown": True}
+        return reply
+    with _socket_backed_worker(tmp_path, response) as (worker, received):
+        worker._known_requests["original"] = {"request_id": "original", "type": "call"}
+        with worker.operation_context("observe-status"):
+            if mode in {"RUNNING", "QUEUED"}:
+                assert worker.status("original")["status"] == mode
+            else:
+                with pytest.raises(JavaWorkerError) as first:
+                    worker.status("original")
+                assert first.value.execution_state_unknown is True
+                with pytest.raises(JavaWorkerError) as blocked:
+                    worker.status("original")
+                assert blocked.value is first.value
+        assert [item["type"] for item in received] == ["status"]
 
 
 _WINDOWS_ACL_SCRIPT = r"""
@@ -228,11 +337,20 @@ def test_java_worker_keeps_original_request_queryable_after_nonblocking_submit(w
     submitted = worker.submit("model", {"tag": "not-connected"}, request_id=request_id, queue_timeout_s=0, rpc_timeout_s=1)
     assert submitted["request_id"] == request_id
     deadline = time.monotonic() + 2
-    status = worker.status(request_id)
-    while status["status"] in {"QUEUED", "RUNNING"} and time.monotonic() < deadline:
-        time.sleep(0.02); status = worker.status(request_id)
+    while True:
+        try:
+            status = worker.status(request_id)
+        except JavaWorkerError as exc:
+            assert exc.execution_state_unknown is True
+            status = exc.reply
+            break
+        assert status["request_id"] == request_id
+        assert status["status"] in {"QUEUED", "RUNNING"}
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
     assert status["status"] == "FAILED"
     assert status["failure"]["code"] == "ENGINE_CALL_FAILED"
+    assert status["failure"]["execution_state_unknown"] is True
     assert worker.health(timeout_s=1)["status"] == "HEALTHY"
 
 
@@ -284,6 +402,334 @@ def test_socket_worker_rejects_uncorrelated_task_replies_without_replay(
             }
 
 
+@pytest.mark.parametrize("mode", ["explicit_unknown", "ambiguous", "timeout", "wait_unknown", "wait_ambiguous", "wait_wrong_type", "wait_timeout"])
+def test_operation_fences_all_worker_requests_after_unresolved_reply(tmp_path, mode):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "operation-fence")
+    requests = []
+    events = []
+    if mode == "wait_wrong_type":
+        worker._known_requests["original"] = {"type": "call"}
+
+    def request(body, **kwargs):
+        requests.append(dict(body))
+        if mode in {"timeout", "wait_timeout"}:
+            raise java_worker.JavaWorkerTimeout("response timed out")
+        if mode == "wait_unknown":
+            return {"ok": True, "request_id": body["request_id"], "status": "RUNNING"}
+        if mode == "wait_ambiguous":
+            return {"ok": True, "request_id": body["request_id"], "status": "SUCCEEDED", "result": None}
+        if mode == "wait_wrong_type":
+            return {"ok": True, "request_id": body["request_id"], "type": "model",
+                    "status": "SUCCEEDED", "result": None}
+        failure = {"code": "ENGINE_CALL_FAILED"}
+        if mode == "explicit_unknown":
+            failure["execution_state_unknown"] = True
+        return {"ok": False, "status": "FAILED", "type": body["type"],
+                "request_id": body["request_id"], "failure": failure}
+
+    worker._request = request
+    with worker.operation_context("fenced", on_request_event=events.append):
+        try:
+            if mode.startswith("wait_"):
+                worker.status("original")
+            else:
+                worker.submit("call", {"method": "getDoubleArray", "args": ["tlist"]})
+        except JavaWorkerError:
+            pass
+        # Nested scopes share the first UNKNOWN; neither a new call nor a
+        # health/status request can reach the transport or emit submitted.
+        with worker.operation_context("nested", on_request_event=events.append):
+            for later in (lambda: worker.submit("call", {"method": "getString"}),
+                          worker.health, lambda: worker.status("original")):
+                with pytest.raises(JavaWorkerError) as raised:
+                    later()
+                assert raised.value.execution_state_unknown is True
+        with pytest.raises(JavaWorkerError):
+            worker.submit("model", {"tag": "later"})
+    with worker.operation_context("fenced", on_request_event=events.append):
+        with pytest.raises(JavaWorkerError):
+            worker.submit("model", {"tag": "reentered"})
+    assert len(requests) == 1
+    assert sum(event["phase"] == "submitted" for event in events) == (0 if mode.startswith("wait_") else 1)
+
+
+def test_operation_allows_next_request_after_known_terminal_read_refusal(tmp_path):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "known-refusal")
+    requests = []
+
+    def request(body, **kwargs):
+        requests.append(dict(body))
+        if len(requests) == 1:
+            return {"ok": False, "status": "FAILED", "type": body["type"],
+                    "request_id": body["request_id"], "failure": {
+                        "code": "ENGINE_CALL_FAILED", "execution_state_unknown": False}}
+        return {"ok": True, "status": "SUCCEEDED", "type": body["type"],
+                "request_id": body["request_id"], "result": "s"}
+
+    worker._request = request
+    with worker.operation_context("known-refusal"):
+        assert worker.submit("call", {"method": "getDoubleArray"})["status"] == "FAILED"
+        assert worker.submit("call", {"method": "getString"})["result"] == "s"
+    assert len(requests) == 2
+
+
+def test_unknown_authentication_reply_never_sends_the_worker_command(monkeypatch, tmp_path):
+    writes = []
+
+    class Stream:
+        def write(self, value):
+            writes.append(json.loads(value))
+            return len(value)
+
+        def flush(self): pass
+
+        def readline(self):
+            return b'{"ok":true,"execution_state_unknown":true}\n'
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, _value): pass
+        def makefile(self, *_args): return Stream()
+
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_args, **_kwargs: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "unknown-auth")
+    worker._port, worker._token = 54321, "synthetic-token"
+    with worker.operation_context("unknown-auth"):
+        with pytest.raises(JavaWorkerError) as raised:
+            worker.submit("call", {"method": "getType"})
+        assert raised.value.execution_state_unknown is True
+        with pytest.raises(JavaWorkerError):
+            worker.submit("call", {"method": "getString"})
+    assert len(writes) == 1 and "type" not in writes[0]
+
+
+@pytest.mark.parametrize("require_source_binding", [False, True])
+@pytest.mark.parametrize("auth", [
+    None, [], "invalid-json", "timeout", {"ok": True, "type": "unexpected_type", "generation": 1},
+    {"ok": 1, "type": "authenticated", "generation": 1},
+    {"ok": "true", "type": "authenticated", "generation": 1},
+    {"ok": True, "generation": 1},
+    {"ok": True, "type": "authenticated"},
+    {"ok": True, "type": "authenticated", "generation": True},
+    {"ok": True, "type": "authenticated", "generation": 0},
+    {"ok": True, "type": "authenticated", "generation": 1, "extra": "unexpected"},
+    {"ok": True, "type": "authenticated", "generation": 1, "execution_state_unknown": True},
+])
+def test_malformed_authentication_latches_before_probe_or_command(monkeypatch, tmp_path, auth, require_source_binding):
+    writes = []
+
+    class Stream:
+        def write(self, value):
+            writes.append(json.loads(value))
+            return len(value)
+
+        def flush(self): pass
+
+        def readline(self):
+            if auth == "invalid-json": return b"{\n"
+            if auth == "timeout": raise TimeoutError("synthetic timeout")
+            return json.dumps(auth).encode() + b"\n"
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, _value): pass
+        def makefile(self, *_args): return Stream()
+
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_args, **_kwargs: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "malformed-auth")
+    worker._port, worker._generation, worker._token = 54321, 1, "synthetic-token"
+    with worker.operation_context("malformed-auth"):
+        with pytest.raises(JavaWorkerError) as raised:
+            worker._request({"type": "call", "request_id": "auth-test"}, timeout_s=1,
+                            require_source_binding=require_source_binding)
+        assert raised.value.execution_state_unknown is True
+        assert raised.value.reply["transport_stage"] == "authentication"
+        with pytest.raises(JavaWorkerError) as blocked:
+            worker.submit("call", {"method": "getString"})
+        assert blocked.value is raised.value
+    assert len(writes) == 1 and "type" not in writes[0]
+
+
+@pytest.mark.parametrize("has_result", [False, True])
+@pytest.mark.parametrize("path", ["request", "submit", "decoder"])
+def test_successful_reply_requires_result_but_accepts_explicit_null(tmp_path, has_result, path):
+    def response(body):
+        reply = {"ok": True, "type": body["type"], "request_id": body["request_id"],
+                 "status": "SUCCEEDED"}
+        if has_result:
+            reply["result"] = None
+        return reply
+
+    scope = (_socket_backed_worker(tmp_path, response) if path != "decoder" else
+             nullcontext((PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                               state_dir=tmp_path / "decoder-worker"), [])))
+    with scope as (worker, received):
+        body = {"type": "call", "request_id": "missing-result", "method": "getDoubleArray"}
+        with worker.operation_context("result-check"):
+            def invoke():
+                if path == "request":
+                    return java_worker._decode_reply(worker._request(body, timeout_s=1), worker)
+                if path == "submit":
+                    return java_worker._decode_reply(worker.submit("call", {"method": "getDoubleArray"},
+                                                                   request_id="missing-result"), worker)
+                return java_worker._decode_reply(response(body), worker)
+
+            if has_result:
+                assert invoke() is None
+            else:
+                with pytest.raises(JavaWorkerError) as raised:
+                    invoke()
+                assert raised.value.execution_state_unknown is True
+                with pytest.raises(JavaWorkerError) as blocked:
+                    worker.submit("call", {"method": "getString"})
+                assert blocked.value is raised.value
+        if path != "decoder":
+            assert len(received) == 1
+
+
+def test_submit_latches_missing_result_even_when_transport_is_overridden(tmp_path, monkeypatch):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "missing-result")
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body)
+        return {"ok": True, "type": body["type"], "request_id": body["request_id"], "status": "SUCCEEDED"}
+    monkeypatch.setattr(worker, "_request", request)
+    with worker.operation_context("missing-result"):
+        reply = worker.submit("call", {"method": "getDoubleArray"})
+        assert reply["execution_state_unknown"] is True
+        with pytest.raises(JavaWorkerError) as raised:
+            java_worker._decode_reply(reply, worker)
+        assert raised.value.execution_state_unknown is True
+        with pytest.raises(JavaWorkerError):
+            worker.submit("call", {"method": "getString"})
+    assert len(frames) == 1
+
+
+@pytest.mark.parametrize("unknown_where", ["outer", "inner"])
+def test_nested_witness_only_scopes_share_the_first_unknown(tmp_path, monkeypatch, unknown_where):
+    from comsol_mcp._domain_outcome import witness_scope
+
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "nested-witness")
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body["method"])
+        if body["method"] == "uncertain":
+            return {"ok": False, "status": "FAILED", "type": body["type"],
+                    "request_id": body["request_id"], "failure": {
+                        "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}}
+        return {"ok": True, "status": "SUCCEEDED", "type": body["type"],
+                "request_id": body["request_id"], "result": None}
+    monkeypatch.setattr(worker, "_request", request)
+    with witness_scope() as outer:
+        if unknown_where == "outer":
+            worker.submit("call", {"method": "uncertain"})
+        with witness_scope() as inner:
+            if unknown_where == "inner":
+                worker.submit("call", {"method": "uncertain"})
+            else:
+                with pytest.raises(JavaWorkerError):
+                    worker.submit("call", {"method": "nested"})
+            assert inner.unknown_worker_replies == 1
+        assert outer.unknown_worker_replies == 1
+        with pytest.raises(JavaWorkerError):
+            worker.submit("call", {"method": "after_nested"})
+    with witness_scope():
+        assert worker.submit("call", {"method": "independent"})["result"] is None
+    assert frames == ["uncertain", "independent"]
+
+
+def test_independent_operation_ids_do_not_inherit_previous_unknown(tmp_path, monkeypatch):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "separate-operations")
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body["method"])
+        if body["method"] == "uncertain":
+            return {"ok": False, "status": "FAILED", "type": body["type"],
+                    "request_id": body["request_id"], "failure": {
+                        "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}}
+        return {"ok": True, "status": "SUCCEEDED", "type": body["type"],
+                "request_id": body["request_id"], "result": None}
+    monkeypatch.setattr(worker, "_request", request)
+    with worker.operation_context("A"):
+        worker.submit("call", {"method": "uncertain"})
+    with worker.operation_context("B"):
+        assert worker.submit("call", {"method": "independent"})["result"] is None
+    with worker.operation_context("A"):
+        with pytest.raises(JavaWorkerError):
+            worker.submit("call", {"method": "reentered"})
+    assert frames == ["uncertain", "independent"]
+
+
+@pytest.mark.parametrize("kind", ["health", "status"])
+def test_unresolved_control_reply_is_raised_with_original_evidence(tmp_path, monkeypatch, kind):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "unknown-control")
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body)
+        if kind == "health":
+            return {"ok": True, "status": "HEALTHY", "instance_id": "synthetic", "execution_state_unknown": True}
+        return {"ok": True, "status": "RUNNING", "request_id": body["request_id"]}
+    monkeypatch.setattr(worker, "_request", request)
+    with worker.operation_context("unknown-control"):
+        with pytest.raises(JavaWorkerError) as raised:
+            worker.runtime_metadata() if kind == "health" else worker.status("original")
+        assert raised.value.execution_state_unknown is True
+        assert raised.value.reply["status"] == ("HEALTHY" if kind == "health" else "RUNNING")
+        with pytest.raises(JavaWorkerError) as blocked:
+            worker.health()
+        assert blocked.value is raised.value
+    assert len(frames) == 1
+
+
+def test_attaching_existing_worker_preserves_unknown_health_evidence(tmp_path, monkeypatch):
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path),
+                                  state_dir=tmp_path / "existing")
+    endpoint = tmp_path / "existing-endpoint.json"
+    endpoint.write_text(json.dumps({"pid": 1234, "port": 32123, "token": "synthetic-token", "generation": 1,
+                                    "server_lock_root": str(worker.paths.resolved_global_lock_root),
+                                    "worker_source_sha256": "synthetic-hash"}))
+    monkeypatch.setattr(java_worker, "process_identity", lambda _pid: {"alive": True, "start_epoch_ms": None})
+    original = JavaWorkerError("health unresolved", reply={"status": "HEALTHY", "execution_state_unknown": True})
+    def health(**_kwargs):
+        raise original
+    monkeypatch.setattr(worker, "health", health)
+    with pytest.raises(JavaWorkerError) as raised:
+        worker._attach_existing(endpoint, expected_source_sha256="synthetic-hash")
+    assert raised.value.execution_state_unknown is True
+    assert raised.value.reply == original.reply
+    assert raised.value.__cause__ is original
+
+
+def test_status_type_mismatch_preserves_original_request_and_blocks_later_calls(tmp_path):
+    request_id = "original-worker-call"
+
+    def response(body):
+        return {"ok": True, "request_id": body["request_id"], "type": "model",
+                "status": "SUCCEEDED", "result": None, "generation": 8}
+
+    with _socket_backed_worker(tmp_path, response) as (worker, received):
+        original = {"type": "call", "request_id": request_id, "status": "RUNNING"}
+        worker._known_requests[request_id] = original
+        with worker.operation_context("status-mismatch"):
+            with pytest.raises(JavaWorkerError) as raised:
+                worker.status(request_id)
+            assert raised.value.execution_state_unknown is True
+            with pytest.raises(JavaWorkerError):
+                worker.submit("model", {"tag": "later"})
+        assert worker._known_requests[request_id] is original
+        assert len(received) == 1 and received[0]["type"] == "status"
+
+
 def test_socket_worker_accepts_exact_request_id_and_caches_task_reply(tmp_path):
     request_id = "socket-correlation-exact"
 
@@ -299,8 +745,9 @@ def test_socket_worker_accepts_exact_request_id_and_caches_task_reply(tmp_path):
             queue_timeout_s=0, rpc_timeout_s=1,
         )
         assert reply["request_id"] == request_id
-        assert worker._known_requests[request_id] == reply
-        assert worker.generation == 8
+        assert worker._known_requests[request_id] == response({"request_id": request_id})
+        assert reply["execution_state_unknown"] is True and reply["safe_retry"] is False
+        assert worker.generation == 5  # correlation alone does not validate this incomplete reply
         assert len(received) == 1
 
 
@@ -319,7 +766,10 @@ def test_socket_worker_preserves_idless_protocol_rejection_diagnostics(
         tmp_path, lambda _body: {"ok": False, "code": code, "message": "protocol refusal"},
     ) as (worker, received):
         if request_kind == "status":
-            reply = worker.status(request_id)
+            with pytest.raises(JavaWorkerError) as raised:
+                worker.status(request_id)
+            reply = raised.value.reply
+            assert raised.value.execution_state_unknown is True
         elif request_kind == "submit":
             reply = worker.submit(
                 "model", {"tag": "different-body"}, request_id=request_id,
@@ -547,7 +997,10 @@ def test_same_request_id_with_different_body_is_rejected_without_replay(worker):
     worker.submit("model", {"tag": "first"}, request_id=request_id, queue_timeout_s=0, rpc_timeout_s=1)
     conflict = worker.submit("model", {"tag": "second"}, request_id=request_id, queue_timeout_s=0, rpc_timeout_s=1)
     assert conflict["code"] == "IDEMPOTENCY_KEY_CONFLICT"
-    assert worker.status(request_id)["request_id"] == request_id
+    with pytest.raises(JavaWorkerError) as raised:
+        worker.status(request_id)
+    assert raised.value.execution_state_unknown is True
+    assert raised.value.reply["request_id"] == request_id
 
 
 def test_unknown_command_is_rejected_and_parallel_control_queries_remain_responsive(worker):
@@ -593,9 +1046,276 @@ def test_generation_sync_updates_private_reconnect_record(tmp_path):
     endpoint.write_text(json.dumps({"generation": 1, "token": "x" * 32, "pid": 1, "port": 1}))
     endpoint.chmod(0o600)
     probe = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path), state_dir=tmp_path)
-    probe._sync_generation({"result": {"generation": 2}})
+    probe._sync_generation({"generation": 2})
     assert probe.generation == 2
     assert json.loads(endpoint.read_text())["generation"] == 2
+
+
+@pytest.mark.parametrize("status", ["RUNNING", "QUEUED"])
+@pytest.mark.parametrize("queue_wait", [0, 0.01])
+def test_bounded_submit_is_active_and_status_observes_same_request(tmp_path, monkeypatch, status, queue_wait):
+    frames, events = [], []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body:
+                frames.append(self.body["type"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body:
+                return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            return json.dumps({"ok": True, "request_id": self.body["request_id"],
+                               "type": "modelutil", "status": status}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path), state_dir=tmp_path)
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    with worker.operation_context("bounded", on_request_event=events.append):
+        reply = worker.submit("modelutil", {"method": "tags", "args": []}, request_id="active",
+                              queue_timeout_s=queue_wait, rpc_timeout_s=1)
+        assert reply["status"] == status and "execution_state_unknown" not in reply
+        assert java_worker._decode_reply(reply, worker) == reply
+        assert worker.status("active")["status"] == status
+    assert frames == ["modelutil", "status"]
+    assert [event["status"] for event in events if event["phase"] == "observed"] == [status]
+
+
+@pytest.mark.parametrize("damage", ["missing_ok", "explicit_unknown", "wrong_type"])
+def test_bounded_submit_ambiguous_active_reply_fences_followup(tmp_path, damage):
+    def response(body):
+        reply = {"ok": True, "request_id": body["request_id"], "type": "call", "status": "RUNNING"}
+        if damage == "missing_ok":
+            reply.pop("ok")
+        elif damage == "explicit_unknown":
+            reply["details"] = {"execution_state_unknown": True}
+        else:
+            reply["type"] = "model"
+        return reply
+    with _socket_backed_worker(tmp_path, response) as (worker, frames):
+        with worker.operation_context("ambiguous-active"):
+            reply = worker.submit("call", {}, request_id="active", queue_timeout_s=0, rpc_timeout_s=1)
+            assert reply["execution_state_unknown"] is True
+            with pytest.raises(JavaWorkerError) as raised:
+                worker.status("active")
+            assert raised.value.execution_state_unknown is True
+        assert [frame["type"] for frame in frames] == ["call"]
+
+
+@pytest.mark.parametrize("kind", ["code_compile", "code_execute"])
+@pytest.mark.parametrize("active", ["QUEUED", "RUNNING"])
+@pytest.mark.parametrize("receipt", ["valid", "wrong_source", "binding_lost"])
+def test_bounded_source_request_stays_active_until_bound_terminal_receipt(
+    tmp_path, monkeypatch, kind, active, receipt,
+):
+    source = b"public class NewTask {}\n"
+    digest = hashlib.sha256(source).hexdigest()
+    frames, original, observations = [], {}, []
+    class Stream:
+        def write(self, data):
+            body = json.loads(data)
+            frame_type = body.get("type")
+            if frame_type is None:
+                self.reply = {"ok": True, "type": "authenticated", "generation": 1}
+            elif frame_type == "source_binding_capabilities":
+                frames.append(frame_type)
+                self.reply = {"ok": True, "type": frame_type, "request_id": body["request_id"],
+                              "status": "SUCCEEDED", "result": {
+                                  "source_binding_protocol": 2,
+                                  "worker_build_id": java_worker._SOURCE_BINDING_WORKER_BUILD_ID,
+                                  "instance_id": "worker-source-test"}}
+            elif frame_type == kind:
+                frames.append(frame_type)
+                original.update(body)
+                self.reply = {"ok": True, "type": kind, "request_id": body["request_id"], "status": active}
+            else:
+                assert frame_type == "status"
+                frames.append(frame_type)
+                self.reply = {"ok": True, "type": kind, "request_id": body["request_id"], "status": active}
+                if frames.count("status") == 2:
+                    result = {"source_sha256": "other" if receipt == "wrong_source" else digest,
+                              "entrypoint": "NewTask", "worker_build_id": original["expected_worker_build_id"],
+                              "worker_instance_id": original["expected_worker_instance_id"]}
+                    if kind == "code_execute":
+                        result.update(executed=True, model_tag="m1")
+                    else:
+                        result["compiled"] = True
+                    self.reply.update(status="SUCCEEDED", result=result)
+            return len(data)
+        def flush(self): pass
+        def readline(self): return json.dumps(self.reply).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path), state_dir=tmp_path)
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    body = {**java_worker._encode_source_snapshot("NewTask.java", source), "entrypoint": "NewTask",
+            "expected_source_sha256": digest}
+    if kind == "code_execute":
+        body.update(tag="m1", arguments={})
+    with worker.operation_context("source-operation", on_request_event=observations.append):
+        reply = worker.submit(kind, body, request_id="source-active", queue_timeout_s=0, rpc_timeout_s=1)
+        assert reply["status"] == active and "execution_state_unknown" not in reply
+        assert "source_snapshot_b64" not in worker._source_request_bindings["source-active"]
+        assert worker.status("source-active")["status"] == active
+        if receipt == "binding_lost":
+            del worker._source_request_bindings["source-active"]
+        if receipt == "valid":
+            terminal = worker.status("source-active")
+            assert terminal["status"] == "SUCCEEDED" and terminal["_source_binding_verified"] is True
+        else:
+            with pytest.raises(JavaWorkerError) as raised:
+                worker.status("source-active")
+            assert raised.value.execution_state_unknown is True
+            with pytest.raises(JavaWorkerError):
+                worker.status("source-active")
+    assert frames == ["source_binding_capabilities", kind, "status", "status"]
+    assert next(event for event in observations if event["phase"] == "observed")["status"] == active
+
+
+def test_timeout_retains_submitted_type_for_status_correlation(tmp_path, monkeypatch):
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body:
+                frames.append(self.body["type"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body:
+                return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            if self.body["type"] == "call":
+                raise socket.timeout()
+            return json.dumps({"ok": True, "request_id": self.body["request_id"],
+                               "type": "model", "status": "RUNNING"}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path), state_dir=tmp_path)
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    with worker.operation_context("original"):
+        with pytest.raises(java_worker.JavaWorkerTimeout):
+            worker.submit("call", {}, request_id="timed-out", rpc_timeout_s=1)
+    assert worker._known_requests["timed-out"]["type"] == "call"
+    with worker.operation_context("recovery"):
+        with pytest.raises(JavaWorkerError) as raised:
+            worker.status("timed-out")
+        assert raised.value.execution_state_unknown is True
+        assert raised.value.reply["code"] == "WORKER_RESPONSE_TYPE_MISMATCH"
+    assert worker._known_requests["timed-out"]["type"] == "call"
+    assert frames == ["call", "status"]
+
+
+def test_wrong_initial_reply_type_cannot_poison_later_status_correlation(tmp_path, monkeypatch):
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body:
+                frames.append(self.body["type"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body:
+                return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            return json.dumps({"ok": True, "request_id": self.body["request_id"],
+                               "type": "model", "status": "RUNNING"}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr(java_worker.socket, "create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(COMSOL_ROOT, JDK11, project_root=tmp_path), state_dir=tmp_path)
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    with worker.operation_context("initial"):
+        reply = worker.submit("call", {}, request_id="wrong-type", queue_timeout_s=0, rpc_timeout_s=1)
+        assert reply["execution_state_unknown"] is True
+    assert worker._known_requests["wrong-type"]["type"] == "model"  # Untrusted observed reply.
+    assert worker._known_request_type("wrong-type") == "call"  # Original submitted type.
+    with worker.operation_context("recovery"):
+        with pytest.raises(JavaWorkerError) as raised:
+            worker.status("wrong-type")
+        assert raised.value.reply["code"] == "WORKER_RESPONSE_TYPE_MISMATCH"
+        assert raised.value.execution_state_unknown is True
+    assert frames == ["call", "status"]
+
+
+@pytest.mark.parametrize("location", ["top_level", "result", "both"])
+@pytest.mark.parametrize("route", ["submit", "status"])
+def test_application_result_generation_does_not_change_worker_identity(tmp_path, location, route):
+    def response(body):
+        result = {"sample": "ordinary application data"}
+        if location in {"result", "both"}: result["generation"] = 99
+        reply = {"ok": True, "request_id": body["request_id"], "type": "call", "status": "SUCCEEDED",
+                 "result": result}
+        if location in {"top_level", "both"}: reply["generation"] = 99
+        return reply
+    with _socket_backed_worker(tmp_path, response) as (worker, _frames):
+        worker._generation = 1
+        endpoint = worker.state_dir / "worker_endpoint.json"
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text('{"generation": 1}', encoding="utf-8")
+        if route == "submit":
+            reply = worker.submit("call", {}, request_id="data", rpc_timeout_s=1)
+        else:
+            assert worker._remember_submitted_request_type("data", "call")
+            reply = worker.status("data", timeout_s=1)
+        assert java_worker._decode_reply(reply, worker)["sample"] == "ordinary application data"
+        assert worker.generation == json.loads(endpoint.read_text())["generation"] == 1
+
+
+def test_active_connect_result_does_not_update_worker_identity(tmp_path):
+    def response(body):
+        return {"ok": True, "request_id": body["request_id"], "type": "connect", "status": "RUNNING",
+                "generation": 99, "result": {"generation": 99}}
+    with _socket_backed_worker(tmp_path, response) as (worker, _frames):
+        worker._generation = 1
+        endpoint = worker.state_dir / "worker_endpoint.json"
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text('{"generation": 1}', encoding="utf-8")
+        reply = worker.submit("connect", {}, request_id="connecting", queue_timeout_s=0, rpc_timeout_s=1)
+        assert reply["status"] == "RUNNING" and "execution_state_unknown" not in reply
+        assert worker.generation == json.loads(endpoint.read_text())["generation"] == 1
+
+
+@pytest.mark.parametrize("kind", ["health", "connect", "status_connect"])
+def test_verified_worker_identity_updates_generation(tmp_path, kind):
+    def response(body):
+        if kind == "health":
+            return {"ok": True, "status": "HEALTHY", "generation": 2, "connected": False,
+                    "server": "", "instance_id": "synthetic"}
+        return {"ok": True, "request_id": body["request_id"], "type": "connect", "status": "SUCCEEDED", "generation": 99,
+                "result": {"connected": True, "server": "127.0.0.1:32001", "generation": 2,
+                           "instance_id": "synthetic", "engine_version": "6.4.0.293"}}
+    with _socket_backed_worker(tmp_path, response) as (worker, _frames):
+        worker._generation = 1
+        endpoint = worker.state_dir / "worker_endpoint.json"
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text('{"generation": 1}', encoding="utf-8")
+        original_endpoint = endpoint.read_bytes()
+        if kind == "health":
+            worker.health()
+        elif kind == "status_connect":
+            assert worker._remember_submitted_request_type("connect", "connect")
+            worker.status("connect", timeout_s=1)
+        else:
+            worker.submit("connect", {}, request_id="connect", rpc_timeout_s=1)
+        expected_generation = 1 if kind == "status_connect" else 2
+        assert worker.generation == json.loads(endpoint.read_text())["generation"] == expected_generation
+        if kind == "status_connect":
+            assert endpoint.read_bytes() == original_endpoint
 
 
 class _SaveModel(RemoteModel):
@@ -876,7 +1596,7 @@ def test_code_submit_rejects_invalid_v2_frames_before_contact(monkeypatch, damag
     assert raised.value.execution_state_unknown is False
 
 
-@pytest.mark.parametrize("legacy", ["unsupported", "protocol_v1"])
+@pytest.mark.parametrize("legacy", ["unsupported", "protocol_v1", "explicit_unknown"])
 def test_old_worker_without_source_binding_capability_never_receives_code_request(monkeypatch, tmp_path, legacy):
     writes = []
     source = b"public class NewTask {}\n"
@@ -894,9 +1614,10 @@ def test_old_worker_without_source_binding_capability_never_receives_code_reques
                 else:
                     self.replies.append(json.dumps({"ok": True, "type": row["type"],
                         "status": "SUCCEEDED", "request_id": row["request_id"], "result": {
-                            "source_binding_protocol": 1,
+                            "source_binding_protocol": 1 if legacy == "protocol_v1" else 2,
                             "worker_build_id": java_worker._SOURCE_BINDING_WORKER_BUILD_ID,
-                            "instance_id": "legacy-worker"}}).encode() + b"\n")
+                            "instance_id": "legacy-worker"},
+                        "execution_state_unknown": legacy == "explicit_unknown"}).encode() + b"\n")
             return len(value)
 
         def flush(self):

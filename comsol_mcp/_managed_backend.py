@@ -1134,13 +1134,15 @@ class ManagedBackend:
                         rpc_timeout_s: float = 30.0, project_permissions=None,
                         existing_worker=None, server_ownership: str = "shared",
                         owned_process: OwnedServerProcessIdentity | None = None,
+                        owned_server_handle: Any | None = None,
                         worker_process_factory: Any | None = None):
         """Attach one private Worker to an already-listening endpoint.
 
         This route never touches ``_server`` globals, mutates process
         environment, or assumes ownership of the COMSOL server.
         """
-        from ._java_worker import JavaWorkerError, JavaWorkerPaths, JavaWorkerTimeout, PersistentJavaWorker
+        from ._java_worker import (JavaWorkerError, JavaWorkerPaths, JavaWorkerTimeout,
+                                   PersistentJavaWorker, _structured_worker_unknown)
 
         if not isinstance(runtime, SessionRuntimeConfig):
             raise SessionConnectFailure("RUNTIME_CONFIGURATION_REQUIRED", "local runtime configuration is unavailable",
@@ -1170,6 +1172,7 @@ class ManagedBackend:
 
                 preferences = owned_server_preferences_directory(
                     runtime, project_id, session_id, owned_process,
+                    server_handle=owned_server_handle, process_factory=worker_process_factory,
                 )
                 runtime_for_worker = replace(runtime, preferences_dir=preferences)
             else:
@@ -1218,6 +1221,20 @@ class ManagedBackend:
         reply = None
         dispatched = False
         worker_started = False
+
+        def checked_metadata():
+            operation_context = getattr(worker, "operation_context", None)
+            scope = operation_context(operation_id, on_request_event=event_callback) if callable(operation_context) else nullcontext()
+            with scope:
+                metadata = worker.runtime_metadata()
+                if _structured_worker_unknown(metadata):
+                    error = JavaWorkerError("Worker health is unresolved", reply=metadata)
+                    latch = getattr(worker, "_latch_operation_unknown", None)
+                    if callable(latch):
+                        latch(error)
+                    raise error
+                return metadata
+
         try:
             if existing_worker is None:
                 worker.start()
@@ -1227,7 +1244,7 @@ class ManagedBackend:
                 # failure leaves its process/request state unknown and must
                 # not trigger a Worker replacement.
                 worker_started = True
-            runtime_metadata = worker.runtime_metadata()
+            runtime_metadata = checked_metadata()
             if not isinstance(runtime_metadata, Mapping):
                 raise SessionConnectFailure("EXECUTION_STATE_UNKNOWN", "Worker identity is unavailable",
                                             safe_retry=False, uncertain=True, dispatched=False, worker=worker)
@@ -1249,6 +1266,12 @@ class ManagedBackend:
                     port, host, request_id=request_id, rpc_timeout_s=rpc_timeout_s,
                     user=user, password=password,
                 )
+                if _structured_worker_unknown(reply):
+                    error = JavaWorkerError("Worker connect result is unresolved", reply=reply)
+                    latch = getattr(worker, "_latch_operation_unknown", None)
+                    if callable(latch):
+                        latch(error)
+                    raise error
             if not isinstance(reply, Mapping):
                 raise SessionConnectFailure("EXECUTION_STATE_UNKNOWN", "Worker connect reply is malformed",
                                             safe_retry=False, uncertain=True, dispatched=True, worker=worker,
@@ -1267,9 +1290,10 @@ class ManagedBackend:
                                             safe_retry=False, uncertain=True, dispatched=True, worker=worker,
                                             reply=reply, runtime_metadata=runtime_metadata)
             try:
-                runtime_metadata = worker.runtime_metadata()
-            except Exception:
-                pass
+                runtime_metadata = checked_metadata()
+            except Exception as exc:
+                if getattr(exc, "execution_state_unknown", False) is True:
+                    raise
             if (not isinstance(runtime_metadata, Mapping)
                     or runtime_metadata.get("instance_id") != instance
                     or runtime_metadata.get("generation") != generation
@@ -1294,20 +1318,18 @@ class ManagedBackend:
         except SessionConnectFailure:
             raise
         except JavaWorkerTimeout as exc:
-            try:
-                runtime_metadata = worker.runtime_metadata()
-            except Exception:
-                pass
             message = ("Worker connect timed out; preserve the original Worker handle" if dispatched
                        else "Worker startup timed out; preserve the original Worker handle")
             raise SessionConnectFailure("EXECUTION_STATE_UNKNOWN", message,
                                         safe_retry=False, uncertain=True, dispatched=dispatched, worker=worker,
-                                        runtime_metadata=runtime_metadata) from exc
+                                        reply=exc.reply, runtime_metadata=runtime_metadata) from exc
         except JavaWorkerError as exc:
-            try:
-                runtime_metadata = worker.runtime_metadata()
-            except Exception:
-                pass
+            if not exc.execution_state_unknown:
+                try:
+                    runtime_metadata = checked_metadata()
+                except Exception as metadata_error:
+                    if getattr(metadata_error, "execution_state_unknown", False) is True:
+                        exc = metadata_error
             detail = str(exc).casefold()
             unsafe_start = not worker_started and any(token in detail for token in (
                 "alive but unreachable", "do not start a replacement", "identity cannot be verified",
@@ -3599,7 +3621,8 @@ class ManagedBackend:
                 data = call()
             except (PreWriteRefusal, ExecutionContractError) as exc:
                 if (exc.stage == "validation" and exc.code not in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN"}
-                        and not witness.mutation_issued and not witness.unknown_worker_replies):
+                        and not witness.mutation_issued and not witness.unknown_worker_replies
+                        and not witness.active_worker_requests):
                     # The validation stage and dispatch witness agree.
                     return _refusal_envelope(operation, exc, witness, effect=effect)
                 # A raise that cannot prove "nothing was dispatched" must keep
@@ -3617,7 +3640,7 @@ class ManagedBackend:
                     exc.details = details
                     raise
                 reason = ("the callback declared the validation stage but had an unresolved Worker reply"
-                          if unproven and witness.unknown_worker_replies else
+                          if unproven and (witness.unknown_worker_replies or witness.active_worker_requests) else
                           "the callback declared the validation stage but had already issued an "
                           "engine mutation" if unproven else "the callback did not declare a "
                           "pre-dispatch stage")
@@ -3627,7 +3650,7 @@ class ManagedBackend:
                     "cannot be shown to be unchanged",
                     stage="post_dispatch", details=details,
                 ) from exc
-            if witness.unknown_worker_replies:
+            if witness.unknown_worker_replies or witness.active_worker_requests:
                 raise ExecutionContractError(
                     "EXECUTION_STATE_UNKNOWN",
                     f"{operation} returned after an unresolved Worker reply",

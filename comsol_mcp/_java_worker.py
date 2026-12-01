@@ -73,6 +73,77 @@ def _structured_worker_unknown(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and any(_structured_worker_unknown(child) for child in value)
 
 
+def _protocol_worker_unknown(reply: Any, *, connect_result: bool = False) -> bool:
+    """Inspect protocol evidence without interpreting ordinary operation results."""
+    if not isinstance(reply, Mapping):
+        return False
+    fields = ("failure", "details", "health", "execution_state_unknown",
+              "engine_state_unknown", "outcome_unknown", "timeout", "unobserved",
+              "serialization_failed", "code", "status")
+    evidence = {key: reply.get(key) for key in fields}
+    if connect_result:
+        evidence["result"] = reply.get("result")
+    return _structured_worker_unknown(evidence)
+
+
+def _task_reply_unresolved(reply: Any, request_id: Any, kind: Any, *, allow_active: bool = False) -> bool:
+    if not isinstance(reply, Mapping):
+        return True
+    failure = reply.get("failure")
+    result = reply.get("result")
+    return (
+        reply.get("request_id") != request_id or reply.get("type") != kind
+        or reply.get("status") not in (("SUCCEEDED", "FAILED", "QUEUED", "RUNNING") if allow_active
+                                       else ("SUCCEEDED", "FAILED"))
+        or (reply.get("status") in ("QUEUED", "RUNNING")
+            and (reply.get("ok") is not True or failure is not None))
+        or (reply.get("status") == "SUCCEEDED"
+            and (reply.get("ok") is not True or "result" not in reply))
+        or (kind == "connect" and reply.get("status") == "SUCCEEDED" and (
+            not isinstance(result, Mapping) or result.get("connected") is not True
+            or not isinstance(result.get("server"), str) or not result.get("server")
+            or type(result.get("generation")) is not int or result["generation"] < 1
+            or not isinstance(result.get("instance_id"), str) or not result.get("instance_id")
+            or not isinstance(result.get("engine_version"), str) or not result.get("engine_version")))
+        or (reply.get("status") == "FAILED" and (
+            reply.get("ok") is not False or not isinstance(failure, Mapping)
+            or not isinstance(failure.get("code"), str) or not failure.get("code")
+            or (reply.get("execution_state_unknown") is not False
+                and failure.get("execution_state_unknown") is not False)))
+        or _protocol_worker_unknown(reply, connect_result=kind == "connect")
+    )
+
+
+def _control_reply_unresolved(reply: Any, kind: str, request_id: Any, known_type: Any) -> bool:
+    if not isinstance(reply, Mapping):
+        return True
+    status = reply.get("status")
+    if kind == "health":
+        return (status != "HEALTHY" or reply.get("ok") is not True
+                or type(reply.get("generation")) is not int or reply["generation"] < 1
+                or not isinstance(reply.get("instance_id"), str) or not reply.get("instance_id")
+                or type(reply.get("connected")) is not bool
+                or not isinstance(reply.get("server"), str)
+                or _structured_worker_unknown(reply))
+    failure = reply.get("failure")
+    return (
+        status not in ("SUCCEEDED", "FAILED", "QUEUED", "RUNNING")
+        or reply.get("request_id") != request_id
+        or not isinstance(reply.get("type"), str) or not reply["type"]
+        or not isinstance(known_type, str) or not known_type or reply["type"] != known_type
+        or (status in ("QUEUED", "RUNNING") and (reply.get("ok") is not True or failure is not None))
+        or (status == "SUCCEEDED" and (reply.get("ok") is not True or "result" not in reply))
+        or (status == "FAILED" and (
+            reply.get("ok") is not False or not isinstance(failure, Mapping)
+            or not isinstance(failure.get("code"), str) or not failure.get("code")
+            or (reply.get("execution_state_unknown") is not False
+                and failure.get("execution_state_unknown") is not False)))
+        or (status == "SUCCEEDED" and reply.get("type") == "connect"
+            and _task_reply_unresolved(reply, request_id, "connect"))
+        or _protocol_worker_unknown(reply, connect_result=reply.get("type") == "connect")
+    )
+
+
 class JavaWorkerError(RuntimeError):
     """Structured failure returned by the private worker protocol."""
 
@@ -1337,7 +1408,8 @@ class PersistentJavaWorker:
         try:
             result = self.health(timeout_s=1.0)
         except JavaWorkerError as exc:
-            raise JavaWorkerError("existing Worker is alive but unreachable; do not start a replacement or replay requests") from exc
+            raise JavaWorkerError("existing Worker is alive but unreachable; do not start a replacement or replay requests",
+                                  reply=exc.reply) from exc
         if result.get("connected") is True:
             server = result.get("server")
             host, separator, port_text = server.rpartition(":") if isinstance(server, str) else ("", "", "")
@@ -1358,12 +1430,16 @@ class PersistentJavaWorker:
                  require_source_binding: bool = False,
                  before_dispatch: Callable[[], None] | None = None,
                  predispatch_context: Any = None) -> dict[str, Any]:
+        self._raise_if_operation_unknown()
         if getattr(self, "_startup_unknown", None) is not None:
             raise self._startup_unknown
         self.endpoint  # Re-derive a T037 port from its original factory before any RPC.
         if self._port is None:
             raise JavaWorkerError("worker is not started")
         request_id = data.get("request_id")
+        submitted_type = data.get("type")
+        if request_id is not None and isinstance(submitted_type, str) and submitted_type not in ("health", "status"):
+            self.__dict__.setdefault("_submitted_request_types", {}).setdefault(str(request_id), submitted_type)
         owner = getattr(self, "_coupled_admission_owner", None)
         if owner is not None:
             timeout_s = owner.worker_transport_cap(str(data.get("type")), 30.0 if timeout_s is None else timeout_s)
@@ -1379,13 +1455,20 @@ class PersistentJavaWorker:
                 transport_stage = "authentication"
                 stream.write((json.dumps({"token": self._token}) + "\n").encode()); stream.flush()
                 auth = json.loads(stream.readline())
-                if not auth.get("ok"):
+                if (not isinstance(auth, dict) or set(auth) != {"ok", "type", "generation"}
+                        or auth.get("ok") is not True or auth.get("type") != "authenticated"
+                        or type(auth.get("generation")) is not int or auth["generation"] < 1
+                        or _structured_worker_unknown(auth)):
                     if require_source_binding:
-                        raise _unknown_worker_transport_error(
+                        error = _unknown_worker_transport_error(
                             data, stage=transport_stage, reason="authentication_rejected",
                         )
-                    raise JavaWorkerError(str(auth), reply={"status": "UNKNOWN", "execution_state_unknown": True,
-                        "request_id": request_id, "transport_stage": transport_stage, "reason": "authentication_rejected"})
+                    else:
+                        error = JavaWorkerError("Worker authentication acknowledgement is unresolved", reply={
+                            "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                            "request_id": request_id, "transport_stage": transport_stage, "reason": "authentication_rejected"})
+                    self._latch_operation_unknown(error)
+                    raise error
                 if require_source_binding:
                     probe = {"type": "source_binding_capabilities", "request_id": f"bind-{uuid.uuid4().hex}"}
                     transport_stage = "source_binding_probe_write"
@@ -1413,6 +1496,7 @@ class PersistentJavaWorker:
                     if (not correlated_probe or not isinstance(capability, Mapping)
                             or capability.get("type") != "source_binding_capabilities"
                             or capability.get("ok") is not True or capability.get("status") != "SUCCEEDED"
+                            or _structured_worker_unknown(capability)
                             or not isinstance(result, Mapping)
                             or type(result.get("source_binding_protocol")) is not int
                             or result.get("source_binding_protocol") != _SOURCE_BINDING_PROTOCOL
@@ -1485,6 +1569,11 @@ class PersistentJavaWorker:
                 # Once any part of the code request is written, a transport
                 # failure is an uncertain execution and must not be replayed.
                 source_operation_dispatched = require_source_binding
+                if require_source_binding and request_id is not None:
+                    bindings = self.__dict__.setdefault("_source_request_bindings", {})
+                    bindings.setdefault(str(request_id), {key: data.get(key) for key in (
+                        "request_id", "type", "expected_source_sha256", "entrypoint", "tag",
+                        "expected_worker_build_id", "expected_worker_instance_id")})
                 stream.write(request_frame); stream.flush()
                 transport_stage = "reply_read"
                 reply = json.loads(stream.readline())
@@ -1502,7 +1591,10 @@ class PersistentJavaWorker:
                 del exc
                 _raise_without_exception_context(public_error)
             if request_id:
-                self._known_requests.setdefault(str(request_id), {"request_id": request_id, "status": "UNKNOWN", "reason": "rpc_timeout"})
+                timeout_record = {"request_id": request_id, "status": "UNKNOWN", "reason": "rpc_timeout"}
+                if data.get("type") not in ("status", "health"):
+                    timeout_record["type"] = data.get("type")
+                self._known_requests.setdefault(str(request_id), timeout_record)
             timeout_error = JavaWorkerTimeout(
                 "RPC timeout; worker request may still be executing; query the original request_id",
                 reply={"status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
@@ -1510,6 +1602,7 @@ class PersistentJavaWorker:
                        "request_id": request_id, "type": data.get("type"),
                        "transport_stage": transport_stage, "errno": getattr(exc, "errno", None)},
             )
+            self._latch_operation_unknown(timeout_error)
             del exc
             _raise_without_exception_context(timeout_error)
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, AttributeError) as exc:
@@ -1524,6 +1617,7 @@ class PersistentJavaWorker:
             public_error = JavaWorkerError(
                 "Worker protocol error; request state is UNKNOWN", reply=diagnostic,
             )
+            self._latch_operation_unknown(public_error)
             del exc
             _raise_without_exception_context(public_error)
         except OSError as exc:
@@ -1545,19 +1639,80 @@ class PersistentJavaWorker:
                           "transport_stage": transport_stage, "errno": exc.errno}
             if request_id:
                 self._known_requests.setdefault(str(request_id), dict(diagnostic))
-            raise JavaWorkerError(f"ENGINE_UNRESPONSIVE: Worker endpoint could not be reached (stage={transport_stage}, errno={exc.errno})",
-                                  reply=diagnostic) from exc
+            error = JavaWorkerError(f"ENGINE_UNRESPONSIVE: Worker endpoint could not be reached (stage={transport_stage}, errno={exc.errno})",
+                                    reply=diagnostic)
+            self._latch_operation_unknown(error)
+            raise error from exc
         correlated = self._validate_request_reply(data, reply)
-        if require_source_binding and data.get("type") == "code_execute":
+        if reply.get("status") == "SUCCEEDED" and "result" not in reply:
+            unresolved = dict(reply)
+            unresolved.update(execution_state_unknown=True, safe_retry=False,
+                              reason="successful_reply_missing_result")
+            error = JavaWorkerError("Worker successful reply omitted result; request state is UNKNOWN", reply=unresolved)
+            if request_id is not None:
+                self._known_requests.setdefault(str(request_id), dict(unresolved))
+            self._latch_operation_unknown(error)
+            raise error
+        if data.get("type") == "status" and correlated:
+            expected_type = self._known_request_type(request_id)
+            if isinstance(expected_type, str) and reply.get("type") != expected_type:
+                raise JavaWorkerError("Worker status type differs from the original request", reply={
+                    "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                    "request_id": request_id, "code": "WORKER_RESPONSE_TYPE_MISMATCH",
+                    "expected_type": expected_type, "observed_type": reply.get("type"),
+                })
+        source_active = (require_source_binding and reply.get("status") in ("QUEUED", "RUNNING")
+                         and not _task_reply_unresolved(reply, request_id, data.get("type"),
+                                                        allow_active="queue_timeout_ms" in data))
+        if require_source_binding and data.get("type") == "code_execute" and not source_active:
             # Inspect the correlated receipt entirely in memory before even
             # synchronizing Worker metadata or invoking observed/audit hooks.
             reply = _validate_code_execute_receipt(data, reply)
-        elif require_source_binding and data.get("type") == "code_compile":
+        elif require_source_binding and data.get("type") == "code_compile" and not source_active:
             reply = _validate_code_compile_receipt(data, reply)
-        self._sync_generation(reply)
-        if request_id is not None and correlated:
+        kind = data.get("type")
+        if kind == "status" and reply.get("status") == "SUCCEEDED":
+            original_type = self._known_request_type(request_id)
+            if original_type in ("code_execute", "code_compile"):
+                binding = self.__dict__.get("_source_request_bindings", {}).get(str(request_id))
+                if isinstance(binding, Mapping) and binding.get("type") == original_type:
+                    validator = (_validate_code_execute_receipt if original_type == "code_execute"
+                                 else _validate_code_compile_receipt)
+                    reply = validator(binding, reply)
+                if not isinstance(binding, Mapping) or reply.get("_source_binding_verified") is not True:
+                    reply = dict(reply)
+                    reply.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+        if kind in ("health", "status"):
+            known_type = self._known_request_type(request_id) if request_id is not None else None
+            generation_verified = not _control_reply_unresolved(reply, kind, request_id, known_type)
+        else:
+            generation_verified = correlated and not _task_reply_unresolved(
+                reply, request_id, kind, allow_active="queue_timeout_ms" in data)
+        if generation_verified and (kind == "health" or (kind == "connect" and reply.get("status") == "SUCCEEDED")):
+            self._sync_generation(reply, kind=kind)
+        if request_id is not None and correlated and (kind != "status" or generation_verified):
             self._known_requests[str(request_id)] = reply
         return reply
+
+    def _known_request_type(self, request_id: str) -> str | None:
+        submitted = self.__dict__.get("_submitted_request_types", {}).get(str(request_id))
+        if isinstance(submitted, str) and submitted:
+            return submitted
+        known = self._known_requests.get(str(request_id))
+        kind = known.get("type") if isinstance(known, Mapping) else None
+        return kind if isinstance(kind, str) and kind not in ("", "health", "status") else None
+
+    def _remember_submitted_request_type(self, request_id: str, kind: str) -> bool:
+        """Recover a lost cache type from a durably recorded submission."""
+        if not isinstance(kind, str) or not kind:
+            return False
+        known = self._known_requests.setdefault(request_id, {"request_id": request_id})
+        existing = self._known_request_type(request_id)
+        if existing not in (None, "", kind):
+            return False
+        self.__dict__.setdefault("_submitted_request_types", {})[request_id] = kind
+        known["type"] = kind
+        return True
 
     def _remember_uncorrelated_request(self, request_id: Any, reason: str) -> None:
         """Retain uncertainty for the caller's id without replacing known evidence."""
@@ -1629,13 +1784,15 @@ class PersistentJavaWorker:
             reply=diagnostic,
         )
 
-    def _sync_generation(self, reply: Mapping[str, Any]) -> None:
-        value = reply.get("generation")
-        if value is None and isinstance(reply.get("result"), Mapping):
-            value = reply["result"].get("generation")
+    def _sync_generation(self, reply: Mapping[str, Any], *, kind: str | None = None) -> None:
+        if kind == "connect":
+            result = reply.get("result")
+            value = result.get("generation") if isinstance(result, Mapping) else None
+        else:
+            value = reply.get("generation")
         if value is None: return
-        try: generation = int(value)
-        except (TypeError, ValueError): return
+        if type(value) is not int: return
+        generation = value
         if generation < 1: raise JavaWorkerError("worker returned invalid generation")
         self._generation, self._next_generation = generation, generation + 1
         endpoint = self.state_dir / "worker_endpoint.json"
@@ -1660,9 +1817,50 @@ class PersistentJavaWorker:
         this module also redacts credential fields defensively.
         """
         previous = getattr(self._operation_context, "value", None)
-        self._operation_context.value = (operation_id, on_request_event)
+        # Nested contexts belong to the same in-flight operation: an inner
+        # scope must not clear uncertainty when control returns to its caller.
+        unknowns = self.__dict__.setdefault("_unknown_operations", {})
+        latch = previous[2] if previous else {"first_unknown": unknowns.get(operation_id)}
+        if latch["first_unknown"] is None and operation_id in unknowns:
+            latch["first_unknown"] = unknowns[operation_id]
+        operation_ids = (*previous[3], operation_id) if previous else (operation_id,)
+        if latch["first_unknown"] is not None:
+            for active_id in operation_ids:
+                unknowns.setdefault(active_id, latch["first_unknown"])
+        self._operation_context.value = (operation_id, on_request_event, latch, operation_ids)
         try: yield
         finally: self._operation_context.value = previous
+
+    def _latch_operation_unknown(self, error: BaseException) -> None:
+        context = getattr(getattr(self, "_operation_context", None), "value", None)
+        if context and context[2]["first_unknown"] is None:
+            context[2]["first_unknown"] = error
+        if context:
+            unknowns = self.__dict__.setdefault("_unknown_operations", {})
+            for operation_id in context[3]:
+                unknowns.setdefault(operation_id, context[2]["first_unknown"])
+        from ._domain_outcome import current_witness
+        witness = current_witness()
+        while witness is not None:
+            if not witness.unknown_worker_replies:
+                witness._first_worker_unknown = error
+            if witness._first_worker_unknown is not error or not witness.unknown_worker_replies:
+                witness.unknown_worker_replies += 1
+            witness = witness._parent_witness
+
+    def _raise_if_operation_unknown(self) -> None:
+        context = getattr(getattr(self, "_operation_context", None), "value", None)
+        error = context[2]["first_unknown"] if context else None
+        from ._domain_outcome import current_witness
+        witness = current_witness()
+        if error is None and witness is not None and witness.unknown_worker_replies:
+            error = getattr(witness, "_first_worker_unknown", None)
+            if error is None:
+                error = JavaWorkerError("Earlier Worker reply is unresolved", reply={
+                    "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                })
+        if error is not None:
+            raise error
 
     def _emit_request_event(self, phase: str, *, request_id: str, kind: str, payload: Mapping[str, Any], **extra: Any) -> None:
         context = getattr(self._operation_context, "value", None)
@@ -1676,6 +1874,7 @@ class PersistentJavaWorker:
     def submit(self, kind: str, payload: Mapping[str, Any], *, request_id: str | None = None,
                queue_timeout_s: float | None = None, rpc_timeout_s: float | None = None,
                _predispatch_context: Any = None) -> dict[str, Any]:
+        self._raise_if_operation_unknown()
         if kind not in {"connect", "disconnect", "model", "modelutil", "progress_log", "license_checkout", "model_snapshot", "call", "children", "walk", "public_describe", "lock_selftest", "code_compile", "code_execute", "g2_entity_identity", "g2_nodegroup_read", "g2_nodegroup_ungroup"}:
             raise JavaWorkerError("unknown private worker command")
         if kind in {"connect", "lock_selftest"}:
@@ -1715,8 +1914,6 @@ class PersistentJavaWorker:
         if not source_binding_required:
             ephemeral_audit = before_submit(self, kind, body)
             self._emit_request_event("submitted", request_id=identifier, kind=kind, payload=body)
-        from ._domain_outcome import current_witness
-        dispatch_witness = current_witness()
         def mark_dispatched() -> None:
             nonlocal ephemeral_audit
             ephemeral_audit = before_submit(self, kind, body)
@@ -1727,13 +1924,12 @@ class PersistentJavaWorker:
                                   before_dispatch=mark_dispatched if source_binding_required else None,
                                   predispatch_context=_predispatch_context)
         except JavaWorkerTimeout as exc:
-            if dispatch_witness is not None:
-                dispatch_witness.unknown_worker_replies += 1
+            exc.reply.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+            exc.execution_state_unknown = True
+            self._latch_operation_unknown(exc)
             self._emit_request_event("unknown", request_id=identifier, kind=kind, payload=body, status="UNKNOWN", error=str(exc))
             raise
         except JavaWorkerError as exc:
-            if dispatch_witness is not None:
-                dispatch_witness.unknown_worker_replies += 1
             trusted_local_refusal = (
                 source_binding_required and kind == "code_execute"
                 and _local_predispatch_error_matches_call(
@@ -1761,6 +1957,7 @@ class PersistentJavaWorker:
                 safe_reply["failure"] = safe_failure
             exc.reply = safe_reply
             exc.execution_state_unknown = True
+            self._latch_operation_unknown(exc)
             self._known_requests.setdefault(identifier, dict(exc.reply))
             event_fields: dict[str, Any] = {"error": "Worker request outcome is unknown"}
             if exc.reply.get("transport_stage") == "request_serialization":
@@ -1776,25 +1973,20 @@ class PersistentJavaWorker:
                                      payload=body, status="UNKNOWN", **event_fields)
             raise
         except BaseException:
-            if dispatch_witness is not None:
-                dispatch_witness.unknown_worker_replies += 1
+            self._latch_operation_unknown(JavaWorkerError(
+                "Worker request outcome is unknown", reply={
+                    "status": "UNKNOWN", "execution_state_unknown": True,
+                    "safe_retry": False, "request_id": identifier,
+                }))
             raise
-        failure = reply.get("failure") if isinstance(reply, Mapping) else None
-        unresolved_reply = (
-            not isinstance(reply, Mapping)
-            or reply.get("request_id") != identifier
-            or reply.get("type") != kind
-            or reply.get("status") not in ("SUCCEEDED", "FAILED")
-            or (reply.get("status") == "SUCCEEDED" and reply.get("ok") is not True)
-            or (reply.get("status") == "FAILED" and (
-                reply.get("ok") is not False or not isinstance(failure, Mapping)
-                or not isinstance(failure.get("code"), str) or not failure.get("code")
-            ))
-            or _structured_worker_unknown({key: reply.get(key) for key in (
-                "failure", "execution_state_unknown", "engine_state_unknown", "code")})
-        )
-        if dispatch_witness is not None and unresolved_reply:
-            dispatch_witness.unknown_worker_replies += 1
+        unresolved_reply = _task_reply_unresolved(reply, identifier, kind, allow_active="queue_timeout_ms" in body)
+        if unresolved_reply:
+            uncertain_reply = dict(reply) if isinstance(reply, Mapping) else {}
+            uncertain_reply.update(execution_state_unknown=True, safe_retry=False)
+            unresolved_error = JavaWorkerError("Worker request returned an unresolved reply", reply=uncertain_reply)
+            self._latch_operation_unknown(unresolved_error)
+        elif reply.get("status") in {"QUEUED", "RUNNING"}:
+            self._track_active_request(identifier, active=True)
         if source_binding_required and kind == "code_execute" and not _source_failure_proves_no_model_dispatch(reply):
             # The Worker has returned a correlated response on the same
             # capability-checked connection. Record potential model mutation
@@ -1804,21 +1996,48 @@ class PersistentJavaWorker:
             record_engine_method(str(body.get("entrypoint") or "execute_java"),
                                  body.get("tag"), body.get("source_artifact"),
                                  command="code_execute", receiver="trusted_java")
+        observed_reply = reply
+        if unresolved_reply:
+            observed_reply = dict(uncertain_reply)
         self._emit_request_event("observed", request_id=identifier, kind=kind, payload=body,
-                                 status=reply.get("status", "") if isinstance(reply, Mapping) else "",
-                                 reply=_redact(reply))
+                                 status="UNKNOWN" if unresolved_reply else reply.get("status", ""),
+                                 reply=_redact(observed_reply))
         if ephemeral_audit is not None:
-            after_submit(ephemeral_audit, self, reply)
-        if unresolved_reply and kind == "call":
-            from ._g2_engine import _active_unknown_dispatch_attempt
-            if _active_unknown_dispatch_attempt() is not None:
-                uncertain_reply = dict(reply) if isinstance(reply, Mapping) else {}
-                uncertain_reply["execution_state_unknown"] = True
-                raise JavaWorkerError("Worker call returned an unresolved reply", reply=uncertain_reply)
+            after_submit(ephemeral_audit, self, observed_reply)
+        if unresolved_reply:
+            return uncertain_reply
+        return reply
+
+    def _control_request(self, kind: str, *, request_id: str | None = None,
+                         timeout_s: float) -> dict[str, Any]:
+        self._raise_if_operation_unknown()
+        body = {"type": kind}
+        if request_id is not None:
+            body["request_id"] = request_id
+        known_type = self._known_request_type(request_id) if request_id is not None else None
+        try:
+            reply = self._request(body, timeout_s=timeout_s)
+        except BaseException as exc:
+            if isinstance(exc, JavaWorkerError):
+                exc.reply.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+                exc.execution_state_unknown = True
+                self._latch_operation_unknown(exc)
+            else:
+                self._latch_operation_unknown(JavaWorkerError(
+                    "Worker control request outcome is unknown", reply={
+                        "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                    }))
+            raise
+        if _control_reply_unresolved(reply, kind, request_id, known_type):
+            unresolved = dict(reply) if isinstance(reply, Mapping) else {}
+            unresolved.update(execution_state_unknown=True, safe_retry=False)
+            error = JavaWorkerError("Worker control request returned an unresolved reply", reply=unresolved)
+            self._latch_operation_unknown(error)
+            raise error
         return reply
 
     def health(self, *, timeout_s: float = 1.0) -> dict[str, Any]:
-        return self._request({"type": "health"}, timeout_s=timeout_s)
+        return self._control_request("health", timeout_s=timeout_s)
 
     def runtime_metadata(self, *, timeout_s: float = 1.0) -> dict[str, Any]:
         """Non-secret Worker identity for daemon/session binding."""
@@ -1834,9 +2053,20 @@ class PersistentJavaWorker:
                 "connected": health.get("connected", False), "server": health.get("server", "")}
 
     def status(self, request_id: str, *, timeout_s: float = 1.0) -> dict[str, Any]:
-        reply = self._request({"type": "status", "request_id": request_id}, timeout_s=timeout_s)
+        reply = self._control_request("status", request_id=request_id, timeout_s=timeout_s)
+        self._track_active_request(request_id, active=reply.get("status") in {"QUEUED", "RUNNING"})
         self._emit_request_event("status_observed", request_id=request_id, kind="status", payload={}, status=reply.get("status", ""), reply=_redact(reply))
         return reply
+
+    def _track_active_request(self, request_id: str, *, active: bool) -> None:
+        from ._domain_outcome import current_witness
+        witness = current_witness()
+        while witness is not None:
+            if active:
+                witness.active_worker_requests.add(request_id)
+            else:
+                witness.active_worker_requests.discard(request_id)
+            witness = witness._parent_witness
 
     def connect(self, host: str, port: int, *, encrypted: bool = False, user: str = "", password: str = "",
                 request_id: str | None = None, rpc_timeout_s: float | None = None,
@@ -2355,6 +2585,14 @@ class RemoteClient:
 
 
 def _decode_reply(reply: Mapping[str, Any], worker: PersistentJavaWorker) -> Any:
+    if (reply.get("execution_state_unknown") is True
+            or (reply.get("status") == "SUCCEEDED" and "result" not in reply)):
+        worker._raise_if_operation_unknown()
+        unresolved = dict(reply)
+        unresolved.update(execution_state_unknown=True, safe_retry=False)
+        error = JavaWorkerError("Worker request returned an unresolved reply", reply=unresolved)
+        worker._latch_operation_unknown(error)
+        raise error
     if reply.get("status") in {"QUEUED", "RUNNING"}:
         return dict(reply)
     if not reply.get("ok", False):

@@ -36,6 +36,8 @@ def _validate_bound_runtime(worker: Any, backend: Any, runtime_id: str) -> dict[
     try:
         identity = worker.runtime_metadata()
     except Exception as exc:
+        if getattr(exc, "execution_state_unknown", False) is True:
+            raise
         raise ExecutionContractError("ENGINE_UNRESPONSIVE", "connected Worker identity could not be verified", safe_retry=True) from exc
     if (not isinstance(identity, Mapping) or identity.get("connected") is not True
             or identity.get("server") != endpoint):

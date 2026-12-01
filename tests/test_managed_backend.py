@@ -10,6 +10,211 @@ from comsol_mcp._managed_backend import ManagedBackend, EXTERNAL_CHANGE_DETECTIO
 from comsol_mcp._operation_store import OperationStore
 
 
+def test_managed_worker_handle_remains_valid_after_extraneous_task_generation(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from comsol_mcp._java_worker import JavaWorkerPaths, PersistentJavaWorker, RemoteJava
+
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body: frames.append(self.body)
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body: return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            return json.dumps({"ok": True, "request_id": self.body["request_id"], "type": "call",
+                               "status": "SUCCEEDED", "result": "value", "generation": 99}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr("comsol_mcp._java_worker.socket.create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    worker.state_dir.mkdir()
+    endpoint = worker.state_dir / "worker_endpoint.json"
+    endpoint.write_text('{"generation":1}')
+    backend = ManagedBackend(tmp_path / "backend", SimpleNamespace(get_metadata=lambda *_: None),
+                             worker=worker, project_root=tmp_path, registry={})
+    handle = RemoteJava(backend.worker, "model", 1)
+    try:
+        assert handle._call("first") == "value"
+        assert handle._call("second") == "value"
+        assert [frame["method"] for frame in frames] == ["first", "second"]
+        assert worker.generation == json.loads(endpoint.read_text())["generation"] == 1
+    finally:
+        backend.close()
+
+
+def test_connect_does_not_publish_success_when_final_worker_health_is_unknown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerPaths, PersistentJavaWorker
+
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._generation, worker._port = 1, 32123
+    monkeypatch.setattr(worker, "start", lambda: None)
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body["type"])
+        reply = {"ok": True, "status": "HEALTHY", "generation": 1, "instance_id": "synthetic",
+                 "connected": True, "server": "127.0.0.1:32001"}
+        if len(frames) == 3:
+            reply["execution_state_unknown"] = True
+        return reply
+    monkeypatch.setattr(worker, "_request", request)
+    backend = ManagedBackend(tmp_path / "backend", SimpleNamespace(get_metadata=lambda *_: None),
+                             worker=worker, project_root=tmp_path, registry={})
+    try:
+        with pytest.raises(JavaWorkerError) as raised:
+            backend.connect({"host": "127.0.0.1", "port": 32001}, "connect-unknown", None)
+        assert raised.value.execution_state_unknown is True
+        assert raised.value.reply["status"] == "HEALTHY"
+        assert raised.value.reply["server"] == "127.0.0.1:32001"
+        assert backend.cached["connected"] is False
+        assert backend.service is None
+        with worker.operation_context("connect-unknown"):
+            with pytest.raises(JavaWorkerError) as blocked:
+                worker.health()
+            assert blocked.value is raised.value
+        assert frames == ["health", "health", "health"]
+    finally:
+        backend.close()
+
+
+def test_loopback_nested_health_unknown_stops_managed_connect(tmp_path, monkeypatch):
+    import json
+    import socket
+    import threading
+    from types import SimpleNamespace
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerPaths, PersistentJavaWorker
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(3)
+    listener.settimeout(3)
+    frames, errors = [], []
+
+    def serve():
+        try:
+            for index in range(3):
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rwb") as stream:
+                    assert json.loads(stream.readline())["token"] == "synthetic"
+                    stream.write(b'{"ok":true,"type":"authenticated","generation":1}\n')
+                    stream.flush()
+                    request = json.loads(stream.readline())
+                    frames.append(request["type"])
+                    reply = {"ok": True, "status": "HEALTHY", "generation": 1,
+                             "instance_id": "synthetic", "connected": True,
+                             "server": "127.0.0.1:32001"}
+                    if index == 2:
+                        reply["details"] = {"execution_state_unknown": True}
+                    stream.write(json.dumps(reply).encode() + b"\n")
+                    stream.flush()
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._generation, worker._port, worker._token = 1, listener.getsockname()[1], "synthetic"
+    monkeypatch.setattr(worker, "start", lambda: None)
+    backend = ManagedBackend(tmp_path / "backend", SimpleNamespace(get_metadata=lambda *_: None),
+                             worker=worker, project_root=tmp_path, registry={})
+    try:
+        with pytest.raises(JavaWorkerError) as raised:
+            backend.connect({"host": "127.0.0.1", "port": 32001}, "loopback-health", None)
+        assert raised.value.execution_state_unknown is True
+        assert raised.value.reply["details"]["execution_state_unknown"] is True
+        assert backend.cached["connected"] is False
+        assert backend.service is None
+        with worker.operation_context("loopback-health"):
+            with pytest.raises(JavaWorkerError) as blocked:
+                worker.health()
+            assert blocked.value is raised.value
+        thread.join(timeout=3)
+        assert not thread.is_alive() and not errors
+        assert frames == ["health", "health", "health"]
+    finally:
+        backend.close()
+        listener.close()
+        thread.join(timeout=3)
+
+
+def test_connect_session_rejects_unknown_connect_result_before_followup_health(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerPaths, PersistentJavaWorker
+    from comsol_mcp._managed_backend import SessionConnectFailure
+    from comsol_mcp._session_context import CanonicalSocket, SessionRuntimeConfig
+
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._generation, worker._port = 1, 32123
+    frames, health = [], []
+    def request(body, **_kwargs):
+        frames.append(body["type"])
+        return {"ok": True, "status": "SUCCEEDED", "type": "connect", "request_id": body["request_id"],
+                "result": {"connected": True, "server": "127.0.0.1:32001", "generation": 2,
+                           "instance_id": "synthetic", "engine_version": "6.4.0.293",
+                           "execution_state_unknown": True}}
+    def metadata():
+        health.append("health")
+        return {"instance_id": "synthetic", "generation": 1, "connected": False, "server": ""}
+    monkeypatch.setattr(worker, "_request", request)
+    monkeypatch.setattr(worker, "runtime_metadata", metadata)
+    monkeypatch.setattr("comsol_mcp._java_worker.check_legacy_lock", lambda *_args, **_kwargs: None)
+    runtime = SessionRuntimeConfig(runtime_id="synthetic", comsol_version="6.4.0.293",
+        installation_root=tmp_path / "comsol", java_executable=tmp_path / "jdk/bin/java",
+        classpath=(tmp_path / "synthetic.jar",), preferences_dir=tmp_path / "preferences",
+        session_state_root=tmp_path / "sessions")
+    backend = ManagedBackend(tmp_path / "backend", SimpleNamespace(get_metadata=lambda *_: None),
+                             registry={}, project_root=tmp_path,
+                             session_peer_observer=lambda *_: CanonicalSocket("127.0.0.1", 32001))
+    try:
+        with pytest.raises(SessionConnectFailure) as raised:
+            backend.connect_session(runtime=runtime, project_id="project", session_id="session",
+                host="127.0.0.1", port=32001, operation_id="connect-op", request_id="connect-request",
+                event_callback=None, existing_worker=worker)
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN" and raised.value.uncertain
+        assert backend.cached["connected"] is False
+        assert frames == ["connect"] and health == ["health"]
+        with worker.operation_context("connect-op"):
+            with pytest.raises(JavaWorkerError):
+                worker.health()
+        assert frames == ["connect"]
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("consumer", ["runtime", "export", "runtime_control"])
+def test_runtime_metadata_consumers_do_not_downgrade_unknown(tmp_path, monkeypatch, consumer):
+    from types import SimpleNamespace
+    from comsol_mcp import _g3_exports, _g3_runtime, _runtime_control, _runtime_installation
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    error = JavaWorkerError("health unresolved", reply={"status": "HEALTHY", "execution_state_unknown": True})
+    def unknown():
+        raise error
+    worker = SimpleNamespace(runtime_metadata=unknown, paths=SimpleNamespace(comsol_root=tmp_path))
+    if consumer == "runtime":
+        invoke = lambda: _g3_runtime._worker_identity(worker)
+    elif consumer == "export":
+        invoke = lambda: _g3_exports._runtime_identity(worker, {"runtime_identity": {"connected": True}})
+    else:
+        monkeypatch.setattr(_runtime_installation, "runtime_id_for_root", lambda _root: "runtime-test")
+        invoke = lambda: _runtime_control._validate_bound_runtime(
+            worker, SimpleNamespace(endpoint_key="127.0.0.1:1"), "runtime-test")
+    with pytest.raises(JavaWorkerError) as raised:
+        invoke()
+    assert raised.value is error
+
+
 @pytest.mark.parametrize("platform", ["posix", "windows"])
 @pytest.mark.parametrize("primary", [False, True])
 def test_project_root_scope_reports_unconfirmed_release(tmp_path, monkeypatch, platform, primary):
@@ -289,6 +494,39 @@ def test_success_shaped_callback_cannot_hide_unresolved_worker_reply(monkeypatch
         ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")
     assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
     assert raised.value.details["witness"]["unknown_worker_replies"] == 1
+
+
+@pytest.mark.parametrize("finish", [False, True])
+def test_managed_callback_cannot_finish_while_bounded_worker_request_is_active(monkeypatch, finish):
+    from comsol_mcp._java_worker import PersistentJavaWorker
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._known_requests = {"active": {"request_id": "active", "type": "call"}}
+    monkeypatch.setattr(worker, "_emit_request_event", lambda *args, **kwargs: None)
+    frames = []
+    def request(body, **_kwargs):
+        frames.append(body["type"])
+        reply = {"request_id": body["request_id"], "type": "call", "ok": True}
+        if body["type"] == "status" and finish:
+            reply.update(status="SUCCEEDED", result=None)
+        else:
+            reply["status"] = "RUNNING"
+        return reply
+    monkeypatch.setattr(worker, "_request", request)
+    def callback():
+        assert worker.submit("call", {}, request_id="active", queue_timeout_s=0)["status"] == "RUNNING"
+        if finish:
+            assert worker.status("active")["status"] == "SUCCEEDED"
+        return {"status": {"ok": True}}
+    if finish:
+        assert ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")["success"] is True
+        assert frames == ["call", "status"]
+    else:
+        with pytest.raises(ExecutionContractError) as raised:
+            ManagedBackend._dispatch_with_witness("result.at_points", callback, effect="evaluate")
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.details["witness"]["active_worker_requests"] == ["active"]
+        assert "unknown_worker_replies" not in raised.value.details["witness"]
+        assert frames == ["call"]
 
 
 def test_external_change_capability_is_explicitly_scope_limited(tmp_path):

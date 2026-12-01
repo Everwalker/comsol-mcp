@@ -81,7 +81,7 @@ class RpcSocket:
     def write(self,raw):
         value=json.loads(raw)
         if 'token' in value and 'type' not in value:
-            self.lines.append(dict(ok=True));return len(raw)
+            self.lines.append(dict(ok=True,type='authenticated',generation=self.runtime.generation));return len(raw)
         self.lines.append(self.runtime.rpc(value));return len(raw)
     def flush(self):pass
     def readline(self):return (json.dumps(self.lines.pop(0))+'\n').encode()
@@ -359,7 +359,7 @@ class FullSdk:
         if kind=='connect':self.connected=True;self.generation+=1
         elif kind=='disconnect':self.connected=False;self.generation+=1
         else:raise AssertionError('unapproved inert Worker command '+kind)
-        return dict(ok=True,status='SUCCEEDED',request_id=request['request_id'],generation=self.generation,
+        return dict(ok=True,type=kind,status='SUCCEEDED',request_id=request['request_id'],generation=self.generation,
             result=dict(connected=self.connected,generation=self.generation,instance_id=self.instance,
                 server=self.server_endpoint() if self.connected else '',engine_version=self.observed_version))
 

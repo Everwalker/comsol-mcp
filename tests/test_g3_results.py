@@ -2509,6 +2509,87 @@ class _UnknownSolutionFlError(RuntimeError):
         self.reply = {"ok": False, "status": "FAILED", "type": "call", "failure": self.failure}
 
 
+@pytest.mark.parametrize("target", ["tlist", "solver_values"])
+@pytest.mark.parametrize("mode", ["explicit_unknown", "ambiguous", "timeout"])
+def test_dataset_solution_indices_stops_at_first_unresolved_worker_probe(target, mode):
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError, JavaWorkerTimeout, PersistentJavaWorker, RemoteJava
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    tree = build_tree(study_steps=(("time", "Transient"),), solver_parameter_units={"t": "s"})
+    node = tree.studies.items["std1"].collections["feature"].items["time"] if target == "tlist" else tree.solver
+    method = "getDoubleArray" if target == "tlist" else "getPVals"
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._generation = 1
+    worker._known_requests = {}
+    worker._emit_request_event = lambda *args, **kwargs: None
+    calls = []
+    lengths_at_unknown = []
+
+    def request(body, **kwargs):
+        calls.append(dict(body))
+        lengths_at_unknown.append([len(entity.calls) for entity in tree.entities])
+        if mode == "timeout":
+            raise JavaWorkerTimeout("optional probe timed out")
+        failure = {"code": "ENGINE_CALL_FAILED"}
+        if mode == "explicit_unknown":
+            failure["execution_state_unknown"] = True
+        return {"ok": False, "status": "FAILED", "type": body["type"],
+                "request_id": body["request_id"], "failure": failure}
+
+    worker._request = request
+    remote = RemoteJava(worker, "probe", 1)
+
+    def probe(*args):
+        node._guard(method, args)
+        return remote._call(method, *args)
+
+    setattr(node, method, probe)
+    with pytest.raises((JavaWorkerError, ExecutionContractError)) as raised:
+        ManagedBackend._dispatch_with_witness(
+            "dataset.solution_indices",
+            lambda: results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"}),
+            effect="inspect",
+        )
+    assert _worker_failure_unknown(raised.value)
+    assert [call["method"] for call in calls] == [method]
+    assert [len(entity.calls) for entity in tree.entities] == lengths_at_unknown[0]
+
+
+def test_study_tlist_known_terminal_refusal_still_reads_the_time_unit():
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    tree = build_tree(study_steps=(("time", "Transient"),))
+    step = tree.studies.items["std1"].collections["feature"].items["time"]
+
+    def refused(*args):
+        step._guard("getDoubleArray", args)
+        raise JavaWorkerError("known terminal refusal", reply={"status": "FAILED", "failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": False}})
+
+    step.getDoubleArray = refused
+    steps, error = results._study_steps(tree.model, "std1", [])
+    assert error is None and steps[0]["declared_output_times"] is None
+    assert steps[0]["declared_time_unit"] == "s"
+
+
+def test_sample_path_does_not_clean_up_after_unknown_time_probe():
+    tree, profile = transient_tree()
+    step = tree.studies.items["std1"].collections["feature"].items["time"]
+    lengths_at_unknown = []
+
+    def unknown(*args):
+        step._guard("getDoubleArray", args)
+        lengths_at_unknown.append([len(entity.calls) for entity in tree.entities])
+        raise _UnknownSolutionFlError()
+
+    step.getDoubleArray = unknown
+    with install_values(tree_values(tree, profile)), pytest.raises(_UnknownSolutionFlError):
+        call_sample(tree, samples=3)
+    assert [len(entity.calls) for entity in tree.entities] == lengths_at_unknown[0]
+    assert "create" in tree.numerical.methods() and "remove" not in tree.numerical.methods()
+
+
 class _StationaryAggregateSelection(Entity):
     """GeomSelection view of one all-entity 2D-domain ROI on the fake feature."""
 

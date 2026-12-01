@@ -362,15 +362,17 @@ class FNode:
             raise _rejected("getType")
         return self.type_id
 
-    def active(self, *args: Any) -> Any:
-        self.calls.append(("active", args))
+    def active(self, enabled: bool) -> None:
+        self.calls.append(("active", (enabled,)))
         if "active" in self.unavailable:
             raise _rejected("active")
-        if args:
-            self.active_ = bool(args[0])
-            if args[0] in {False, 0}:
-                self.active_ = False
-            return None
+        assert type(enabled) is bool
+        self.active_ = enabled
+
+    def isActive(self) -> bool:
+        self.calls.append(("isActive", ()))
+        if "isActive" in self.unavailable:
+            raise _rejected("isActive")
         return self.active_
 
     def identifier(self) -> str:
@@ -1002,6 +1004,8 @@ class TestInspect:
         assert [row["tag"] for row in result["features"]] == ["r1", "wp1"]
         assert result["features"][1]["type_id"] == "WorkPlane"
         assert result["features"][0]["enabled"] is True
+        assert ("isActive", ()) in geom.feature_list.items["r1"].calls
+        assert not any(name == "active" for name, _args in geom.feature_list.items["r1"].calls)
         assert "size" in result["features"][0]["properties"]
         assert result["geometry_state"]["entity_counters"]["n_entities"] == [8, 12, 6, 1]
         assert result["geometry_state"]["bounding_box"]["value"][0] == 0.0
@@ -1473,6 +1477,7 @@ class TestWorkplaneEdit:
     def test_remove_and_set_active_actions(self):
         worker, _, inner = self._world()
         inner.feature_list.items["r2"] = rectangle_feature("r2")
+        changed_feature = inner.feature_list.items["r2"]
         result = call("geometry.workplane_edit", worker, {
             "workplane": workplane_path("wp1"),
             "actions": [
@@ -1483,12 +1488,16 @@ class TestWorkplaneEdit:
         assert result["ok"] is True
         assert result["removed_features"] == ["r2"]
         assert result["features_after"] == ["r1"]
+        assert ("active", (False,)) in changed_feature.calls
+        assert ("isActive", ()) in changed_feature.calls
 
     def test_set_active_readback_mismatch_is_unknown(self):
         worker, _, inner = self._world()
 
         class Stubborn(FNode):
-            def active(self, *args: Any) -> Any:
+            def active(self, enabled: bool) -> None:
+                assert type(enabled) is bool
+            def isActive(self) -> bool:
                 return True
 
         inner.feature_list.items["r2"] = Stubborn(tag="r2", type_id="Rectangle")

@@ -603,8 +603,9 @@ def _runtime_identity(worker: Any, context: Mapping[str, Any]) -> dict[str, Any]
         meta = worker.runtime_metadata()
         if isinstance(meta, Mapping):
             return {key: meta.get(key) for key in ("server", "instance_id", "generation", "connected")}
-    except Exception:
-        pass
+    except Exception as exc:
+        if getattr(exc, "execution_state_unknown", False) is True:
+            raise
     identity = context.get("runtime_identity")
     return dict(identity) if isinstance(identity, Mapping) else {"status": "UNVERIFIED"}
 

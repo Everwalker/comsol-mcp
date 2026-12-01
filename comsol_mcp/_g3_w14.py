@@ -25,7 +25,7 @@ geometry.sequence_create
     ``GeomList.create(String,int)``.  Readback ``getSDim()``/``lengthUnit()``.
 geometry.inspect
     ``geom.feature().tags()`` / ``feature(<ftag>).getType()`` / ``label()`` /
-    ``active()`` / ``properties()`` / ``getNEntities()`` / ``getBoundingBox()``
+    ``isActive()`` / ``properties()`` / ``getNEntities()`` / ``getBoundingBox()``
     -> Programming Reference "Features for Creating Geometric Primitives",
     "Geometric Entity Counters" (``getNEntities()`` is an int[] whose length is
     2/3/4 for a 1D/2D/3D geometry) and javap ``GeomSequence``/``GeomInfo``.
@@ -1148,7 +1148,7 @@ def _geometry_state(sequence: Any) -> dict[str, Any]:
 
 def _feature_report(sequence: Any, tag: str, *, properties: Sequence[str] = ()) -> dict[str, Any]:
     node = _feature_node(sequence, tag)
-    active = call_probe(node, "active")
+    active = call_probe(node, "isActive")
     label = call_probe(node, "label")
     props = call_probe(node, "properties")
     row: dict[str, Any] = {
@@ -1733,10 +1733,10 @@ def geometry_workplane_edit(worker: Any, model_tag: str, arguments: Mapping[str,
                 enabled = require_bool(action.get("enabled"), f"actions[{index}].enabled")
                 node = _require_feature(sequence, tag)
                 _call(node, "active", enabled)
-                readback = call_probe(node, "active")
+                readback = call_probe(node, "isActive")
                 if not readback["ok"] or bool(readback["value"]) != enabled:
                     execution_state_unknown = True
-                    failed.append({"action": name, "tag": tag, "error": "active() readback did not confirm the request",
+                    failed.append({"action": name, "tag": tag, "error": "isActive() readback did not confirm the request",
                                    "readback": readback["value"] if readback["ok"] else None,
                                    "partial_change": True, "execution_state_unknown": True})
                     not_executed.extend(planned[index + 1:])

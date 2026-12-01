@@ -288,6 +288,12 @@ def is_mutation_call(method: str, args: Sequence[Any] = (), command: str = "call
     if method == "identifier":
         return command != "call" or len(args) != 0
 
+    # Only the confirmed overloads are reads; unknown signatures stay closed.
+    if method in {"getFileResourceInventory", "varnames"}:
+        return command != "call" or len(args) != 0
+    if method == "getAllowedPropertyValues":
+        return command != "call" or not (len(args) == 1 and type(args[0]) is str)
+
     # Check explicit mutation prefixes first
     if method.startswith(MUTATION_METHOD_PREFIXES):
         return True
@@ -348,6 +354,9 @@ class DispatchWitness:
     first_mutation: str | None = None
     dispatches: list[dict[str, Any]] = field(default_factory=list)
     unknown_worker_replies: int = 0
+    active_worker_requests: set[str] = field(default_factory=set)
+    _first_worker_unknown: BaseException | None = field(default=None, repr=False, compare=False)
+    _parent_witness: DispatchWitness | None = field(default=None, repr=False, compare=False)
 
     def record(self, method: str, *args: Any, command: str = "call", receiver: Any = None) -> None:
         if not isinstance(method, str) or not method:
@@ -382,6 +391,8 @@ class DispatchWitness:
         }
         if self.unknown_worker_replies:
             result["unknown_worker_replies"] = self.unknown_worker_replies
+        if self.active_worker_requests:
+            result["active_worker_requests"] = sorted(self.active_worker_requests)
         return result
 
 
@@ -393,7 +404,13 @@ _WITNESS: contextvars.ContextVar[DispatchWitness | None] = contextvars.ContextVa
 @contextlib.contextmanager
 def witness_scope() -> Iterator[DispatchWitness]:
     """Install a fresh witness for the enclosed callback; nested scopes stack."""
-    witness = DispatchWitness()
+    parent = _WITNESS.get()
+    witness = DispatchWitness(
+        unknown_worker_replies=parent.unknown_worker_replies if parent else 0,
+        active_worker_requests=set(parent.active_worker_requests) if parent else set(),
+        _first_worker_unknown=parent._first_worker_unknown if parent else None,
+        _parent_witness=parent,
+    )
     token = _WITNESS.set(witness)
     try:
         yield witness

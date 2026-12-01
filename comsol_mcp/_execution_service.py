@@ -118,7 +118,7 @@ _EXCEPTION_EXECUTION_EVIDENCE_TOKEN = object()
 
 
 class _ExceptionExecutionEvidence:
-    """In-process evidence captured from the finished, persisted write ticket."""
+    """In-process evidence captured from the persisted bound model state."""
 
     __slots__ = ("service", "exception", "execution")
 
@@ -599,7 +599,35 @@ class ExecutionService:
             fingerprint=snapshot["fingerprint"],
         )
         if permission == "inspect":
-            data = self._decode_callback(callback(args))
+            try:
+                data = self._decode_callback(callback(args))
+            except Exception as exc:
+                if isinstance(exc, ExecutionContractError):
+                    if not (exc.code == "EXECUTION_STATE_UNKNOWN" or
+                            (exc.code == "ENGINE_UNRESPONSIVE" and not exc.safe_retry)):
+                        raise
+                    failure = exc
+                else:
+                    failure = ExecutionContractError(
+                        "EXECUTION_STATE_UNKNOWN", "legacy callback raised after read dispatch",
+                        stage="post_dispatch", details={"cause_type": type(exc).__name__},
+                    ).with_cause(exc)
+                # No write ticket exists for a read. Preserve the actual ledger
+                # revision, but invalidate the unobserved post-dispatch snapshot.
+                state = self.ledger._state_for(model_ref)
+                state.dirty = True
+                state.fingerprint = None
+                try:
+                    self._emit("unknown", model_ref, operation_id=request_id)
+                except Exception as persist_exc:
+                    raise ExecutionContractError(
+                        "EXECUTION_STATE_UNKNOWN", "unknown model state could not be persisted",
+                        stage="post_dispatch", details={"persistence_error_type": type(persist_exc).__name__},
+                    ) from persist_exc
+                self._attach_exception_execution(failure, model_ref)
+                if failure is exc:
+                    raise
+                raise failure from exc
             # The shared rule applies to read-effect operations too: an
             # operation that reports an unresolved engine state, an unverified
             # cleanup or an unclean failure must not be published as a success

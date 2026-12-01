@@ -318,6 +318,108 @@ def test_owned_server_preferences_reject_windows_runtime_mismatch(tmp_path):
         )
 
 
+def _prepared_t037_preferences_fixture(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from comsol_mcp import _windows_t037 as t037, _windows_worker_bootstrap as prepared
+    from tests.test_windows_network_intent import network_profile_and_plan
+
+    runtime, directories, _ = _owned_preferences_fixture(tmp_path)
+    payload = b"synthetic prepared server image"
+    digest = hashlib.sha256(payload).hexdigest()
+    host, _ = network_profile_and_plan()
+    host = replace(host, launch_images=tuple(
+        replace(image, image_sha256=digest) if image.role == "server" else image
+        for image in host.launch_images))
+    target = "prepared/vendor/bin/win64/comsolmphserver.exe"
+    manifest = prepared.PreparedLaunchManifest(
+        path="synthetic-manifest", installation_prefix=str(tmp_path / "prepared-prefix"),
+        service_profile_sha256="a" * 64, plan_sha256="b" * 64, vendor_source_root="synthetic",
+        vendor_files=({"role": "server_image", "target": target,
+                       "source_sha256": digest, "target_sha256": digest},),
+        server_image=target, server_config="config", version_file="version", ordered_classpath=(),
+        worker_source="worker", worker_source_sha256="c" * 64, worker_source_pin={}, jdk_files={},
+        generated_classes=(), role_cwds={}, role_cwd_facts={}, runtime_temporaries={},
+        configuration_files=(), _seal=prepared._MANIFEST_SEAL,
+    )
+    profile = t037.WindowsT037ProfileV2(host, "d" * 64, {}, "SOFTWARE_ONLY", prepared_launch=manifest)
+    factory = t037.T037SessionProcessFactory(profile, "session-a", api=object())
+    command = _session_server.build_server_command(directories, platform_name="win32",
+        validate_launcher=False, process_factory=factory)
+    image_path = Path(command[0])
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    image_path.write_bytes(payload)
+    argv_digest = hashlib.sha256(json.dumps(command, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    start_ms = 1234
+    identity = OwnedServerProcessIdentity(
+        pid=1234, birth=f"start_epoch_ms:{start_ms}", executable=str(image_path.resolve()),
+        listener_sockets=(CanonicalSocket("127.0.0.1", 32001),), start_epoch_ms=start_ms,
+        launch_argv_sha256=argv_digest, executable_sha256=digest, runtime_id=runtime.runtime_id)
+    process = SimpleNamespace(pid=identity.pid, poll=lambda: None)
+    handle = _session_server.ManagedServerHandle(
+        process=process, runtime_id=runtime.runtime_id, executable=command[0], directories=directories,
+        process_identity=identity, start_epoch_ms=start_ms, launch_argv=tuple(command))
+    process._owner = handle
+    birth = (11644473600000 + start_ms) * 10000
+    owner = SimpleNamespace(role="server", session_factory=factory, process=process, pid=identity.pid,
+        birth_filetime_100ns=birth, argv=tuple(command), argv_sha256=argv_digest, image_path=command[0],
+        image_sha256=digest, profile=profile, process_handle=object(),
+        api=SimpleNamespace(process_times=lambda _handle: (birth, None)))
+    monkeypatch.setattr(t037, "_native_g2_session_launch_owner", lambda candidate: owner if candidate is process else None)
+    return runtime, directories, identity, factory, handle, owner, image_path
+
+
+@pytest.mark.parametrize("fault", [None, "factory", "argv", "image", "birth"])
+def test_prepared_t037_preferences_require_original_owner_and_manifest(tmp_path, monkeypatch, fault):
+    from dataclasses import replace
+    from comsol_mcp import _windows_t037 as t037
+
+    runtime, directories, identity, factory, handle, owner, image_path = _prepared_t037_preferences_fixture(tmp_path, monkeypatch)
+    if fault == "factory":
+        factory = t037.T037SessionProcessFactory(factory.profile, "session-a", api=object())
+    elif fault == "argv":
+        handle.launch_argv = (*handle.launch_argv, "unexpected")
+    elif fault == "image":
+        image_path.write_bytes(b"changed synthetic image")
+    elif fault == "birth":
+        identity = replace(identity, birth="start_epoch_ms:1235", start_epoch_ms=1235)
+        handle.process_identity = identity
+        handle.start_epoch_ms = 1235
+    if fault is None:
+        assert owned_server_preferences_directory(runtime, "project-a", "session-a", identity,
+            platform_name="win32", server_handle=handle, process_factory=factory) == directories.preferences.resolve()
+    else:
+        with pytest.raises(OwnedServerError):
+            owned_server_preferences_directory(runtime, "project-a", "session-a", identity,
+                platform_name="win32", server_handle=handle, process_factory=factory)
+
+
+def test_prepared_t037_preferences_bind_actual_synthetic_launch_owner(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from comsol_mcp import _windows_t037 as t037
+    from tests._prepared_launch_software_fixture import enter_test
+    from tests.test_windows_native_child_lifecycle import server_case
+
+    with ExitStack() as stack:
+        enter_test(stack)
+        factory, _api, _model, _processes, launcher, runtime, _observations = server_case(monkeypatch, tmp_path)
+        handle = launcher.start(runtime, "project", "session")
+        identity = handle.process_identity
+        owner = t037._native_g2_session_launch_owner(handle.process)
+        reconstructed = _session_server.build_server_command(handle.directories, platform_name="win32",
+            validate_launcher=False, server_np=identity.server_np, process_factory=owner.session_factory)
+        assert tuple(reconstructed) == owner.argv == handle.launch_argv
+        assert reconstructed[reconstructed.index("-port") + 1] == "32001"
+        assert reconstructed[0] == owner.image_path
+        assert owned_server_preferences_directory(runtime, "project", "session", identity,
+            platform_name="win32", server_handle=handle, process_factory=factory) == handle.directories.preferences.resolve()
+        wrong = t037.T037SessionProcessFactory(factory.profile, "session", api=factory._api)
+        with pytest.raises(OwnedServerError):
+            owned_server_preferences_directory(runtime, "project", "session", identity,
+                platform_name="win32", server_handle=handle, process_factory=wrong)
+        launcher.stop(handle, timeout_s=0.01)
+        factory.close()
+
+
 def test_mcp_managed_worker_rejects_backend_outside_exact_session(tmp_path):
     from comsol_mcp._managed_backend import ManagedBackend, SessionConnectFailure
     from comsol_mcp._operation_store import OperationStore

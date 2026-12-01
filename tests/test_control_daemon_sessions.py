@@ -520,6 +520,546 @@ def _connect_daemon(tmp_path, worker, *, peer=CanonicalSocket("127.0.0.1", 2046)
     return daemon, project["project_id"]
 
 
+def test_session_connect_propagates_unknown_from_error_path_health(tmp_path, monkeypatch):
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    worker = _InjectedConnectWorker()
+    original_metadata = worker.runtime_metadata
+    calls = []
+    def metadata():
+        calls.append("health")
+        if len(calls) == 2:
+            raise JavaWorkerError("health unresolved", reply={
+                "status": "HEALTHY", "execution_state_unknown": True, "instance_id": "original-instance"})
+        return original_metadata()
+    def refuse(*_args, **_kwargs):
+        raise JavaWorkerError("known refusal", reply={"status": "FAILED", "execution_state_unknown": False})
+    monkeypatch.setattr(worker, "runtime_metadata", metadata)
+    monkeypatch.setattr(worker, "connect", refuse)
+    daemon, project_id = _connect_daemon(tmp_path, worker, monkeypatch=monkeypatch)
+    try:
+        result = daemon.dispatch(_connect_request(project_id, "error-path-unknown-health"))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"].get("safe_retry") is False
+        assert calls == ["health", "health"]
+    finally:
+        daemon.close()
+
+
+def test_session_connect_does_not_publish_unknown_health_as_connected(tmp_path, monkeypatch):
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    worker = _InjectedConnectWorker()
+    original_metadata = worker.runtime_metadata
+    health_calls = []
+    def metadata():
+        health_calls.append("health")
+        if len(health_calls) == 2:
+            raise JavaWorkerError("health unresolved", reply={
+                "status": "HEALTHY", "execution_state_unknown": True, "connected": True,
+                "server": "127.0.0.1:2046", "instance_id": "unverified-instance", "generation": 99})
+        return original_metadata()
+    monkeypatch.setattr(worker, "runtime_metadata", metadata)
+    daemon, project_id = _connect_daemon(tmp_path, worker, monkeypatch=monkeypatch)
+    try:
+        result = daemon.dispatch(_connect_request(project_id, "unknown-final-health"))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        lifecycle = daemon.session_lifecycle.get(project_id, result["data"]["session_id"])
+        assert lifecycle["state"] == lifecycle["client_state"] == "UNKNOWN"
+        assert lifecycle["worker_instance_id"] != "unverified-instance"
+        assert daemon._session_worker_handles[(project_id, lifecycle["session_id"])] is worker
+        assert health_calls == ["health", "health"]
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("route", ["worker_result", "attach_boundary"])
+def test_session_attach_rejects_unknown_connect_identity(tmp_path, monkeypatch, route):
+    worker = _InjectedConnectWorker()
+    if route == "worker_result":
+        original_connect = worker.connect
+        def connect(*args, **kwargs):
+            return {**original_connect(*args, **kwargs), "execution_state_unknown": True}
+        monkeypatch.setattr(worker, "connect", connect)
+    else:
+        from comsol_mcp._managed_backend import ManagedBackend
+        def attached(_backend, **_kwargs):
+            return {"worker": worker, "peer": CanonicalSocket("127.0.0.1", 2046),
+                    "reply": {"connected": True, "server": "127.0.0.1:2046", "generation": 99,
+                              "instance_id": "unverified", "engine_version": "6.4.0.293",
+                              "execution_state_unknown": True}}
+        monkeypatch.setattr(ManagedBackend, "connect_session", attached)
+    daemon, project_id = _connect_daemon(tmp_path, worker, monkeypatch=monkeypatch)
+    try:
+        result = daemon.dispatch(_connect_request(project_id, "unknown-connect-result"))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        session_id = result["data"]["session_id"]
+        lifecycle = daemon.session_lifecycle.get(project_id, session_id)
+        assert lifecycle["state"] == lifecycle["client_state"] == "UNKNOWN"
+        assert lifecycle.get("worker_instance_id") != "unverified"
+        assert daemon._session_worker_handles[(project_id, session_id)] is worker
+        assert daemon._session_backends[(project_id, session_id)].cached["connected"] is False
+        assert worker.connect_calls == (1 if route == "worker_result" else 0)
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("event_status", [None, "UNKNOWN", "SUCCEEDED"])
+def test_saved_unknown_connect_reply_is_not_terminal_recovery_evidence(monkeypatch, event_status):
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    submitted = {"request_id": "original", "kind": "connect", "request_hash": None}
+    metadata = {"phase": "observed", "request_id": "original", "kind": "connect",
+                "operation_id": "source-operation", "reply": {
+                    "ok": True, "request_id": "original", "type": "connect", "status": "SUCCEEDED",
+                    "result": {"connected": True, "execution_state_unknown": True}}}
+    if event_status is not None:
+        metadata["status"] = event_status
+    monkeypatch.setattr(daemon, "_session_job_events", lambda _job_id: [
+        {"event": "worker_request", "metadata": metadata}])
+    replies, reason = daemon._session_job_observed_replies(
+        {"job_id": "source", "operation_id": "source-operation"}, [submitted])
+    assert replies == {} and reason == "OBSERVED_WORKER_REPLY_UNRESOLVED"
+
+
+def test_saved_ordinary_result_is_not_mistaken_for_worker_uncertainty(monkeypatch):
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    submitted = {"request_id": "original", "kind": "call", "request_hash": None}
+    reply = {"ok": True, "request_id": "original", "type": "call", "status": "SUCCEEDED",
+             "result": {"execution_state_unknown": True, "status": "UNKNOWN"}}
+    metadata = {"phase": "observed", "request_id": "original", "kind": "call",
+                "operation_id": "source-operation", "status": "SUCCEEDED", "reply": reply}
+    monkeypatch.setattr(daemon, "_session_job_events", lambda _job_id: [
+        {"event": "worker_request", "metadata": metadata}])
+    replies, reason = daemon._session_job_observed_replies(
+        {"job_id": "source", "operation_id": "source-operation"}, [submitted])
+    assert replies == {"original": reply} and reason is None
+
+
+def test_reconcile_queries_original_after_saved_unknown_connect_success():
+    calls = []
+    def status(request_id):
+        calls.append(request_id)
+        return {"ok": True, "request_id": request_id, "type": "connect", "status": "RUNNING"}
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend = SimpleNamespace(worker=SimpleNamespace(status=status))
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_args: None)
+    events = [
+        {"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "original", "kind": "connect"}},
+        {"event": "worker_request", "metadata": {"phase": "observed", "request_id": "original", "kind": "connect",
+         "status": "SUCCEEDED", "reply": {"status": "SUCCEEDED", "result": {"execution_state_unknown": True}}}},
+    ]
+    result = daemon._reconcile({}, events=events, project_id="project", event_count=2,
+                               last_event_id=2, events_sha256="synthetic")
+    assert result["data"]["status"] == "UNKNOWN"  # contradictory historical terminal evidence remains unresolved
+    assert result["data"]["reconciliation"][0]["status"] == "RUNNING"
+    assert result["data"]["reconciled_quiescent"] is False
+    assert result["data"]["replay_performed"] is False and calls == ["original"]
+
+
+def test_reconcile_keeps_unknown_when_another_request_is_active():
+    from comsol_mcp._java_worker import JavaWorkerError
+    calls = []
+    def status(request_id):
+        calls.append(request_id)
+        if request_id == "uncertain":
+            raise JavaWorkerError("unresolved", reply={"status": "UNKNOWN", "execution_state_unknown": True})
+        return {"ok": True, "request_id": request_id, "type": "call", "status": "RUNNING"}
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend = SimpleNamespace(worker=SimpleNamespace(status=status))
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_args: None)
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": identifier, "kind": "call"}}
+              for identifier in ("active", "uncertain")]
+    result = daemon._reconcile({}, events=events, project_id="project", event_count=2,
+                               last_event_id=2, events_sha256="synthetic")
+    assert result["data"]["status"] == "UNKNOWN"
+    assert [row["status"] for row in result["data"]["reconciliation"]] == ["RUNNING", "UNKNOWN"]
+    assert result["data"]["reconciled_quiescent"] is False
+    assert result["data"]["replay_performed"] is False and calls == ["active", "uncertain"]
+
+
+@pytest.mark.parametrize("mode", ["RUNNING", "QUEUED", "ambiguous", "explicit_unknown"])
+def test_reconcile_and_session_recovery_observe_original_worker_status(tmp_path, monkeypatch, mode):
+    from comsol_mcp._java_worker import JavaWorkerPaths, PersistentJavaWorker
+
+    frames = []
+    class Stream:
+        def __init__(self): self.last = None
+        def write(self, data):
+            self.last = json.loads(data)
+            if "type" in self.last:
+                frames.append(self.last["type"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.last:
+                return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            reply = {"ok": True, "request_id": self.last["request_id"], "type": "call",
+                     "status": mode if mode in {"RUNNING", "QUEUED"} else "RUNNING"}
+            if mode == "ambiguous":
+                reply.pop("type")
+            elif mode == "explicit_unknown":
+                reply["details"] = {"execution_state_unknown": True}
+            return json.dumps(reply).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr("comsol_mcp._java_worker.socket.create_connection",
+                        lambda *_args, **_kwargs: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    worker._known_requests["original"] = {"request_id": "original", "type": "call"}
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend = SimpleNamespace(worker=worker)
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_args: None)
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "original",
+               "kind": "call", "operation_id": "source-operation"}},
+              {"event": "worker_request", "metadata": {"phase": "observed", "request_id": "original",
+               "kind": "call", "operation_id": "source-operation", "status": "SUCCEEDED",
+               "reply": {"status": "SUCCEEDED", "details": {"execution_state_unknown": True}}}}]
+    monkeypatch.setattr(daemon, "_session_job_events", lambda _job_id: events)
+    monkeypatch.setattr(daemon, "_session_worker_event_callback", lambda _record: None)
+    result = daemon._reconcile({}, events=events, project_id="project", event_count=1,
+                               last_event_id=1, events_sha256="synthetic")
+    recovery = daemon._read_session_job_requests(worker, {"job_id": "source", "operation_id": "source-operation"},
+                                                 {"operation_id": "recovery"}, timeout=1)
+    expected = mode if mode in {"RUNNING", "QUEUED"} else "UNKNOWN"
+    assert result["data"]["status"] == "UNKNOWN"  # unresolved historical terminal observation
+    assert result["data"]["reconciliation"][0]["status"] == expected
+    assert result["data"]["replay_performed"] is False
+    assert result["data"]["reconciled_quiescent"] is False
+    assert recovery["requests"][0]["status"] == expected
+    assert recovery["terminal"] is False and recovery["_terminal_replies"] == {}
+    assert frames == ["status", "status"]
+
+
+@pytest.mark.parametrize("damage", ["nested_connect", "nested_connect_unknown_event", "missing_result"])
+@pytest.mark.parametrize("another_active", [False, True])
+def test_public_reconcile_retains_invalid_historical_evidence(damage, another_active):
+    calls, retained = [], []
+    kind = "connect" if damage.startswith("nested_connect") else "call"
+    reply = {"ok": True, "request_id": "bad", "type": kind, "status": "SUCCEEDED"}
+    if damage.startswith("nested_connect"):
+        reply["result"] = {"connected": True, "server": "127.0.0.1:32001", "generation": 1,
+                           "instance_id": "synthetic", "engine_version": "6.4.0.293",
+                           "details": {"execution_state_unknown": True}}
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "bad", "kind": kind}},
+              {"event": "worker_request", "metadata": {"phase": "observed", "request_id": "bad", "kind": kind,
+               "status": "UNKNOWN" if damage.endswith("unknown_event") else "SUCCEEDED", "reply": reply}}]
+    if another_active:
+        events.append({"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "active", "kind": "call"}})
+    class Store:
+        @contextmanager
+        def project_job_read_snapshot(self, *_args): yield True
+        def job_for_status_wait(self, *_args, **_kwargs): return {"job_id": "j", "status": "UNKNOWN"}
+        def fold_job_event_prefix(self, _job, **kwargs):
+            for event in events: kwargs["visitor"](event)
+            return {"complete": True, "expected_event_count": len(events), "snapshot_last_id": len(events),
+                    "events_sha256": "synthetic"}
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            retained.extend(details["reconciliation"])
+            return "UPDATED", {"status": status, **details}
+    def status(identifier):
+        calls.append(identifier)
+        return {"ok": True, "request_id": identifier, "type": kind if identifier == "bad" else "call", "status": "RUNNING"}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend = SimpleNamespace(worker=SimpleNamespace(status=status))
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    daemon._resolve_job_runtime_context = lambda *_args: None
+    daemon._worker_observation_admission = nullcontext
+    result = daemon._dispatch_job_reconcile({"job_id": "j"}, execution={"project_id": "p"})
+    assert result["data"]["status"] == "UNKNOWN"
+    assert result["data"]["reconciled_quiescent"] is False
+    assert calls == (["bad", "active"] if another_active else ["bad"])
+    assert all(row["status"] == "RUNNING" for row in retained)
+
+
+def test_reconcile_refuses_conflicting_submitted_types():
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "r", "kind": kind}}
+              for kind in ("call", "model")]
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    worker = SimpleNamespace(_known_requests={"r": {"type": "call"}},
+                             status=lambda identifier: {"ok": True, "request_id": identifier, "type": "call",
+                                                        "status": "SUCCEEDED", "result": None})
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend, daemon.store = SimpleNamespace(worker=worker), Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    result = daemon._reconcile({}, events=events, project_id="p", event_count=2, last_event_id=2, events_sha256="s")
+    assert result["data"]["status"] == "UNKNOWN"
+    assert result["data"]["reconciled_quiescent"] is False
+    assert result["data"]["reconciliation"][0]["status"] == "UNKNOWN"
+
+
+def test_public_reconcile_projects_ordinary_result_without_reading_it_as_protocol_unknown():
+    reply = {"ok": True, "request_id": "r", "type": "call", "status": "SUCCEEDED",
+             "result": {"execution_state_unknown": True, "payload": "x" * 1_000_000}}
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "r", "kind": "call"}},
+              {"event": "worker_request", "metadata": {"phase": "observed", "request_id": "r", "kind": "call",
+               "status": "SUCCEEDED", "reply": reply}}]
+    class Store:
+        @contextmanager
+        def project_job_read_snapshot(self, *_args): yield True
+        def job_for_status_wait(self, *_args, **_kwargs): return {"status": "UNKNOWN"}
+        def fold_job_event_prefix(self, _job, **kwargs):
+            for event in events: kwargs["visitor"](event)
+            return {"complete": True, "expected_event_count": 2, "snapshot_last_id": 2, "events_sha256": "s"}
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    result = daemon._dispatch_job_reconcile({"job_id": "j"}, execution={"project_id": "p"})
+    assert result["data"]["reconciled_quiescent"] is True
+    assert result["data"]["reconciliation"][0]["source"] == "durable_worker_observation"
+
+
+@pytest.mark.parametrize("bad_id", ["missing", "empty", "null", "number", "list"])
+@pytest.mark.parametrize("known_terminal", [True, False])
+def test_public_reconcile_retains_malformed_submitted_identity(bad_id, known_terminal):
+    invalid = {"phase": "submitted", "kind": "call"}
+    if bad_id != "missing":
+        invalid["request_id"] = {"empty": "", "null": None, "number": 17, "list": []}[bad_id]
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": "known", "kind": "call"}}]
+    if known_terminal:
+        events.append({"event": "worker_request", "metadata": {
+            "phase": "observed", "request_id": "known", "kind": "call", "status": "SUCCEEDED",
+            "reply": {"ok": True, "request_id": "known", "type": "call", "status": "SUCCEEDED", "result": None}}})
+    events.append({"event": "worker_request", "metadata": invalid})
+
+    class Store:
+        @contextmanager
+        def project_job_read_snapshot(self, *_args): yield True
+        def job_for_status_wait(self, *_args, **_kwargs): return {"job_id": "j", "status": "UNKNOWN"}
+        def fold_job_event_prefix(self, _job, **kwargs):
+            for event in events: kwargs["visitor"](event)
+            return {"complete": True, "expected_event_count": len(events), "snapshot_last_id": len(events),
+                    "events_sha256": "synthetic"}
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.store = Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    daemon._resolve_job_runtime_context = lambda *_: pytest.fail("malformed identity must not query a Worker")
+    daemon._is_artifact_register_job = lambda _job: False
+    daemon._session_lifecycle_recovery_resolution_is_valid = lambda _job: False
+    result = daemon._dispatch_job_reconcile({"job_id": "j"}, execution={"project_id": "p"})
+    data = result["data"]
+    assert result["success"] is True and data["status"] == "UNKNOWN"
+    assert data["reconciled_quiescent"] is False
+    assert any(row.get("source") == "durable_worker_submission"
+               and row.get("reason") == "MALFORMED_SUBMITTED_REQUEST_ID" for row in data["reconciliation"])
+    assert daemon._job_quiescence_proven({"operation": {"operation": "ordinary"},
+                                          "metadata": {"reconciled_quiescent": data["reconciled_quiescent"]}}) is False
+
+
+@pytest.mark.parametrize("active_state", ["RUNNING", "QUEUED"])
+@pytest.mark.parametrize("wrong_first", [True, False])
+@pytest.mark.parametrize("entrypoint", ["public", "direct"])
+def test_reconciliation_establishes_its_own_latch(tmp_path, monkeypatch, active_state, wrong_first, entrypoint):
+    from comsol_mcp._java_worker import JavaWorkerPaths, PersistentJavaWorker
+
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body:
+                assert getattr(worker._operation_context, "value", None) is not None
+                frames.append((self.body["type"], self.body["request_id"]))
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body:
+                return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            identifier = self.body["request_id"]
+            return json.dumps({"ok": True, "request_id": identifier,
+                               "type": "model" if identifier == "wrong" else "call",
+                               "status": active_state}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr("comsol_mcp._java_worker.socket.create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    identifiers = ("wrong", "active") if wrong_first else ("active", "wrong")
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": identifier,
+               "kind": "call"}} for identifier in identifiers]
+
+    class Store:
+        @contextmanager
+        def project_job_read_snapshot(self, *_args): yield True
+        def job_for_status_wait(self, *_args, **_kwargs): return {"job_id": "j", "status": "UNKNOWN"}
+        def fold_job_event_prefix(self, _job, **kwargs):
+            for event in events: kwargs["visitor"](event)
+            return {"complete": True, "expected_event_count": len(events), "snapshot_last_id": len(events),
+                    "events_sha256": "synthetic"}
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend, daemon.store = SimpleNamespace(worker=worker), Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    daemon._resolve_job_runtime_context = lambda *_: None
+    daemon._worker_observation_admission = nullcontext
+    expected = [("status", "wrong")] if wrong_first else [("status", "active"), ("status", "wrong")]
+    # Each reconciliation has its own fence; the previous call's latch must
+    # neither leak into the next call nor suppress its first observation.
+    for _ in range(2):
+        frames.clear()
+        if entrypoint == "public":
+            result = daemon._dispatch_job_reconcile({"job_id": "j"}, execution={"project_id": "p"})
+        else:
+            result = daemon._reconcile({}, events=events, project_id="p", event_count=2,
+                                       last_event_id=2, events_sha256="synthetic")
+        assert frames == expected
+        assert getattr(worker._operation_context, "value", None) is None
+        assert result["data"]["status"] == "UNKNOWN"
+        assert result["data"]["reconciled_quiescent"] is False
+        rows = {row["request_id"]: row for row in result["data"]["reconciliation"]}
+        assert rows["wrong"]["status"] == "UNKNOWN"
+        if wrong_first:
+            assert rows["active"] == {"request_id": "active", "status": "UNKNOWN",
+                                      "reason": "PRIOR_OPERATION_LATCH"}
+        else:
+            assert rows["active"]["status"] == active_state
+
+
+@pytest.mark.parametrize("active_state", ["RUNNING", "QUEUED"])
+@pytest.mark.parametrize("wrong_first", [True, False])
+def test_reconciliation_preserves_latch_without_misattributing_later_requests(tmp_path, monkeypatch, active_state, wrong_first):
+    from comsol_mcp._java_worker import JavaWorkerPaths, PersistentJavaWorker
+
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body: frames.append(self.body["request_id"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body: return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            identifier = self.body["request_id"]
+            return json.dumps({"ok": True, "request_id": identifier,
+                               "type": "model" if identifier == "wrong" else "call",
+                               "status": active_state}).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr("comsol_mcp._java_worker.socket.create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    identifiers = ("wrong", "active") if wrong_first else ("active", "wrong")
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": identifier,
+               "kind": "call", "operation_id": "original"}} for identifier in identifiers]
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend, daemon.store = SimpleNamespace(worker=worker), Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    daemon._session_job_events = lambda _job: events
+    daemon._session_worker_event_callback = lambda _record: None
+
+    with worker.operation_context("reconcile"):
+        result = daemon._reconcile({}, events=events, project_id="p", event_count=2,
+                                   last_event_id=2, events_sha256="synthetic")
+    expected_frames = ["wrong"] if wrong_first else ["active", "wrong"]
+    assert frames == expected_frames
+    assert result["data"]["status"] == "UNKNOWN" and result["data"]["reconciled_quiescent"] is False
+    direct = {row["request_id"]: row for row in result["data"]["reconciliation"]}
+    assert direct["wrong"]["status"] == "UNKNOWN"
+    assert direct["active"]["status"] == ("UNKNOWN" if wrong_first else active_state)
+    if wrong_first:
+        assert direct["active"]["reason"] == "PRIOR_OPERATION_LATCH"
+    frames.clear()
+    recovery = daemon._read_session_job_requests(worker, {"job_id": "j", "operation_id": "original"},
+                                                 {"operation_id": "recovery"}, timeout=1)
+    assert frames == expected_frames and recovery["terminal"] is False
+    rows = {row["request_id"]: row for row in recovery["requests"]}
+    assert rows["wrong"]["status"] == "UNKNOWN" and rows["wrong"]["request_type_match"] is False
+    assert rows["active"]["status"] == ("UNKNOWN" if wrong_first else active_state)
+    if wrong_first:
+        assert rows["active"]["reason"] == "PRIOR_OPERATION_LATCH"
+        assert "request_type_match" not in rows["active"] and "error_type" not in rows["active"]
+    else:
+        assert rows["active"]["request_type_match"] is True
+
+
+@pytest.mark.parametrize("mode", ["wrong_type", "RUNNING", "QUEUED"])
+def test_timeout_type_recovered_for_reconcile_and_session_recovery(tmp_path, monkeypatch, mode):
+    from comsol_mcp._java_worker import JavaWorkerPaths, PersistentJavaWorker
+    frames = []
+    class Stream:
+        def write(self, data):
+            self.body = json.loads(data)
+            if "type" in self.body: frames.append(self.body["type"])
+            return len(data)
+        def flush(self): pass
+        def readline(self):
+            if "type" not in self.body: return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            identifier = self.body["request_id"]
+            reply = {"ok": True, "request_id": identifier,
+                     "type": "model" if mode == "wrong_type" and identifier == "wrong" else "call",
+                     "status": mode if mode != "wrong_type" else "RUNNING"}
+            return json.dumps(reply).encode() + b"\n"
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def settimeout(self, *_args): pass
+        def makefile(self, *_args): return Stream()
+    monkeypatch.setattr("comsol_mcp._java_worker.socket.create_connection", lambda *_a, **_kw: Connection())
+    worker = PersistentJavaWorker(JavaWorkerPaths(tmp_path / "comsol", tmp_path / "jdk", project_root=tmp_path),
+                                  state_dir=tmp_path / "worker")
+    worker._port, worker._generation, worker._token = 32123, 1, "synthetic"
+    for identifier in ("active", "wrong"):
+        worker._known_requests[identifier] = {"request_id": identifier, "status": "UNKNOWN", "reason": "rpc_timeout"}
+    events = [{"event": "worker_request", "metadata": {"phase": "submitted", "request_id": identifier,
+               "kind": "call", "operation_id": "original"}} for identifier in ("active", "wrong")]
+    class Store:
+        def update_reconciliation_scoped(self, _job, _project, status, details, **_kwargs):
+            return "UPDATED", {"status": status, **details}
+    daemon = ControlDaemon.__new__(ControlDaemon)
+    daemon.backend, daemon.store = SimpleNamespace(worker=worker), Store()
+    daemon.project_authority = SimpleNamespace(authorize_operation=lambda *_: None)
+    daemon._session_job_events = lambda _job: events
+    daemon._session_worker_event_callback = lambda _record: None
+    result = daemon._reconcile({}, events=events, project_id="p", event_count=2, last_event_id=2, events_sha256="s")
+    recovery = daemon._read_session_job_requests(worker, {"job_id": "j", "operation_id": "original"},
+                                                 {"operation_id": "recover"}, timeout=1)
+    expected = ["RUNNING", "UNKNOWN"] if mode == "wrong_type" else [mode, mode]
+    assert [row["status"] for row in result["data"]["reconciliation"]] == expected
+    assert [row["status"] for row in recovery["requests"]] == expected
+    assert result["data"]["status"] == ("UNKNOWN" if mode == "wrong_type" else "RECONCILING")
+    assert not result["data"]["reconciled_quiescent"] and not recovery["terminal"]
+    assert frames == ["status"] * 4
+
+
 class _RefreshInspectionJava:
     def getFileResourceTags(self): return []
     def getComsolVersion(self): return "6.4.0.293"
@@ -2314,6 +2854,55 @@ def test_fix8_unknown_exception_preserves_model_evidence_for_recovery(tmp_path, 
         unresolved = recovered["data"]["unresolved_items"]
         assert all(item.get("reason") != "ORIGINAL_MODEL_EXECUTION_EVIDENCE_MISSING" for item in unresolved)
         assert any(item.get("reason") == "DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE" for item in unresolved)
+        assert daemon.store.job(job["job_id"])["status"] == "UNKNOWN"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("error_kind", ["contract", "generic"])
+def test_read_exception_preserves_bound_evidence_without_inventing_revision_or_replay(
+        tmp_path, monkeypatch, error_kind):
+    from comsol_mcp._g3_ops import DISPATCH
+
+    daemon, worker, project_id, session_id, context, model_ref = _fix8_session_model(tmp_path, monkeypatch)
+    request_id = "fix10-original-read"
+    calls = []
+    def ambiguous_callback(_worker, _model_tag, _body):
+        calls.append(request_id)
+        worker.event_callback({"phase": "submitted", "request_id": request_id,
+            "operation_id": worker.current_operation_id, "kind": "call", "request_hash": "fix10-read-hash",
+            "metadata": {"method": "isActive"}})
+        worker.request_status[request_id] = {"ok": True, "request_id": request_id,
+            "type": "call", "status": "SUCCEEDED", "result": True}
+        if error_kind == "contract":
+            raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "fixture Worker read uncertain")
+        raise RuntimeError("fixture callback failed")
+    monkeypatch.setitem(DISPATCH, "model.dependencies", ambiguous_callback)
+    request = {"operation": "operation_call", "arguments": {
+        "operation_id": "model.dependencies", "arguments": {"verify_hashes": False}},
+        "execution": {"project_id": project_id, "session_id": session_id, "model_ref": model_ref,
+            "request_id": "fix10-job", "idempotency_key": "fix10-job", "rpc_timeout_s": 5,
+            "expected_revision": 0}}
+    try:
+        result = daemon.dispatch(request)
+        assert result["success"] is False, result
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"]["safe_retry"] is False
+        assert result["execution"]["model_ref"] == model_ref
+        assert result["execution"]["revision"] == 0 and result["execution"]["dirty"] is True
+        job = daemon.store.job(result["execution"]["job_id"])
+        assert job["status"] == job["operation"]["status"] == "UNKNOWN"
+        saved = daemon.store.get_metadata("sessions", session_id)["models"]["Model"]
+        assert saved["revision"] == 0 and saved["dirty"] is True and saved["fingerprint"] is None
+        recovered = daemon.dispatch(_session_mutation_request(
+            "session.recover", project_id, session_id, "fix10-recover"))
+        assert recovered["success"] is True, recovered
+        reasons = [item.get("reason") for item in recovered["data"]["unresolved_items"]]
+        assert "ORIGINAL_MODEL_EXECUTION_EVIDENCE_MISSING" not in reasons
+        assert "MODEL_REVISION_TRANSITION_NOT_PROVEN" not in reasons
+        assert "EXPECTED_MODEL_REVISION_MISSING" not in reasons
+        assert "DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE" in reasons
+        assert recovered["data"]["replayed_requests"] == 0 and calls == [request_id]
         assert daemon.store.job(job["job_id"])["status"] == "UNKNOWN"
     finally:
         daemon.close()
@@ -4670,6 +5259,8 @@ def test_interrupted_start_refuses_to_clear_existing_server_or_worker_identity(t
             },
         )
         source = _interrupted_session_start(daemon, project_id, session_id, lifecycle=lifecycle)
+        saved_lifecycle = daemon.session_lifecycle.get(project_id, session_id)
+        assert saved_lifecycle == {**lifecycle, "updated_at": saved_lifecycle["updated_at"]}
         daemon._observe_session_start_quiescence = lambda *_args: pytest.fail(
             "existing lifecycle identities must not be cleared or treated as legacy"
         )
@@ -4683,7 +5274,7 @@ def test_interrupted_start_refuses_to_clear_existing_server_or_worker_identity(t
         assert any(item.get("reason") == "SESSION_LIFECYCLE_NOT_INTERRUPTED_START"
                    for item in recovered["data"]["unresolved_items"])
         current = daemon.session_lifecycle.get(project_id, session_id)
-        assert current == lifecycle
+        assert current == saved_lifecycle
         assert daemon.store.session_lifecycle_recovery_resolution(source["job_id"]) is None
     finally:
         daemon.close()
@@ -4757,6 +5348,43 @@ def test_session_reconnect_disconnected_health_conflict_is_unknown_without_worke
         assert worker.close_calls == 0
         with pytest.raises(SessionContextMissing):
             daemon.session_registry.get(project_id, session_id)
+    finally:
+        daemon.close()
+
+
+def test_session_reconnect_keeps_unknown_health_before_attach(tmp_path, monkeypatch):
+    from comsol_mcp._java_worker import JavaWorkerError
+
+    worker = _InjectedConnectWorker()
+    daemon, project_id = _connect_daemon(tmp_path, worker)
+    try:
+        connected = daemon.dispatch(_connect_request(project_id, "connect-before-unknown-health"))
+        assert connected["success"] is True
+        session_id = connected["data"]["session_id"]
+        disconnected = daemon.dispatch(_session_mutation_request(
+            "session.disconnect", project_id, session_id, "disconnect-before-unknown-health"))
+        assert disconnected["success"] is True
+        original_metadata = worker.runtime_metadata
+        health_calls = []
+        def metadata():
+            health_calls.append("health")
+            if len(health_calls) == 2:
+                raise JavaWorkerError("health unresolved", reply={
+                    "status": "HEALTHY", "execution_state_unknown": True, "instance_id": "worker-fixture-1"})
+            return original_metadata()
+        monkeypatch.setattr(worker, "runtime_metadata", metadata)
+        connect_calls = worker.connect_calls
+        result = daemon.dispatch(_session_mutation_request(
+            "session.reconnect", project_id, session_id, "reconnect-unknown-health"))
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"]["execution_state_unknown"] is True
+        assert result["error"]["safe_retry"] is False
+        assert result["data"]["state"] == "UNKNOWN"
+        assert daemon.session_lifecycle.get(project_id, session_id)["state"] == "UNKNOWN"
+        assert daemon._session_worker_handles[(project_id, session_id)] is worker
+        assert worker.connect_calls == connect_calls
+        assert health_calls == ["health", "health"]
     finally:
         daemon.close()
 
@@ -5550,7 +6178,7 @@ def test_job_reconcile_uses_durable_registered_worker_epoch(tmp_path):
 
         def status(self, identifier):
             self.calls.append(identifier)
-            return {"request_id": identifier, "status": "SUCCEEDED"}
+            return {"ok": True, "request_id": identifier, "type": "call", "status": "SUCCEEDED", "result": None}
 
     daemon, project_id = _engine_daemon(tmp_path)
     default_worker = Worker("default")
@@ -5575,7 +6203,7 @@ def test_job_reconcile_uses_durable_registered_worker_epoch(tmp_path):
         )
         job_id = record["job_id"]
         daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "bound-worker-call", "phase": "submitted",
+            "request_id": "bound-worker-call", "phase": "submitted", "kind": "call",
         })
         daemon.store.update_job(job_id, "UNKNOWN")
 

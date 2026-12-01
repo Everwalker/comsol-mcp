@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any, Mapping
@@ -84,6 +85,8 @@ def build_initial_stage_fixture(
         "submitted": [], "model_handles": [],
     }
     transport_requests: list[dict[str, Any]] = []
+    transport_operation_ids: list[str | None] = []
+    transport_lock = threading.Lock()
 
     def handle(name: str, java_type: str = "Object") -> dict[str, Any]:
         return {"$worker_handle": name, "generation": worker_generation, "java_type": java_type}
@@ -97,7 +100,10 @@ def build_initial_stage_fixture(
             raise AssertionError(
                 "the initial-stage fixture refuses source-bound/code execution requests"
             )
-        transport_requests.append(dict(body))
+        context = getattr(worker._operation_context, "value", None)
+        with transport_lock:
+            transport_requests.append(dict(body))
+            transport_operation_ids.append(context[0] if context else None)
         kind = body["type"]
         if (fault == "unknown_after_eval" and kind == "call"
                 and body.get("method") == "getStrictFieldReadback"):
@@ -176,7 +182,7 @@ def build_initial_stage_fixture(
                     }
                 elif method == "solveFor": result = True
                 elif method == "getDoubleArray" and args == ["tlist"]:
-                    if fault in {"tlist_timeout", "tlist_unknown"}:
+                    if fault == "tlist_timeout":
                         raise JavaWorkerTimeout("fixture lost the optional tlist property response after dispatch")
                     if fault == "tlist_success":
                         result = [0.0, 1.0]
@@ -186,7 +192,7 @@ def build_initial_stage_fixture(
                                    else "IllegalArgumentException: unrelated study property cannot be read as a double array")
                         failure_reply = {
                             "code": "ENGINE_CALL_FAILED", "message": message,
-                            "execution_state_unknown": True,
+                            "execution_state_unknown": fault in {"tlist_unknown", "tlist_unrelated_failure"},
                         }
                 else: result = None
             elif receiver == "solver-list":
@@ -392,6 +398,8 @@ def build_initial_stage_fixture(
                                   "getNumVertex", "getElem", "getElemEntity", "getSolverSequences",
                                   "getFilePath"}:
                     raise AssertionError(f"unhandled fake Worker call: {receiver}.{method}{args}")
+        if kind == "health":
+            return {"ok": True, "status": "HEALTHY", **result}
         response = ({"ok": False, "status": "FAILED", "type": kind,
                      "generation": worker_generation, "failure": failure_reply}
                     if isinstance(failure_reply, Mapping)
@@ -474,6 +482,7 @@ def build_initial_stage_fixture(
     if defined.get("success") is not True:
         return {"daemon": daemon, "service": service, "worker": worker, "project_id": project_id,
                 "model_ref": model_ref, "execution": execution, "transport_requests": transport_requests,
+                "transport_operation_ids": transport_operation_ids,
                 "stage_id": stage_id, "definition": definition,
                 "stage_define_execution": define_execution, "public_dispatches": public_dispatches,
                 "defined": defined, "result": None, "attempt": None}
@@ -598,6 +607,7 @@ def build_initial_stage_fixture(
     attempt = attempts[-1] if attempts else None
     return {"daemon": daemon, "service": service, "worker": worker, "project_id": project_id,
             "model_ref": model_ref, "execution": execution, "transport_requests": transport_requests,
+            "transport_operation_ids": transport_operation_ids,
             "stage_id": stage_id, "definition": definition,
             "stage_define_execution": define_execution, "stage_run_execution": run_execution,
             "public_dispatches": public_dispatches,

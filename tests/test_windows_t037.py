@@ -33,6 +33,28 @@ def parsed_profile(**overrides):
     )
 
 
+@pytest.mark.parametrize("alter_argv", [False, True])
+def test_g2_reconstructs_server_argv_with_original_factory(monkeypatch, tmp_path, alter_argv):
+    from comsol_mcp import _g2_isolation as isolation
+    from comsol_mcp import _session_server
+    from tests.test_windows_g2_session_handle import _completed_native_pair
+
+    values = _completed_native_pair(monkeypatch, tmp_path)
+    _profile, _api, factory, _server, _worker_process, owner, _worker_owner, backend, worker, service, context = values
+    calls = []
+    def reconstruct(_directories, **kwargs):
+        calls.append(kwargs.get("process_factory"))
+        return list(owner.argv) + (["unexpected"] if alter_argv else [])
+    monkeypatch.setattr(_session_server, "build_server_command", reconstruct)
+    if alter_argv:
+        with pytest.raises(ExecutionContractError):
+            isolation.verify_session_owned_server(context, backend=backend, worker=worker, service=service)
+    else:
+        proof = isolation.verify_session_owned_server(context, backend=backend, worker=worker, service=service)
+        assert proof["verified"] is True
+    assert calls == [factory]
+
+
 def test_profile_parser_accepts_only_closed_intent_schema():
     profile = parsed_profile()
     assert profile.profile_id == "comsol-t037-test"

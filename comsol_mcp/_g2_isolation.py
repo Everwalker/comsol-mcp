@@ -1062,6 +1062,7 @@ def _verify_windows_session_owned_server(context: Any, *, backend: Any, worker: 
     expected_server_argv = build_server_command(
         directories, platform_name="win32", validate_launcher=False,
         server_np=server_identity.server_np,
+        process_factory=server_owner.session_factory,
     )
     if (server_owner.argv != tuple(expected_server_argv)
             or server_identity.launch_argv_sha256 != _sha256_argv(expected_server_argv)

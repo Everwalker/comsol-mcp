@@ -595,7 +595,7 @@ def _engine_identity(worker: Any, log: "_CallLog | None" = None) -> dict[str, An
 
 
 def _worker_identity(worker: Any) -> dict[str, Any]:
-    """Optional, non-secret Worker identity; a failure is reported, not raised.
+    """Optional, non-secret Worker identity; unresolved state is propagated.
 
     Endpoint host/port are deliberately dropped from ``runtime_metadata()``:
     they identify the connection, not the runtime capability this operation
@@ -607,6 +607,8 @@ def _worker_identity(worker: Any) -> dict[str, Any]:
     try:
         raw = probe()
     except Exception as exc:  # noqa: BLE001 - optional evidence
+        if getattr(exc, "execution_state_unknown", False) is True:
+            raise
         return {"available": False, "reason": "runtime_metadata() failed", "error": error_code_of(exc)}
     if not isinstance(raw, Mapping):
         return {"available": False, "reason": "runtime_metadata() did not return an object", "error": None}

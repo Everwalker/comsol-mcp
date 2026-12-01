@@ -161,6 +161,8 @@ def owned_server_preferences_directory(
     process_identity: OwnedServerProcessIdentity,
     *,
     platform_name: str | None = None,
+    server_handle: ManagedServerHandle | None = None,
+    process_factory: Any = None,
 ) -> Path:
     """Resolve the existing preference directory for this exact owned Server.
 
@@ -194,6 +196,7 @@ def owned_server_preferences_directory(
         command = build_server_command(
             directories, platform_name=platform_name or sys.platform,
             validate_launcher=False, server_np=process_identity.server_np,
+            process_factory=process_factory,
         )
         expected_executable = Path(command[0]).resolve(strict=True)
         observed_executable = Path(process_identity.executable).resolve(strict=True)
@@ -201,6 +204,45 @@ def owned_server_preferences_directory(
             raise OwnedServerError("owned Server process belongs to a different session or runtime path")
         selected_platform = platform_name or sys.platform
         if selected_platform in {"win32", "nt", "windows"}:
+            if _t037_network_intent(process_factory) is not None:
+                from ._windows_t037 import _native_g2_session_launch_owner
+
+                owner = (_native_g2_session_launch_owner(server_handle.process)
+                         if isinstance(server_handle, ManagedServerHandle) else None)
+                manifest = getattr(getattr(process_factory, "profile", None), "prepared_launch", None)
+                rows = ([row for row in manifest.vendor_files if row.get("role") == "server_image"]
+                        if manifest is not None else [])
+                argv_digest = hashlib.sha256(json.dumps(
+                    command, ensure_ascii=False, separators=(",", ":"),
+                ).encode("utf-8")).hexdigest()
+                if (owner is None or server_handle.retired or owner.role != "server"
+                        or owner.session_factory is not process_factory
+                        or process_factory.session_id != session_id
+                        or owner.process._owner is not server_handle
+                        or server_handle.process_identity != process_identity
+                        or server_handle.runtime_id != runtime.runtime_id
+                        or process_identity.runtime_id != runtime.runtime_id
+                        or server_handle.directories != directories
+                        or owner.pid != process_identity.pid
+                        or server_handle.start_epoch_ms != process_identity.start_epoch_ms
+                        or process_identity.birth != f"start_epoch_ms:{process_identity.start_epoch_ms}"
+                        or owner.birth_filetime_100ns // 10000 - 11644473600000 != process_identity.start_epoch_ms
+                        or tuple(command) != owner.argv or tuple(command) != server_handle.launch_argv
+                        or argv_digest != owner.argv_sha256 or argv_digest != process_identity.launch_argv_sha256
+                        or ntpath.normcase(owner.image_path) != ntpath.normcase(str(command[0]))
+                        or ntpath.normcase(server_handle.executable) != ntpath.normcase(str(command[0]))
+                        or len(rows) != 1 or rows[0].get("target") != manifest.server_image
+                        or rows[0].get("source_sha256") != owner.profile.server_image_sha256
+                        or rows[0].get("target_sha256") != owner.profile.server_image_sha256
+                        or owner.image_sha256 != owner.profile.server_image_sha256
+                        or process_identity.executable_sha256 != owner.image_sha256
+                        or _sha256(expected_executable) != owner.image_sha256):
+                    raise OwnedServerError("prepared T037 Server owner, manifest, image or argv does not match")
+                birth, exited = owner.api.process_times(owner.process_handle)
+                if (birth != owner.birth_filetime_100ns or exited is not None
+                        or owner.process.poll() is not None):
+                    raise OwnedServerError("prepared T037 Server original handle is not live")
+                return preferences_real
             runtime_executable = (
                 Path(runtime.installation_root).resolve(strict=True)
                 / "bin" / "win64" / "comsolmphserver.exe"

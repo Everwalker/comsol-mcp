@@ -777,7 +777,7 @@ def test_initial_acceptance_requires_failed_status_for_known_tlist_terminal(tmp_
 
 
 @pytest.mark.parametrize("fault", [
-    "tlist_timeout", "tlist_request_id_mismatch", "tlist_unrelated_failure",
+    "tlist_timeout", "tlist_request_id_mismatch", "tlist_unknown", "tlist_unrelated_failure",
 ])
 def test_optional_tlist_probe_does_not_hide_unknown_or_unrelated_worker_failures(tmp_path, fault):
     value = build_initial_stage_fixture(tmp_path, fault=fault, runner_profile=True)
@@ -791,7 +791,12 @@ def test_optional_tlist_probe_does_not_hide_unknown_or_unrelated_worker_failures
         submitted = [row for row in value["transport_requests"]
                      if row.get("type") == "call" and row.get("method") == "getDoubleArray"
                      and row.get("args") == ["tlist"]]
-        assert len(submitted) == 3
+        assert len(submitted) == 1
+        index = value["transport_requests"].index(submitted[0])
+        operation_id = value["transport_operation_ids"][index]
+        assert operation_id is not None
+        assert operation_id not in value["transport_operation_ids"][index + 1:]
+        assert not any(row.get("type") == "call" for row in value["transport_requests"][index + 1:])
         job = value["daemon"].store.operation_job(attempt["operation_id"])
         assert isinstance(job, dict) and isinstance(job.get("job_id"), str)
         events = value["daemon"].store.events(job["job_id"], limit=1000)
@@ -809,6 +814,8 @@ def test_optional_tlist_probe_does_not_hide_unknown_or_unrelated_worker_failures
                       and isinstance(row["metadata"].get("reply"), dict)]
             assert failed
             assert all(row["metadata"]["reply"].get("status") == "FAILED"
+                       for row in failed)
+            assert all(row["metadata"]["reply"]["failure"]["execution_state_unknown"] is True
                        for row in failed)
     finally:
         value["daemon"].close()
@@ -870,7 +877,8 @@ def test_public_solver_inspect_stays_read_only_and_rejects_ticket_flags(tmp_path
         assert flagged["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
         assert flagged["error"]["details"]["cause_code"] == "INVALID_REQUEST"
         assert flagged["error"]["details"]["witness"]["engine_calls"] == 0
-        assert state.revision == revision and state.dirty is False
+        assert state.revision == revision and state.dirty is True
+        assert state.fingerprint is None
         assert sum(row.get("type") == "call" and row.get("method") == "getVariablesXmeshReadback"
                    for row in value["transport_requests"]) == 1
     finally:

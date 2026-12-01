@@ -31,6 +31,27 @@ from comsol_mcp._operation_store import OperationStore
 from comsol_mcp._runtime_installation import runtime_id_for_root
 
 
+def test_dependencies_geometry_inventory_uses_strict_model_entity_getter(tmp_path, monkeypatch):
+    from comsol_mcp import _g3_model_delivery as delivery, _g3_w13
+    from tests import test_g3_w14 as geom_fixture
+
+    feature = geom_fixture.feature_node("imp1", "Import")
+    geom = geom_fixture.geometry("geom1", features={"imp1": feature})
+    worker, model, _component = geom_fixture.world(geometries={"geom1": geom})
+    model.java = model
+    model.getFileResourceInventory = lambda: []
+    monkeypatch.setattr(delivery, "_model_component_details",
+                        lambda *_: ([{"tag": "comp1", "geometries": ["geom1"]}], []))
+    monkeypatch.setattr(_g3_w13, "function_list", lambda *_: {"functions": []})
+    report = delivery._dependencies_report(worker, "Model", {
+        "project_root": str(tmp_path), "project_id": "project", "model_ref": {},
+    }, verify_hashes=False)
+
+    assert report["coverage"]["geometry_import_features"] == "PASS_SCOPED"
+    assert ("isActive", ()) in feature.calls
+    assert not any(method == "active" for method, _args in feature.calls)
+
+
 class _Java:
     def __init__(self, tag, path=""):
         self._tag = tag

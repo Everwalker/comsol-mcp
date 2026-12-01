@@ -573,6 +573,21 @@ def test_study_computation_metadata_getters_are_read_only(method):
     assert is_mutation_call(method, args=()) is False
 
 
+@pytest.mark.parametrize("method,args", [
+    ("getFileResourceInventory", ()), ("varnames", ()),
+    ("getAllowedPropertyValues", ("filename",)),
+])
+def test_dependency_inventory_only_classifies_confirmed_getter_signatures(method, args):
+    assert is_mutation_call(method, args=args) is False
+    assert is_mutation_call(method, args=(*args, "extra")) is True
+    assert is_mutation_call(method, args=args, command="trusted_code") is True
+    if method == "getAllowedPropertyValues":
+        assert is_mutation_call(method, args=()) is True
+        assert is_mutation_call(method, args=(123,)) is True
+    assert is_mutation_call("unknownDependencyGetter", args=()) is True
+    assert is_mutation_call("active", args=(False,)) is True
+
+
 def test_model_is_a_getter_without_arguments_and_setter_with_model_argument():
     assert is_mutation_call("model", args=()) is False
     assert is_mutation_call("model", args=("comp1",)) is True
