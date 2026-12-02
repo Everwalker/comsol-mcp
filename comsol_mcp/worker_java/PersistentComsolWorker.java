@@ -457,11 +457,20 @@ public final class PersistentComsolWorker {
       if (t.getCause() != null && !failure.containsKey("cause_chain"))
         failure.put("cause_chain", throwableChain(t.getCause(), progressLogPath));
       if ("NON_FINITE_JSON_VALUE".equals(t.code)) {
-        // The native call already ran; the result could not be published as
-        // JSON, so the caller must retain the dispatched operation as unknown.
-        failure.put("execution_state_unknown", true);
-        failure.put("post_dispatch", true);
-        failure.put("serialization_failed", true);
+        List<?> args = request.get("args") instanceof List<?> ? (List<?>) request.get("args") : Collections.emptyList();
+        Object target = handles.get(string(request.get("handle")));
+        if (isDeterministicNodePropertyNumericRead(string(request.get("type")), string(request.get("method")), args, target)) {
+          // The typed getter was dispatched, but it cannot mutate this node.
+          // Keep post-dispatch provenance while reporting a determinate failure.
+          failure.put("execution_state_unknown", false);
+          failure.put("post_dispatch", true);
+          failure.put("non_finite_property_read", true);
+        } else {
+          // Other dispatched results retain the conservative UNKNOWN boundary.
+          failure.put("execution_state_unknown", true);
+          failure.put("post_dispatch", true);
+          failure.put("serialization_failed", true);
+        }
       }
       state.fail(failure);
     }
@@ -2473,6 +2482,15 @@ public final class PersistentComsolWorker {
     if (value.getClass().isArray()) { int n = Array.getLength(value); List<Object> out = new ArrayList<>(); for (int i=0;i<n;i++) out.add(encode(Array.get(value,i))); return out; }
     if (value instanceof Collection) { List<Object> out = new ArrayList<>(); for (Object v : (Collection<?>) value) out.add(encode(v)); return out; }
     return handle(value);
+  }
+  static boolean isDeterministicNodePropertyNumericRead(String command, String method,
+                                                        List<?> args, Object target) {
+    if (!"call".equals(command) || target == null
+        || !("getDouble".equals(method) || "getDoubleArray".equals(method)
+             || "getDoubleMatrix".equals(method))
+        || args == null || args.size() != 1
+        || !(args.get(0) instanceof String) || ((String) args.get(0)).isEmpty()) return false;
+    return com.comsol.model.PropFeature.class.isInstance(target);
   }
   private Map<String, Object> codecSelftest() {
     List<Object> values = Arrays.asList(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,

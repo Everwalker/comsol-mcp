@@ -152,15 +152,13 @@ def test_g3_inspectors_refuse_missing_remote_children_before_get(tmp_path, opera
         assert _worker_failure_unknown(raised.value)
         assert calls[-1][1:3] == ("children", "tags")
     elif operation == "plot.view_manage":
-        # The existing witness conservatively treats view() as a mutation.
-        # The missing child is not dispatched, but its refusal remains UNKNOWN
-        # until that separate classification is explicitly authorized.
-        with pytest.raises(ExecutionContractError) as raised:
-            run()
-        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
-        assert raised.value.details["cause_code"] == "NODE_NOT_FOUND"
-        assert raised.value.details["witness"]["mutation_method"] == "view"
-        assert raised.value.details["witness"].get("unknown_worker_replies", 0) == 0
+        envelope = run()
+        assert envelope["success"] is False
+        assert envelope["error"]["code"] == "NODE_NOT_FOUND"
+        assert envelope["error"]["stage"] == "validation"
+        witness = envelope["data"]["witness"]
+        assert witness["mutation_issued"] is False
+        assert witness.get("unknown_worker_replies", 0) == 0
     else:
         envelope = run()
         assert envelope["success"] is False and envelope["error"]["code"] == "NODE_NOT_FOUND"

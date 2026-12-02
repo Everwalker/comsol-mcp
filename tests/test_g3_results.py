@@ -1657,7 +1657,8 @@ def test_result_at_points_publishes_native_expression_units_and_verified_complex
 
 def _attached_frequency_tree(*, solver_size=(100, 1), solver_size_multi=(1, 1),
                              names=("freq",), levels=1, level_names=("freq",),
-                             outer_solnums=(), dataset_solution="sol1"):
+                             outer_solnums=(), dataset_solution="sol1",
+                             geom_entity_counts=None):
     return build_tree(
         sdim=2, length_unit="m",
         dataset_props={"solution": dataset_solution, "comp": "comp1", "geom": "geom1"},
@@ -1669,6 +1670,7 @@ def _attached_frequency_tree(*, solver_size=(100, 1), solver_size_multi=(1, 1),
         solver_outer_solnums=outer_solnums,
         solver_type="Parametric", solver_sequence_type="SolverSequence",
         solver_attached=True, complex_=True,
+        geom_entity_counts=geom_entity_counts,
     )
 
 
@@ -1795,10 +1797,14 @@ def test_attached_stationary_count_malformed_or_drifting_refuses_before_getdata(
         nodes = tree.stationary_count_nodes
         assert nodes and not any("getData" in node.methods() for node in nodes)
         return
-    result, nodes = _run_stationary_count_points(monkeypatch, tree)
-    assert result["status"]["ok"] is False
-    assert result["result_budget"]["records"][0]["getdata_called"] is False
-    assert not any("getData" in node.methods() for node in nodes)
+    with pytest.raises(PreWriteRefusal) as info:
+        _run_stationary_count_points(monkeypatch, tree)
+    assert info.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert info.value.details.get("mutation_issued") is False
+    assert info.value.details.get("getdata_called") is False
+    assert not tree.stationary_count_nodes
+    assert "create" not in tree.numerical.methods()
+    assert not any(node.methods() & {"run", "getData"} for node in tree.stationary_count_nodes)
 
 
 @pytest.mark.parametrize("mutation", [
@@ -1829,18 +1835,17 @@ def test_result_at_points_rejects_attached_frequency_multistate_or_wrong_binding
             })
         assert not created
         return
-    result = results.result_at_points(tree.worker, "Model", {
-        "points": [[0.0, 0.0]], "coordinate_unit": "m",
-        "spec": {"expressions": ["ewfd.Ez"], "solution": {"dataset": "dset1"},
-                 "complex_mode": "preserve"},
-    })
-    assert result["status"]["ok"] is False
-    assert result["result_budget"]["status"] == "BLOCKED"
-    assert result["result_budget"]["records"][0]["reason_code"] == "SOLUTION_AXES_UNVERIFIED"
-    assert result["result_budget"]["records"][0]["getdata_called"] is False
-    assert result["solution_axes"]["pair_mapping_complete"] is False
-    assert result["solution_axes"]["numeric_count_observation"]["status"] == "UNVERIFIED"
-    assert created and "getData" not in created[0].methods()
+    with pytest.raises(PreWriteRefusal) as refusal:
+        results.result_at_points(tree.worker, "Model", {
+            "points": [[0.0, 0.0]], "coordinate_unit": "m",
+            "spec": {"expressions": ["ewfd.Ez"], "solution": {"dataset": "dset1"},
+                     "complex_mode": "preserve"},
+        })
+    assert refusal.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert refusal.value.details.get("mutation_issued") is False
+    assert not created
+    assert "create" not in tree.numerical.methods()
+    assert not any(node.methods() & {"run", "getData"} for node in created)
 
 
 @pytest.mark.parametrize(
@@ -1885,20 +1890,17 @@ def test_result_at_points_does_not_treat_non_single_stored_binding_as_axis_proof
 
     monkeypatch.setattr(FInterp, "setInterpolationCoordinates", set_interpolation_coordinates,
                         raising=False)
-    result = results.result_at_points(tree.worker, "Model", {
-        "points": [[0.0, 0.0]], "coordinate_unit": "m",
-        "spec": {"expressions": ["ewfd.normE"],
-                 "solution": {"dataset": "dset1"}},
-    })
-
-    assert result["status"]["ok"] is False
-    assert result["result_budget"]["status"] == "BLOCKED"
-    record = result["result_budget"]["records"][0]
-    assert record["reason_code"] == "SOLUTION_AXES_UNVERIFIED"
-    assert record["getdata_called"] is False
-    assert result["solution_axes"]["pair_mapping_complete"] is False
-    assert result["solution_axes"]["numeric_count_observation"]["status"] == "UNVERIFIED"
-    assert created and "getData" not in created[0].methods()
+    with pytest.raises(PreWriteRefusal) as refusal:
+        results.result_at_points(tree.worker, "Model", {
+            "points": [[0.0, 0.0]], "coordinate_unit": "m",
+            "spec": {"expressions": ["ewfd.normE"],
+                     "solution": {"dataset": "dset1"}},
+        })
+    assert refusal.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert refusal.value.details.get("mutation_issued") is False
+    assert not created
+    assert "create" not in tree.numerical.methods()
+    assert not any(node.methods() & {"run", "getData"} for node in created)
 
 
 # ---------------------------------------------------------------------------
@@ -3152,6 +3154,75 @@ def test_result_evaluate_stationary_singleton_survives_rejected_empty_outer_diag
     assert tree.numerical.items == {}
 
 
+def test_result_evaluate_stationary_count_only_preserves_two_aggregate_values() -> None:
+    """A verified numeric count preserves each aggregate result without tuple axes."""
+    tree = _stationary_count_tree(2)
+    info = tree.solver.solution_info
+    # Match the live SolutionInfo API surface used by the singleton regression;
+    # no outer/inner mapping is supplied or published by this count-only case.
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+
+    def rejected_get_solnums(*args: Any) -> Any:
+        info._guard("getSolnums", args)
+        raise _UnknownSolutionFlError()
+
+    info.getSolnums = rejected_get_solnums
+    nodes: list[_StationaryAggregateFeature] = []
+
+    def factory(tag: str, *args: Any) -> _StationaryAggregateFeature:
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        node.values = [[[12.5], [87.25]]]
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+
+    result = results.result_evaluate(tree.worker, "Model", _t07_stationary_aggregate_body())
+
+    assert result["status"]["ok"] is True, result["status"]
+    observation = result["solution_axes"]["numeric_count_observation"]
+    assert observation["status"] == "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT"
+    assert observation["numeric_solution_count"] == 2
+    assert "getSolnums" not in tree.engine_methods()
+    assert result["solution_axes"]["count_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert result["solution_axes"]["pair_mapping_complete"] is False
+    assert result["solution_axes"]["outer"] == result["solution_axes"]["inner"] == []
+    assert result["field_array"] is None
+    assert result["values"] == [[[12.5], [87.25]]]
+    assert nodes and "getData" in nodes[0].methods()
+    assert result["cleanup"]["removed"] is True
+
+
+def test_result_evaluate_stationary_count_only_rejects_aggregate_row_count_mismatch() -> None:
+    """A count-only aggregate cannot publish fewer numeric rows than verified."""
+    tree = _stationary_count_tree(2)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+
+    def rejected_get_solnums(*args: Any) -> Any:
+        info._guard("getSolnums", args)
+        raise _UnknownSolutionFlError()
+
+    info.getSolnums = rejected_get_solnums
+    nodes: list[_StationaryAggregateFeature] = []
+
+    def factory(tag: str, *args: Any) -> _StationaryAggregateFeature:
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        node.values = [[[12.5]]]
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(tree.worker, "Model", _t07_stationary_aggregate_body())
+
+    assert raised.value.code == "FIELD_ARRAY_SHAPE_MISMATCH"
+    assert "getSolnums" not in tree.engine_methods()
+    assert nodes and "getData" in nodes[0].methods()
+    assert tree.numerical.items == {}
+
+
 def test_result_at_points_stationary_singleton_skips_rejected_empty_outer_diagnostic(monkeypatch) -> None:
     tree = _stationary_count_tree(1)
     info = tree.solver.solution_info
@@ -3481,8 +3552,8 @@ def test_result_evaluate_complete_pair_mapping_never_runs_singleton_witness(
         assert witness_method not in called
 
 
-def test_result_evaluate_unverified_witness_keeps_rejected_diagnostic_latch() -> None:
-    """An unverified witness must not suppress the diagnostic or its latch."""
+def test_result_evaluate_unverified_stationary_count_refuses_without_empty_axis_diagnostic() -> None:
+    """An incomplete count remains unavailable without probing getSolnums([])."""
     tree = _stationary_count_tree(2)
     tree.solver.props["getNU"] = 3  # disagrees with getSize()[1] == 2
 
@@ -3496,9 +3567,11 @@ def test_result_evaluate_unverified_witness_keeps_rejected_diagnostic_latch() ->
     tree.numerical.factory = lambda tag, *args: _StationaryAggregateFeature(
         tag, str(args[0]) if args else "AvSurface")
 
-    with pytest.raises(_UnknownSolutionFlError):
+    with pytest.raises(PreWriteRefusal) as raised:
         results.result_evaluate(tree.worker, "Model", _t07_stationary_aggregate_body())
-    assert "getSolnums" in tree.engine_methods()
+    assert raised.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert "getSolnums" not in tree.engine_methods()
+    assert "create" not in tree.numerical.methods()
 
 
 def test_result_solution_binding_ignores_lazy_witness_under_ticket_scope(monkeypatch) -> None:
@@ -3553,7 +3626,7 @@ def test_result_solution_binding_ignores_lazy_witness_under_ticket_scope(monkeyp
         tree.model, "sol1", _empty_outer_singleton_witness=witness)
     assert len(calls) == 1 and calls[0][0] is False
     assert any(e.get("method") == "getOuterSolnum"
-               and "skipped for verified singleton numeric-count read" in str(e.get("message", ""))
+               and "skipped by caller policy" in str(e.get("message", ""))
                for e in binding["read_errors"])
 
 
@@ -3690,8 +3763,29 @@ def test_public_result_evaluate_count_drift_after_getdata_does_not_publish(
     from tools import run_native_w23_saved_mph_diagnostic as runner
 
     tree, nodes = _raw_eval_stationary_fixture(monkeypatch, count=2, point_count=3)
-    reads = iter([2] * 6 + [3] * 2)
-    tree.solver.getNU = lambda *args: tree.solver._guard("getNU", args) or next(reads, 3)
+    native_read_completed = False
+
+    def get_nu(*args):
+        tree.solver._guard("getNU", args)
+        return 3 if native_read_completed else 2
+
+    tree.solver.getNU = get_nu
+    original_factory = tree.numerical.factory
+
+    def factory_after_native_read(tag, kind):
+        node = original_factory(tag, kind)
+        original_get_data = node.getData
+
+        def get_data_then_drift():
+            nonlocal native_read_completed
+            values = original_get_data()
+            native_read_completed = True
+            return values
+
+        node.getData = get_data_then_drift
+        return node
+
+    tree.numerical.factory = factory_after_native_read
     response, daemon, _ref, _project = _dispatch_public_result_evaluate(
         tmp_path,
         monkeypatch,
@@ -3900,12 +3994,14 @@ def test_actual014_count_only_negative_controls_zero_getdata(monkeypatch,mutatio
     elif mutation=='tags_wrong_shape':tree.model.collections['study'].tags=lambda:'std1'
     elif mutation=='last_study_drift':
         values=iter(['std1','std1','missing_study']);tree.solver.study=lambda *args:next(values,'missing_study')
-    try:data=results.result_at_points(tree.worker,'Model',args)
-    except PreWriteRefusal:
-        assert mutation=='wrong_identity';assert not nodes;return
-    assert data['status']['ok'] is False
-    assert data['result_budget']['records'][0]['getdata_called'] is False
-    assert not any('getData' in node.methods() for node in nodes)
+    with pytest.raises(PreWriteRefusal) as refusal:
+        results.result_at_points(tree.worker,'Model',args)
+    assert not nodes
+    if mutation!='wrong_identity':
+        assert refusal.value.code=='SOLUTION_AXES_UNVERIFIED'
+        assert refusal.value.details.get('mutation_issued') is False
+    assert 'create' not in tree.numerical.methods()
+    assert not any(node.methods() & {'run','getData'} for node in nodes)
 
 
 def test_detached_stored_count_path_does_not_require_new_attached_study_membership():
@@ -4056,3 +4152,242 @@ def test_real_public_selector_on_partial_binding_has_zero_create_run_getdata(tmp
     if response.get('execution',{}).get('job_id'):response=runner.science._wait_job(daemon,response,deadline_epoch=time.time()+20,cleanup_reserve_s=1,label='partial-selector',evidence=tmp_path)
     assert response['success'] is False and not nodes
     assert 'complete SolutionInfo mapping' in str(response)
+
+
+# ---------------------------------------------------------------------------
+# result.evaluate bounded singleton aggregate witnesses
+# ---------------------------------------------------------------------------
+
+def _stored_eigenfrequency_singleton_tree(*, lambda_unit="1/m"):
+    return build_tree(
+        sdim=2, length_unit="m",
+        dataset_props={"solution": "sol1", "comp": "comp1", "geom": "geom1"},
+        solver_parameter_names=("lambda",),
+        solver_parameter_rows={1: ((193.4e12,), (-2.5e9,))},
+        solver_parameter_units={"lambda": lambda_unit},
+        solver_size=(100, 1), solver_size_multi=(1, 1),
+        solver_level_names=("lambda",), solver_levels=1, solver_outer_solnums=(),
+        solver_type="Eigenfrequency", solver_sequence_type="Stored",
+        solver_attached=False, complex_=True, geom_entity_counts=(3, 3, 1),
+    )
+
+
+def _singleton_aggregate_body():
+    body = _t07_stationary_aggregate_body()
+    body["spec"]["units"] = ["K"]
+    return body
+
+
+@pytest.mark.parametrize(("kind", "expected_status", "solution_unit"), [
+    ("stored", "VERIFIED_SINGLE_STORED_NUMERIC_COUNT", "1/m"),
+    ("parametric", "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT", "Hz"),
+])
+def test_result_evaluate_accepts_supported_singleton_count_aggregate_without_axes(
+    kind, expected_status, solution_unit,
+):
+    tree = (_stored_eigenfrequency_singleton_tree() if kind == "stored"
+            else _attached_frequency_tree(geom_entity_counts=(3, 3, 1)))
+    nodes = []
+
+    def factory(tag, *args):
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        node.props["unit"] = ["K"]
+        node.values = [[[12.5]]]
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+    result = results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    observation = result["solution_axes"]["numeric_count_observation"]
+    assert result["status"]["ok"] is True, result["status"]
+    assert observation["status"] == expected_status
+    assert observation["numeric_solution_count"] == 1
+    assert observation["solution_axes_pair_mapping_complete"] is False
+    assert observation["observation"]["parameter_rows"][0]["unit"] == solution_unit
+    assert observation["observation"]["count_recheck"]["get_size"] == [100, 1]
+    if kind == "parametric":
+        assert observation["attached_study_membership"]["status"] == "VERIFIED"
+        assert observation["attached_study_membership"]["tags_stable"] is True
+    assert result["solution_axes"]["pair_mapping_complete"] is False
+    assert result["solution_axes"]["outer"] == result["solution_axes"]["inner"] == []
+    assert result["solution_axes"]["count_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert result["field_array"] is None
+    assert result["expression_units"] == {"u": "K"}
+    assert result["values"] == [[[12.5]]]
+    assert nodes and "getData" in nodes[0].methods()
+    assert result["cleanup"]["removed"] is True
+    assert tree.numerical.items == {}
+
+
+@pytest.mark.parametrize("kind", ["stored", "parametric"])
+def test_result_evaluate_incomplete_singleton_unit_witness_creates_no_feature(kind):
+    tree = (_stored_eigenfrequency_singleton_tree(lambda_unit="") if kind == "stored"
+            else _attached_frequency_tree())
+    if kind == "parametric":
+        tree.solver.solution_info.units["freq"] = "MHz"
+    info = tree.solver.solution_info
+    info.getSolnums = lambda names: info._guard("getSolnums", (names,)) or []
+
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    assert raised.value.code == "SOLUTION_AXES_UNVERIFIED"
+    assert raised.value.details.get("mutation_issued") is False
+    assert "create" not in tree.numerical.methods()
+    assert tree.numerical.items == {}
+
+
+@pytest.mark.parametrize("drift", ["count", "dataset_solution"])
+def test_result_evaluate_singleton_count_or_dataset_drift_refuses_before_create(
+    monkeypatch, drift,
+):
+    tree = _stored_eigenfrequency_singleton_tree()
+    tree.solver.solution_info.getSolnums = lambda names: []
+
+    if drift == "count":
+        original = results._single_stored_solution_count_observation
+        calls = 0
+
+        def drift_count(model, binding, solution_tag):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                tree.solver.props["getSize"] = [100, 2]
+            return original(model, binding, solution_tag)
+
+        monkeypatch.setattr(results, "_single_stored_solution_count_observation", drift_count)
+    else:
+        original = results._resolve_dataset_binding
+        calls = 0
+
+        def drift_dataset(model, dataset_tag, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                tree.datasets.items["dset1"].props["solution"] = "missing_solution"
+            return original(model, dataset_tag, **kwargs)
+
+        monkeypatch.setattr(results, "_resolve_dataset_binding", drift_dataset)
+
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    assert raised.value.code == "SOLUTION_COUNT_DRIFT"
+    assert raised.value.details.get("mutation_issued") is False
+    assert "create" not in tree.numerical.methods()
+    assert tree.numerical.items == {}
+
+
+def test_result_evaluate_parametric_study_membership_drift_refuses_before_create(
+    monkeypatch,
+):
+    tree = _attached_frequency_tree()
+    original = results._single_stored_solution_count_observation
+    calls = 0
+
+    def drift_study(model, binding, solution_tag):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            tree.studies.tags = lambda: ["other_study"]
+        return original(model, binding, solution_tag)
+
+    monkeypatch.setattr(results, "_single_stored_solution_count_observation", drift_study)
+
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    assert raised.value.code == "SOLUTION_COUNT_DRIFT"
+    assert raised.value.details.get("mutation_issued") is False
+    assert "create" not in tree.numerical.methods()
+    assert tree.numerical.items == {}
+
+
+def test_result_evaluate_singleton_identity_drift_before_native_read_skips_getdata(
+    monkeypatch,
+):
+    tree = _stored_eigenfrequency_singleton_tree()
+    nodes = []
+    original = results._single_stored_solution_count_observation
+    calls = 0
+
+    def drift_identity(model, binding, solution_tag):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            tree.solver.props["getSequenceType"] = "UnknownSequence"
+        return original(model, binding, solution_tag)
+
+    monkeypatch.setattr(results, "_single_stored_solution_count_observation", drift_identity)
+
+    def factory(tag, *args):
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    assert raised.value.code == "SOLUTION_COUNT_DRIFT"
+    assert nodes and "getData" not in nodes[0].methods()
+    assert tree.numerical.items == {}
+
+
+def test_result_evaluate_singleton_count_drift_after_native_read_refuses_publish():
+    tree = _stored_eigenfrequency_singleton_tree()
+    nodes = []
+
+    def factory(tag, *args):
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        original_get_data = node.getData
+
+        def drift_after_read():
+            values = original_get_data()
+            tree.solver.props["getSize"] = [100, 2]
+            return values
+
+        node.getData = drift_after_read
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+    assert raised.value.code == "SOLUTION_COUNT_DRIFT"
+    assert raised.value.details.get("native_read_completed") is True
+    assert nodes and "getData" in nodes[0].methods()
+    assert tree.numerical.items == {}
+
+
+def test_result_evaluate_singleton_witness_does_not_enable_outer_selector():
+    tree = _stored_eigenfrequency_singleton_tree()
+    body = _singleton_aggregate_body()
+    body["spec"]["solution"]["outer"] = 1
+
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", body)
+
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert "create" not in tree.numerical.methods()
+    assert tree.numerical.items == {}
+
+
+def test_result_evaluate_singleton_native_unknown_remains_unknown():
+    tree = _stored_eigenfrequency_singleton_tree()
+
+    def factory(tag, *args):
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+
+        def unknown_get_data():
+            node._guard("getData", ())
+            raise _UnknownSolutionFlError()
+
+        node.getData = unknown_get_data
+        return node
+
+    tree.numerical.factory = factory
+    with pytest.raises(_UnknownSolutionFlError):
+        results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())

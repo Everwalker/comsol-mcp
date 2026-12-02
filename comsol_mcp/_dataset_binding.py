@@ -433,8 +433,16 @@ def resolve_dataset_binding(model: Any, dataset_tag: str,
         resolved["error"] = mismatch
         resolved["binding_complete"] = False
     resolved["requested_solution"] = requested_solution
+    chain_types = []
+    for tag in resolved.get("dataset_chain", []):
+        node_binding = cache.get(tag)
+        chain_types.append({
+            "tag": tag,
+            "type": node_binding.get("dataset_type") if isinstance(node_binding, Mapping) else None,
+        })
     resolved["provenance"] = {
         "dataset_tags": list(dataset_tags),
+        "dataset_chain_types": chain_types,
         "solution_tags": list(sol_tags) if sol_tags is not None else None,
         "read_only": True,
         "mutation_methods_called": [],

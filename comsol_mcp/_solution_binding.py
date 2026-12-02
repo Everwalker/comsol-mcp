@@ -167,7 +167,14 @@ class SolutionBinding:
         # A failed engine read is not evidence that the axis is absent.
         raw = getter()
         if raw is None:
-            errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "engine returned no outer labels"})
+            skip_diagnostic = _skip_empty_outer_tuple_diagnostic
+            if not skip_diagnostic and _empty_outer_singleton_witness is not None:
+                skip_diagnostic = bool(_empty_outer_singleton_witness())
+            message = (
+                "engine returned no outer labels; optional tuple diagnostic skipped by caller policy"
+                if skip_diagnostic else "engine returned no outer labels"
+            )
+            errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": message})
             return [], errors
         try:
             labels = _unique_ints(_normalise_ints(raw, what="SolutionInfo.getOuterSolnum()"), what="outer labels")
@@ -175,14 +182,15 @@ class SolutionBinding:
             errors.append({"method": "getOuterSolnum", "code": exc.code, "message": str(exc)})
             return [], errors
         if not labels and not _skip_empty_outer_tuple_diagnostic:
-            # A caller may defer the singleton decision until it has actually
-            # seen an empty outer axis.  The witness callable runs only here,
-            # so a complete non-empty mapping keeps its exact RPC set.  Only a
-            # witness that verifies on this live model may skip the redundant
-            # getSolnums([]) diagnostic; every other solution keeps the
-            # diagnostic and its dispatch-latch semantics unchanged.
+            # A caller may defer the empty-axis policy until it has actually
+            # seen an empty outer axis. The callable runs only here, so a
+            # complete non-empty mapping keeps its exact RPC set. It may
+            # authorize skipping this optional diagnostic after a direct
+            # Stationary type read or a bounded count proof. This safety policy
+            # does not establish a tuple mapping or numeric count; raw parameter
+            # evidence remains separate from the unavailable tuple mapping.
             if _empty_outer_singleton_witness is not None and _empty_outer_singleton_witness():
-                errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "observed empty outer axis; optional tuple diagnostic skipped for verified singleton numeric-count read"})
+                errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "observed empty outer axis; optional tuple diagnostic skipped by caller policy"})
                 return labels, errors
             # COMSOL may publish no labels through getOuterSolnum().  The
             # documented getSolnums(String[]) route can still return the real
@@ -226,7 +234,7 @@ class SolutionBinding:
             errors.extend(diagnostic_errors)
             errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "engine returned an empty outer axis; getSolnum(1,true) alone does not establish outer/inner pairs"})
         if not labels and _skip_empty_outer_tuple_diagnostic:
-            errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "observed empty outer axis; optional tuple diagnostic skipped for verified private singleton read"})
+            errors.append({"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE", "message": "observed empty outer axis; optional tuple diagnostic skipped by caller policy"})
         return labels, errors
 
     @staticmethod

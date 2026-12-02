@@ -60,8 +60,8 @@ def _assert_unmapped_solution_refusal(action, tree, created):
 
 
 def _assert_native_unit_readbacks(result, created, expected_native, *, role="primary"):
-    """Check the final property observation and its three binding snapshots."""
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+    """Check the final observation and binding snapshots around both components."""
+    assert created[0].calls.count(("getStringArray", ("unit",))) == 5
     assert result["native_expression_units"] == expected_native
 
     observation = result["expression_unit_observation"]
@@ -76,11 +76,10 @@ def _assert_native_unit_readbacks(result, created, expected_native, *, role="pri
     )
     reads = [row for row in evidence["readbacks"] if row["role"] == role]
     assert [row["stage"] for row in reads] == [
-        "before_run", "before_payload_read", "after_payload_read",
+        "before_run", "before_payload_read", "before_secondary_payload_read", "after_payload_read",
     ]
     assert all(row["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING" for row in reads)
-    assert reads[1]["same_native_feature_pre_post"] is True
-    assert reads[2]["same_native_feature_pre_post"] is True
+    assert all(row["same_native_feature_pre_post"] is True for row in reads[1:])
     assert all(row["unit_readback"] == expected_native for row in reads)
     assert all(row["unit_observation"]["chosen_getter"] == "getStringArray" for row in reads)
     assert all(row["unit_observation"]["raw_property"] == observation["raw_property"] for row in reads)
@@ -320,7 +319,7 @@ def test_count_only_single_value_without_fieldarray_keeps_budget_and_output_unit
             rows = list(csv.DictReader(handle))
         assert len(rows) == 1 and rows[0]["unit"] == "rad"
         assert float(rows[0]["real"]) == pytest.approx(math.atan2(4, 3))
-        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 4
+        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 5
     else:
         evaluation = dispatch("result.evaluate", worker, "Model", {"spec": _spec(storage=storage)})
         assert evaluation["field_array"] is None
@@ -537,7 +536,7 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
             assert all(float(row["real"]) == pytest.approx(expected) for row in rows)
             # Division precedes Python atan2; final radians are derived from
             # that scalar operation, never from native K or a guessed rad/M.
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 5
             assert not tree.numerical_list.items
             return
         saved = json.loads(path.read_text())
@@ -664,7 +663,7 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
             assert {row["unit"] for row in rows} == {"rad"}
             for row in rows:
                 assert float(row["real"]) == pytest.approx(expected[row["expr"]])
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 5
             return
         saved = json.loads(path.read_text())
         values, result = saved["values"], saved["metadata"]

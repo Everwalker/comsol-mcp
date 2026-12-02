@@ -383,7 +383,18 @@ def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath)
             except Exception as exc:
                 raise _error("NODE_NOT_FOUND", f"the current node has no {collection!r} collection") from exc
             members = _collection_tags(current, collection)
-            if members is not None and tag not in members:
+            # COMSOL's default user-defined material group is addressable as
+            # propertyGroup("def") but is omitted from propertyGroup().tags().
+            # Admit only that exact path immediately below a resolved material;
+            # all other absent tags retain the normal preflight refusal and no
+            # tagged accessor is dispatched for them.
+            implicit_default_material_group = (
+                collection == "propertyGroup"
+                and tag == "def"
+                and bool(used)
+                and used[-1].get("collection") == "material"
+            )
+            if members is not None and tag not in members and not implicit_default_material_group:
                 raise _error(
                     "NODE_NOT_FOUND",
                     f"could not resolve node path segment {collection}:{tag}; "

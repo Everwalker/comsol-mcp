@@ -828,6 +828,20 @@ def _solver_sequence_parameter_observation(
             "getOuterSolnum": list(second_outer_solnums) if isinstance(second_outer_solnums, (list, tuple)) else second_outer_solnums,
             "read_errors": second_count_scope_errors,
         }
+        if (isinstance(raw_pnames, list) and raw_pnames
+                and all(isinstance(name, str) and name for name in raw_pnames)):
+            parameter_interpretation = (
+                "real parameter names preserved as raw sequence metadata; no per-pair values or axes inferred"
+            )
+        elif (isinstance(raw_pnames, list) and raw_pnames
+                and all(isinstance(name, str) and not name for name in raw_pnames)):
+            parameter_interpretation = (
+                "raw empty-string getPNames marker preserved exactly; not interpreted as a parameter name or unit"
+            )
+        else:
+            parameter_interpretation = (
+                "raw getPNames result preserved; parameter identity unavailable and no per-pair values inferred"
+            )
         return {
             "status": ("OBSERVED_STATIONARY_COUNT_ONLY_INPUTS" if type_value == "Stationary"
                        else "UNVERIFIED_STATIONARY_TYPE_READ_ERROR"),
@@ -870,7 +884,7 @@ def _solver_sequence_parameter_observation(
             "parameter_rows": [],
             "parameter_units_complete": False,
             "parameters_complete": False,
-            "interpretation": "raw empty-string getPNames marker preserved exactly; not interpreted as a parameter name or unit",
+            "interpretation": parameter_interpretation,
             "read_errors": errors,
         }
 
@@ -2913,32 +2927,36 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
         }
 
     if not isinstance(dataset_binding, Mapping) or dataset_binding.get("binding_complete") is not True:
+        from copy import deepcopy
+
         binding_errors = list(dataset_binding.get("read_errors") or []) if isinstance(dataset_binding, Mapping) else []
         binding_error = dataset_binding.get("error") if isinstance(dataset_binding, Mapping) else None
         if isinstance(binding_error, Mapping) and binding_error not in binding_errors:
             binding_errors.insert(0, dict(binding_error))
-        failed_result = {
-            "dataset": tag,
-            "solution": dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None,
-            "binding_complete": False,
-            "binding_source": "resolve_dataset_binding(model, dataset_tag)",
-            "time_values": [],
-            "inner_indices": [],
-            "outer_indices": [],
-            "parameters": {},
-            "solution_count": 0,
-            "dataset_binding": dict(dataset_binding) if isinstance(dataset_binding, Mapping) else None,
-            "read_errors": binding_errors,
-            "error": dict(binding_error) if isinstance(binding_error, Mapping) else {
-                "code": "DATASET_BINDING_INCOMPLETE",
-                "message": "dataset binding is incomplete; solution axes were not guessed from dataset properties",
-            },
-            "note": "dataset binding is incomplete; solution axes were not guessed from dataset.data or dataset.solution",
+        error_record = deepcopy(dict(binding_error)) if isinstance(binding_error, Mapping) else {
+            "code": "DATASET_BINDING_INCOMPLETE",
+            "message": "dataset binding is incomplete; solution axes were not guessed from dataset properties",
         }
-        if initial_stage_context:
-            failed_result["w21_initial_stage_dataset"] = initial_dataset_metadata(
-                dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None)
-        return failed_result
+        error_code = (
+            "INCOMPATIBLE_DATASET_BINDING"
+            if error_record.get("code") == "INCOMPATIBLE_DATASET_BINDING"
+            else "DATASET_BINDING_INCOMPLETE"
+        )
+        raise PreWriteRefusal(
+            error_code,
+            str(error_record.get("message") or "dataset binding is incomplete; solution count is unavailable"),
+            details={
+                "dataset": tag,
+                "solution": dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None,
+                "binding_complete": False,
+                "solution_count": None,
+                "solution_count_status": "UNAVAILABLE",
+                "dataset_binding": deepcopy(dict(dataset_binding)) if isinstance(dataset_binding, Mapping) else None,
+                "binding_error": error_record,
+                "read_errors": deepcopy(binding_errors),
+                "mutation_issued": False,
+            },
+        )
     solution_tag = (
         dataset_binding.get("solution")
         if isinstance(dataset_binding, Mapping) and dataset_binding.get("solution")
@@ -2952,20 +2970,36 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
         solution_tag = all_sols[0]
 
     if not solution_tag or solution_tag not in all_sols:
-        failed_result = {
-            "dataset": tag,
-            "solution": solution_tag,
-            "binding_complete": False,
-            "time_values": [],
-            "inner_indices": [],
-            "outer_indices": [],
-            "parameters": {},
-            "solution_count": 0,
-            "note": "no bound solution found for dataset",
+        from copy import deepcopy
+
+        binding_error = {
+            "code": "DATASET_SOLUTION_UNAVAILABLE",
+            "message": (
+                "dataset binding does not resolve to a solution currently present in model.sol().tags()"
+            ),
+            "bound_solution": solution_tag,
+            "available_solutions": list(all_sols),
         }
-        if initial_stage_context:
-            failed_result["w21_initial_stage_dataset"] = initial_dataset_metadata(solution_tag)
-        return failed_result
+        binding_read_errors = list(dataset_binding.get("read_errors") or [])
+        original_binding_error = dataset_binding.get("error")
+        if isinstance(original_binding_error, Mapping) and original_binding_error not in binding_read_errors:
+            binding_read_errors.insert(0, dict(original_binding_error))
+        raise PreWriteRefusal(
+            "DATASET_SOLUTION_UNAVAILABLE",
+            binding_error["message"],
+            details={
+                "dataset": tag,
+                "solution": solution_tag,
+                "binding_complete": False,
+                "solution_count": None,
+                "solution_count_status": "UNAVAILABLE",
+                "dataset_binding": deepcopy(dict(dataset_binding)),
+                "binding_error": binding_error,
+                "read_errors": deepcopy(binding_read_errors),
+                "available_solutions": list(all_sols),
+                "mutation_issued": False,
+            },
+        )
 
     sol_node = _call(sol_list, "get", solution_tag) if hasattr(sol_list, "get") else _call(model, "sol", solution_tag)
 
@@ -3055,13 +3089,47 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
     level_names: list[str] = []
     typed_binding: dict[str, Any] | None = None
     typed_mapping_available = bool(sol_info is not None and callable(getattr(sol_info, "getSolnum", None)))
+    numeric_count_observation: dict[str, Any] | None = None
+    stationary_count_witness_verified = False
+    stationary_empty_outer_skip = False
+
+    def _empty_outer_stationary_count_witness() -> bool:
+        nonlocal numeric_count_observation, stationary_count_witness_verified
+        nonlocal stationary_empty_outer_skip
+        if numeric_count_observation is None:
+            numeric_count_observation = _single_stored_solution_count_observation(
+                model, dataset_binding, solution_tag,
+            )
+        count_observation = numeric_count_observation.get("observation")
+        # Safety skip only: directly observed Stationary type makes this
+        # optional empty-array diagnostic unnecessary, regardless of parameters
+        # or count. Count publication remains gated by the stronger witness.
+        stationary_empty_outer_skip = _stationary_solution_type_directly_observed(count_observation)
+        stationary_count_witness_verified = (
+            numeric_count_observation.get("status") in {
+                "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
+                "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
+            }
+            and numeric_count_observation.get("witness_kind") in {
+                "attached_stationary_count_only_singleton",
+                "attached_stationary_count_only",
+            }
+            and type(numeric_count_observation.get("numeric_solution_count")) is int
+            and 1 <= numeric_count_observation["numeric_solution_count"] <= 4096
+            and numeric_count_observation.get("solution_axes_pair_mapping_complete") is False
+        )
+        return stationary_count_witness_verified or stationary_empty_outer_skip
+
     if typed_mapping_available:
         # SolutionInfo.getMaxInner is not a mapping: different outer levels can
         # contain different inner counts.  Resolve every pair through the
         # public getSolnum(outer, strict) route and retain its actual solnum.
         try:
             from ._solution_binding import SolutionBinding
-            typed_binding = SolutionBinding.resolve_solution_info(sol_info)
+            typed_binding = SolutionBinding.resolve_solution_info(
+                sol_info,
+                _empty_outer_singleton_witness=_empty_outer_stationary_count_witness,
+            )
             outer_indices = list(typed_binding.get("outer_indices", []))
             inner_indices = list(typed_binding.get("inner_indices", []))
             level_names = list(typed_binding.get("level_names", []))
@@ -3120,6 +3188,21 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
             for n, v in zip(pnames, param_vals):
                 parameters[str(n)] = list(v) if isinstance(v, (list, tuple)) else v
 
+    solution_count = (len(typed_binding.get("solnum_pairs", [])) if typed_binding
+                      else (len(pvals) if pvals else len(inner_indices)))
+    solution_count_source = (
+        "SolutionInfo.getSolnum(outer, strict)" if typed_binding
+        else "SolverSequence.getPVals()/legacy inner indices"
+    )
+    if stationary_count_witness_verified:
+        solution_count = int(numeric_count_observation["numeric_solution_count"])
+        solution_count_source = "verified attached stationary numeric count; outer/inner tuple mapping unavailable"
+    elif (stationary_empty_outer_skip
+          or (typed_binding is not None and not typed_binding.get("outer_indices")
+              and not typed_binding.get("solnum_pairs"))):
+        solution_count = None
+        solution_count_source = "unavailable: empty outer axis without a verified numeric count or tuple mapping"
+
     result = {
         "dataset": tag,
         "solution": solution_tag,
@@ -3160,7 +3243,9 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
             if typed_mapping_available else "SolverSequence.getParamNames()/getParamVals() (index-paired)"
         ),
         "solver_sequence_parameter_observation": solver_sequence_observation,
-        "solution_count": len(typed_binding.get("solnum_pairs", [])) if typed_binding else (len(pvals) if pvals else len(inner_indices)),
+        "solution_count": solution_count,
+        "solution_count_source": solution_count_source,
+        "numeric_count_observation": numeric_count_observation,
         "solnum_pairs": list(typed_binding.get("solnum_pairs", [])) if typed_binding else [],
         "read_errors": read_errors,
         "dataset_binding": dict(dataset_binding) if isinstance(dataset_binding, Mapping) else None,
@@ -3337,19 +3422,52 @@ def _feature_components(
     budget_decision: Mapping[str, Any] | None = None,
     outer: int | None = None,
     use_outer_getters: bool = False,
+    pre_getdata_check: Any | None = None,
+    native_payload_guard: Any | None = None,
 ) -> tuple[Any, Any, bool, str]:
     """Read a numerical feature with an explicit documented data layout.
 
     When ``budget_decision`` is present, both raw array getters are guarded by
     the C13 pre-getData admission.  A refused decision is deliberately not
     treated as an ordinary ``getData`` API miss, since falling back to a raw
-    aggregate getter would bypass the numeric payload budget.
+    aggregate getter would bypass the numeric payload budget. Before each
+    secondary numeric getter, repeat the count and native-payload checks so a
+    first read cannot leave a stale witness for a fallback or complex read.
     """
     status = _feature_complex_status(
         feature,
         outer=outer,
         use_outer_getters=use_outer_getters,
     )
+    # isComplex() is a native read between budget admission and getData().
+    # Recheck count-only identity here so drift at that boundary cannot reach
+    # either raw getter or be mistaken for a getData failure eligible for fallback.
+    if callable(pre_getdata_check):
+        pre_getdata_check()
+
+    def _check_before_secondary_numeric_getter() -> None:
+        # Keep guard calls outside each getter's fallback try/except: a guard
+        # refusal is authoritative and must never become an API-miss fallback.
+        if callable(pre_getdata_check):
+            pre_getdata_check()
+        if callable(native_payload_guard):
+            native_payload_guard(feature, "before_secondary_payload_read", outer)
+
+    def _determinate_getter_failure(exc: Exception) -> bool:
+        """Allow ordinary getter misses, never a structured contract refusal."""
+        if _worker_failure_unknown(exc):
+            return False
+        if not isinstance(exc, ExecutionContractError):
+            return True
+        if exc.code not in {"API_UNSUPPORTED", "ENGINE_CALL_FAILED"} or exc.__cause__ is None:
+            return False
+        # _call converts ordinary native failures into a new contract envelope.
+        # A contract error raised by the getter itself retains its own final
+        # traceback frame, even if it happens to use one of those same codes.
+        traceback = exc.__traceback__
+        while traceback is not None and traceback.tb_next is not None:
+            traceback = traceback.tb_next
+        return traceback is not None and traceback.tb_frame.f_code is _call.__code__
 
     def _read_raw(method: str) -> Any:
         if budget_decision is None:
@@ -3378,6 +3496,8 @@ def _feature_components(
             # outer label avoids the no-argument getter's silent outer-1 default.
             real = _call(feature, "getReal", False, int(outer))
             layout = "expression,solnum"
+        except ExecutionContractError:
+            raise
         except Exception as exc:
             raise ExecutionContractError(
                 "ENGINE_CALL_FAILED",
@@ -3389,17 +3509,23 @@ def _feature_components(
             layout = "expression,solnum,point"
         except ResultBudgetRefused:
             raise
-        except Exception:
+        except Exception as exc:
+            if not _determinate_getter_failure(exc):
+                raise
             attempt = _active_unknown_dispatch_attempt()
             if attempt is not None and attempt.first_unknown is not None:
                 raise attempt.first_unknown
+            _check_before_secondary_numeric_getter()
             try:
                 real = _call(feature, "getReal")
                 layout = "expression,solnum"
+            except ExecutionContractError:
+                raise
             except Exception as exc:
                 raise ExecutionContractError("ENGINE_CALL_FAILED", "numerical feature real data could not be read") from exc
     imag = None
     if status:
+        _check_before_secondary_numeric_getter()
         try:
             if use_outer_getters and outer is not None and budget_decision is None:
                 # Verified COMSOL 6.4 overload: getImag(outer).
@@ -3408,7 +3534,9 @@ def _feature_components(
                 imag = _read_raw("getImagData")
         except ResultBudgetRefused:
             raise
-        except Exception:
+        except Exception as exc:
+            if not _determinate_getter_failure(exc):
+                raise
             attempt = _active_unknown_dispatch_attempt()
             if attempt is not None and attempt.first_unknown is not None:
                 raise attempt.first_unknown
@@ -3417,8 +3545,11 @@ def _feature_components(
                     "COMPLEX_DATA_ERROR",
                     f"outer-aware numerical feature imaginary data could not be read for outer {outer}",
                 )
+            _check_before_secondary_numeric_getter()
             try:
                 imag = _call(feature, "getImag")
+            except ExecutionContractError:
+                raise
             except Exception as exc:
                 raise ExecutionContractError("COMPLEX_DATA_ERROR", "imaginary data missing for complex field") from exc
     return real, imag, status, layout
@@ -3504,6 +3635,62 @@ def _has_bounded_count_only_witness(observation: Mapping[str, Any] | None) -> bo
     )
 
 
+def _count_only_identity_snapshot(
+    dataset_binding: Mapping[str, Any] | None,
+    count_observation: Mapping[str, Any] | None,
+    *,
+    requested_roi_selection: Any = None,
+) -> dict[str, Any]:
+    """Capture the dataset and solver identity that supports a count-only read."""
+    from copy import deepcopy
+
+    binding = dataset_binding if isinstance(dataset_binding, Mapping) else {}
+    observation = count_observation if isinstance(count_observation, Mapping) else {}
+    sources = binding.get("sources")
+    provenance = binding.get("provenance")
+    dataset_chain_types = (
+        provenance.get("dataset_chain_types") if isinstance(provenance, Mapping) else None
+    )
+    solver_observation = observation.get("observation")
+    membership = observation.get("attached_study_membership")
+    return {
+        "dataset_binding": {
+            "dataset": binding.get("dataset"),
+            "dataset_type": binding.get("dataset_type"),
+            "solution": binding.get("solution"),
+            "binding_complete": deepcopy(binding.get("binding_complete")),
+            "component": deepcopy(binding.get("component")),
+            "geometry": deepcopy(binding.get("geometry")),
+            "dataset_chain": deepcopy(binding.get("dataset_chain")),
+            "dataset_chain_types": deepcopy(dataset_chain_types),
+            "dataset_edges": deepcopy(binding.get("dataset_edges")),
+            "sources": deepcopy(dict(sources)) if isinstance(sources, Mapping) else None,
+        },
+        "count_status": observation.get("status"),
+        "witness_kind": observation.get("witness_kind"),
+        "numeric_solution_count": observation.get("numeric_solution_count"),
+        "solution_axes_pair_mapping_complete": observation.get("solution_axes_pair_mapping_complete"),
+        "requested_roi_selection": deepcopy(requested_roi_selection),
+        "solver_observation": deepcopy({
+            name: solver_observation.get(name)
+            for name in (
+                "solution_type", "sequence_type", "attached", "study",
+                "solution_identity_matches_dataset_study", "get_size", "get_size_multi",
+                "get_nu_sol", "pnames", "parameter_rows",
+                "solution_info_count_scope", "count_recheck",
+            )
+        }) if isinstance(solver_observation, Mapping) else None,
+        "study_membership": deepcopy({
+            name: membership.get(name)
+            for name in (
+                "status", "study", "study_tags_before", "study_tags_after",
+                "solution_study_after", "tags_complete", "tags_stable",
+                "study_identity_stable", "actual_member", "read_errors",
+            )
+        }) if isinstance(membership, Mapping) else None,
+    }
+
+
 def _make_result_budget_guard(
     *,
     operation: str,
@@ -3587,6 +3774,11 @@ def _make_result_budget_guard(
             raise ResultBudgetRefused(_append(decision))
 
         complex_components = 2 if _feature_complex_status(feature) else 1
+        # isComplex() is itself a native read after the first count witness.
+        # Recheck immediately before continuing toward getData, because the
+        # complex-status getter can observe or trigger solver identity drift.
+        if count_only_witness and callable(count_only_pre_getdata_check):
+            count_only_pre_getdata_check()
         raw_point_count: int | None = None
         raw_point_source: str | None = None
         raw_bound_verified = False
@@ -4746,6 +4938,163 @@ def _result_solution_binding(model: Any, solution_tag: Any, *,
         return binding
 
 
+def _multi_source_join_details(dataset_binding: Any) -> dict[str, Any] | None:
+    """Return verified Join edge names when both source references were read."""
+    if not isinstance(dataset_binding, Mapping):
+        return None
+    dataset_tag = dataset_binding.get("dataset")
+    provenance = dataset_binding.get("provenance")
+    chain_types = provenance.get("dataset_chain_types") if isinstance(provenance, Mapping) else None
+    join_tags = {
+        row.get("tag") for row in chain_types
+        if isinstance(row, Mapping) and row.get("type") == "Join"
+        and isinstance(row.get("tag"), str) and row.get("tag")
+    } if isinstance(chain_types, Sequence) and not isinstance(chain_types, (str, bytes)) else set()
+    if dataset_binding.get("dataset_type") == "Join" and isinstance(dataset_tag, str) and dataset_tag:
+        join_tags.add(dataset_tag)
+
+    edges = dataset_binding.get("dataset_edges")
+    source_properties_by_join: dict[str, list[str]] = {}
+    if isinstance(edges, Sequence) and not isinstance(edges, (str, bytes)):
+        for join_tag in join_tags:
+            properties = {
+                edge.get("property") for edge in edges
+                if isinstance(edge, Mapping)
+                and edge.get("from") == join_tag
+                and edge.get("property") in {"data", "data2"}
+                and isinstance(edge.get("to"), str) and edge.get("to")
+            }
+            if properties == {"data", "data2"}:
+                source_properties_by_join[join_tag] = sorted(properties)
+    if not source_properties_by_join:
+        return None
+    return {
+        "dataset": dataset_tag,
+        "dataset_type": dataset_binding.get("dataset_type"),
+        "join_tags": sorted(source_properties_by_join),
+        "source_properties_by_join": source_properties_by_join,
+    }
+
+
+def _refuse_unmapped_multi_source_join(
+    dataset_binding: Any,
+    *,
+    pair_mapping_complete: bool,
+) -> None:
+    """Refuse result reads through a multi-source Join without exact axes."""
+    if pair_mapping_complete:
+        return
+    join_details = _multi_source_join_details(dataset_binding)
+    if join_details is None:
+        return
+    raise PreWriteRefusal(
+        "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+        "a multi-source Join requires verified solution-axis metadata before result evaluation",
+        details={
+            **join_details,
+            "mutation_issued": False,
+            "getdata_called": False,
+            "publish_allowed": False,
+        },
+    )
+
+
+def _raise_dataset_binding_unknown(dataset_binding: Any) -> None:
+    """Keep structured Worker UNKNOWN fail-closed if it is returned as data."""
+    if not isinstance(dataset_binding, Mapping):
+        return
+    read_errors = dataset_binding.get("read_errors")
+    read_errors = read_errors if isinstance(read_errors, (list, tuple)) else []
+    candidates = [dataset_binding.get("error"), *read_errors]
+    unknown_error = next((
+        error for error in candidates
+        if isinstance(error, Mapping)
+        and (error.get("execution_state_unknown") is True
+             or error.get("engine_state_unknown") is True
+             or error.get("code") == "EXECUTION_STATE_UNKNOWN")
+    ), None)
+    if unknown_error is None:
+        return
+    raise ExecutionContractError(
+        "EXECUTION_STATE_UNKNOWN",
+        "dataset binding contains an unresolved Worker read",
+        stage="post_dispatch",
+        details={
+            "dataset_binding": dict(dataset_binding),
+            "worker_error": dict(unknown_error),
+            "execution_state_unknown": True,
+        },
+    )
+
+
+def _refuse_incompatible_multi_source_join_solutions(
+    dataset_binding: Any,
+    join_details: Mapping[str, Any] | None,
+) -> None:
+    """Report unavailable axes only for a Join proven to have distinct sources."""
+    if (join_details is None or not isinstance(dataset_binding, Mapping)
+            or dataset_binding.get("binding_complete") is not False):
+        return
+    read_errors = dataset_binding.get("read_errors")
+    read_errors = read_errors if isinstance(read_errors, (list, tuple)) else []
+    candidates = [dataset_binding.get("error"), *read_errors]
+    join_paths = {f"dataset:{tag}" for tag in join_details.get("join_tags", [])
+                  if isinstance(tag, str)}
+    incompatible_solutions = any(
+        isinstance(error, Mapping)
+        and error.get("code") == "INCOMPATIBLE_DATASET_BINDING"
+        and isinstance(error.get("path"), str)
+        and error["path"] in join_paths
+        and isinstance(error.get("message"), str)
+        and "references incompatible solutions" in error["message"]
+        for error in candidates
+    )
+    if not incompatible_solutions:
+        return
+    raise PreWriteRefusal(
+        "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+        "a multi-source Join with incompatible source solutions has no verified solution-axis mapping",
+        details={
+            **dict(join_details),
+            "incompatible_dataset_binding": dict(dataset_binding),
+            "mutation_issued": False,
+            "getdata_called": False,
+            "publish_allowed": False,
+        },
+    )
+
+
+_STATIONARY_SINGLE_SOURCE_DERIVED_TYPES = frozenset({
+    "CutPoint1D", "CutPoint2D", "CutPoint3D",
+    "CutLine1D", "CutLine2D", "CutLine3D", "CutPlane",
+})
+
+
+def _stationary_solution_type_directly_observed(observation: Any) -> bool:
+    """Return whether a direct SolverSequence read identified Stationary."""
+    return isinstance(observation, Mapping) and observation.get("solution_type") == "Stationary"
+
+
+def _stationary_empty_outer_has_no_proven_parameters(observation: Any) -> bool:
+    """Classify a directly read Stationary sequence with no proven parameters."""
+    if not isinstance(observation, Mapping) or observation.get("solution_type") != "Stationary":
+        return False
+    scope = observation.get("solution_info_count_scope")
+    if isinstance(scope, Mapping):
+        levels = scope.get("getLevels")
+        level_names = scope.get("getLevelNames")
+        if type(levels) is int and levels > 0:
+            return False
+        if isinstance(level_names, (list, tuple)) and any(
+                isinstance(name, str) and name for name in level_names):
+            return False
+    names = observation.get("pnames")
+    if isinstance(names, (list, tuple)) and any(
+            isinstance(name, str) and name for name in names):
+        return False
+    return True
+
+
 def _single_stored_solution_count_observation(
     model: Any,
     dataset_binding: Mapping[str, Any] | None,
@@ -4761,6 +5110,9 @@ def _single_stored_solution_count_observation(
     FieldArray. An attached stationary sequence can prove a bounded numeric
     count only when its independent native count getters and exact dataset to
     solution to study binding agree; that witness still supplies no tuple axes.
+    A supported single-source derived dataset may use the same count-only
+    witness when its resolver provenance proves a complete chain ending at a
+    native Solution dataset.
     """
     base: dict[str, Any] = {
         "status": "UNVERIFIED",
@@ -4773,19 +5125,69 @@ def _single_stored_solution_count_observation(
         "reasons": [],
     }
     sources = dataset_binding.get("sources") if isinstance(dataset_binding, Mapping) else None
+    dataset_tag = dataset_binding.get("dataset") if isinstance(dataset_binding, Mapping) else None
+    direct_solution_source = (
+        isinstance(dataset_binding, Mapping)
+        and dataset_binding.get("dataset_type") == "Solution"
+        and isinstance(sources, Mapping)
+        and sources.get("solution") == "dataset.solution -> model.sol().tags()"
+    )
+    derived_source = False
+    if (isinstance(dataset_binding, Mapping)
+            and dataset_binding.get("dataset_type") in _STATIONARY_SINGLE_SOURCE_DERIVED_TYPES
+            and isinstance(sources, Mapping)
+            and isinstance(sources.get("solution"), str)
+            and sources["solution"].startswith("upstream dataset reference(s): ")):
+        chain = dataset_binding.get("dataset_chain")
+        edges = dataset_binding.get("dataset_edges")
+        provenance = dataset_binding.get("provenance")
+        dataset_tags = provenance.get("dataset_tags") if isinstance(provenance, Mapping) else None
+        solution_tags = provenance.get("solution_tags") if isinstance(provenance, Mapping) else None
+        chain_types = provenance.get("dataset_chain_types") if isinstance(provenance, Mapping) else None
+        valid_chain_types = (
+            isinstance(chain_types, (list, tuple))
+            and len(chain_types) == len(chain)
+            and all(isinstance(row, Mapping) and row.get("tag") == tag
+                    for row, tag in zip(chain_types, chain))
+            and chain_types[0].get("type") == "Solution"
+            and all(row.get("type") in _STATIONARY_SINGLE_SOURCE_DERIVED_TYPES
+                    for row in chain_types[1:])
+            and chain_types[-1].get("type") == dataset_binding.get("dataset_type")
+        ) if isinstance(chain, (list, tuple)) and chain else False
+        expected_edges = ([(chain[index], chain[index - 1]) for index in range(1, len(chain))]
+                          if isinstance(chain, (list, tuple)) else [])
+        observed_edges = (
+            [(edge.get("from"), edge.get("to")) for edge in edges
+             if isinstance(edge, Mapping) and edge.get("property") == "data"]
+            if isinstance(edges, (list, tuple)) else []
+        )
+        derived_source = (
+            isinstance(chain, (list, tuple))
+            and len(chain) >= 2
+            and all(isinstance(tag, str) and bool(tag) for tag in chain)
+            and len(set(chain)) == len(chain)
+            and chain[-1] == dataset_tag
+            and isinstance(dataset_tags, (list, tuple))
+            and all(tag in dataset_tags for tag in chain)
+            and valid_chain_types
+            and isinstance(edges, (list, tuple))
+            and len(edges) == len(expected_edges)
+            and len(observed_edges) == len(expected_edges)
+            and set(observed_edges) == set(expected_edges)
+            and isinstance(solution_tags, (list, tuple))
+            and solution_tag in solution_tags
+        )
     source = (
         isinstance(dataset_binding, Mapping)
         and dataset_binding.get("binding_complete") is True
-        and dataset_binding.get("dataset_type") == "Solution"
-        and dataset_binding.get("dataset") is not None
+        and dataset_tag is not None
         and dataset_binding.get("solution") == solution_tag
-        and isinstance(sources, Mapping)
-        and sources.get("solution") == "dataset.solution -> model.sol().tags()"
+        and (direct_solution_source or derived_source)
         and isinstance(solution_tag, str)
         and bool(solution_tag)
     )
     if not source:
-        base["reasons"].append("dataset binding is not an exact direct Solution→model.sol membership witness")
+        base["reasons"].append("dataset binding is not a complete direct Solution or supported single-source derived chain terminating at Solution")
         return base
 
     solutions = _call(model, "sol")
@@ -4804,6 +5206,9 @@ def _single_stored_solution_count_observation(
         stationary_count_only=True,
     )
     base["observation"] = observation
+    if derived_source and observation.get("stationary_count_only_candidate") is not True:
+        base["reasons"].append("derived dataset count-only binding is limited to a verified stationary sequence")
+        return base
     if observation.get("stationary_count_only_candidate") is True:
         reasons: list[str] = []
         if identity_errors:
@@ -4921,7 +5326,9 @@ def _single_stored_solution_count_observation(
             "witness_kind": ("attached_stationary_count_only_singleton" if witness_count == 1
                              else "attached_stationary_count_only"),
             "numeric_solution_count": witness_count,
-            "source": ("exact dataset.solution→model.sol().tags() binding plus attached Stationary/SolverSequence identity, "
+            "source": (("dataset.solution→model.sol().tags()" if direct_solution_source else
+                        "complete supported derived data chain→upstream Solution.dataset.solution→model.sol().tags()")
+                       + " binding plus attached Stationary/SolverSequence identity, "
                        f"positive getSize()[0], getSize()[1]={witness_count}, getSizeMulti()==[1,{witness_count}], "
                        f"getNU('Sol')={witness_count}, exact raw getPNames()==[''], SolutionInfo levels=0/level names=[]/outer=[] "
                        "and stable same-model Study membership; numeric count only, no outer/inner tuple mapping"),
@@ -4978,10 +5385,20 @@ def _single_stored_solution_count_observation(
                     or not math.isfinite(float(component))):
                 reasons.append("typed sequence row contains a non-finite or non-numeric value")
                 break
-    stored_eigenfrequency = (
-        observation.get("solution_type") == "Eigenfrequency"
+    singleton_size_multi_consistent = (
+        isinstance(size_multi, (list, tuple))
+        and len(size_multi) == 2
+        and all(type(value) is int for value in size_multi)
+        and list(size_multi) == [1, 1]
+    )
+    stored_eigenvalue_type = observation.get("solution_type") in ("Eigenfrequency", "Eigenvalue")
+    if stored_eigenvalue_type and not singleton_size_multi_consistent:
+        reasons.append("direct getSizeMulti() did not agree with one local multisolution and the singleton getSize count")
+    stored_eigenvalue = (
+        stored_eigenvalue_type
         and observation.get("sequence_type") == "Stored"
         and observation.get("attached") is False
+        and singleton_size_multi_consistent
         and names == ["lambda"]
         and isinstance(observation.get("study"), str)
         and bool(observation["study"])
@@ -4998,7 +5415,7 @@ def _single_stored_solution_count_observation(
         and len(rows or []) == 1
         and (rows or [{}])[0].get("name") == "freq"
         and (rows or [{}])[0].get("unit") in ("Hz", "GHz")
-        and size_multi == [1, 1]
+        and singleton_size_multi_consistent
         and not info_errors
         and type(levels) is int and levels == 1
         and isinstance(level_names, (list, tuple))
@@ -5006,6 +5423,31 @@ def _single_stored_solution_count_observation(
         and isinstance(outer_solnums, (list, tuple))
         and list(outer_solnums) == []
     )
+    if (stored_eigenvalue or attached_parametric_frequency) and not reasons:
+        # Repeat the type-specific singleton getters before accepting this
+        # count-only witness. This checks allocation, typed value/unit, and
+        # solution identity without interpreting SolutionInfo as tuple axes.
+        singleton_recheck = _solver_sequence_parameter_observation(
+            node,
+            info,
+            study_tag=study_tag if isinstance(study_tag, str) and study_tag else None,
+            solution_tag=solution_tag,
+        )
+        recheck_fields = (
+            "status", "solution_type", "sequence_type", "attached", "study",
+            "solution_identity_matches_dataset_study", "get_size", "get_size_multi",
+            "pnames", "parameter_rows", "solution_info_count_scope",
+        )
+        observation["count_recheck"] = {
+            **{name: singleton_recheck.get(name) for name in recheck_fields},
+            "read_errors": list(singleton_recheck.get("read_errors") or []),
+        }
+        if (singleton_recheck.get("status") != "OBSERVED_TYPED_COMPLEX_PARAMETER_VALUES"
+                or singleton_recheck.get("read_errors")):
+            reasons.append("typed singleton count/identity recheck before feature creation failed")
+        elif any(singleton_recheck.get(name) != observation.get(name) for name in recheck_fields):
+            reasons.append("typed singleton allocation, identity, parameter value, or unit changed between observations")
+
     if attached_parametric_frequency:
         # Attached frequency allocation requires actual same-model Study
         # membership, not merely two equal nonempty solution.study() strings.
@@ -5038,9 +5480,9 @@ def _single_stored_solution_count_observation(
     if reasons:
         base["reasons"] = reasons
         return base
-    if not stored_eigenfrequency and not attached_parametric_frequency:
+    if not stored_eigenvalue and not attached_parametric_frequency:
         base["reasons"] = [
-            "sequence is neither the exact detached Stored/Eigenfrequency lambda singleton nor the exact "
+            "sequence is neither the exact detached Stored/Eigenfrequency-or-Eigenvalue lambda singleton nor the exact "
             "attached Parametric/SolverSequence frequency singleton with one level, no outer axis, and getSizeMulti [1,1]"
         ]
         return base
@@ -5059,8 +5501,8 @@ def _single_stored_solution_count_observation(
                    if attached_parametric_frequency else "VERIFIED_SINGLE_STORED_NUMERIC_COUNT"),
         "witness_kind": witness_kind,
         "numeric_solution_count": 1,
-        "source": ("exact dataset.solution→model.sol().tags() binding plus direct Stored/Eigenfrequency "
-                   "getSize()[1]=1 and typed lambda singleton" if stored_eigenfrequency else
+        "source": ("exact dataset.solution→model.sol().tags() binding plus direct Stored/Eigenfrequency-or-Eigenvalue "
+                   "getSize()[1]=1 and typed lambda singleton" if stored_eigenvalue else
                    "exact dataset.solution→model.sol().tags() binding plus attached Parametric/SolverSequence "
                    "actual stable model.study().tags() membership and solution.study() identity, one freq level, empty getOuterSolnum(), getSize()[1]=1, "
                    "getSizeMulti()==[1,1], and typed finite freq singleton with exact native Hz or GHz display label (raw value/unit unchanged)"),
@@ -5336,6 +5778,7 @@ def _run_bound_feature(
     num_expressions: int,
     point_feature: bool = False,
     budget_guard: Any | None = None,
+    pre_getdata_check: Any | None = None,
     native_payload_guard: Any | None = None,
     outer_getters: bool = False,
     strict_field_reader: Any | None = None,
@@ -5363,6 +5806,8 @@ def _run_bound_feature(
                 budget_decision=budget_decision,
                 outer=int(outer),
                 use_outer_getters=outer_getters,
+                pre_getdata_check=pre_getdata_check,
+                native_payload_guard=native_payload_guard,
             )
             if native_payload_guard is not None:
                 native_payload_guard(feature, "after_payload_read", int(outer))
@@ -5404,6 +5849,8 @@ def _run_bound_feature(
         budget_decision=budget_decision,
         outer=outer_label,
         use_outer_getters=outer_getters,
+        pre_getdata_check=pre_getdata_check,
+        native_payload_guard=native_payload_guard,
     )
     if native_payload_guard is not None:
         native_payload_guard(feature, "after_payload_read", outer_label)
@@ -5588,10 +6035,90 @@ def _set_strict_eval_selectors(feature: Any, dataset: str, outer: int, solnum: i
         "innerinput": "manual",
         "solnum": solnum,
     }
-    if observed != expected:
+    if (any(type(observed.get(name)) is not str
+            for name in ("dataset", "outerinput", "innerinput"))
+            or any(type(observed.get(name)) is not int
+                   for name in ("outersolnum", "solnum"))
+            or observed != expected):
         raise ExecutionContractError(
             "SOLUTION_SELECTION_MISMATCH",
             "strict W21 transient Eval selector readback differs from the exact requested tuple",
+        )
+    return observed
+
+
+def _count_only_selector_unknown_error(
+    exc: BaseException,
+    *,
+    phase: str,
+) -> ExecutionContractError | None:
+    """Promote a structured unknown Worker reply to the public result code."""
+    if not (_worker_failure_unknown(exc)
+            or error_code_of(exc) == "EXECUTION_STATE_UNKNOWN"):
+        return None
+    details = dict(getattr(exc, "details", {})) if isinstance(
+        getattr(exc, "details", None), Mapping
+    ) else {}
+    details.update({
+        "selector_phase": phase,
+        "worker_failure_code": _worker_failure_code(exc),
+        "cause_code": error_code_of(exc),
+        "cause_type": type(exc).__name__,
+        "cause_message": str(exc)[:500],
+    })
+    return ExecutionContractError(
+        "EXECUTION_STATE_UNKNOWN",
+        f"count-only inner selector {phase} left the Worker execution state unknown",
+        details=details,
+        stage="post_dispatch",
+    )
+
+
+def _set_strict_count_only_inner_selector(feature: Any, solnum: int) -> dict[str, Any]:
+    """Select one count-only inner solution and verify the active selector."""
+    if type(solnum) is not int or solnum < 1:
+        raise ExecutionContractError(
+            "SOLUTION_SELECTION_FAILED",
+            "count-only inner solution selector must be a positive integer",
+        )
+    try:
+        _call(feature, "set", "innerinput", "manual")
+        _call(feature, "set", "solrepresentation", "solnum")
+        _call(feature, "set", "solnum", solnum)
+    except Exception as exc:
+        unknown = _count_only_selector_unknown_error(exc, phase="set")
+        if unknown is not None:
+            raise unknown from exc
+        raise ExecutionContractError(
+            "SOLUTION_SELECTION_FAILED",
+            "could not configure the count-only inner solution selector",
+        ) from exc
+    try:
+        observed = {
+            "innerinput": _call(feature, "getString", "innerinput"),
+            "solrepresentation": _call(feature, "getString", "solrepresentation"),
+            "solnum": _call(feature, "getInt", "solnum"),
+        }
+    except Exception as exc:
+        unknown = _count_only_selector_unknown_error(exc, phase="readback")
+        if unknown is not None:
+            raise unknown from exc
+        raise ExecutionContractError(
+            "SOLUTION_SELECTION_READBACK_FAILED",
+            "could not read back the count-only inner solution selector",
+        ) from exc
+    expected = {
+        "innerinput": "manual",
+        "solrepresentation": "solnum",
+        "solnum": solnum,
+    }
+    if (any(type(observed.get(name)) is not str
+            for name in ("innerinput", "solrepresentation"))
+            or type(observed.get("solnum")) is not int
+            or observed != expected):
+        raise ExecutionContractError(
+            "SOLUTION_SELECTION_MISMATCH",
+            "count-only inner solution selector readback differs from the request",
         )
     return observed
 
@@ -5798,6 +6325,21 @@ def _result_evaluate_body(
     if aggregate not in AGGREGATE_MODES:
         raise ExecutionContractError("API_UNSUPPORTED", f"aggregate mode {aggregate!r} is not supported; valid: {sorted(AGGREGATE_MODES)}")
 
+    weight_expression = spec.get("weight_expression")
+    if weight_expression is not None and not isinstance(weight_expression, str):
+        raise ExecutionContractError(
+            "INVALID_REQUEST", "spec.weight_expression must be a COMSOL expression string"
+        )
+    if isinstance(weight_expression, str) and not weight_expression.strip():
+        raise ExecutionContractError("INVALID_REQUEST", "spec.weight_expression must not be empty")
+    if weight_expression is not None and aggregate not in {"integral", "average", "std", "rms"}:
+        raise PreWriteRefusal(
+            "API_UNSUPPORTED",
+            "spec.weight_expression is supported only with aggregate='integral', 'average', 'std', or 'rms'; "
+            f"got aggregate={aggregate!r}",
+            details={"mutation_issued": False},
+        )
+
     complex_mode = spec.get("complex_mode", "preserve")
     if complex_mode not in COMPLEX_MODES:
         raise ExecutionContractError("API_UNSUPPORTED", f"complex_mode {complex_mode!r} is not supported; valid: {sorted(COMPLEX_MODES)}")
@@ -5861,14 +6403,6 @@ def _result_evaluate_body(
             "engine over the same dataset/selection/solution axes as the numerator",
         )
 
-    weight_expression = spec.get("weight_expression")
-    if weight_expression is not None and not isinstance(weight_expression, str):
-        raise ExecutionContractError(
-            "INVALID_REQUEST", "spec.weight_expression must be a COMSOL expression string"
-        )
-    if isinstance(weight_expression, str) and not weight_expression.strip():
-        raise ExecutionContractError("INVALID_REQUEST", "spec.weight_expression must not be empty")
-
     storage = spec.get("storage", "auto")
     if strict_field_readback:
         if strict_metric_evidence:
@@ -5906,6 +6440,22 @@ def _result_evaluate_body(
         str(dataset_tag),
         requested_solution=requested_solution,
     )
+    _raise_dataset_binding_unknown(dataset_binding)
+    join_details = _multi_source_join_details(dataset_binding)
+    if (isinstance(dataset_binding, Mapping)
+            and dataset_binding.get("dataset_type") == "Join"
+            and aggregate == "none"
+            and (join_details is not None or dataset_binding.get("binding_complete") is True)):
+        # Refuse this unsupported raw Join before optional SolutionInfo probes
+        # can dispatch a getSolnums([]) request and latch an unrelated UNKNOWN.
+        raise PreWriteRefusal(
+            "API_UNSUPPORTED",
+            "raw result.evaluate with aggregate='none' is unsupported for Join datasets; "
+            "use result.at_points or a supported spatial aggregate",
+            details={"dataset": dataset_tag, "dataset_type": "Join",
+                     **(join_details or {}), "mutation_issued": False},
+        )
+    _refuse_incompatible_multi_source_join_solutions(dataset_binding, join_details)
     component_free_global = (
         aggregate == "global"
         and weight_expression is None
@@ -5982,24 +6532,14 @@ def _result_evaluate_body(
                 "mutation_issued": False,
             },
         )
-    # COMSOL 6.4 rejects a raw Eval numerical feature when its data dataset is
-    # Join.  Refuse before creating any numerical node; the supported Join
-    # paths are Interp point evaluation and the native Av*/Int* aggregate
-    # features.  Falling back to an upstream dataset would silently change the
-    # meaning of the requested difference/average.
+    # COMSOL 6.4 rejects raw Eval numerical features for Join datasets. The
+    # verified multi-source case was refused above before SolutionInfo probes.
     dataset_type = dataset_binding.get("dataset_type") if isinstance(dataset_binding, Mapping) else None
     if dataset_type is None:
         try:
             dataset_type = _call(dset_node, "getType")
         except Exception:
             dataset_type = None
-    if dataset_type == "Join" and aggregate == "none":
-        raise PreWriteRefusal(
-            "API_UNSUPPORTED",
-            "raw result.evaluate with aggregate='none' is unsupported for Join datasets; "
-            "use result.at_points or a supported spatial aggregate",
-            details={"dataset": dataset_tag, "dataset_type": "Join", "mutation_issued": False},
-        )
     solution_tag = (solution_spec.get("solution")
                     or (dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None))
     if not solution_tag:
@@ -6023,12 +6563,12 @@ def _result_evaluate_body(
     # Unknown_solution.  This operation's first-UNKNOWN dispatch fence would
     # latch that read-only rejection and report the whole evaluation as
     # EXECUTION_STATE_UNKNOWN before the bounded count-only gate ever runs.
-    # A witness may only veto that diagnostic after getOuterSolnum() has
-    # actually published an empty outer axis on this live model, and only for
-    # requests without an explicit outer/inner selection: requests whose
-    # SolutionInfo publishes a complete non-empty mapping keep the exact HEAD
-    # RPC set (the witness never dispatches), and any solution whose witness
-    # does not verify keeps the diagnostic and its latch semantics.
+    # A verified bounded count may skip that diagnostic after the live empty
+    # outer axis is observed. A directly observed Stationary type also skips
+    # it regardless of parameter names or count completeness. This safety skip
+    # does not prove a tuple mapping or count; later gates still require the
+    # corresponding stronger evidence. Non-Stationary parameterized mapping
+    # retains the getSolnums([]) path.
     singleton_count_witness: dict[str, Any] | None = None
 
     def _empty_outer_singleton_witness() -> bool:
@@ -6038,13 +6578,15 @@ def _result_evaluate_body(
                 model, dataset_binding, solution_tag
             )
         witness = singleton_count_witness
-        return (
+        count_witness_verified = (
             witness.get("status") in {
+                "VERIFIED_SINGLE_STORED_NUMERIC_COUNT",
                 "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT",
                 "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
                 "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
             }
             and witness.get("witness_kind") in {
+                "stored_eigenfrequency_singleton",
                 "attached_parametric_frequency_singleton",
                 "attached_stationary_count_only_singleton",
                 "attached_stationary_count_only",
@@ -6053,6 +6595,8 @@ def _result_evaluate_body(
             and 1 <= witness["numeric_solution_count"] <= 4096
             and witness.get("solution_axes_pair_mapping_complete") is False
         )
+        stationary_type_observed = _stationary_solution_type_directly_observed(witness.get("observation"))
+        return count_witness_verified or stationary_type_observed
 
     explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
     solution_binding = _result_solution_binding(
@@ -6066,6 +6610,10 @@ def _result_evaluate_body(
     pair_mapping_complete = (
         isinstance(solution_binding, Mapping)
         and solution_binding.get("pair_mapping_complete") is True
+    )
+    _refuse_unmapped_multi_source_join(
+        dataset_binding,
+        pair_mapping_complete=pair_mapping_complete,
     )
     strict_selection_enabled = strict_metric_evidence or strict_field_readback
     if strict_selection_enabled:
@@ -6204,18 +6752,17 @@ def _result_evaluate_body(
         )
     )
 
-    # Raw Eval allocations and singleton stationary measures can be bounded
-    # by direct native numeric-count witnesses even when SolutionInfo cannot
-    # map them to outer/inner tuples. Keep count-only evidence separate from
-    # the typed SolutionBinding; it must never create axes or a FieldArray.
+    # Raw Eval allocations and aggregates with incomplete tuple metadata can
+    # use an accepted bounded numeric-count witness. Keep count-only evidence
+    # separate from SolutionBinding; it never creates axes or a FieldArray.
     single_solution_count_observation: dict[str, Any] | None = None
-    stationary_count_identity: dict[str, Any] | None = None
-    stationary_measure_count_only = bool(
+    count_only_identity: dict[str, Any] | None = None
+    count_only_measure = bool(
         not pair_mapping_complete
-        and (aggregate in ("average", "std", "rms") or weight_expression)
+        and (aggregate != "none" or weight_expression)
     )
-    count_only_raw_eval = aggregate == "none" and feat_type == "Eval" and not pair_mapping_complete
-    if stationary_measure_count_only or count_only_raw_eval:
+    count_only_raw_result = aggregate == "none" and not pair_mapping_complete
+    if count_only_measure or count_only_raw_result:
         # HEAD parity: when no empty-outer witness probe ran (the getter was
         # missing, refused, or published non-empty labels), compute the
         # witness here exactly as the original count-only path did; an
@@ -6225,25 +6772,35 @@ def _result_evaluate_body(
                 model, dataset_binding, solution_tag
             )
         single_solution_count_observation = singleton_count_witness
-        single_attached_stationary = (
+        attached_stationary_count = (
             isinstance(single_solution_count_observation, Mapping)
-            and single_solution_count_observation.get("status")
-            == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"
-            and type(single_solution_count_observation.get("numeric_solution_count")) is int
+            and single_solution_count_observation.get("status") in {
+                "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
+                "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
+            }
+            and _has_bounded_count_only_witness(single_solution_count_observation)
+        )
+        nonstationary_singleton_count = (
+            isinstance(single_solution_count_observation, Mapping)
             and single_solution_count_observation.get("numeric_solution_count") == 1
-            and single_solution_count_observation.get("solution_axes_pair_mapping_complete") is False
+            and (
+                (single_solution_count_observation.get("status") == "VERIFIED_SINGLE_STORED_NUMERIC_COUNT"
+                 and single_solution_count_observation.get("witness_kind") == "stored_eigenfrequency_singleton")
+                or (single_solution_count_observation.get("status") == "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT"
+                    and single_solution_count_observation.get("witness_kind") == "attached_parametric_frequency_singleton")
+            )
         )
         if (
             not _has_bounded_count_only_witness(single_solution_count_observation)
-            or (stationary_measure_count_only and not single_attached_stationary)
+            or (count_only_measure and not (attached_stationary_count or nonstationary_singleton_count))
         ):
             raise PreWriteRefusal(
                 "SOLUTION_AXES_UNVERIFIED",
                 (
-                    "an aggregate requiring a spatial measure without complete SolutionBinding metadata "
-                    "requires an exact verified attached-Stationary singleton count"
-                    if stationary_measure_count_only
-                    else "raw Eval requires complete SolutionBinding metadata or an exact bounded numeric-count witness"
+                    "an aggregate without complete SolutionBinding metadata requires an exact bounded "
+                    "attached-Stationary count or supported Stored/Parametric singleton witness"
+                    if count_only_measure
+                    else "raw result evaluation requires complete SolutionBinding metadata or an exact bounded numeric-count witness"
                 ),
                 details={
                     "dataset": dataset_tag,
@@ -6251,8 +6808,8 @@ def _result_evaluate_body(
                     "count_observation_status": single_solution_count_observation.get("status"),
                     "numeric_solution_count": single_solution_count_observation.get("numeric_solution_count"),
                     "required_count_scope": (
-                        "verified_attached_stationary_singleton"
-                        if stationary_measure_count_only else "bounded_numeric_count"
+                        "bounded_attached_stationary_or_verified_singleton_numeric_count"
+                        if count_only_measure else "bounded_numeric_count"
                     ),
                     "reasons": single_solution_count_observation.get("reasons"),
                     "mutation_issued": False,
@@ -6260,50 +6817,22 @@ def _result_evaluate_body(
                     "publish_allowed": False,
                 },
             )
-        if single_solution_count_observation.get("status") in {
-            "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
-            "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
-        }:
-            from copy import deepcopy
+        if count_only_measure or count_only_raw_result:
+            count_only_identity = _count_only_identity_snapshot(
+                dataset_binding,
+                single_solution_count_observation,
+                requested_roi_selection=spec.get("selection"),
+            )
 
-            observed = single_solution_count_observation.get("observation")
-            membership = single_solution_count_observation.get("attached_study_membership")
-            sources = dataset_binding.get("sources") if isinstance(dataset_binding, Mapping) else None
-            stationary_count_identity = {
-                "dataset_binding": {
-                    "dataset": dataset_binding.get("dataset") if isinstance(dataset_binding, Mapping) else None,
-                    "dataset_type": dataset_binding.get("dataset_type") if isinstance(dataset_binding, Mapping) else None,
-                    "solution": dataset_binding.get("solution") if isinstance(dataset_binding, Mapping) else None,
-                    "sources": deepcopy(dict(sources)) if isinstance(sources, Mapping) else None,
-                },
-                "count_status": single_solution_count_observation.get("status"),
-                "witness_kind": single_solution_count_observation.get("witness_kind"),
-                "numeric_solution_count": single_solution_count_observation.get("numeric_solution_count"),
-                "solution_axes_pair_mapping_complete": single_solution_count_observation.get("solution_axes_pair_mapping_complete"),
-                "requested_roi_selection": deepcopy(spec.get("selection")),
-                "solver_observation": deepcopy({
-                    name: observed.get(name)
-                    for name in (
-                        "solution_type", "sequence_type", "attached", "study",
-                        "get_size", "get_size_multi", "get_nu_sol", "pnames",
-                        "solution_info_count_scope",
-                    )
-                }) if isinstance(observed, Mapping) else None,
-                "study_membership": deepcopy({
-                    name: membership.get(name)
-                    for name in (
-                        "status", "study", "study_tags_before", "study_tags_after",
-                        "solution_study_after", "tags_complete", "tags_stable",
-                        "study_identity_stable", "actual_member", "read_errors",
-                    )
-                }) if isinstance(membership, Mapping) else None,
-            }
+    count_only_solution_count = (
+        single_solution_count_observation.get("numeric_solution_count")
+        if count_only_measure and isinstance(single_solution_count_observation, Mapping)
+        else None
+    )
 
-    def verify_stationary_count_binding(stage: str) -> None:
-        if stationary_count_identity is None:
+    def verify_count_only_solution_binding(stage: str) -> None:
+        if count_only_identity is None:
             return
-        from copy import deepcopy
-
         current_binding = _resolve_dataset_binding(
             model,
             str(dataset_tag),
@@ -6312,55 +6841,30 @@ def _result_evaluate_body(
         current_count = _single_stored_solution_count_observation(
             model, current_binding, solution_tag
         )
-        current_sources = current_binding.get("sources") if isinstance(current_binding, Mapping) else None
-        observed = current_count.get("observation")
-        membership = current_count.get("attached_study_membership")
-        current_identity = {
-            "dataset_binding": {
-                "dataset": current_binding.get("dataset") if isinstance(current_binding, Mapping) else None,
-                "dataset_type": current_binding.get("dataset_type") if isinstance(current_binding, Mapping) else None,
-                "solution": current_binding.get("solution") if isinstance(current_binding, Mapping) else None,
-                "sources": deepcopy(dict(current_sources)) if isinstance(current_sources, Mapping) else None,
-            },
-            "count_status": current_count.get("status"),
-            "witness_kind": current_count.get("witness_kind"),
-            "numeric_solution_count": current_count.get("numeric_solution_count"),
-            "solution_axes_pair_mapping_complete": current_count.get("solution_axes_pair_mapping_complete"),
-            "requested_roi_selection": deepcopy(spec.get("selection")),
-            "solver_observation": deepcopy({
-                name: observed.get(name)
-                for name in (
-                    "solution_type", "sequence_type", "attached", "study",
-                    "get_size", "get_size_multi", "get_nu_sol", "pnames",
-                    "solution_info_count_scope",
-                )
-            }) if isinstance(observed, Mapping) else None,
-            "study_membership": deepcopy({
-                name: membership.get(name)
-                for name in (
-                    "status", "study", "study_tags_before", "study_tags_after",
-                    "solution_study_after", "tags_complete", "tags_stable",
-                    "study_identity_stable", "actual_member", "read_errors",
-                )
-            }) if isinstance(membership, Mapping) else None,
-        }
-        if current_identity != stationary_count_identity:
+        current_identity = _count_only_identity_snapshot(
+            current_binding,
+            current_count,
+            requested_roi_selection=spec.get("selection"),
+        )
+        if current_identity != count_only_identity:
             details = {
                 "stage": stage,
-                "before": stationary_count_identity,
+                "before": count_only_identity,
                 "after": current_identity,
-                "native_read_completed": stage == "after_native_read",
+                "native_read_completed": stage in {
+                    "after_native_read", "after_axisymmetric_measure_restore",
+                },
                 "publish_allowed": False,
             }
             if stage == "before_feature_create":
                 raise PreWriteRefusal(
                     "SOLUTION_COUNT_DRIFT",
-                    "dataset-to-solution-to-study stationary count or requested ROI selection changed before creating the result feature",
+                    "dataset-to-solution count, identity, study membership or requested ROI selection changed before creating the result feature",
                     details={**details, "mutation_issued": False},
                 )
             raise ExecutionContractError(
                 "SOLUTION_COUNT_DRIFT",
-                "dataset-to-solution-to-study stationary count or requested ROI selection changed around the native result read",
+                "dataset-to-solution count, identity, study membership or requested ROI selection changed around the native result read",
                 details=details,
                 stage="post_dispatch",
             )
@@ -6375,16 +6879,27 @@ def _result_evaluate_body(
         layout: str,
         num_expressions: int,
         role: str,
+        expected_solution_count: int | None = None,
     ) -> None:
         """Validate a count-only native row without assigning solution axes."""
         nonlocal count_only_point_axis_length
-        if not stationary_measure_count_only:
+        if not count_only_measure:
             return
+        solution_count = (
+            count_only_solution_count
+            if expected_solution_count is None else expected_solution_count
+        )
+        if (isinstance(solution_count, bool) or not isinstance(solution_count, int)
+                or not 1 <= solution_count <= 4096):
+            raise ExecutionContractError(
+                "SOLUTION_AXES_UNVERIFIED",
+                f"{role} has no accepted bounded numeric solution count",
+            )
         if (not isinstance(real, Sequence) or isinstance(real, (str, bytes))
                 or len(real) != num_expressions):
             raise ExecutionContractError(
                 "FIELD_ARRAY_SHAPE_MISMATCH",
-                f"{role} returned no exact expression axis for the count-only singleton read",
+                f"{role} returned no exact expression axis for the count-only read",
             )
         if layout not in {"expression,solnum", "expression,solnum,point"}:
             raise ExecutionContractError(
@@ -6395,33 +6910,35 @@ def _result_evaluate_body(
         point_count: int | None = None
         for expression_index, expression_row in enumerate(real):
             if (not isinstance(expression_row, Sequence) or isinstance(expression_row, (str, bytes))
-                    or len(expression_row) != 1):
+                    or len(expression_row) != solution_count):
                 raise ExecutionContractError(
                     "FIELD_ARRAY_SHAPE_MISMATCH",
-                    f"{role} expression {expression_index} does not have exactly one native solution row",
+                    f"{role} expression {expression_index} has {len(expression_row) if isinstance(expression_row, Sequence) and not isinstance(expression_row, (str, bytes)) else 'no'} native solution rows; the bounded count is {solution_count}",
                 )
             if layout == "expression,solnum,point":
-                point_row = expression_row[0]
-                if not isinstance(point_row, Sequence) or isinstance(point_row, (str, bytes)) or not point_row:
-                    raise ExecutionContractError(
-                        "FIELD_ARRAY_SHAPE_MISMATCH",
-                        f"{role} expression {expression_index} has no explicit point axis",
-                    )
-                if point_count is None:
-                    point_count = len(point_row)
-                elif len(point_row) != point_count:
-                    raise ExecutionContractError(
-                        "FIELD_ARRAY_SHAPE_MISMATCH",
-                        f"{role} expression rows have different point-axis lengths",
-                    )
-                if ms.entity_dim != 0 and len(point_row) != 1:
-                    raise ExecutionContractError(
-                        "FIELD_ARRAY_SHAPE_MISMATCH",
-                        f"{role} spatial aggregate must return one aggregate point, got {len(point_row)}",
-                    )
-                leaves = point_row
+                leaves = []
+                for solution_position, point_row in enumerate(expression_row):
+                    if (not isinstance(point_row, Sequence) or isinstance(point_row, (str, bytes))
+                            or not point_row):
+                        raise ExecutionContractError(
+                            "FIELD_ARRAY_SHAPE_MISMATCH",
+                            f"{role} expression {expression_index}, solution row {solution_position} has no explicit point axis",
+                        )
+                    if point_count is None:
+                        point_count = len(point_row)
+                    elif len(point_row) != point_count:
+                        raise ExecutionContractError(
+                            "FIELD_ARRAY_SHAPE_MISMATCH",
+                            f"{role} expression rows have different point-axis lengths",
+                        )
+                    if ms.entity_dim != 0 and len(point_row) != 1:
+                        raise ExecutionContractError(
+                            "FIELD_ARRAY_SHAPE_MISMATCH",
+                            f"{role} spatial aggregate must return one aggregate point, got {len(point_row)}",
+                        )
+                    leaves.extend(point_row)
             else:
-                leaves = [expression_row[0]]
+                leaves = list(expression_row)
             for value in leaves:
                 if (isinstance(value, bool) or not isinstance(value, (int, float))
                         or not math.isfinite(float(value))):
@@ -6440,6 +6957,7 @@ def _result_evaluate_body(
                 layout=layout,
                 num_expressions=num_expressions,
                 role=f"{role} imaginary component",
+                expected_solution_count=solution_count,
             )
         elif imag is not None:
             raise ExecutionContractError("COMPLEX_DATA_ERROR", f"{role} returned imaginary values with a real status")
@@ -6467,8 +6985,9 @@ def _result_evaluate_body(
         expected_expressions: Sequence[str],
         budget_guard: Any | None = None,
         outer_getters: bool = True,
+        expected_solution_count: int | None = None,
     ) -> tuple[Any, Any, bool, str]:
-        verify_stationary_count_binding("before_native_read")
+        verify_count_only_solution_binding("before_native_read")
         native_guard = None
         if native_binding_checks_enabled:
             _native_result_binding_snapshot(
@@ -6477,6 +6996,9 @@ def _result_evaluate_body(
             )
 
             def native_guard(native_feature: Any, stage: str, outer: int | None) -> None:
+                if (stage in {"before_payload_read", "before_secondary_payload_read"}
+                        and count_only_identity is not None):
+                    verify_count_only_solution_binding("before_getdata")
                 _native_result_binding_snapshot(
                     native_feature, role=role, expected_expressions=expected_expressions,
                     stage=stage, outer=outer,
@@ -6488,19 +7010,170 @@ def _result_evaluate_body(
             num_expressions=num_expressions,
             point_feature=point_feature,
             budget_guard=budget_guard,
+            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
             native_payload_guard=native_guard,
             outer_getters=outer_getters,
         )
-        verify_stationary_count_binding("after_native_read")
+        verify_count_only_solution_binding("after_native_read")
         validate_count_only_components(
             raw[0], raw[1], status=raw[2], layout=raw[3],
             num_expressions=num_expressions, role=role,
+            expected_solution_count=expected_solution_count,
         )
         return raw
 
+    def read_count_only_solution_pair(
+        numerator_feature: Any,
+        *,
+        selected_solnum: int,
+        numerator_role: str,
+        numerator_expressions: Sequence[str],
+        num_expressions: int,
+    ) -> tuple[tuple[Any, Any, bool, str], Any, dict[str, Any]]:
+        """Read one numerator and its denominator under the same verified solnum."""
+        if meas_feat is None:
+            raise ExecutionContractError(
+                "ZERO_OR_INVALID_MEASURE",
+                "a count-only per-solution aggregate requires its denominator feature",
+            )
+        expected_expressions = list(numerator_expressions)
+        _call(numerator_feature, "set", "expr", expected_expressions)
+        numerator_selector = _set_strict_count_only_inner_selector(
+            numerator_feature, selected_solnum,
+        )
+        numerator_raw = run_stationary_measure_feature(
+            numerator_feature,
+            num_expressions=num_expressions,
+            point_feature=ms.entity_dim == 0,
+            role=numerator_role,
+            expected_expressions=expected_expressions,
+            expected_solution_count=1,
+        )
+
+        _call(meas_feat, "set", "expr", measure_expr)
+        measure_selector = _set_strict_count_only_inner_selector(
+            meas_feat, selected_solnum,
+        )
+        if measure_selector != numerator_selector:
+            raise ExecutionContractError(
+                "SOLUTION_SELECTION_MISMATCH",
+                "count-only numerator and denominator selectors differ",
+                details={
+                    "numerator_selector": numerator_selector,
+                    "denominator_selector": measure_selector,
+                },
+            )
+        measure_real, measure_imag, measure_complex, _measure_layout = (
+            run_stationary_measure_feature(
+                meas_feat,
+                num_expressions=1,
+                point_feature=ms.entity_dim == 0,
+                role="denominator measure",
+                expected_expressions=measure_expr,
+                expected_solution_count=1,
+            )
+        )
+        if measure_complex or measure_imag is not None:
+            raise ExecutionContractError(
+                "COMPLEX_DATA_ERROR",
+                "selected count-only measure denominator is unexpectedly complex",
+            )
+        if ms.entity_dim == 0:
+            measure_real = _point_reduce(measure_real, "sum")
+        if (not isinstance(measure_real, Sequence)
+                or isinstance(measure_real, (str, bytes))
+                or len(measure_real) != 1
+                or not isinstance(measure_real[0], Sequence)
+                or isinstance(measure_real[0], (str, bytes))
+                or len(measure_real[0]) != 1):
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                "selected count-only measure does not have one expression and one solution row",
+            )
+        measure_value = _strict_singleton_value(
+            measure_real[0][0],
+            label=f"count-only measure[solnum={selected_solnum}]",
+        )
+        if not _nested_positive(measure_value):
+            raise ExecutionContractError(
+                "ZERO_OR_INVALID_MEASURE",
+                f"selected count-only measure is not positive and finite for solnum {selected_solnum}",
+            )
+        return numerator_raw, measure_value, numerator_selector
+
+    def collect_count_only_paired_rows(
+        numerator_feature: Any,
+        *,
+        numerator_role: str,
+        numerator_expressions: Sequence[str],
+        num_expressions: int,
+        transform_numerator: bool = True,
+        require_real: bool = False,
+    ) -> tuple[list[list[Any]], list[Any]]:
+        """Collect bounded rows only after pairing each with its selected measure."""
+        if (type(count_only_solution_count) is not int
+                or not 1 <= count_only_solution_count <= 4096):
+            raise ExecutionContractError(
+                "SOLUTION_AXES_UNVERIFIED",
+                f"{numerator_role} has no accepted bounded numeric solution count",
+            )
+        numerator_rows: list[list[Any]] = [[] for _ in range(num_expressions)]
+        measure_rows: list[Any] = []
+        for solution_position in range(count_only_solution_count):
+            selected_raw, measure_value, _selector = read_count_only_solution_pair(
+                numerator_feature,
+                selected_solnum=solution_position + 1,
+                numerator_role=numerator_role,
+                numerator_expressions=numerator_expressions,
+                num_expressions=num_expressions,
+            )
+            selected_real, selected_imag, selected_complex, _selected_layout = selected_raw
+            if require_real and (selected_complex or selected_imag is not None):
+                raise ExecutionContractError(
+                    "COMPLEX_DATA_ERROR",
+                    f"{numerator_role} returned complex data where real values are required",
+                )
+            if transform_numerator:
+                if transform_before_statistics and complex_mode != "preserve":
+                    if selected_complex:
+                        raise ExecutionContractError(
+                            "COMPLEX_DATA_ERROR",
+                            f"a selected pre-statistics {numerator_role} still reported complex data",
+                        )
+                    selected_numerator = selected_real
+                else:
+                    selected_numerator = _transform_complex_data(
+                        selected_real,
+                        selected_imag,
+                        "preserve" if defer_after_transform else complex_mode,
+                        is_complex=selected_complex,
+                    )
+            else:
+                selected_numerator = selected_real
+            if ms.entity_dim == 0:
+                selected_numerator = _point_reduce(selected_numerator, "sum")
+            if (not isinstance(selected_numerator, Sequence)
+                    or isinstance(selected_numerator, (str, bytes))
+                    or len(selected_numerator) != num_expressions):
+                raise ExecutionContractError(
+                    "FIELD_ARRAY_SHAPE_MISMATCH",
+                    f"selected count-only {numerator_role} has no exact expression axis",
+                )
+            for expression_index, expression_row in enumerate(selected_numerator):
+                if (not isinstance(expression_row, Sequence)
+                        or isinstance(expression_row, (str, bytes))
+                        or len(expression_row) != 1):
+                    raise ExecutionContractError(
+                        "FIELD_ARRAY_SHAPE_MISMATCH",
+                        f"selected count-only {numerator_role} expression {expression_index} does not have one solution row",
+                    )
+                numerator_rows[expression_index].append(expression_row[0])
+            measure_rows.append(measure_value)
+        return numerator_rows, measure_rows
+
     # Catch a count/binding change before even creating a transient feature.
     # Count-only aggregate reads repeat this check around every native read.
-    verify_stationary_count_binding("before_feature_create")
+    verify_count_only_solution_binding("before_feature_create")
 
     ephemeral_tag = _unique_tag(tag_list(numerical_list))
     cleanup: dict[str, Any] = {
@@ -6572,7 +7245,7 @@ def _result_evaluate_body(
     selection_measure_error = None
 
     count_only_native_binding = bool(
-        not pair_mapping_complete and (stationary_measure_count_only or count_only_raw_eval)
+        not pair_mapping_complete and (count_only_measure or count_only_raw_result)
     )
     # Every result.evaluate numeric route now verifies the actual feature
     # binding around payload reads. This evidence does not grant pair axes or
@@ -6862,6 +7535,16 @@ def _result_evaluate_body(
             # each centered-variance tuple. Bind each payload to the latest
             # actual pre-read snapshot, then compare its immediate readback.
             stationary_native_feature_baselines[feature_key] = dict(snapshot)
+        elif stage == "before_secondary_payload_read":
+            # A secondary numeric getter belongs to the same payload read.
+            # Compare with the original pre-read baseline without replacing it;
+            # otherwise drift after getData could bless a mixed real/imag pair.
+            if baseline is None or snapshot != baseline:
+                raise ExecutionContractError(
+                    "NATIVE_RESULT_BINDING_DRIFT",
+                    f"{role} actual data/expr/ROI/unit binding changed before a secondary numeric read",
+                    details={"stage": stage, "role": role, "publish_allowed": False},
+                )
         elif stage == "after_payload_read":
             if baseline is None or snapshot != baseline:
                 raise ExecutionContractError(
@@ -6894,6 +7577,8 @@ def _result_evaluate_body(
             return None
 
         def _guard(target_feature: Any, stage: str, outer: int | None) -> None:
+            if stage in {"before_payload_read", "before_secondary_payload_read"} and count_only_identity is not None:
+                verify_count_only_solution_binding("before_getdata")
             _native_result_binding_snapshot(
                 target_feature, role=role, expected_expressions=expected_expressions,
                 stage=stage, outer=outer,
@@ -7137,7 +7822,7 @@ def _result_evaluate_body(
                 expressions=expressions,
                 binding=solution_binding,
                 single_solution_count_observation=single_solution_count_observation,
-                count_only_pre_getdata_check=lambda: verify_stationary_count_binding("before_getdata"),
+                count_only_pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
                 max_elements=(W21_FIELD_READBACK_MAX_NUMERIC_SCALARS
                               if strict_field_readback else RESULT_NUMERIC_PAYLOAD_MAX_ELEMENTS),
                 max_bytes=(W21_FIELD_READBACK_MAX_JSON_BYTES
@@ -7212,22 +7897,25 @@ def _result_evaluate_body(
                     return payload["real"], payload.get("imag"), payload_complex, "expression,solnum,point"
 
         primary_native_guard = None
-        if native_binding_checks_enabled and not stationary_measure_count_only:
+        if native_binding_checks_enabled and not count_only_measure:
             _native_result_binding_snapshot(
                 feature, role="primary", expected_expressions=effective_expressions,
                 stage="before_run", outer=None,
             )
 
             def primary_native_guard(native_feature: Any, stage: str, outer: int | None) -> None:
+                if (stage == "before_payload_read" and feat_type != "Eval"
+                        and count_only_identity is not None):
+                    verify_count_only_solution_binding("before_getdata")
                 _native_result_binding_snapshot(
                     native_feature, role="primary", expected_expressions=effective_expressions,
                     stage=stage, outer=outer,
                 )
 
         # A mapped feature is scoped to its real SolutionInfo tuple. Count-only
-        # stationary aggregates deliberately pass no incomplete binding: their
-        # exact singleton witness bounds one native row but creates no axes.
-        if stationary_measure_count_only:
+        # stationary aggregates deliberately pass no incomplete binding: the
+        # bounded witness constrains native solution rows but creates no axes.
+        if count_only_measure:
             raw_real, raw_imag, is_complex, raw_layout = run_stationary_measure_feature(
                 feature,
                 num_expressions=len(expressions),
@@ -7247,12 +7935,13 @@ def _result_evaluate_body(
                 num_expressions=len(expressions),
                 point_feature=ms.entity_dim == 0,
                 budget_guard=result_budget_guard,
+                pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
                 native_payload_guard=primary_native_guard,
                 outer_getters=feat_type not in {"Eval", "Interp", "EvalGlobal"},
                 strict_field_reader=(_strict_field_reader if strict_field_readback else None),
             )
-        if aggregate == "none" and feat_type == "Eval":
-            verify_stationary_count_binding("after_native_read")
+        if aggregate == "none" and count_only_identity is not None:
+            verify_count_only_solution_binding("after_native_read")
         expression_units, expression_unit_observation = _feature_units_and_observation(
             feature,
             expressions,
@@ -7412,7 +8101,8 @@ def _result_evaluate_body(
                         if minimum_guard is not None:
                             minimum_guard(weight_feature, "before_payload_read", int(outer))
                         raw_weight, imag_weight, is_weight_complex, _weight_layout = _feature_components(
-                            weight_feature, outer=outer, use_outer_getters=True
+                            weight_feature, outer=outer, use_outer_getters=True,
+                            native_payload_guard=minimum_guard,
                         )
                         if minimum_guard is not None:
                             minimum_guard(weight_feature, "after_payload_read", int(outer))
@@ -7603,7 +8293,7 @@ def _result_evaluate_body(
         # class of silent fallback this contract refuses.  The measure of the pinned
         # selection is read from the engine and a zero measure fails the call; the
         # statistical aggregates below already read their own measure and refuse zero.
-        selection_measure: float | None = None
+        selection_measure: Any = None
         selection_measure_source: str | None = None
         selection_measure_error: str | None = None
         selection = ms.selection
@@ -7635,7 +8325,7 @@ def _result_evaluate_body(
                         )
                     )
                 if ms.entity_dim == 0:
-                    if stationary_measure_count_only:
+                    if count_only_measure:
                         guard_real, guard_imag, guard_status, guard_layout = run_stationary_measure_feature(
                             guard_feat,
                             num_expressions=1,
@@ -7671,9 +8361,13 @@ def _result_evaluate_body(
                         )
                         selection_measure = guard_field_array.values
                     else:
-                        selection_measure = _to_float(_point_reduce(guard_real, "sum"))
+                        reduced_guard = _point_reduce(guard_real, "sum")
+                        selection_measure = (
+                            reduced_guard if count_only_measure
+                            else _to_float(reduced_guard)
+                        )
                 else:
-                    if stationary_measure_count_only:
+                    if count_only_measure:
                         guard_real, guard_imag, guard_status, guard_layout = run_stationary_measure_feature(
                             guard_feat,
                             num_expressions=1,
@@ -7708,7 +8402,10 @@ def _result_evaluate_body(
                         )
                         selection_measure = guard_field_array.values
                     else:
-                        selection_measure = _to_float(guard_real)
+                        selection_measure = (
+                            guard_real if count_only_measure
+                            else _to_float(guard_real)
+                        )
                 if guard_field_array is not None:
                     guard_selectors: dict[str, Any] = {}
                     if solution_spec.get("outer") is not None:
@@ -7778,7 +8475,7 @@ def _result_evaluate_body(
                             meas_feat, role="denominator_measure"
                         )
                     )
-                if stationary_measure_count_only:
+                if count_only_measure:
                     m_raw, m_imag, m_status, m_layout = run_stationary_measure_feature(
                         meas_feat,
                         num_expressions=1,
@@ -7819,7 +8516,7 @@ def _result_evaluate_body(
                 if (strict_metric_evidence and weight_expression is not None
                         and isinstance(exc, ExecutionContractError)):
                     raise
-                if (stationary_measure_count_only
+                if (count_only_measure
                         and isinstance(exc, ExecutionContractError)
                         and exc.code in {"SOLUTION_COUNT_DRIFT", "FIELD_ARRAY_SHAPE_MISMATCH"}):
                     raise
@@ -7854,27 +8551,50 @@ def _result_evaluate_body(
                 # attempt still has to run before the error is returned.
                 try:
                     _call(meas_feat, "set", native_property, "off")
-                    if stationary_measure_count_only:
-                        verify_stationary_count_binding("before_native_read")
+                    if count_only_measure:
+                        verify_count_only_solution_binding("before_native_read")
                     _verify_native_feature_before_run(
                         meas_feat, role="denominator_measure_cross_section",
                         expected_expressions=measure_expr,
                     )
                     _call(meas_feat, "run")
-                    cross_section_guard = _native_payload_guard_for(
-                        "denominator_measure_cross_section", measure_expr
-                    )
-                    if cross_section_guard is not None:
-                        cross_section_guard(meas_feat, "before_payload_read", None)
-                    try:
-                        cs_raw = _call(meas_feat, "getData")
-                    except Exception:
-                        cs_raw = _call(meas_feat, "getReal")
-                    if cross_section_guard is not None:
-                        cross_section_guard(meas_feat, "after_payload_read", None)
-                    if stationary_measure_count_only:
-                        verify_stationary_count_binding("after_native_read")
-                    cross_section_measure = _to_float(cs_raw)
+                    if count_only_measure:
+                        cross_section_guard = _native_payload_guard_for(
+                            "denominator_measure_cross_section", measure_expr
+                        )
+                        if cross_section_guard is not None:
+                            cross_section_guard(meas_feat, "before_payload_read", None)
+                        cs_real, cs_imag, cs_status, cs_layout = _feature_components(
+                            meas_feat,
+                            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+                            native_payload_guard=cross_section_guard,
+                        )
+                        if cross_section_guard is not None:
+                            cross_section_guard(meas_feat, "after_payload_read", None)
+                        verify_count_only_solution_binding("after_native_read")
+                        if cs_status:
+                            raise ExecutionContractError(
+                                "COMPLEX_DATA_ERROR",
+                                "axisymmetric cross-section measure is unexpectedly complex",
+                            )
+                        validate_count_only_components(
+                            cs_real, cs_imag, status=cs_status, layout=cs_layout,
+                            num_expressions=1, role="denominator cross-section measure",
+                        )
+                        cross_section_measure = cs_real
+                    else:
+                        cross_section_guard = _native_payload_guard_for(
+                            "denominator_measure_cross_section", measure_expr
+                        )
+                        if cross_section_guard is not None:
+                            cross_section_guard(meas_feat, "before_payload_read", None)
+                        try:
+                            cs_raw = _call(meas_feat, "getData")
+                        except Exception:
+                            cs_raw = _call(meas_feat, "getReal")
+                        if cross_section_guard is not None:
+                            cross_section_guard(meas_feat, "after_payload_read", None)
+                        cross_section_measure = _to_float(cs_raw)
                 finally:
                     try:
                         axisymmetric_measure_evidence.append(
@@ -7897,6 +8617,8 @@ def _result_evaluate_body(
                                 "cause_message": str(restore_exc)[:500],
                             },
                         ) from restore_exc
+                    if count_only_measure:
+                        verify_count_only_solution_binding("after_axisymmetric_measure_restore")
 
             m_val = m_value
             if m_val is None or not _nested_positive(m_val):
@@ -7963,7 +8685,7 @@ def _result_evaluate_body(
                                 num_feat, role="weighted_numerator"
                             )
                         )
-                    if stationary_measure_count_only:
+                    if count_only_measure:
                         num_real, num_imag, num_status, num_layout = run_stationary_measure_feature(
                             num_feat,
                             num_expressions=len(expressions),
@@ -8019,7 +8741,7 @@ def _result_evaluate_body(
                         transformed = num_transformed
                 except Exception as exc:
                     if (isinstance(exc, ExecutionContractError)
-                            and (strict_metric_evidence or stationary_measure_count_only)):
+                            and (strict_metric_evidence or count_only_measure)):
                         raise
                     raise ExecutionContractError(
                         "ENGINE_CALL_FAILED",
@@ -8140,7 +8862,7 @@ def _result_evaluate_body(
                 denominator_expressions: Sequence[str],
             ) -> Any:
                 nonlocal unit_conversion_reader
-                primary_roles = {"aggregate"} if stationary_measure_count_only else {"primary"}
+                primary_roles = {"aggregate"} if count_only_measure else {"primary"}
                 primary_units, primary_rows = _native_unit_vector(
                     primary_roles, expected_expressions=effective_expressions,
                 )
@@ -8314,20 +9036,37 @@ def _result_evaluate_body(
 
             if aggregate == "average":
                 if weight_expression:
-                    numerator_before_division = transformed
+                    numerator_expressions = [
+                        f"({weight_expression})*({expression})"
+                        for expression in effective_expressions
+                    ]
+                    count_only_multi_solution_average = (
+                        count_only_measure
+                        and type(count_only_solution_count) is int
+                        and count_only_solution_count > 1
+                    )
+                    if count_only_multi_solution_average:
+                        # The count bounds the rows but does not identify their
+                        # order. Read both sides under the same verified solnum.
+                        numerator_before_division, measure_rows = collect_count_only_paired_rows(
+                            num_feat,
+                            numerator_role="weighted numerator",
+                            numerator_expressions=numerator_expressions,
+                            num_expressions=len(expressions),
+                        )
+                        denominator_measure = [measure_rows]
+                        transformed = numerator_before_division
+                    else:
+                        numerator_before_division = transformed
                     transformed = _divide_by_measure(transformed)
                     if spec.get("units") is not None:
-                        numerator_expressions = [
-                            f"({weight_expression})*({expression})"
-                            for expression in effective_expressions
-                        ]
                         transformed = _convert_unit_tree(
                             numerator_before_division, denominator_measure,
                             purpose="weighted_mean_output",
                             operation="quotient",
-                            numerator_roles={"weighted numerator"} if stationary_measure_count_only else {"numerator"},
+                            numerator_roles={"weighted numerator"} if count_only_measure else {"numerator"},
                             numerator_expressions=numerator_expressions,
-                            denominator_roles={"denominator measure"} if stationary_measure_count_only else {"denominator"},
+                            denominator_roles={"denominator measure"} if count_only_measure else {"denominator"},
                             denominator_expressions=measure_expr,
                         )
                     else:
@@ -8339,6 +9078,21 @@ def _result_evaluate_body(
                             "native_unit_readbacks": "preserved_in_native_result_binding_evidence",
                             "scope": "no spec.units target was requested; output unit is reported as unverified",
                         }
+                elif (count_only_measure
+                      and type(count_only_solution_count) is int
+                      and count_only_solution_count > 1
+                      and ms.entity_dim == 0
+                      and not feat_type.startswith("Av")):
+                    # EvalPoint averages have independent point-sum numerator
+                    # and point-count denominator reads; pair both by solnum.
+                    numerator_before_division, measure_rows = collect_count_only_paired_rows(
+                        feature,
+                        numerator_role="primary",
+                        numerator_expressions=effective_expressions,
+                        num_expressions=len(expressions),
+                    )
+                    denominator_measure = [measure_rows]
+                    transformed = _divide_by_measure(numerator_before_division)
                 elif feat_type.startswith("Av"):
                     # The Av* feature already returns the mean over the selection;
                     # dividing again would divide by the measure twice.  The rule
@@ -8357,31 +9111,86 @@ def _result_evaluate_body(
                         "the centered variance integral needs the measure feature, which is "
                         "not available",
                     )
-                numerator_before_division = transformed
-                if feat_type.startswith("Av") and not weight_expression:
-                    mean_value = transformed
-                else:
-                    mean_value = _divide_by_measure(transformed)
-                if weight_expression or not feat_type.startswith("Av"):
-                    mean_expressions = (
-                        [f"({weight_expression})*({expression})" for expression in effective_expressions]
-                        if weight_expression else list(effective_expressions)
+                mean_expressions = (
+                    [f"({weight_expression})*({expression})" for expression in effective_expressions]
+                    if weight_expression else list(effective_expressions)
+                )
+                count_only_multi_solution_std = (
+                    count_only_measure
+                    and type(count_only_solution_count) is int
+                    and count_only_solution_count > 1
+                )
+                if count_only_multi_solution_std:
+                    # An all-solutions result has no verified row-to-solnum
+                    # mapping. Re-evaluate mean and measure independently under
+                    # each explicitly read-back solnum selector, then use those
+                    # paired values for both the center and variance.
+                    mean_feature = (
+                        feature
+                        if feat_type.startswith("Av") and not weight_expression
+                        else aggregate_feature
                     )
+                    numerator_role = "weighted numerator" if weight_expression else "aggregate"
+                    numerator_rows, measure_rows = collect_count_only_paired_rows(
+                        mean_feature,
+                        numerator_role=numerator_role,
+                        numerator_expressions=mean_expressions,
+                        num_expressions=len(expressions),
+                    )
+                    numerator_before_division = numerator_rows
+                    denominator_measure = [measure_rows]
+                    mean_value = (
+                        numerator_before_division
+                        if feat_type.startswith("Av") and not weight_expression
+                        else _divide_by_measure(numerator_before_division)
+                    )
+                else:
+                    numerator_before_division = transformed
+                    if feat_type.startswith("Av") and not weight_expression:
+                        mean_value = transformed
+                    else:
+                        mean_value = _divide_by_measure(transformed)
+                if weight_expression or not feat_type.startswith("Av"):
                     mean_value = _convert_unit_tree(
                         numerator_before_division, denominator_measure,
                         purpose="standard_deviation_center",
                         operation="quotient",
                         numerator_roles=(
-                            ({"weighted numerator"} if stationary_measure_count_only else {"numerator"})
-                            if weight_expression else ({"aggregate"} if stationary_measure_count_only else {"primary"})
+                            ({"weighted numerator"} if count_only_measure else {"numerator"})
+                            if weight_expression else ({"aggregate"} if count_only_measure else {"primary"})
                         ),
                         numerator_expressions=mean_expressions,
-                        denominator_roles={"denominator measure"} if stationary_measure_count_only else {"denominator"},
+                        denominator_roles={"denominator measure"} if count_only_measure else {"denominator"},
                         denominator_expressions=measure_expr,
                     )
 
-                def _mean_for_cell(expression_index: int, outer_position: int | None, inner_position: int | None) -> Any:
+                def _mean_for_cell(
+                    expression_index: int,
+                    outer_position: int | None,
+                    inner_position: int | None,
+                    count_only_solution_position: int | None = None,
+                ) -> Any:
                     if not pair_mapping_complete:
+                        if count_only_solution_position is not None:
+                            try:
+                                expression_row = mean_value[expression_index]
+                            except (IndexError, KeyError, TypeError) as exc:
+                                raise ExecutionContractError(
+                                    "FIELD_ARRAY_SHAPE_MISMATCH",
+                                    f"count-only mean has no expression row {expression_index}",
+                                ) from exc
+                            if (not isinstance(expression_row, Sequence)
+                                    or isinstance(expression_row, (str, bytes))
+                                    or len(expression_row) != count_only_solution_count):
+                                raise ExecutionContractError(
+                                    "FIELD_ARRAY_SHAPE_MISMATCH",
+                                    f"count-only mean expression {expression_index} does not match the bounded solution count",
+                                )
+                            return _strict_singleton_value(
+                                expression_row[count_only_solution_position],
+                                label=(f"mean[expression={expression_index},"
+                                       f"count_only_position={count_only_solution_position}]"),
+                            )
                         rows = list(mean_value) if isinstance(mean_value, Sequence) and not isinstance(mean_value, (str, bytes)) else [mean_value]
                         if len(rows) == len(expressions):
                             return _strict_singleton_value(
@@ -8408,10 +9217,17 @@ def _result_evaluate_body(
                         label=f"mean[expression={expression_index},outer={outer_position},inner={inner_position}]",
                     )
 
-                def _centered_exprs(outer_position: int | None, inner_position: int | None) -> list[str]:
+                def _centered_exprs(
+                    outer_position: int | None,
+                    inner_position: int | None,
+                    count_only_solution_position: int | None = None,
+                ) -> list[str]:
                     result: list[str] = []
                     for expression_index, expression in enumerate(effective_expressions):
-                        mean_cell = _mean_for_cell(expression_index, outer_position, inner_position)
+                        mean_cell = _mean_for_cell(
+                            expression_index, outer_position, inner_position,
+                            count_only_solution_position,
+                        )
                         # expression_units is indexed by the caller's original
                         # expression names; effective_expressions may add
                         # real()/abs()/phase wrappers. Keep the center literal
@@ -8481,6 +9297,7 @@ def _result_evaluate_body(
                                     aggregate_feature,
                                     outer=int(pair["outer"]),
                                     use_outer_getters=True,
+                                    native_payload_guard=centered_guard,
                                 )
                                 if centered_guard is not None:
                                     centered_guard(aggregate_feature, "after_payload_read", int(pair["outer"]))
@@ -8511,11 +9328,58 @@ def _result_evaluate_body(
                                         )
                                     centered_value[expression_index][outer_position][inner_position] = [float(cell)]
                         sq_value = centered_value
+                    elif count_only_measure and count_only_solution_count > 1:
+                        # The count witness bounds the numerical solution rows,
+                        # but does not establish public outer/inner axes. Read
+                        # each row only to center its own variance and keep the
+                        # count-only response axes unpublished.
+                        centered_value = [
+                            [[0.0] for _ in range(count_only_solution_count)]
+                            for _expression in expressions
+                        ]
+                        for solution_position in range(count_only_solution_count):
+                            centered_expressions = _centered_exprs(
+                                None, None, solution_position
+                            )
+                            _call(aggregate_feature, "set", "expr", centered_expressions)
+                            _set_strict_count_only_inner_selector(
+                                aggregate_feature, solution_position + 1,
+                            )
+                            centered_real, centered_imag, centered_status, _centered_layout = (
+                                run_stationary_measure_feature(
+                                    aggregate_feature,
+                                    num_expressions=len(expressions),
+                                    point_feature=ms.entity_dim == 0,
+                                    role="centered variance",
+                                    expected_expressions=centered_expressions,
+                                    expected_solution_count=1,
+                                )
+                            )
+                            if centered_status:
+                                raise ExecutionContractError(
+                                    "COMPLEX_DATA_ERROR",
+                                    "centered variance integral returned complex data",
+                                )
+                            if ms.entity_dim == 0:
+                                centered_real = _point_reduce(centered_real, "sum")
+                            for expression_index in range(len(expressions)):
+                                cell = _strict_singleton_value(
+                                    centered_real[expression_index],
+                                    label=(f"centered variance[expression={expression_index},"
+                                           f"count_only_position={solution_position}]"),
+                                )
+                                if isinstance(cell, Mapping):
+                                    raise ExecutionContractError(
+                                        "COMPLEX_DATA_ERROR",
+                                        "centered variance cell must be real",
+                                    )
+                                centered_value[expression_index][solution_position] = [float(cell)]
+                        sq_value = centered_value
                     else:
                         centered_expressions = _centered_exprs(None, None)
                         _call(aggregate_feature, "set", "expr", centered_expressions)
-                        if stationary_measure_count_only:
-                            verify_stationary_count_binding("before_native_read")
+                        if count_only_measure:
+                            verify_count_only_solution_binding("before_native_read")
                         _verify_native_feature_before_run(
                             aggregate_feature, role="centered variance",
                             expected_expressions=centered_expressions,
@@ -8526,11 +9390,18 @@ def _result_evaluate_body(
                         )
                         if centered_guard is not None:
                             centered_guard(aggregate_feature, "before_payload_read", None)
-                        centered_real, centered_imag, centered_status, _centered_layout = _feature_components(aggregate_feature)
+                        centered_real, centered_imag, centered_status, _centered_layout = _feature_components(
+                            aggregate_feature,
+                            pre_getdata_check=(
+                                (lambda: verify_count_only_solution_binding("before_getdata"))
+                                if count_only_measure else None
+                            ),
+                            native_payload_guard=centered_guard,
+                        )
                         if centered_guard is not None:
                             centered_guard(aggregate_feature, "after_payload_read", None)
-                        if stationary_measure_count_only:
-                            verify_stationary_count_binding("after_native_read")
+                        if count_only_measure:
+                            verify_count_only_solution_binding("after_native_read")
                         if centered_status:
                             raise ExecutionContractError(
                                 "COMPLEX_DATA_ERROR",
@@ -8542,7 +9413,7 @@ def _result_evaluate_body(
                                 centered_imag,
                                 num_expressions=len(expressions),
                             )
-                        if stationary_measure_count_only:
+                        if count_only_measure:
                             validate_count_only_components(
                                 centered_real,
                                 centered_imag,
@@ -8553,11 +9424,11 @@ def _result_evaluate_body(
                             )
                         if ms.entity_dim == 0:
                             centered_real = _point_reduce(centered_real, "sum")
-                        if stationary_measure_count_only:
-                            # Keep the verified native singleton solution row
-                            # and aggregate point axis aligned with measured M.
-                            # Scalarizing here would force a first-value guess
-                            # or lose the expression/solution/point shape.
+                        if count_only_measure:
+                            # Keep verified count-only solution rows and the
+                            # aggregate point axis aligned with measured M.
+                            # Scalarizing would force a first-value guess or
+                            # lose the expression/solution/point shape.
                             sq_value = centered_real
                         else:
                             cells = _single_expression_cells(
@@ -8586,7 +9457,7 @@ def _result_evaluate_body(
                     numerator_roles={"centered variance"},
                     numerator_expressions=None,
                     numerator_expression_changed=True,
-                    denominator_roles={"denominator measure"} if stationary_measure_count_only else {"denominator"},
+                    denominator_roles={"denominator measure"} if count_only_measure else {"denominator"},
                     denominator_expressions=measure_expr,
                 )
 
@@ -8601,46 +9472,62 @@ def _result_evaluate_body(
                 else:
                     sq_exprs = [f"abs(({e}))^2" for e in effective_expressions]
                 try:
-                    _call(aggregate_feature, "set", "expr", sq_exprs)
-                    if stationary_measure_count_only:
-                        sq_real, sq_imag, sq_status, sq_layout = run_stationary_measure_feature(
+                    count_only_multi_solution_rms = (
+                        count_only_measure
+                        and type(count_only_solution_count) is int
+                        and count_only_solution_count > 1
+                    )
+                    if count_only_multi_solution_rms:
+                        sq_value, measure_rows = collect_count_only_paired_rows(
                             aggregate_feature,
+                            numerator_role="RMS square integral",
+                            numerator_expressions=sq_exprs,
                             num_expressions=len(expressions),
-                            point_feature=ms.entity_dim == 0,
-                            role="RMS square integral",
-                            expected_expressions=sq_exprs,
+                            transform_numerator=False,
+                            require_real=True,
                         )
+                        denominator_measure = [measure_rows]
                     else:
-                        _verify_native_feature_before_run(
-                            aggregate_feature, role="RMS square integral", expected_expressions=sq_exprs
-                        )
-                        sq_real, sq_imag, sq_status, sq_layout = _run_bound_feature(
-                            aggregate_feature,
-                            solution_binding,
-                            num_expressions=len(expressions),
-                            point_feature=ms.entity_dim == 0,
-                            native_payload_guard=_native_payload_guard_for("RMS square integral", sq_exprs),
-                            outer_getters=True,
-                        )
-                    if sq_status:
-                        raise ExecutionContractError("COMPLEX_DATA_ERROR", "|f|² second moment returned complex data")
-                    if pair_mapping_complete:
-                        from ._solution_binding import SolutionBinding
-                        sq_value = SolutionBinding.field_array_from_engine(
-                            sq_real,
-                            solution_binding,
-                            num_expressions=len(expressions),
-                            layout=sq_layout,
-                            selected_outer=(solution_binding.get("outer_indices") or [None])[0],
-                            is_complex=False,
-                        ).values
-                    else:
-                        sq_value = sq_real
-                    if ms.entity_dim == 0:
-                        sq_value = _point_reduce(sq_value, "sum")
+                        _call(aggregate_feature, "set", "expr", sq_exprs)
+                        if count_only_measure:
+                            sq_real, sq_imag, sq_status, sq_layout = run_stationary_measure_feature(
+                                aggregate_feature,
+                                num_expressions=len(expressions),
+                                point_feature=ms.entity_dim == 0,
+                                role="RMS square integral",
+                                expected_expressions=sq_exprs,
+                            )
+                        else:
+                            _verify_native_feature_before_run(
+                                aggregate_feature, role="RMS square integral", expected_expressions=sq_exprs
+                            )
+                            sq_real, sq_imag, sq_status, sq_layout = _run_bound_feature(
+                                aggregate_feature,
+                                solution_binding,
+                                num_expressions=len(expressions),
+                                point_feature=ms.entity_dim == 0,
+                                native_payload_guard=_native_payload_guard_for("RMS square integral", sq_exprs),
+                                outer_getters=True,
+                            )
+                        if sq_status:
+                            raise ExecutionContractError("COMPLEX_DATA_ERROR", "|f|² second moment returned complex data")
+                        if pair_mapping_complete:
+                            from ._solution_binding import SolutionBinding
+                            sq_value = SolutionBinding.field_array_from_engine(
+                                sq_real,
+                                solution_binding,
+                                num_expressions=len(expressions),
+                                layout=sq_layout,
+                                selected_outer=(solution_binding.get("outer_indices") or [None])[0],
+                                is_complex=False,
+                            ).values
+                        else:
+                            sq_value = sq_real
+                        if ms.entity_dim == 0:
+                            sq_value = _point_reduce(sq_value, "sum")
                 except Exception as exc:
                     if (isinstance(exc, ExecutionContractError)
-                            and stationary_measure_count_only):
+                            and count_only_measure):
                         raise
                     raise ExecutionContractError(
                         "ENGINE_CALL_FAILED",
@@ -8654,7 +9541,7 @@ def _result_evaluate_body(
                     numerator_roles={"RMS square integral"},
                     numerator_expressions=sq_exprs,
                     numerator_expression_changed=True,
-                    denominator_roles={"denominator measure"} if stationary_measure_count_only else {"denominator"},
+                    denominator_roles={"denominator measure"} if count_only_measure else {"denominator"},
                     denominator_expressions=measure_expr,
                 )
 
@@ -8754,7 +9641,6 @@ def _result_evaluate_body(
         # different from the primary expression. Preserve the numeric result
         # while leaving that output-unit claim unverified.
         output_expression_units = {str(expression): None for expression in expressions}
-
     if field_array_payload is not None and transformed is not None:
         field_array_payload = _field_array_with_values(
             field_array_payload,
@@ -9421,6 +10307,9 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         str(dataset_tag),
         requested_solution=requested_solution,
     )
+    _raise_dataset_binding_unknown(dataset_binding)
+    join_details = _multi_source_join_details(dataset_binding)
+    _refuse_incompatible_multi_source_join_solutions(dataset_binding, join_details)
     if (
         isinstance(dataset_binding, Mapping)
         and isinstance(dataset_binding.get("error"), Mapping)
@@ -9445,8 +10334,10 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         or _string_or_none(dset_node, "data", errs)
     )
     # A sealed owned point ticket verifies the count outside the supplemental
-    # resolver phase. Without a ticket, the same witness runs lazily only after
-    # an empty outer axis is observed; request JSON is never the witness.
+    # resolver phase. Direct Stationary type is a separate safety signal for
+    # skipping the optional empty-axis diagnostic; it never substitutes for
+    # that count/ticket proof. Without a ticket, the count witness runs lazily
+    # only after the outer getter returns no labels.
     from ._ephemeral_result_ticket import current_scope
     point_scope = current_scope()
     single_solution_count_observation: dict[str, Any] | None = None
@@ -9456,7 +10347,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             and solution_spec.get("outer") is None and solution_spec.get("inner") is None):
         single_solution_count_observation = _single_stored_solution_count_observation(
             model, dataset_binding, solution_tag)
-        skip_empty_tuple_diagnostic = (
+        count_witness_verified = (
             single_solution_count_observation.get("status") in {
                 "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT",
                 "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
@@ -9469,7 +10360,11 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             }
             and type(single_solution_count_observation.get("numeric_solution_count")) is int
             and 1 <= single_solution_count_observation["numeric_solution_count"] <= 4096
-            and single_solution_count_observation.get("solution_axes_pair_mapping_complete") is False)
+            and single_solution_count_observation.get("solution_axes_pair_mapping_complete") is False
+        )
+        stationary_type_observed = _stationary_solution_type_directly_observed(
+            single_solution_count_observation.get("observation"))
+        skip_empty_tuple_diagnostic = count_witness_verified or stationary_type_observed
     explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
 
     def _empty_outer_count_witness() -> bool:
@@ -9478,7 +10373,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             single_solution_count_observation = _single_stored_solution_count_observation(
                 model, dataset_binding, solution_tag)
         observation = single_solution_count_observation
-        return (
+        count_witness_verified = (
             observation.get("status") in {
                 "VERIFIED_SINGLE_ATTACHED_PARAMETRIC_NUMERIC_COUNT",
                 "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
@@ -9493,12 +10388,16 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             and 1 <= observation["numeric_solution_count"] <= 4096
             and observation.get("solution_axes_pair_mapping_complete") is False
         )
+        stationary_type_observed = _stationary_solution_type_directly_observed(
+            observation.get("observation"))
+        return count_witness_verified or stationary_type_observed
 
     # For a user-owned model, first observe whether the outer axis is empty
-    # without issuing the optional tuple diagnostic.  The count witness must
-    # run outside the ticket's supplemental phase; if it verifies the
-    # stationary singleton, invalidate the unchanged-revision ticket rather
-    # than extending the existing owned-model certification to this case.
+    # without issuing the optional tuple diagnostic. The count/identity reads
+    # run outside the ticket's supplemental phase; an unparameterized
+    # Stationary axis invalidates the unchanged-revision ticket even when its
+    # numeric count remains unverified. A Stationary type read suppresses the
+    # retry below, but does not itself satisfy the count/ticket gate.
     user_owned_probe = (
         point_scope is not None and point_scope.entered and point_scope.binding.intact()
         and point_scope.service.ledger.model_ownership.get(model_tag) == "user_owned"
@@ -9511,66 +10410,120 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     solution_binding = _result_solution_binding(model, solution_tag, **binding_options)
     skipped_empty_axis = (isinstance(solution_binding, Mapping) and any(
         isinstance(error, Mapping) and error.get("method") == "getOuterSolnum"
-        and error.get("message") == "observed empty outer axis; optional tuple diagnostic skipped for verified private singleton read"
+        and isinstance(error.get("message"), str)
+        and error["message"].startswith((
+            "observed empty outer axis; optional tuple diagnostic skipped",
+            "engine returned no outer labels; optional tuple diagnostic skipped",
+        ))
         for error in solution_binding.get("read_errors", [])
     ))
     if user_owned_probe and skipped_empty_axis:
-        if (_empty_outer_count_witness() and single_solution_count_observation.get("status")
-                == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"):
+        _empty_outer_count_witness()
+        stationary_observation = single_solution_count_observation.get("observation")
+        stationary_type_observed = _stationary_solution_type_directly_observed(
+            stationary_observation)
+        pair_mapping_complete = (
+            isinstance(solution_binding, Mapping)
+            and solution_binding.get("pair_mapping_complete") is True
+        )
+        count_only_witness = _has_bounded_count_only_witness(
+            single_solution_count_observation)
+        # Refuse before creating/configuring Interp. Its run precedes the
+        # budget callback, so invalidating this user-owned ticket alone cannot
+        # safely stop an unbounded read when neither tuple mapping nor count
+        # evidence exists. Apply this to parameterized and unparameterized
+        # Stationary observations alike.
+        if (stationary_type_observed and not pair_mapping_complete
+                and not count_only_witness):
             point_scope.invalid = True
+            raise PreWriteRefusal(
+                "SOLUTION_AXES_UNVERIFIED",
+                "user-owned Stationary result.at_points requires a complete SolutionBinding or a bounded count witness",
+                details={
+                    "dataset": dataset_tag,
+                    "solution": solution_tag,
+                    "count_observation_status": single_solution_count_observation.get("status"),
+                    "numeric_solution_count": single_solution_count_observation.get("numeric_solution_count"),
+                    "mutation_issued": False,
+                },
+            )
+        if (_stationary_empty_outer_has_no_proven_parameters(
+                stationary_observation)
+                or (single_solution_count_observation.get("status")
+                    == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT")):
+            point_scope.invalid = True
+        elif stationary_type_observed:
+            # The pre-write check above already rejected the no-map/no-count
+            # case. Keep the existing bounded count-only path without retrying
+            # the optional empty-axis tuple diagnostic.
+            pass
         else:
             # Preserve the original tuple diagnostic for every other case.
             solution_binding = _result_solution_binding(model, solution_tag)
     pair_mapping_complete = (isinstance(solution_binding, Mapping)
                              and solution_binding.get("pair_mapping_complete") is True)
+    _refuse_unmapped_multi_source_join(
+        dataset_binding,
+        pair_mapping_complete=pair_mapping_complete,
+    )
     if explicit_axes and not pair_mapping_complete:
         raise PreWriteRefusal("SOLUTION_AXIS_METADATA_UNAVAILABLE", "explicit outer/inner selection requires complete SolutionInfo mapping")
     if not pair_mapping_complete and single_solution_count_observation is None:
         single_solution_count_observation = _single_stored_solution_count_observation(
             model, dataset_binding, solution_tag)
-
-    stationary_count_identity = None
-    if (isinstance(dataset_binding, Mapping)
-            and dataset_binding.get("binding_complete") is True
-            and isinstance(single_solution_count_observation, Mapping)
-            and single_solution_count_observation.get("status") in {
-                "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
-                "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT",
-            }
-            and type(single_solution_count_observation.get("numeric_solution_count")) is int
-            and 1 <= single_solution_count_observation["numeric_solution_count"] <= 4096):
-        stationary_count_identity = (
-            dataset_binding.get("dataset"), dataset_binding.get("dataset_type"),
-            dataset_binding.get("solution"), tuple(sorted((dataset_binding.get("sources") or {}).items())),
+    count_only_witness = _has_bounded_count_only_witness(single_solution_count_observation)
+    if not pair_mapping_complete and not count_only_witness:
+        if user_owned_probe and point_scope is not None:
+            point_scope.invalid = True
+        raise PreWriteRefusal(
+            "SOLUTION_AXES_UNVERIFIED",
+            "result.at_points requires a complete SolutionBinding or bounded numeric-count witness before feature creation",
+            details={
+                "dataset": dataset_tag,
+                "solution": solution_tag,
+                "count_observation_status": (
+                    single_solution_count_observation.get("status")
+                    if isinstance(single_solution_count_observation, Mapping) else None
+                ),
+                "numeric_solution_count": (
+                    single_solution_count_observation.get("numeric_solution_count")
+                    if isinstance(single_solution_count_observation, Mapping) else None
+                ),
+                "mutation_issued": False,
+                "getdata_called": False,
+            },
         )
 
-    def verify_stationary_count_binding() -> None:
-        if stationary_count_identity is None:
+    count_only_identity = None
+    if (isinstance(dataset_binding, Mapping)
+            and dataset_binding.get("binding_complete") is True
+            and _has_bounded_count_only_witness(single_solution_count_observation)):
+        count_only_identity = _count_only_identity_snapshot(
+            dataset_binding, single_solution_count_observation,
+        )
+
+    def verify_count_only_solution_binding(stage: str) -> None:
+        if count_only_identity is None:
             return
         current_binding = _resolve_dataset_binding(
             model, str(dataset_tag), requested_solution=solution_tag if isinstance(solution_tag, str) else None,
         )
-        current_identity = (
-            current_binding.get("dataset"), current_binding.get("dataset_type"),
-            current_binding.get("solution"), tuple(sorted((current_binding.get("sources") or {}).items())),
-        ) if isinstance(current_binding, Mapping) else None
         current_count = _single_stored_solution_count_observation(model, current_binding, solution_tag)
-        original = single_solution_count_observation or {}
+        current_identity = _count_only_identity_snapshot(current_binding, current_count)
         if (not isinstance(current_binding, Mapping)
                 or current_binding.get("binding_complete") is not True
-                or current_identity != stationary_count_identity
-                or current_count.get("status") != original.get("status")
-                or current_count.get("numeric_solution_count") != original.get("numeric_solution_count")
-                or current_count.get("solution_axes_pair_mapping_complete") is not False):
+                or current_identity != count_only_identity):
             raise ExecutionContractError(
                 "SOLUTION_COUNT_DRIFT",
-                "dataset-to-solution-to-study stationary numeric count changed or became unverified",
+                "dataset-to-solution count or identity changed or became unverified around the result read",
                 details={
-                    "before": {"dataset": original.get("dataset"), "solution": original.get("solution"),
-                               "count": original.get("numeric_solution_count"), "status": original.get("status")},
-                    "after": {"dataset": current_count.get("dataset"), "solution": current_count.get("solution"),
-                              "count": current_count.get("numeric_solution_count"), "status": current_count.get("status")},
+                    "stage": stage,
+                    "before": count_only_identity,
+                    "after": current_identity,
+                    "native_read_completed": stage == "after_native_read",
+                    "publish_allowed": False,
                 },
+                stage="post_dispatch",
             )
 
     point_selection_expected = None
@@ -9615,7 +10568,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         expressions=expressions,
         binding=solution_binding,
         single_solution_count_observation=single_solution_count_observation,
-        count_only_pre_getdata_check=verify_stationary_count_binding,
+        count_only_pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
         point_count=point_count,
         records=result_budget_records,
     )
@@ -9664,11 +10617,12 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             solution_binding if pair_mapping_complete else None,
             num_expressions=len(expressions),
             budget_guard=result_budget_guard,
+            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
         )
-        # The budget callback repeats the stationary witness immediately
+        # The budget callback repeats the count-only witness immediately
         # before getData. Repeat it after the native read as well so a change
         # during evaluation withholds publication without claiming tuple axes.
-        verify_stationary_count_binding()
+        verify_count_only_solution_binding("after_native_read")
         if requested_units is not None:
             after_units = _requested_interp_properties(
                 feature, expressions, requested_units, stage="after_numeric_read", before=before_units,

@@ -25,7 +25,7 @@ from typing import Any, Mapping, Sequence
 
 import pytest
 
-from comsol_mcp._execution_contract import ExecutionContractError
+from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal
 from comsol_mcp import _g3_results as results
 from comsol_mcp import _g3_solver_ops as solver_ops
 from comsol_mcp._g3_ops import (
@@ -755,10 +755,24 @@ def test_dataset_solution_indices() -> None:
     # Unbound dataset
     unbound_dset = FNode(tag="dset_unbound", type_id="Solution", props={})
     tree.dataset_list.items["dset_unbound"] = unbound_dset
-    unbound_res = dispatch("dataset.solution_indices", worker, "Model", {"path": "dset_unbound"})
-    assert unbound_res["binding_complete"] is False
-    assert unbound_res["solution"] is None
-    assert any(error["code"] == "SOLUTION_NOT_FOUND" for error in unbound_res["read_errors"])
+    with pytest.raises(PreWriteRefusal) as refusal_info:
+        dispatch("dataset.solution_indices", worker, "Model", {"path": "dset_unbound"})
+
+    refusal = refusal_info.value
+    assert refusal.code == "DATASET_BINDING_INCOMPLETE"
+    assert refusal.stage == "validation"
+    assert refusal.details["binding_complete"] is False
+    assert refusal.details["solution"] is None
+    assert refusal.details["solution_count"] is None
+    assert refusal.details["solution_count_status"] == "UNAVAILABLE"
+    original_binding_error = {
+        "code": "PROPERTY_MISSING",
+        "message": "required property 'solution' is not published",
+        "path": "dataset:dset_unbound.solution",
+    }
+    assert refusal.details["binding_error"] == original_binding_error
+    assert refusal.details["dataset_binding"]["error"] == original_binding_error
+    assert any(error["code"] == "SOLUTION_NOT_FOUND" for error in refusal.details["read_errors"])
 
 
 def test_solution_inspect_does_not_infer_time_unit_from_unitted_solutioninfo_rows() -> None:

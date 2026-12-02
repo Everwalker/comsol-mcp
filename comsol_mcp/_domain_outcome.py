@@ -293,6 +293,10 @@ def is_mutation_call(method: str, args: Sequence[Any] = (), command: str = "call
         return command != "call" or len(args) != 0
     if method == "getAllowedPropertyValues":
         return command != "call" or not (len(args) == 1 and type(args[0]) is str)
+    # Model.view() is a pure collection accessor.  Keep the classification
+    # narrow: named/overloaded calls and every other command remain fail-closed.
+    if method == "view":
+        return command != "call" or len(args) != 0
 
     # Check explicit mutation prefixes first
     if method.startswith(MUTATION_METHOD_PREFIXES):

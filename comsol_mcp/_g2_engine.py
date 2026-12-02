@@ -1330,6 +1330,27 @@ def property_schema(worker: Any, model_tag: str, path: Mapping[str, Any], name: 
                                         probe_has_property=name is not None)
 
 
+def _is_deterministic_nonfinite_property_read_failure(exc: BaseException) -> bool:
+    candidate: BaseException | None = exc
+    for _ in range(4):
+        reply = getattr(candidate, "reply", None)
+        failure = reply.get("failure") if isinstance(reply, Mapping) else None
+        if (
+            isinstance(reply, Mapping) and reply.get("type") == "call"
+            and reply.get("status") == "FAILED" and isinstance(failure, Mapping)
+            and failure.get("code") == "NON_FINITE_JSON_VALUE"
+            and failure.get("non_finite_property_read") is True
+            and failure.get("execution_state_unknown") is False
+            and failure.get("post_dispatch") is True
+            and "serialization_failed" not in failure
+        ):
+            return True
+        candidate = getattr(candidate, "__cause__", None)
+        if candidate is None:
+            break
+    return False
+
+
 def property_get(worker: Any, model_tag: str, path: Mapping[str, Any], names: list[str]) -> dict[str, Any]:
     if not isinstance(names, list) or not names or not all(isinstance(name, str) and name for name in names):
         raise ExecutionContractError("INVALID_REQUEST", "names must be a non-empty array of strings")
@@ -1352,7 +1373,19 @@ def property_get(worker: Any, model_tag: str, path: Mapping[str, Any], names: li
         getter, kind, rank = row.get("getter"), row.get("kind"), row.get("shape_rank")
         if not isinstance(getter, str) or not isinstance(kind, str) or not isinstance(rank, int):
             raise ExecutionContractError("API_UNSUPPORTED", f"property {name!r} has unsupported value metadata")
-        raw = _call(node, getter, name)
+        try:
+            raw = _call(node, getter, name)
+        except Exception as exc:
+            if _is_deterministic_nonfinite_property_read_failure(exc):
+                raise ExecutionContractError(
+                    "API_UNSUPPORTED",
+                    "COMSOL property readback contains a non-finite numeric value",
+                    stage="post_dispatch",
+                    details={"property": name, "readback": "NON_FINITE",
+                             "non_finite_property_read": True,
+                             "execution_state_unknown": False, "post_dispatch": True},
+                ) from exc
+            raise
         typed = typed_value_from_engine(raw, kind=kind)
         if len(typed["shape"]) != rank:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", f"getter {getter} returned a value with an unexpected rank")

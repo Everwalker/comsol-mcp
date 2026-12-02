@@ -3620,6 +3620,24 @@ class ManagedBackend:
             try:
                 data = call()
             except (PreWriteRefusal, ExecutionContractError) as exc:
+                if (exc.code == "API_UNSUPPORTED" and exc.stage == "post_dispatch"
+                        and exc.details.get("non_finite_property_read") is True
+                        and exc.details.get("execution_state_unknown") is False
+                        and exc.details.get("post_dispatch") is True
+                        and not witness.mutation_issued and not witness.unknown_worker_replies
+                        and not witness.active_worker_requests):
+                    failure = exc.as_dict()
+                    data = {
+                        "status": "FAILED", "success": False,
+                        "execution_state_unknown": False, "partial_change": False,
+                        "dispatch_stage": "post_dispatch", "error": failure,
+                        "witness": witness.as_dict(),
+                    }
+                    envelope = domain_envelope(
+                        operation, data, dispatch_stage="post_dispatch", witness=witness,
+                    )
+                    envelope["effect"] = effect
+                    return envelope
                 if (exc.stage == "validation" and exc.code not in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN"}
                         and not witness.mutation_issued and not witness.unknown_worker_replies
                         and not witness.active_worker_requests):
