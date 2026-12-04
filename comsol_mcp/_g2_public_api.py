@@ -472,7 +472,20 @@ class _ResultUnitEvaluator:
 
         self._current_generation(receiver)
         _retain_unknown_dispatch_owner(self.worker, self.model, self.param_proxy, receiver, typed)
-        result = _call(receiver, capability.method, *typed)
+        method = capability.method
+        if type(method) is not str:
+            raise ExecutionContractError("API_UNSUPPORTED", "result-unit invocation method is not a string")
+        if method not in {"param", "evaluate"}:
+            raise ExecutionContractError("API_UNSUPPORTED", "result-unit invocation is outside the fixed param/evaluate method set")
+        if capability is _PARAM_READ:
+            if method != "param" or typed:
+                _refuse("Model.param invocation does not match its fixed zero-argument capability", "API_UNSUPPORTED")
+        elif capability is _PARAM_EVALUATE:
+            if method != "evaluate" or len(typed) != 2:
+                _refuse("ParamBase.evaluate invocation does not match its fixed two-argument capability", "API_UNSUPPORTED")
+        else:
+            _refuse("result-unit invocation is outside the fixed param/evaluate capability pair", "API_UNSUPPORTED")
+        result = _call(receiver, method, *typed)
         self._current_generation(receiver)
         return result
 

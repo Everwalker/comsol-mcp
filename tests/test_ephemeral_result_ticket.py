@@ -1,7 +1,9 @@
 """Real Controller/Store/ledger/adapter/Worker; COMSOL RPC and OS boundary fakes."""
 import copy,json,time
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 import pytest
 from comsol_mcp import _g3_results as results
 from comsol_mcp._java_worker import PersistentJavaWorker,JavaWorkerPaths
@@ -13,13 +15,17 @@ from comsol_mcp._ephemeral_result_ticket import current_scope
 from tests.test_g3_results import _activity015_partial_tree,Entity,FList
 
 class _RpcSDK:
-    def __init__(self,tree):self.tree=tree;self.objects={};self.ids={};self.calls=[];self.scope=None;self.fingerprint='persistent-stable';self.counter=0;self.fault=None;self.inject=None
+    def __init__(self,tree):self.tree=tree;self.objects={};self.ids={};self.types={};self.calls=[];self.scope=None;self.fingerprint='persistent-stable';self.counter=0;self.fault=None;self.inject=None
     def value(self,value):
-        if isinstance(value,Entity):
-            key=id(value)
-            if key not in self.ids:self.ids[key]='handle-'+str(len(self.ids)+1);self.objects[self.ids[key]]=value
-            return {'$worker_handle':self.ids[key],'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
-        return value
+        if value is None or type(value) in (str,bytes,bytearray,bool,int,float):return value
+        if isinstance(value,Mapping):return {str(key):self.value(child) for key,child in value.items()}
+        if isinstance(value,(list,tuple)):return [self.value(child) for child in value]
+        key=id(value);is_model=value is self.tree.model
+        handle=self.ids.get(key) if is_model else None
+        if handle not in self.objects:
+            handle='h-'+str(uuid4());self.ids[key]=handle;self.objects[handle]=value
+            self.types[handle]='com.comsol.model.Model' if is_model else 'com.comsol.model.FixtureSDKEntity'
+        return {'$worker_handle':handle,'generation':1,'java_type':self.types[handle]}
     def request(self,body,*,timeout_s=None,require_source_binding=False,before_dispatch=None,predispatch_context=None):
         if (require_source_binding or body.get('type') in {'code_compile','code_execute'}
                 or before_dispatch is not None or predispatch_context is not None):
@@ -32,13 +38,38 @@ class _RpcSDK:
             kind=body['type']
             if kind=='model':value=self.tree.model
             elif kind=='model_snapshot':value={'model_tag':body['tag'],'server_instance_id':'public-test-epoch','fingerprint':self.fingerprint,'external_event_counter':self.counter}
+            elif kind=='g2_entity_identity':
+                left=body.get('left_handle');right=body.get('right_handle')
+                if (type(body.get('generation')) is not int or body.get('generation')!=1
+                        or type(left) is not str or type(right) is not str
+                        or left not in self.objects or right not in self.objects):
+                    raise ValueError('synthetic identity requires two current handles and generation 1')
+                value={'same_reference':self.objects[left] is self.objects[right],
+                       'generation':1,'identity_scope':'java_reference_identity'}
+            elif kind=='g2_release_handles':
+                handles=body.get('handles')
+                if type(handles) is not list or not handles or len(set(handles))!=len(handles):
+                    raise ValueError('invalid synthetic release handle batch')
+                if any(handle not in self.objects for handle in handles):
+                    raise ValueError('synthetic release referenced an unknown handle')
+                if any(self.types.get(handle)=='com.comsol.model.Model' for handle in handles):
+                    raise ValueError('synthetic release attempted to remove a protected Model root')
+                for handle in handles:
+                    released=self.objects.pop(handle)
+                    self.types.pop(handle,None)
+                    key=id(released)
+                    if self.ids.get(key)==handle:self.ids.pop(key,None)
+                value={'generation':body.get('generation'),'released_count':len(handles)}
             elif kind=='call':
                 node=self.objects[body['handle']];method=body['method'];args=body.get('args',[])
                 value=getattr(node,method)(*args)
             elif kind=='health':value={'instance_id':'synthetic-point-worker','generation':1,'connected':True,'server':'endpoint'}
             else:raise ValueError('unsupported synthetic RPC '+kind)
-            return {'ok':True,'status':'SUCCEEDED','type':kind,'request_id':body['request_id'],'result':self.value(value)}
-        except Exception as exc:return {'ok':False,'status':'FAILED','type':body['type'],'request_id':body['request_id'],'failure':{'code':'ENGINE_CALL_FAILED','message':str(exc)},'result':None}
+            return {'ok':True,'status':'SUCCEEDED','type':kind,'request_id':body['request_id'],'result':self.value(value),
+                    'queued_at_ms':'1','started_at_ms':'2','completed_at_ms':'3'}
+        except Exception as exc:return {'ok':False,'status':'FAILED','type':body['type'],'request_id':body['request_id'],
+            'failure':{'code':'ENGINE_CALL_FAILED','message':str(exc),'execution_state_unknown':False},
+            'execution_state_unknown':False,'result':None}
 
 def _public(tmp_path,monkeypatch):
     tree,nodes,args,partial=_activity015_partial_tree(monkeypatch)
@@ -48,7 +79,14 @@ def _public(tmp_path,monkeypatch):
     monkeypatch.setattr('comsol_mcp._managed_backend.default_comsol_help_roots',lambda project_root:[Path(project_root)])
     sdk=_RpcSDK(tree);root=tmp_path/'project';root.mkdir()
     worker=PersistentJavaWorker(JavaWorkerPaths(root,Path('/usr/bin/java'),project_root=root),state_dir=tmp_path/'worker')
-    worker._generation=1;worker._request=sdk.request
+    worker._generation=1
+    def recorded_request(body,**kwargs):
+        worker.__dict__.setdefault('_submitted_request_types',{})[body['request_id']]=body['type']
+        reply=sdk.request(body,**kwargs)
+        if reply.get('request_id')==body['request_id']:
+            worker._known_requests[body['request_id']]=dict(reply)
+        return reply
+    worker._request=recorded_request
     service=ExecutionService(SessionLedger('public-test-session','public-test-epoch'),SimpleNamespace(model_snapshot=worker.backend_snapshot),project_root=root)
     ref=service.bind_model('Model')['execution']['model_ref']
     monkeypatch.setattr(ManagedBackend,'_require_g2_isolation',lambda self:{'status':'SYNTHETIC_OS_BOUNDARY_ONLY'})
@@ -87,7 +125,17 @@ def test_actual_public_builtin_ticket_preserves_revision_for_consecutive_units(t
         failed=[r for r in sdk.scope.rows if r['status']=='FAILED']
         assert failed and all(r['handled_failure'] is True and r['ok'] is False and r['failure']['code']=='ENGINE_CALL_FAILED' for r in failed)
         assert first['data']['solution_axes']['pair_mapping_complete'] is False
-        assert service.ledger._models['Model'].revision==0, (sdk.scope.invalid,sdk.scope.entered,sdk.scope.finished,sdk.scope.container,sdk.scope.feature,[(r['kind'],r['method'],r.get('value')) for r in sdk.scope.rows])
+        proof=sdk.scope._quarantine_disposition
+        assert proof is not None and proof.scope is sdk.scope and proof.ticket is sdk.scope.ticket
+        assert proof.worker is sdk.scope.binding.worker and proof.generation==sdk.scope.binding.identity['connection_epoch']
+        assert sdk.scope._release_rows_valid() is False and sdk.scope._quarantine_disposition_used is True
+        assert service.ledger._models['Model'].revision==0, (
+            sdk.scope.invalid, sdk.scope.entered, sdk.scope.finished,
+            sdk.scope.consumed, sdk.scope.binding.used,
+            sdk.scope._release_rows_valid(), sdk.scope.container, sdk.scope.feature,
+            [(r['kind'],r['method'],r.get('status'),r.get('release_handles'),
+              r.get('release_receipt'),r.get('value')) for r in sdk.scope.rows],
+        )
         args['spec']['units']=['GHz']
         second=_call(daemon,ref,project,args,'GHz',0)
         assert second['success'],second
@@ -99,7 +147,7 @@ def test_actual_public_builtin_ticket_preserves_revision_for_consecutive_units(t
 @pytest.mark.parametrize('ownership,unverified', [
     ('mcp_owned', False), ('user_owned', False), ('user_owned', True)])
 def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(tmp_path, monkeypatch, ownership, unverified):
-    from tests.test_g3_results import _stationary_count_tree, _UnknownSolutionFlError, FInterp
+    from tests.test_g3_results import _stationary_count_tree, FInterp
 
     daemon, service, ref, project, sdk, _tree, _nodes, _args = _public(tmp_path, monkeypatch)
     tree = _stationary_count_tree(1)
@@ -108,10 +156,6 @@ def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(t
         component.collections['func'] = FList()
     info = tree.solver.solution_info
     info.getSolnum = lambda outer, strict: info._guard('getSolnum', (outer, strict)) or [1]
-    def rejected(*args):
-        info._guard('getSolnums', args)
-        raise _UnknownSolutionFlError()
-    info.getSolnums = rejected
     tree.numerical.factory = lambda tag, kind: FInterp(
         tag, kind, complex_=False, props={'data': None, 'expr': [], 'unit': ['K'], 'coord': None})
     def coordinates(self, values):
@@ -124,9 +168,10 @@ def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(t
     if unverified:
         tree.solver.props['getNU'] = 2
         def unknown_diagnostic(body):
-            if body.get('method') == 'getSolnums':
+            if body.get('method') == 'getNU':
                 return {'ok': False, 'status': 'FAILED', 'type': body['type'], 'request_id': body['request_id'],
-                        'failure': {'code': 'ENGINE_CALL_FAILED', 'execution_state_unknown': True}}
+                        'failure': {'code': 'ENGINE_CALL_FAILED', 'execution_state_unknown': True},
+                        'execution_state_unknown': True}
             return None
         sdk.inject = unknown_diagnostic
     args = {'points': [{'x': 0.005, 'y': 0.0}], 'coordinate_unit': 'm', 'frame': 'spatial',
@@ -136,7 +181,9 @@ def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(t
         result = _call(daemon, ref, project, args, 'stationary-'+ownership, 0)
         if unverified:
             assert result['success'] is False and result['error']['code'] == 'EXECUTION_STATE_UNKNOWN'
-            assert any(call.get('method') == 'getSolnums' for call in sdk.calls)
+            assert any(call.get('method') == 'getNU' for call in sdk.calls), [
+                (call.get('type'), call.get('method'), call.get('args')) for call in sdk.calls
+            ]
             assert not any(call.get('method') == 'getData' for call in sdk.calls)
             return
         assert result['success'], result
@@ -152,7 +199,9 @@ def test_stationary_singleton_count_only_skips_empty_tuple_in_real_ticket_path(t
 
 def _failed(body,status='FAILED'):
     return {'ok':False,'status':status,'type':body['type'],'request_id':body['request_id'],
-            'failure':{'code':'ENGINE_CALL_FAILED','message':'synthetic native boundary refusal'},'result':None}
+            'failure':{'code':'ENGINE_CALL_FAILED','message':'synthetic native boundary refusal',
+                       'execution_state_unknown':False},
+            'execution_state_unknown':False,'result':None}
 
 @pytest.mark.parametrize('fault', ['required-unit','required-data','required-budget','mutation','cleanup','timeout','unobserved',
     'incomplete','unknown-failure','wrong-request','wrong-receiver','wrong-mutation-receiver','epoch','generation','ref','ticket','callback','fingerprint','counter','tags'])

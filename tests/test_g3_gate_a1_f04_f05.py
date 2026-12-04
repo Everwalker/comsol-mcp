@@ -221,7 +221,9 @@ def test_f05_inner_cleanup_failed_cannot_be_cleared_by_outer_false():
     outcome = classify_envelope(outer)
     assert outcome.state == STATE_UNKNOWN
     assert outcome.cleanup_failed is True
-    assert outcome.failure["code"] == "CLEANUP_FAILED"
+    assert outcome.failure["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert outcome.failure["safe_retry"] is False
+    assert outcome.failure["details"]["cause"]["code"] == "CLEANUP_FAILED"
 
 
 def test_f05_inner_partial_change_cannot_be_cleared_by_outer_false():

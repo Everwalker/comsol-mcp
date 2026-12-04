@@ -8,7 +8,9 @@ from mcp.server.fastmcp import FastMCP
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._desktop_service import (
     AVAILABLE,
+    MODEL_BINDING_UNKNOWN,
     UNSUPPORTED_CONTROL,
+    DesktopOperationError,
     MetadataOnlyDesktopAdapter,
     WindowIdentity,
     WindowObservation,
@@ -558,9 +560,86 @@ def test_label_challenge_refuses_nonowned_or_uncertain_model_before_worker_mutat
         }, "execution": {}})
         assert result["success"] is False
         assert result["execution"]["status"] == "FAILED"
+        assert result["error"]["safe_retry"] is False
+        assert result["data"]["engine_dispatched"] is False
+        assert result["error"]["stage"] == "validation"
+        assert result["data"].get("execution_state_unknown") is not True
+        assert result["error"].get("execution_state_unknown") is not True
         assert worker_calls == []
         assert label["value"] == "owned-copy"
-        assert daemon.store.get_operation(result["execution"]["operation_id"])["status"] == "FAILED"
+        operation_id = result["execution"]["operation_id"]
+        assert daemon.store.get_operation(operation_id)["status"] == "FAILED"
+        assert daemon.store.operation_job(operation_id)["status"] == "FAILED"
+        assert operation_id not in {
+            job.get("operation_id") for job in daemon.store.unresolved_jobs()
+        }
+        if case == "user_owned":
+            # The original ownership refusal code must survive both the engine-queue
+            # reclassification and the coordinator envelope, not be replaced by
+            # ENGINE_QUEUE_STATE_UNKNOWN or EXECUTION_STATE_UNKNOWN.
+            assert result["error"]["code"] == "MODEL_OWNERSHIP_UNVERIFIED"
+        else:
+            assert result["error"]["code"] != "EXECUTION_STATE_UNKNOWN"
+    finally:
+        daemon.close()
+
+
+def test_label_challenge_refusal_is_determinate_through_desktop_coordinator(tmp_path):
+    """DesktopCoordinator over the real daemon keeps the refusal determinate."""
+    from contextlib import contextmanager
+    import json
+    from comsol_mcp._desktop_service import DesktopModelObservation
+
+    daemon, service, ref = _desktop_read_fixture(tmp_path)
+    service.ledger.permissions.update({"inspect", "host_control"})
+    label = {"value": "owned-copy"}
+    worker_calls = []
+
+    class Model:
+        def label(self, value=None):
+            worker_calls.append(("get" if value is None else "set", value))
+            if value is not None:
+                label["value"] = value
+            return label["value"]
+
+    class Worker:
+        def client(self):
+            return self
+
+        def model(self, _tag):
+            return Model()
+
+        @contextmanager
+        def operation_context(self, _operation_id, on_request_event=None):
+            yield
+
+    daemon.backend.worker = Worker()
+    adapter = AvailableWindowAdapter()
+    adapter.observe_model = lambda _identity: DesktopModelObservation(
+        "UNVERIFIED", server_endpoint="127.0.0.1:2036", active_model_label=label["value"])
+    daemon.desktop.adapter = adapter
+    try:
+        status = daemon.dispatch({"operation": "desktop.status", "arguments": {"project_id": "p"}, "execution": {}})
+        window_ref = status["data"]["windows"][0]["window_ref"]
+        result = daemon.desktop.dispatch("desktop.bind", {
+            "project_id": "p", "idempotency_key": "coordinator-ownership-deny",
+            "window_ref": window_ref, "model_ref": json.dumps(ref),
+        })
+        assert result["success"] is False
+        assert result["error"]["code"] == "MODEL_OWNERSHIP_UNVERIFIED"
+        assert result["error"]["safe_retry"] is False
+        assert result["error"]["stage"] == "validation"
+        assert result["data"]["engine_dispatched"] is False
+        assert result["execution"]["status"] == "FAILED"
+        assert result["data"].get("execution_state_unknown") is not True
+        assert result["error"].get("execution_state_unknown") is not True
+        assert worker_calls == []
+        operation_id = result["execution"]["operation_id"]
+        assert daemon.store.get_operation(operation_id)["status"] == "FAILED"
+        assert daemon.store.operation_job(operation_id)["status"] == "FAILED"
+        assert operation_id not in {
+            job.get("operation_id") for job in daemon.store.unresolved_jobs()
+        }
     finally:
         daemon.close()
 
@@ -751,3 +830,129 @@ def test_control_daemon_capture_unknown_result_never_registers_mismatched_image(
         assert not list(tmp_path.glob("desktop-capture-*"))
     finally:
         daemon.close()
+
+
+# R43-2: an active or unresolved Worker request makes ExecutionService publish
+# its own structured UNKNOWN decision instead of a clean label read. Each
+# envelope below is one published shape of that decision; ``full`` is the
+# escalated envelope the real read path returns.
+_UNKNOWN_REPLY_ENVELOPES = {
+    "full": {
+        "success": False, "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+        "data": {"execution_state_unknown": True, "verified_outcome": "unknown", "status": "UNKNOWN",
+                 "safe_retry": False, "error_code": "EXECUTION_STATE_UNKNOWN"},
+        "error": {"code": "EXECUTION_STATE_UNKNOWN", "message": "legacy callback raised after read dispatch",
+                  "stage": "post_dispatch", "execution_state_unknown": True, "safe_retry": False},
+        "execution": {"session_id": "session-a", "revision": 0, "dirty": True},
+    },
+    "execution_status": {
+        "success": False,
+        "data": {"active_model_label": None},
+        "error": {"code": "WORKER_REQUEST_ACTIVE", "message": "an active Worker request is unresolved",
+                  "stage": "post_dispatch", "safe_retry": True},
+        "execution": {"session_id": "session-a", "revision": 0, "dirty": True, "status": "UNKNOWN"},
+    },
+    "data_flag": {
+        "success": False,
+        "data": {"active_model_label": None, "execution_state_unknown": True},
+        "error": {"code": "WORKER_REQUEST_ACTIVE", "message": "an active Worker request is unresolved",
+                  "stage": "post_dispatch", "safe_retry": True},
+        "execution": {"session_id": "session-a", "revision": 0, "dirty": True},
+    },
+    "error_code": {
+        "success": False,
+        "data": {"active_model_label": None},
+        "error": {"code": "EXECUTION_STATE_UNKNOWN", "message": "an active Worker request is unresolved",
+                  "stage": "post_dispatch", "safe_retry": True},
+        "execution": {"session_id": "session-a", "revision": 0, "dirty": True},
+    },
+    "unsafe_retry": {
+        "success": False,
+        "data": {"active_model_label": None},
+        "error": {"code": "WORKER_REQUEST_ACTIVE", "message": "an active Worker request is unresolved",
+                  "stage": "post_dispatch", "safe_retry": False},
+        "execution": {"session_id": "session-a", "revision": 0, "dirty": True},
+    },
+}
+
+# An ordinary deterministic refusal carries none of those signals.
+_DETERMINISTIC_LABEL_FAILURE_ENVELOPE = {
+    "success": False,
+    "data": {"active_model_label": None},
+    "error": {"code": "LABEL_READ_REFUSED", "message": "Worker refused the active-model label read",
+              "stage": "validation", "safe_retry": True},
+    "execution": {"session_id": "session-a", "revision": 0, "dirty": False},
+}
+
+
+def _label_get_queued_read(tmp_path, envelope, dispatched):
+    """Drive the label_get branch of _desktop_queued_read with one returned envelope."""
+    from contextlib import contextmanager
+    from comsol_mcp._execution_contract import model_ref_from_mapping
+
+    daemon, service, ref = _desktop_read_fixture(tmp_path)
+    service.ledger.permissions.update({"inspect", "host_control"})
+    service.ledger.model_ownership[ref["model_tag"]] = "mcp_owned"
+
+    class Model:
+        def label(self, value=None):
+            return "owned-copy"
+
+    class Worker:
+        def client(self):
+            return self
+
+        def model(self, _tag):
+            return Model()
+
+        @contextmanager
+        def operation_context(self, _operation_id, on_request_event=None):
+            yield
+
+    daemon.backend.worker = Worker()
+    model_ref = model_ref_from_mapping(ref)
+    context = _desktop_claim(daemon)
+
+    def returned_envelope(*_args, **_kwargs):
+        dispatched.append(1)
+        return envelope
+
+    service.execute_legacy = returned_envelope
+    arguments = {"project_id": "p",
+                 "expected_revision": service.ledger._state_for(model_ref).revision}
+    try:
+        daemon._desktop_engine_queue("desktop.binding.label_get", arguments, model_ref, context)
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("case", sorted(_UNKNOWN_REPLY_ENVELOPES))
+def test_desktop_queued_read_propagates_structured_unknown_without_name_error(tmp_path, case):
+    envelope = _UNKNOWN_REPLY_ENVELOPES[case]
+    dispatched = []
+    # The undefined MODEL_BINDING_UNKNOWN category raised NameError here before
+    # R43-2; reaching a typed DesktopOperationError is the regression guard.
+    with pytest.raises(DesktopOperationError) as caught:
+        _label_get_queued_read(tmp_path, envelope, dispatched)
+    error = caught.value
+    assert dispatched == [1]
+    # The service's own structured UNKNOWN code and message survive instead of
+    # collapsing into a generic retryable binding failure.
+    assert error.code == envelope["error"]["code"]
+    assert str(error) == envelope["error"]["message"]
+    assert error.category == MODEL_BINDING_UNKNOWN
+    assert error.safe_retry is False
+    assert error.side_effect_started is True
+
+
+def test_desktop_queued_read_maps_deterministic_label_failure_without_name_error(tmp_path):
+    dispatched = []
+    with pytest.raises(DesktopOperationError) as caught:
+        _label_get_queued_read(tmp_path, _DETERMINISTIC_LABEL_FAILURE_ENVELOPE, dispatched)
+    error = caught.value
+    assert dispatched == [1]
+    assert error.code == "MODEL_BINDING_UNKNOWN"
+    assert error.category == MODEL_BINDING_UNKNOWN
+    # label_get is a read, so no side effect started and a retry stays allowed.
+    assert error.side_effect_started is False
+    assert error.safe_retry is True

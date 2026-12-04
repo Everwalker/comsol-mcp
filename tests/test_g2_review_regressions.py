@@ -15,12 +15,22 @@ import zipfile
 import pytest
 
 from comsol_mcp import _atomic_save
+from comsol_mcp import _g3_results as g3_results
+from comsol_mcp._domain_outcome import (
+    STATE_PARTIAL,
+    STATE_UNKNOWN,
+    classify,
+    record_engine_method,
+    witness_scope,
+)
 from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import ExecutionContractError, SessionLedger, model_ref_from_mapping
 from comsol_mcp._execution_service import ExecutionService
 from comsol_mcp._g2_engine import create_checkpoint, execute_transaction, property_set
+from comsol_mcp._java_worker import RemoteJava
 from comsol_mcp._managed_backend import ManagedBackend
 from comsol_mcp._operation_store import OperationStore
+from tests import test_fix14_evalpoint as fix14
 
 
 class _SnapshotAdapter:
@@ -805,3 +815,490 @@ def test_transaction_internal_unknown_propagates_to_durable_control_job(tmp_path
         assert daemon.store.get_operation(result["execution"]["operation_id"])["status"] == "UNKNOWN"
     finally:
         daemon.close()
+
+
+class _R35InternalAttributeErrorGetter(
+    fix14._R34DispatchObservedMixin,
+    fix14._ManagedStandardCrudFeature,
+):
+    def __init__(self, tag: str) -> None:
+        super().__init__(tag, "EvalGlobal")
+
+    def getReal(self, *args):
+        self._guard("getReal", args)
+        raise AttributeError("synthetic failure inside an existing getter")
+
+
+def test_r35_missing_getter_lookup_stays_determinate_and_preserves_run_witness():
+    tree = fix14.fixtures.build_tree()
+    created_nodes = []
+
+    def factory(tag, *_args):
+        node = fix14._R34MissingStandardRealGetter(tag)
+        created_nodes.append(node)
+        return node
+
+    created = fix14._r34_create_standard_feature(tree, factory)
+    response, witness = fix14._r34_manage_with_witness(tree, created["path"])
+    feature = created_nodes[0]
+    outcome = classify("result.numerical.manage", response, witness=witness)
+
+    assert response["status"]["engine_error"]["code"] == "API_UNSUPPORTED"
+    assert response["status"]["execution_state_unknown"] is False
+    assert feature.trace.index("run") < feature.trace.index("getReal_missing")
+    assert outcome.state == STATE_PARTIAL
+    assert outcome.execution_state_unknown is False
+    assert outcome.witness["mutation_issued"] is True
+    assert outcome.witness["mutation_method"] == "run"
+
+
+def test_r35_existing_getter_attribute_error_is_call_failure_not_g3_refusal():
+    tree = fix14.fixtures.build_tree()
+    created_nodes = []
+
+    def factory(tag, *_args):
+        node = _R35InternalAttributeErrorGetter(tag)
+        created_nodes.append(node)
+        return node
+
+    created = fix14._r34_create_standard_feature(tree, factory)
+    response, witness = fix14._r34_manage_with_witness(tree, created["path"])
+    feature = created_nodes[0]
+    outcome = classify("result.numerical.manage", response, witness=witness)
+
+    assert response["status"]["engine_error"]["code"] == "ENGINE_CALL_FAILED"
+    assert response["status"]["execution_state_unknown"] is True
+    assert feature.trace.index("run") < feature.trace.index("getReal")
+    assert outcome.state == STATE_UNKNOWN
+    assert outcome.execution_state_unknown is True
+    assert outcome.witness["mutation_method"] == "run"
+
+    with pytest.raises(ExecutionContractError) as raised:
+        g3_results._feature_components(
+            feature, feature_kind="EvalGlobal", num_expressions=1,
+        )
+    marker = getattr(raised.value, "_g3_numerical_getter_failure", {})
+    assert raised.value.code == "ENGINE_CALL_FAILED"
+    assert marker.get("determinate") is False
+    assert g3_results._is_known_direct_numerical_refusal(raised.value) is False
+
+
+def test_r35_remotejava_submit_attribute_error_is_not_g3_refusal():
+    class Transport:
+        generation = 1
+
+        def __init__(self):
+            self.methods = []
+
+        def submit(self, _kind, payload, **_kwargs):
+            method = payload["method"]
+            self.methods.append(method)
+            if method == "isComplex":
+                return {"ok": True, "status": "SUCCEEDED", "result": False}
+            if method == "getReal":
+                raise AttributeError("synthetic transport failure after submit entered")
+            raise AssertionError(method)
+
+    worker = Transport()
+    feature = RemoteJava(worker, "synthetic-handle", 1, "NumericalFeature")
+    with witness_scope() as witness:
+        with pytest.raises(ExecutionContractError) as raised:
+            g3_results._feature_components(
+                feature, feature_kind="EvalGlobal", num_expressions=1,
+            )
+
+    marker = getattr(raised.value, "_g3_numerical_getter_failure", {})
+    assert worker.methods == ["isComplex", "getReal"]
+    assert raised.value.code == "ENGINE_CALL_FAILED"
+    assert marker.get("determinate") is False
+    assert g3_results._is_known_direct_numerical_refusal(raised.value) is False
+    assert witness.methods == ["isComplex", "getReal"]
+
+
+def test_r35_explicit_unknown_getter_remains_unknown_after_run():
+    tree = fix14.fixtures.build_tree()
+    created_nodes = []
+
+    def factory(tag, *_args):
+        node = fix14._R34UnknownStandardRealGetter(tag)
+        created_nodes.append(node)
+        return node
+
+    created = fix14._r34_create_standard_feature(tree, factory)
+    response, witness = fix14._r34_manage_with_witness(tree, created["path"])
+    outcome = classify("result.numerical.manage", response, witness=witness)
+    feature = created_nodes[0]
+
+    assert response["status"]["execution_state_unknown"] is True
+    assert feature.trace.index("run") < feature.trace.index("getReal")
+    assert outcome.state == STATE_UNKNOWN
+    assert outcome.execution_state_unknown is True
+    assert outcome.witness["mutation_issued"] is True
+    assert outcome.witness["mutation_method"] == "run"
+
+    with pytest.raises(fix14._UnknownNumericGetterError) as raised:
+        g3_results._feature_components(
+            feature, feature_kind="EvalGlobal", num_expressions=1,
+        )
+    assert g3_results._is_known_direct_numerical_refusal(raised.value) is False
+
+
+def _run_owned_envelope_with_active_mutation(
+    backend, service, ref, owned_envelope, request_id, *, record_mutation=True,
+):
+    service.ledger.permissions.add("project_write")
+    classified = []
+
+    def callback(_arguments):
+        def owned_callback():
+            if record_mutation:
+                record_engine_method("set", "managed-property")
+            return owned_envelope
+
+        result = backend._dispatch_with_witness(
+            "node.property_set", owned_callback, effect="project_write",
+        )
+        classified.append(result)
+        return result
+
+    response = service.execute_legacy(
+        "api_invoke", callback, {"operation_id": "node.property_set"},
+        model_ref=model_ref_from_mapping(ref), expected_revision=0,
+        request_id=request_id, session_id="session", effect="project_write",
+    )
+    return response, classified[0]
+
+
+@pytest.mark.parametrize(
+    "conflicting_witness", [False, True], ids=["omitted", "inner-null-outer-false"],
+)
+@pytest.mark.parametrize("surface_success", [False, True], ids=["failed", "contradictory-success"])
+def test_r36_owned_failed_envelope_merges_active_mutation_into_ledger(
+    backend_context, conflicting_witness, surface_success,
+):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": surface_success,
+        "data": {"status": "FAILED"},
+        "error": {"code": "ENGINE_CALL_FAILED", "message": "owned callback failed", "safe_retry": False},
+    }
+    if conflicting_witness:
+        owned.update({
+            "domain_state": "failed",
+            "witness": {
+                "mutation_issued": False, "methods": ["owned-outer"],
+                "active_worker_requests": [],
+            },
+        })
+        owned["data"]["witness"] = {
+            "mutation_issued": None, "methods": ["owned-inner"],
+            "active_worker_requests": [],
+        }
+
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r36-partial",
+    )
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+
+    assert response["success"] is False
+    assert classified["domain_outcome"]["state"] == STATE_PARTIAL
+    witness = classified["domain_outcome"]["witness"]
+    assert witness["mutation_issued"] is True
+    assert witness["engine_calls"] >= 1
+    assert witness["mutation_method"] == "set"
+    assert "set" in witness["methods"]
+    assert any(row.get("method") == "set" and row.get("is_mutation") is True
+               for row in witness["dispatches"])
+    assert state.revision == 1
+    assert state.dirty is True
+    if conflicting_witness:
+        assert classified["domain_state"] == "partial"
+        assert "owned-inner" in classified["domain_outcome"]["witness"]["methods"]
+        assert owned["witness"]["mutation_issued"] is False
+        assert owned["data"]["witness"]["mutation_issued"] is None
+
+
+@pytest.mark.parametrize("location", ["outer", "inner"])
+def test_r36_empty_owned_witness_keeps_active_dispatch_details(backend_context, location):
+    backend, _worker, service, ref = backend_context
+    empty = {"mutation_issued": False, "engine_calls": 0, "mutation_method": None,
+             "methods": [], "dispatches": []}
+    owned = {"success": False, "status": "FAILED", "data": {}}
+    (owned if location == "outer" else owned["data"])["witness"] = empty
+
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, f"r36-details-{location}",
+    )
+    for witness in (classified["witness"], classified["domain_outcome"]["witness"]):
+        assert witness["mutation_issued"] is True
+        assert witness["engine_calls"] == 1
+        assert witness["mutation_method"] == "set"
+        assert "set" in witness["methods"]
+        assert len(witness["dispatches"]) == 1
+        assert witness["dispatches"][0]["method"] == "set"
+    assert empty == {"mutation_issued": False, "engine_calls": 0, "mutation_method": None,
+                     "methods": [], "dispatches": []}
+    assert response["success"] is False
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize(("dispatches", "expected"), [
+    ([{"method": "set", "is_mutation": True}], STATE_PARTIAL),
+    ([{"method": "set"}], STATE_UNKNOWN),
+    ([], STATE_UNKNOWN),
+    (None, STATE_UNKNOWN),
+], ids=["contradictory-mutation", "missing-flag", "missing-row", "invalid-rows"])
+def test_r36_contradictory_or_incomplete_owned_witness_is_not_clean(
+    backend_context, dispatches, expected,
+):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": False, "status": "FAILED", "data": {},
+        "witness": {"mutation_issued": False, "engine_calls": 1,
+                    "methods": ["set"], "dispatches": dispatches},
+    }
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r36-inconsistent-witness", record_mutation=False,
+    )
+
+    assert response["success"] is False
+    assert classified["domain_outcome"]["state"] == expected
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    ({"method": "set", "is_mutation": True}, STATE_PARTIAL),
+    ({"method": "set"}, STATE_UNKNOWN),
+], ids=["outer-mutation", "outer-ambiguous"])
+def test_r36_outer_dispatch_evidence_survives_inner_clean_witness(backend_context, row, expected):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": False, "status": "FAILED",
+        "data": {"witness": {"mutation_issued": False, "engine_calls": 0, "dispatches": []}},
+        "witness": {"mutation_issued": False, "engine_calls": 1, "dispatches": [row]},
+    }
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r36-outer-dispatch", record_mutation=False,
+    )
+
+    assert response["success"] is False
+    assert classified["domain_outcome"]["state"] == expected
+    witness = classified["domain_outcome"]["witness"]
+    assert witness["engine_calls"] == 1
+    assert "set" in witness["methods"]
+    assert row in witness["dispatches"]
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize("status", ["EXECUTION_STATE_UNKNOWN", "unknown", 17, None],
+                         ids=["uppercase", "lowercase", "number", "null"])
+def test_r36_owned_nested_unknown_and_active_mutation_stay_unknown_in_ledger(backend_context, status):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": False,
+        "domain_state": "failed",
+        "error": {"code": "ENGINE_CALL_FAILED", "message": "original failure", "safe_retry": True},
+        "data": {
+            "status": {"status": status, "execution_state_unknown": False},
+            "witness": {"mutation_issued": None, "methods": ["owned-inner"]},
+        },
+        "witness": {"mutation_issued": False, "methods": ["owned-outer"]},
+    }
+
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r36-unknown",
+    )
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+
+    assert response["success"] is False
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert response["error"]["safe_retry"] is False
+    assert response["error"]["details"]["cause"]["code"] == "ENGINE_CALL_FAILED"
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    assert classified["domain_outcome"]["witness"]["mutation_issued"] is True
+    assert state.revision == 1
+    assert state.dirty is True
+
+
+@pytest.mark.parametrize("shape", ["declared-state", "contradictory-refusal"])
+def test_r36_owned_unknown_upgrade_preserves_failure_in_ledger(backend_context, shape):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": False, "status": "FAILED", "data": {},
+        "error": {"code": "ENGINE_CALL_FAILED", "message": "original failure", "safe_retry": True},
+    }
+    if shape == "declared-state":
+        owned["domain_state"] = "unknown"
+    else:
+        owned.update(refused=True, dispatch_stage="validation")
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r36-unknown-cause",
+    )
+
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert response["error"]["safe_retry"] is False
+    assert response["error"]["details"]["cause"]["code"] == "ENGINE_CALL_FAILED"
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize("inner", [
+    {"status": "PARTIAL_FAILURE"},
+    {"status": "FAILED", "partial_change": True},
+    {"status": "PARTIAL_FAILURE", "engine_error": {"code": "ENGINE_CALL_FAILED"}},
+    {"status": {"status": "PARTIAL_FAILURE", "failed": 1}},
+    {"status": "FAILED", "applied_count": 1, "failed_count": 1},
+    {"status": "FAILED", "applied": 0, "applied_count": 1, "failed": 1},
+    {"status": {"status": "FAILED", "applied": 0, "applied_count": 1, "failed_count": 1}},
+], ids=["nested-partial", "partial-flag", "partial-engine-error", "partial-count", "applied-count", "top-alias-conflict", "nested-alias-conflict"])
+def test_r37_partial_evidence_outweighs_owned_failed_envelope(backend_context, inner):
+    backend, _worker, service, ref = backend_context
+    owned = {"success": False, "domain_state": "failed", "status": "FAILED", "data": inner}
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r37-partial", record_mutation=False,
+    )
+    assert response["success"] is False
+    assert classified["domain_outcome"]["state"] == STATE_PARTIAL
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize("witness", [
+    {"mutation_issued": False, "engine_calls": 1, "methods": ["set"],
+     "dispatches": [{"command": "call", "method": "set", "args_count": 2, "is_mutation": False}]},
+    {"mutation_issued": False, "engine_calls": 1, "methods": ["set"], "dispatches": []},
+    {"mutation_issued": False, "engine_calls": 1, "methods": [],
+     "dispatches": [{"is_mutation": False}]},
+    {"mutation_issued": False, "engine_calls": 1, "methods": ["geom"],
+     "dispatches": [{"command": "call", "method": "geom", "args_count": 1,
+                     "receiver": "selection", "is_mutation": False}]},
+    {"mutation_issued": False, "engine_calls": 1, "methods": ["showProgress"],
+     "dispatches": [{"command": "progress_log", "method": "showProgress", "args_count": 1,
+                     "receiver": "modelutil", "is_mutation": False}]},
+    {"mutation_issued": False, "engine_calls": 0, "methods": ["label"], "dispatches": []},
+    {"mutation_issued": False, "engine_calls": 0, "methods": [], "dispatches": [],
+     "unknown_worker_replies": 1},
+    {"mutation_issued": False, "engine_calls": 0, "methods": [], "dispatches": [],
+     "active_worker_requests": ["unresolved-request"]},
+    {"mutation_issued": False, "engine_calls": 0, "methods": [], "dispatches": [],
+     "active_worker_requests": 7},
+    {"mutation_issued": False, "engine_calls": 0, "methods": [], "dispatches": [],
+     "active_worker_requests": None},
+], ids=["false-set", "missing-dispatch", "missing-command-method", "unknown-geom-argument", "unknown-progress-argument", "label-without-dispatch", "unknown-reply", "active-request", "malformed-active", "null-active"])
+@pytest.mark.parametrize("location", ["outer", "inner"])
+def test_r37_owned_unresolved_witness_is_unknown_and_dirty(backend_context, witness, location):
+    backend, _worker, service, ref = backend_context
+    owned = {"success": False, "status": "FAILED", "data": {}}
+    (owned if location == "outer" else owned["data"])["witness"] = witness
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r37-witness", record_mutation=False,
+    )
+    assert response["success"] is False
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+def test_r37_complete_read_dispatch_can_remain_clean(backend_context):
+    backend, _worker, service, ref = backend_context
+    owned = {
+        "success": False, "status": "FAILED", "data": {},
+        "witness": {"mutation_issued": False, "engine_calls": 1, "methods": ["get"],
+                    "dispatches": [{"command": "call", "method": "get", "args_count": 1,
+                                    "receiver": "model", "is_mutation": False}]},
+    }
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r37-clean-read", record_mutation=False,
+    )
+    assert response["success"] is False
+    assert classified["domain_outcome"]["state"] == "failed"
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (False, 0)
+
+
+@pytest.mark.parametrize("data", [None, [], "unexpected", 0], ids=["null", "list", "string", "number"])
+def test_r37_owned_non_mapping_data_is_unknown_and_dirty(backend_context, data):
+    backend, _worker, service, ref = backend_context
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, {"success": True, "data": data}, "r37-invalid-data", record_mutation=False,
+    )
+    assert response["success"] is False
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+@pytest.mark.parametrize(("method", "args", "command", "receiver"), [
+    ("geom", ("geom1",), "call", "component"),
+    ("showProgress", ("logfile",), "progress_log", "modelutil"),
+], ids=["geom-navigation", "progress-read-only"])
+def test_r37_active_known_read_dispatch_keeps_clean_failure(
+    backend_context, method, args, command, receiver,
+):
+    backend, _worker, service, ref = backend_context
+    service.ledger.permissions.add("project_write")
+    classified = []
+
+    def callback(_arguments):
+        def owned_callback():
+            record_engine_method(method, *args, command=command, receiver=receiver)
+            return {"success": False, "status": "FAILED", "data": {}}
+
+        result = backend._dispatch_with_witness(
+            "node.property_set", owned_callback, effect="project_write",
+        )
+        classified.append(result)
+        return result
+
+    response = service.execute_legacy(
+        "api_invoke", callback, {"operation_id": "node.property_set"},
+        model_ref=model_ref_from_mapping(ref), expected_revision=0,
+        request_id="r37-active-read", session_id="session", effect="project_write",
+    )
+    assert response["success"] is False
+    assert classified[0]["domain_outcome"]["state"] == "failed"
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (False, 0)
+
+
+@pytest.mark.parametrize("location", ["outer", "inner", "error-details"])
+@pytest.mark.parametrize("invalid", [None, "malformed"], ids=["null", "string"])
+def test_r37_malformed_owned_witness_is_unknown_and_dirty(backend_context, location, invalid):
+    backend, _worker, service, ref = backend_context
+    owned = {"success": False, "status": "FAILED", "data": {}}
+    if location == "outer":
+        owned["witness"] = invalid
+    elif location == "inner":
+        owned["data"]["witness"] = invalid
+    else:
+        owned["error"] = {"code": "ENGINE_CALL_FAILED", "message": "failure",
+                          "details": {"witness": invalid}}
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r37-malformed-witness", record_mutation=False,
+    )
+    assert response["success"] is False
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)
+
+
+def test_r37_null_worker_requests_overrides_proven_active_mutation(backend_context):
+    backend, _worker, service, ref = backend_context
+    owned = {"success": False, "status": "FAILED", "data": {},
+             "witness": {"mutation_issued": False, "engine_calls": 0,
+                         "methods": [], "dispatches": [], "active_worker_requests": None}}
+    response, classified = _run_owned_envelope_with_active_mutation(
+        backend, service, ref, owned, "r37-null-active-mutation", record_mutation=True,
+    )
+    assert response["success"] is False
+    assert response["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert classified["domain_outcome"]["state"] == STATE_UNKNOWN
+    state = service.ledger._state_for(model_ref_from_mapping(ref))
+    assert (state.dirty, state.revision) == (True, 1)

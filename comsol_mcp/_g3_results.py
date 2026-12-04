@@ -321,13 +321,14 @@ SUPPORTED_DATASET_TYPES: frozenset[str] = frozenset({
 })
 
 SUPPORTED_NUMERICAL_TYPES: frozenset[str] = frozenset({
-    "EvalGlobal", "EvalPoint", "Eval",
+    "EvalGlobal", "EvalPoint", "Eval", "Global",
     "IntVolume", "IntSurface", "IntLine", "IntPoint",
     "AvVolume", "AvSurface", "AvLine", "AvPoint",
     "MaxVolume", "MaxSurface", "MaxLine", "MaxPoint",
     "MinVolume", "MinSurface", "MinLine", "MinPoint",
     "Interp",
 })
+_API_ONLY_NUMERICAL_TYPES: frozenset[str] = frozenset({"Eval", "Global", "Interp"})
 
 COMPLEX_MODES: frozenset[str] = frozenset({"preserve", "real", "imag", "abs", "phase"})
 AGGREGATE_MODES: frozenset[str] = frozenset({"none", "global", "integral", "average", "minimum", "maximum", "std", "rms"})
@@ -578,7 +579,22 @@ class _FencedNativeMethod:
         self.method = method
 
     def __call__(self, *args: Any) -> Any:
-        value = _call(self.receiver, self.method, *args)
+        method = self.method
+        if type(method) is not str:
+            raise ExecutionContractError("API_UNSUPPORTED", "result helper method must be a string")
+        # Exact methods used by the fenced result helpers. A few optional
+        # probes remain here so the Worker can report its own refusal.
+        if method not in {
+            "component", "dataset", "get", "getData", "getImagData",
+            "getLevelNames", "getOuterSolnum", "getPNames", "getPvals",
+            "getSolnum", "getSolnums", "getString", "getType", "getUnits",
+            "geom", "hasProperty", "modelNode", "properties", "result", "sol", "tags",
+        }:
+            raise ExecutionContractError(
+                "API_UNSUPPORTED",
+                "selected result helper method is unsupported",
+            )
+        value = _call(self.receiver, method, *args)
         from ._java_worker import RemoteJava
 
         if isinstance(value, RemoteJava):
@@ -1590,6 +1606,16 @@ def _resolve_solution_axis(model: Any, feature: Any, request: Mapping[str, Any],
 
 def _remove_ephemeral(container: Any, tag: str, cleanup: dict[str, Any], errors: list[dict[str, Any]]) -> None:
     """Remove the ephemeral node and verify the removal (never leave it behind silently)."""
+    attempt = _active_unknown_dispatch_attempt()
+    if attempt is not None and attempt.first_unknown is not None:
+        cleanup["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
+        cleanup["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
+        cleanup["cleanup_failed"] = True
+        cleanup["error"] = {
+            "code": "EXECUTION_STATE_UNKNOWN",
+            "message": "ephemeral cleanup was not attempted after structured UNKNOWN",
+        }
+        return
     try:
         _call(container, "remove", tag)
     except Exception as exc:  # noqa: BLE001 - the cleanup result is the evidence
@@ -3093,12 +3119,20 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
     stationary_count_witness_verified = False
     stationary_empty_outer_skip = False
 
-    def _empty_outer_stationary_count_witness() -> bool:
+    def _empty_outer_stationary_count_witness(
+        *, _solution_node: Any | None = None, _solution_info: Any | None = None,
+    ) -> bool:
         nonlocal numeric_count_observation, stationary_count_witness_verified
         nonlocal stationary_empty_outer_skip
         if numeric_count_observation is None:
             numeric_count_observation = _single_stored_solution_count_observation(
                 model, dataset_binding, solution_tag,
+                _solution_node=(
+                    _solution_node if _solution_node is not None else sol_node
+                ),
+                _solution_info=(
+                    _solution_info if _solution_info is not None else sol_info
+                ),
             )
         count_observation = numeric_count_observation.get("observation")
         # Safety skip only: directly observed Stationary type makes this
@@ -3369,10 +3403,207 @@ def _feature_complex_status(
         else:
             status = _call(feature, "isComplex")
     except Exception as exc:
-        raise ExecutionContractError("COMPLEX_STATUS_UNAVAILABLE", "NumericalFeature.isComplex() could not be read") from exc
+        _raise_numerical_getter_failure(exc, method="isComplex")
     if not isinstance(status, bool):
         raise ExecutionContractError("COMPLEX_STATUS_UNAVAILABLE", "NumericalFeature.isComplex() did not return a boolean")
     return status
+
+
+def _raise_preserved_unknown_native_failure(exc: BaseException) -> None:
+    """Propagate a structured UNKNOWN cause instead of flattening it to an API error."""
+    if not _worker_failure_unknown(exc):
+        return
+    current = exc
+    seen: set[int] = set()
+    while id(current) not in seen:
+        seen.add(id(current))
+        cause = current.__cause__
+        if cause is None or id(cause) in seen or not _worker_failure_unknown(cause):
+            break
+        current = cause
+    raise current
+
+
+_NUMERICAL_GETTER_FAILURE_ATTR = "_g3_numerical_getter_failure"
+_NUMERICAL_GETTER_METHODS = frozenset({"isComplex", "getData", "getReal", "getImagData", "getImag"})
+_LOCAL_NUMERICAL_REFUSAL_CODES = frozenset({
+    "POINT_IDENTITY_UNVERIFIED", "NATIVE_RESULT_BINDING_UNVERIFIED",
+    "NATIVE_RESULT_BINDING_DRIFT", "NATIVE_RESULT_BINDING_MISMATCH",
+    "SOLUTION_COUNT_DRIFT", "SOLUTION_IDENTITY_DRIFT", "FIELD_ARRAY_SHAPE_MISMATCH",
+    "INVALID_RESULT", "INVALID_JSON_RESULT",
+    "COMPLEX_STATUS_UNAVAILABLE", "COMPLEX_DATA_ERROR",
+})
+
+
+def _exception_chain_has_code(exc: BaseException, wanted: str) -> bool:
+    """Match a structured code only in the explicit cause chain."""
+    if _worker_failure_code(exc) == wanted:
+        return True
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ExecutionContractError) and current.code == wanted:
+            return True
+        current = current.__cause__
+    return False
+
+
+def _numerical_getter_failure_code(exc: BaseException) -> str:
+    """Prefer the Worker's concrete code over a local _call wrapper code."""
+    worker_code = _worker_failure_code(exc)
+    if worker_code:
+        return worker_code
+    seen: set[int] = set()
+    codes: list[str] = []
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        code = getattr(current, "code", None)
+        if type(code) is str and code:
+            codes.append(code)
+        current = current.__cause__
+    for code in reversed(codes):
+        if code != "ENGINE_CALL_FAILED":
+            return code
+    return codes[0] if codes else "ENGINE_CALL_FAILED"
+
+
+def _is_supported_getter_method_rejection(exc: BaseException) -> bool:
+    """Permit a fallback only for an explicit, determinate METHOD_REJECTED."""
+    return not _worker_failure_unknown(exc) and _exception_chain_has_code(exc, "METHOD_REJECTED")
+
+
+def _failure_has_explicit_determinate_evidence(exc: BaseException) -> bool:
+    """Require a known refusal code or affirmative structured failure evidence."""
+    if _worker_failure_unknown(exc):
+        return False
+    if any(_exception_chain_has_code(exc, code) for code in (
+        "METHOD_REJECTED", "SOLUTION_NOT_AVAILABLE",
+    )):
+        return True
+    from ._java_worker import JavaWorkerError
+
+    def _mapping_declares_determinate(value: Mapping[str, Any]) -> bool:
+        if (value.get("execution_state_unknown") is False
+                or value.get("engine_state_unknown") is False):
+            return True
+        for name in ("failure", "details"):
+            nested = value.get(name)
+            if isinstance(nested, Mapping) and _mapping_declares_determinate(nested):
+                return True
+        return False
+
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ExecutionContractError):
+            if (current.code == "API_UNSUPPORTED"
+                    or current.details.get("execution_state_unknown") is False
+                    or current.details.get("engine_state_unknown") is False):
+                return True
+        for name in ("reply", "failure"):
+            record = getattr(current, name, None)
+            if isinstance(record, Mapping) and _mapping_declares_determinate(record):
+                return True
+        if not isinstance(current, JavaWorkerError):
+            failure = getattr(current, "failure", None)
+            reply = getattr(current, "reply", None)
+            if (isinstance(failure, Mapping)
+                    and isinstance(failure.get("code"), str) and failure.get("code")):
+                return True
+            if (isinstance(reply, Mapping) and reply.get("ok") is False
+                    and isinstance(reply.get("code"), str) and reply.get("code")):
+                return True
+        # Some explicitly structured exceptions expose their determinate bit
+        # directly. Do not trust JavaWorkerError's derived False property:
+        # its reply/failure mapping must explicitly carry the false bit above.
+        if (not isinstance(getattr(current, "reply", None), Mapping)
+                and not isinstance(getattr(current, "failure", None), Mapping)
+                and getattr(current, "execution_state_unknown", None) is False):
+            return True
+        current = current.__cause__
+    return False
+
+
+def _mark_numerical_getter_failure(
+    exc: BaseException,
+    *,
+    method: str,
+    determinate: bool,
+) -> None:
+    """Attach private phase evidence without changing the exception contract."""
+    try:
+        setattr(exc, _NUMERICAL_GETTER_FAILURE_ATTR, {
+            "phase": "numerical_getter",
+            "method": method,
+            "failure_code": _numerical_getter_failure_code(exc),
+            "exception_code": getattr(exc, "code", None),
+            "determinate": determinate,
+        })
+    except (AttributeError, TypeError):
+        pass
+    if (determinate and isinstance(exc, ExecutionContractError)
+            and exc.stage is None):
+        # The numerical feature has already run before this accessor is read.
+        exc.stage = "post_dispatch"
+
+
+def _raise_numerical_getter_failure(exc: BaseException, *, method: str) -> None:
+    """Preserve UNKNOWN and the original exception while recording getter phase."""
+    _raise_preserved_unknown_native_failure(exc)
+    attempt = _active_unknown_dispatch_attempt()
+    if attempt is not None and attempt.first_unknown is not None:
+        raise attempt.first_unknown
+    _mark_numerical_getter_failure(
+        exc,
+        method=method,
+        determinate=_failure_has_explicit_determinate_evidence(exc),
+    )
+    raise exc
+
+
+def _is_determinate_numerical_getter_failure(exc: BaseException) -> bool:
+    """Require an explicit determinate signal bound to this getter phase."""
+    if _worker_failure_unknown(exc):
+        return False
+    marker = getattr(exc, _NUMERICAL_GETTER_FAILURE_ATTR, None)
+    return (
+        isinstance(marker, Mapping)
+        and marker.get("phase") == "numerical_getter"
+        and marker.get("method") in _NUMERICAL_GETTER_METHODS
+        and marker.get("failure_code") == _numerical_getter_failure_code(exc)
+        and marker.get("exception_code") == getattr(exc, "code", None)
+        and marker.get("determinate") is True
+        and _failure_has_explicit_determinate_evidence(exc)
+    )
+
+
+def _exception_originates_here(exc: BaseException) -> bool:
+    """Distinguish local result validation from a same-code engine failure."""
+    traceback = exc.__traceback__
+    while traceback is not None and traceback.tb_next is not None:
+        traceback = traceback.tb_next
+    return (
+        traceback is not None
+        and traceback.tb_frame.f_globals.get("__name__") == __name__
+    )
+
+
+def _is_known_direct_numerical_refusal(exc: BaseException) -> bool:
+    """Accept a tagged getter failure or a locally raised result-contract refusal."""
+    if _worker_failure_unknown(exc):
+        return False
+    marker = getattr(exc, _NUMERICAL_GETTER_FAILURE_ATTR, None)
+    if marker is not None:
+        return _is_determinate_numerical_getter_failure(exc)
+    return (
+        isinstance(exc, ExecutionContractError)
+        and exc.code in _LOCAL_NUMERICAL_REFUSAL_CODES
+        and exc.__cause__ is None
+        and _exception_originates_here(exc)
+    )
 
 
 def _feature_coordinates_shape(feature: Any) -> dict[str, Any]:
@@ -3424,50 +3655,87 @@ def _feature_components(
     use_outer_getters: bool = False,
     pre_getdata_check: Any | None = None,
     native_payload_guard: Any | None = None,
+    feature_kind: str | None = None,
+    num_expressions: int | None = None,
+    expressions: Sequence[str] | None = None,
+    expression_units: Sequence[str] | None = None,
+    expression_payload_guard: Any | None = None,
+    complex_status_guard: Any | None = None,
+    real_payload_guard: Any | None = None,
 ) -> tuple[Any, Any, bool, str]:
     """Read a numerical feature with an explicit documented data layout.
 
-    When ``budget_decision`` is present, both raw array getters are guarded by
-    the C13 pre-getData admission.  A refused decision is deliberately not
-    treated as an ordinary ``getData`` API miss, since falling back to a raw
-    aggregate getter would bypass the numeric payload budget. Before each
-    secondary numeric getter, repeat the count and native-payload checks so a
-    first read cannot leave a stale witness for a fallback or complex read.
+    Any specified non-API-only numerical feature kind uses getReal/getImag;
+    Eval, Global, Interp, and an unspecified kind retain the earlier
+    raw-getter behavior.
+    When ``budget_decision`` is present, raw array getters remain guarded by
+    the C13 pre-getData admission. A refusal is not an API miss and cannot
+    fall through to another getter. After ``isComplex()`` and before the first
+    numeric getter, compare the same count and native binding evidence without
+    replacing its baseline. Repeat those checks before each secondary getter.
     """
+    standard_kind = feature_kind is not None and feature_kind not in _API_ONLY_NUMERICAL_TYPES
+    _require_supported_evalpoint_expression_count(feature_kind, num_expressions)
+    if standard_kind and (type(num_expressions) is not int or num_expressions < 1):
+        raise ExecutionContractError(
+            "FIELD_ARRAY_SHAPE_MISMATCH",
+            "a standard numerical getter requires a verified positive expression count",
+        )
+    if standard_kind and budget_decision is not None:
+        raise ExecutionContractError(
+            "RESULT_BUDGET_REFUSED",
+            "the raw getData budget does not admit a standard numerical getReal/getImag read",
+        )
+    if feature_kind == "EvalPoint" and type(num_expressions) is int and num_expressions > 1:
+        raise ExecutionContractError(
+            "POINT_IDENTITY_UNVERIFIED",
+            "multi-expression EvalPoint output cannot combine separate reads without an ordered point-identity witness",
+            details={
+                "point_identity_witness": "UNAVAILABLE",
+                "cross_read_path": "multi_expression_evalpoint",
+                "publish_allowed": False,
+            },
+            stage="post_dispatch",
+        )
     status = _feature_complex_status(
         feature,
         outer=outer,
         use_outer_getters=use_outer_getters,
     )
-    # isComplex() is a native read between budget admission and getData().
-    # Recheck count-only identity here so drift at that boundary cannot reach
-    # either raw getter or be mistaken for a getData failure eligible for fallback.
-    if callable(pre_getdata_check):
-        pre_getdata_check()
+    def _run_guard(callback: Any, *args: Any) -> None:
+        if not callable(callback):
+            return
+        try:
+            callback(*args)
+        except Exception as exc:
+            _raise_preserved_unknown_native_failure(exc)
+            raise
+
+    if status:
+        _run_guard(complex_status_guard)
+
+    # isComplex() is a native read between admission and the numeric getter.
+    # Recheck the count and compare the existing binding baseline here without
+    # replacing it, so drift cannot reach the primary getter.
+    _run_guard(pre_getdata_check)
+    _run_guard(native_payload_guard, feature, "before_primary_payload_read", outer)
+    if feature_kind == "EvalPoint" and status:
+        raise ExecutionContractError(
+            "POINT_IDENTITY_UNVERIFIED",
+            "complex EvalPoint real/imaginary reads cannot be paired without an ordered point-identity witness",
+            details={
+                "point_identity_witness": "UNAVAILABLE",
+                "cross_read_path": "complex_real_imag",
+                "publish_allowed": False,
+            },
+            stage="post_dispatch",
+        )
 
     def _check_before_secondary_numeric_getter() -> None:
         # Keep guard calls outside each getter's fallback try/except: a guard
         # refusal is authoritative and must never become an API-miss fallback.
-        if callable(pre_getdata_check):
-            pre_getdata_check()
-        if callable(native_payload_guard):
-            native_payload_guard(feature, "before_secondary_payload_read", outer)
-
-    def _determinate_getter_failure(exc: Exception) -> bool:
-        """Allow ordinary getter misses, never a structured contract refusal."""
-        if _worker_failure_unknown(exc):
-            return False
-        if not isinstance(exc, ExecutionContractError):
-            return True
-        if exc.code not in {"API_UNSUPPORTED", "ENGINE_CALL_FAILED"} or exc.__cause__ is None:
-            return False
-        # _call converts ordinary native failures into a new contract envelope.
-        # A contract error raised by the getter itself retains its own final
-        # traceback frame, even if it happens to use one of those same codes.
-        traceback = exc.__traceback__
-        while traceback is not None and traceback.tb_next is not None:
-            traceback = traceback.tb_next
-        return traceback is not None and traceback.tb_frame.f_code is _call.__code__
+        _run_guard(pre_getdata_check)
+        _run_guard(native_payload_guard, feature, "before_secondary_payload_read", outer)
 
     def _read_raw(method: str) -> Any:
         if budget_decision is None:
@@ -3487,22 +3755,26 @@ def _feature_components(
                 budget_decision["imag_getdata_called"] = True
         return value
 
+    legacy_outer_getters = (
+        feature_kind is None and use_outer_getters and outer is not None
+        and budget_decision is None
+    )
     real: Any
     layout: str
-    if use_outer_getters and outer is not None and budget_decision is None:
+    if standard_kind or legacy_outer_getters:
         try:
-            # Verified COMSOL 6.4 overload: getReal(false, outer).  The first
-            # boolean selects the native column-wise layout and the explicit
-            # outer label avoids the no-argument getter's silent outer-1 default.
-            real = _call(feature, "getReal", False, int(outer))
-            layout = "expression,solnum"
-        except ExecutionContractError:
-            raise
+            if use_outer_getters and outer is not None:
+                # COMSOL 6.4 documents this overload for a selected outer
+                # solution. Interpreting non-EvalPoint rows as expressions is
+                # an adapter assumption; the docs do not establish that mapping.
+                real = _call(feature, "getReal", False, int(outer))
+            else:
+                # Interpreting non-EvalPoint rows as expressions is an adapter
+                # assumption; the docs do not establish that row mapping.
+                real = _call(feature, "getReal")
+            layout = "point,solnum" if feature_kind == "EvalPoint" else "expression,solnum"
         except Exception as exc:
-            raise ExecutionContractError(
-                "ENGINE_CALL_FAILED",
-                f"outer-aware numerical feature real data could not be read for outer {outer}",
-            ) from exc
+            _raise_numerical_getter_failure(exc, method="getReal")
     else:
         try:
             real = _read_raw("getData")
@@ -3510,50 +3782,92 @@ def _feature_components(
         except ResultBudgetRefused:
             raise
         except Exception as exc:
-            if not _determinate_getter_failure(exc):
-                raise
+            _raise_preserved_unknown_native_failure(exc)
             attempt = _active_unknown_dispatch_attempt()
             if attempt is not None and attempt.first_unknown is not None:
                 raise attempt.first_unknown
+            if not _is_supported_getter_method_rejection(exc):
+                _raise_numerical_getter_failure(exc, method="getData")
             _check_before_secondary_numeric_getter()
             try:
                 real = _call(feature, "getReal")
                 layout = "expression,solnum"
-            except ExecutionContractError:
-                raise
-            except Exception as exc:
-                raise ExecutionContractError("ENGINE_CALL_FAILED", "numerical feature real data could not be read") from exc
+            except Exception as fallback_exc:
+                _raise_numerical_getter_failure(fallback_exc, method="getReal")
+    _run_guard(real_payload_guard, real, layout)
     imag = None
     if status:
         _check_before_secondary_numeric_getter()
         try:
-            if use_outer_getters and outer is not None and budget_decision is None:
-                # Verified COMSOL 6.4 overload: getImag(outer).
+            if (standard_kind or legacy_outer_getters) and use_outer_getters and outer is not None:
+                # The documented outer-aware imaginary getter defaults to
+                # columnwise=false, matching getReal(false, outer).
                 imag = _call(feature, "getImag", int(outer))
+            elif standard_kind:
+                imag = _call(feature, "getImag")
             else:
                 imag = _read_raw("getImagData")
         except ResultBudgetRefused:
             raise
         except Exception as exc:
-            if not _determinate_getter_failure(exc):
-                raise
+            _raise_preserved_unknown_native_failure(exc)
             attempt = _active_unknown_dispatch_attempt()
             if attempt is not None and attempt.first_unknown is not None:
                 raise attempt.first_unknown
-            if use_outer_getters and outer is not None and budget_decision is None:
-                raise ExecutionContractError(
-                    "COMPLEX_DATA_ERROR",
-                    f"outer-aware numerical feature imaginary data could not be read for outer {outer}",
-                )
+            if standard_kind or legacy_outer_getters:
+                _raise_numerical_getter_failure(exc, method="getImag")
+            if not _is_supported_getter_method_rejection(exc):
+                _raise_numerical_getter_failure(exc, method="getImagData")
             _check_before_secondary_numeric_getter()
             try:
                 imag = _call(feature, "getImag")
-            except ExecutionContractError:
-                raise
-            except Exception as exc:
-                raise ExecutionContractError("COMPLEX_DATA_ERROR", "imaginary data missing for complex field") from exc
+            except Exception as fallback_exc:
+                _raise_numerical_getter_failure(fallback_exc, method="getImag")
+    if standard_kind:
+        if feature_kind == "EvalPoint":
+            real, imag, _point_count = _normalise_evalpoint_components(
+                real, imag, num_expressions=num_expressions,
+            )
+            layout = "expression,solnum,point"
+        else:
+            real_solution_count = _validate_standard_expression_rows(
+                real, num_expressions=num_expressions, label=f"{feature_kind}.getReal()",
+            )
+            if imag is not None:
+                imag_solution_count = _validate_standard_expression_rows(
+                    imag, num_expressions=num_expressions, label=f"{feature_kind}.getImag()",
+                )
+                if imag_solution_count != real_solution_count:
+                    raise ExecutionContractError(
+                        "COMPLEX_DATA_ERROR",
+                        f"{feature_kind}.getImag() solution columns differ from getReal()",
+                    )
     return real, imag, status, layout
 
+
+def _read_evalpoint_expressions_independently(
+    feature: Any,
+    *,
+    budget_decision: Mapping[str, Any] | None,
+    expressions: Sequence[str] | None,
+    expression_units: Sequence[str] | None,
+    outer: int | None,
+    use_outer_getters: bool,
+    pre_getdata_check: Any | None,
+    native_payload_guard: Any | None,
+    expression_payload_guard: Any | None,
+) -> tuple[Any, Any, bool, str]:
+    """Refuse independent point reads without an ordered point-identity witness."""
+    raise ExecutionContractError(
+        "POINT_IDENTITY_UNVERIFIED",
+        "independent EvalPoint reads cannot be combined without an ordered point-identity witness",
+        details={
+            "point_identity_witness": "UNAVAILABLE",
+            "cross_read_path": "multi_expression_evalpoint",
+            "publish_allowed": False,
+        },
+        stage="post_dispatch",
+    )
 
 def _budget_refusal(
     *,
@@ -3642,6 +3956,7 @@ def _count_only_identity_snapshot(
     requested_roi_selection: Any = None,
 ) -> dict[str, Any]:
     """Capture the dataset and solver identity that supports a count-only read."""
+    _raise_dataset_binding_unknown(dataset_binding)
     from copy import deepcopy
 
     binding = dataset_binding if isinstance(dataset_binding, Mapping) else {}
@@ -3689,6 +4004,293 @@ def _count_only_identity_snapshot(
             )
         }) if isinstance(membership, Mapping) else None,
     }
+
+
+def _result_binding_error_unknown(value: Any) -> bool:
+    """Recognize structured UNKNOWN even when a boolean flag is absent or false."""
+    from ._domain_outcome import UNKNOWN_STATUS_TOKENS
+
+    if isinstance(value, Mapping):
+        if any(value.get(name) is True for name in (
+            "execution_state_unknown", "engine_state_unknown", "outcome_unknown",
+            "timeout", "unobserved", "serialization_failed",
+        )):
+            return True
+        for name in ("code", "status"):
+            token = value.get(name)
+            if isinstance(token, str) and token.strip().upper() in (
+                UNKNOWN_STATUS_TOKENS | {"WORKER_UNRESPONSIVE", "RPC_TIMEOUT",
+                                         "OUTCOME_UNKNOWN", "SERIALIZATION_FAILED"}
+            ):
+                return True
+        return any(_result_binding_error_unknown(child) for child in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_result_binding_error_unknown(child) for child in value)
+    return False
+
+
+def _raise_solution_binding_unknown(solution_binding: Any) -> None:
+    """Keep structured SolutionInfo UNKNOWN from becoming an identity mismatch."""
+    if not isinstance(solution_binding, Mapping):
+        return
+    read_errors = solution_binding.get("read_errors")
+    read_errors = read_errors if isinstance(read_errors, (list, tuple)) else []
+    candidates = [solution_binding.get("error"), *read_errors,
+                  {"status": solution_binding.get("status")}]
+    unknown_error = next((
+        error for error in candidates
+        if isinstance(error, Mapping) and _result_binding_error_unknown(error)
+    ), None)
+    if unknown_error is None:
+        return
+    error = ExecutionContractError(
+        "EXECUTION_STATE_UNKNOWN",
+        "SolutionInfo binding contains an unresolved Worker read",
+        stage="post_dispatch",
+        details={
+            "solution_binding": _result_identity_json_projection(solution_binding),
+            "worker_error": _result_identity_json_projection(unknown_error),
+            "execution_state_unknown": True,
+        },
+    )
+    attempt = _active_unknown_dispatch_attempt()
+    if attempt is not None:
+        attempt.latch(error, solution_binding, "solution_binding", ())
+    raise error
+
+
+def _result_binding_identity_snapshot(
+    dataset_binding: Any,
+    solution_binding: Any,
+    solution_tag: Any,
+) -> dict[str, Any]:
+    """Capture the complete upstream dataset chain and selected solution identity."""
+    _raise_dataset_binding_unknown(dataset_binding)
+    _raise_solution_binding_unknown(solution_binding)
+    from copy import deepcopy
+
+    binding = dataset_binding if isinstance(dataset_binding, Mapping) else {}
+    provenance = binding.get("provenance")
+    solution = solution_binding if isinstance(solution_binding, Mapping) else {}
+    dataset_identity = {
+        name: deepcopy(binding.get(name))
+        for name in (
+            "dataset", "dataset_type", "solution", "binding_complete",
+            "component", "geometry", "dataset_chain", "dataset_edges", "sources",
+        )
+    }
+    dataset_identity["dataset_chain_types"] = deepcopy(
+        provenance.get("dataset_chain_types") if isinstance(provenance, Mapping) else None
+    )
+    selected_solution = {
+        "tag": deepcopy(solution_tag),
+        **{
+            name: deepcopy(solution.get(name))
+            for name in (
+                "outer_indices", "inner_indices", "inner_indices_by_outer",
+                "solnum_pairs", "solnum_by_pair", "parameter_names",
+                "parameter_names_by_pair", "parameter_values_by_pair",
+                "parameter_units_by_pair", "level_names", "axis_metadata_complete",
+                "pair_mapping_complete", "read_errors",
+            )
+        },
+    }
+    return {"dataset_binding": dataset_identity, "selected_solution": selected_solution}
+
+
+def _result_identity_json_key(value: Any) -> dict[str, Any]:
+    """Encode a non-string identity-map key without flattening its type."""
+    if type(value) is tuple:
+        return {"type": "tuple", "items": [_result_identity_json_key(item) for item in value]}
+    if value is None:
+        return {"type": "none"}
+    if type(value) is bool:
+        return {"type": "bool", "value": value}
+    if type(value) is int:
+        return {"type": "int", "value": value}
+    if type(value) is float and math.isfinite(value):
+        return {"type": "float", "value": value}
+    if type(value) is str:
+        return {"type": "str", "value": value}
+    raise TypeError(f"unsupported result identity mapping key type: {type(value).__name__}")
+
+
+def _result_identity_json_projection(value: Any) -> Any:
+    """Project only exception evidence to JSON, retaining tuple-key identity."""
+    if isinstance(value, Mapping):
+        if all(type(key) is str for key in value):
+            return {key: _result_identity_json_projection(item) for key, item in value.items()}
+        return {
+            "$g3_mapping_entries_v1": [
+                {
+                    "key": _result_identity_json_key(key),
+                    "value": _result_identity_json_projection(item),
+                }
+                for key, item in value.items()
+            ]
+        }
+    if isinstance(value, tuple):
+        return [_result_identity_json_projection(item) for item in value]
+    if isinstance(value, list):
+        return [_result_identity_json_projection(item) for item in value]
+    if type(value) is float and not math.isfinite(value):
+        return {"$g3_float_v1": "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")}
+    return value
+
+
+_RESULT_BINDING_DRIFT_SEAL = object()
+_RESULT_BINDING_DRIFT_PROOF_SEAL = object()
+
+
+class _ResultBindingDrift(ExecutionContractError):
+    """A drift observed by the local result-binding verifier itself."""
+
+    def __init__(self, message: str, *, details: Mapping[str, Any], seal: object) -> None:
+        if seal is not _RESULT_BINDING_DRIFT_SEAL:
+            raise TypeError("result-binding drift exceptions are module-private")
+        super().__init__(
+            "NATIVE_RESULT_BINDING_DRIFT", message, details=details,
+            stage="post_dispatch",
+        )
+        self._result_binding_drift_seal = seal
+        self._result_binding_drift_proof: _ResultBindingDriftProof | None = None
+
+
+class _ResultBindingDriftProof:
+    """One-use local cleanup evidence bound to its exact drift exception."""
+
+    __slots__ = ("seal", "exception", "operation", "attempt", "witness", "receipts", "consumed")
+
+    def __init__(self, *, exception: _ResultBindingDrift, operation: str,
+                 attempt: Any, witness: Any,
+                 receipts: tuple[tuple[dict[str, Any], tuple[Any, ...]], ...],
+                 seal: object) -> None:
+        if seal is not _RESULT_BINDING_DRIFT_PROOF_SEAL:
+            raise TypeError("result-binding drift proofs are module-private")
+        self.seal = seal
+        self.exception = exception
+        self.operation = operation
+        self.attempt = attempt
+        self.witness = witness
+        self.receipts = receipts
+        self.consumed = False
+
+
+def _result_binding_drift_receipts(
+    operation: str,
+    cleanup_records: Sequence[Any],
+    *,
+    cleanup_failed: Any,
+) -> tuple[tuple[dict[str, Any], tuple[Any, ...]], ...] | None:
+    if cleanup_failed is not False or operation not in {"result.evaluate", "result.at_points"}:
+        return None
+    created: list[dict[str, Any]] = []
+    for record in cleanup_records:
+        if not isinstance(record, dict) or type(record.get("created")) is not bool:
+            return None
+        if record["created"] is True:
+            if (record.get("removed") is not True
+                    or record.get("verified_removed") is not True
+                    or record.get("cleanup_failed") is not False):
+                return None
+            created.append(record)
+    if not created:
+        return None
+    if operation == "result.at_points" and (
+        len(created) != 1 or created[0].get("type_id") != "Interp"
+    ):
+        return None
+    return tuple((record, (
+        record.get("tag"), record.get("type_id"), record.get("created"),
+        record.get("removed"), record.get("verified_removed"),
+        record.get("cleanup_failed"),
+    )) for record in created)
+
+
+def _bind_result_binding_drift_proof(
+    exc: BaseException,
+    *,
+    operation: str,
+    cleanup_records: Sequence[Any],
+    cleanup_failed: Any,
+    attempt: Any,
+) -> bool:
+    """Bind the exact local drift only after first-UNKNOWN and cleanup checks."""
+    if (type(exc) is not _ResultBindingDrift
+            or getattr(exc, "_result_binding_drift_seal", None) is not _RESULT_BINDING_DRIFT_SEAL
+            or getattr(exc, "_result_binding_drift_proof", None) is not None
+            or attempt is None
+            or getattr(attempt, "first_unknown", None) is not None):
+        return False
+    receipts = _result_binding_drift_receipts(
+        operation, cleanup_records, cleanup_failed=cleanup_failed,
+    )
+    if receipts is None:
+        return False
+    from ._domain_outcome import current_witness
+
+    exc._result_binding_drift_proof = _ResultBindingDriftProof(
+        exception=exc, operation=operation, attempt=attempt, witness=current_witness(),
+        receipts=receipts, seal=_RESULT_BINDING_DRIFT_PROOF_SEAL,
+    )
+    return True
+
+
+def _consume_result_binding_drift_proof(exc: BaseException, *, operation: str, witness: Any) -> bool:
+    """Consume a valid proof once; ordinary same-code exceptions never qualify."""
+    if (type(exc) is not _ResultBindingDrift
+            or getattr(exc, "_result_binding_drift_seal", None) is not _RESULT_BINDING_DRIFT_SEAL
+            or exc.code != "NATIVE_RESULT_BINDING_DRIFT"
+            or exc.stage != "post_dispatch"):
+        return False
+    proof = getattr(exc, "_result_binding_drift_proof", None)
+    if (type(proof) is not _ResultBindingDriftProof
+            or proof.seal is not _RESULT_BINDING_DRIFT_PROOF_SEAL
+            or proof.exception is not exc
+            or proof.operation != operation
+            or witness is None or proof.witness is not witness
+            or proof.consumed
+            or getattr(proof.attempt, "first_unknown", None) is not None):
+        return False
+    current = _result_binding_drift_receipts(
+        operation, [record for record, _snapshot in proof.receipts],
+        cleanup_failed=False,
+    )
+    if current != proof.receipts:
+        return False
+    proof.consumed = True
+    return True
+
+
+def _require_result_binding_identity(
+    current: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    *,
+    stage: str,
+) -> None:
+    """Refuse publication when the resolved source identity has drifted."""
+    if current == expected:
+        return
+    details = {
+        "stage": stage,
+        "before": _result_identity_json_projection(expected),
+        "after": _result_identity_json_projection(current),
+        "native_read_completed": stage in {
+            "after_native_read", "after_axisymmetric_measure_restore", "before_publish",
+        },
+        "publish_allowed": False,
+    }
+    if stage == "before_feature_create":
+        raise PreWriteRefusal(
+            "NATIVE_RESULT_BINDING_DRIFT",
+            "upstream dataset chain or selected solution identity changed before creating the result feature",
+            details={**details, "mutation_issued": False},
+        )
+    raise _ResultBindingDrift(
+        "upstream dataset chain or selected solution identity changed around the native result read",
+        details=details,
+        seal=_RESULT_BINDING_DRIFT_SEAL,
+    )
 
 
 def _make_result_budget_guard(
@@ -3913,62 +4515,116 @@ def _make_result_budget_guard(
     return _guard
 
 
+def _require_supported_evalpoint_expression_count(feature_kind: str | None, num_expressions: int | None) -> None:
+    if feature_kind != "EvalPoint":
+        return
+    if type(num_expressions) is not int or num_expressions < 1:
+        raise ExecutionContractError(
+            "FIELD_ARRAY_SHAPE_MISMATCH",
+            "EvalPoint requires a verified positive expression count",
+        )
+
+
+def _validate_standard_expression_rows(data: Any, *, num_expressions: int, label: str) -> int:
+    """Validate the adapter-assumed expression rows and solution columns."""
+    if type(num_expressions) is not int or num_expressions < 1:
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", f"{label} has no positive expression count")
+    if not isinstance(data, Sequence) or isinstance(data, (str, bytes)):
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", f"{label} is not a row matrix")
+    rows = list(data)
+    if len(rows) != num_expressions:
+        raise ExecutionContractError(
+            "FIELD_ARRAY_SHAPE_MISMATCH",
+            f"{label} returned {len(rows)} expression rows, expected {num_expressions}",
+        )
+    solution_count: int | None = None
+    for expression_index, row in enumerate(rows):
+        if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or not row:
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{label} expression row {expression_index} has no solution columns",
+            )
+        if solution_count is None:
+            solution_count = len(row)
+        elif len(row) != solution_count:
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{label} expression rows have inconsistent solution-column counts",
+            )
+    assert solution_count is not None
+    return solution_count
+
+
 def _normalise_evalpoint_components(
     real: Any,
     imag: Any,
     *,
     num_expressions: int,
 ) -> tuple[Any, Any, int]:
-    """Normalise EvalPoint's ``[expression*point][inner]`` getter result.
+    """Convert one-expression EvalPoint ``[point][solution]`` data to adapter axes.
 
-    COMSOL 6.4 does not provide IntPoint/AvPoint.  EvalPoint returns one row
-    per expression/selected point and one column per stored inner solution;
-    rows are grouped by expression.  Convert that documented native shape to
-    the normal ``[expression][inner][point]`` layout before any statistics.
+    COMSOL 6.4 documents one row per point and all solution-number values in
+    each row. It does not document the expression/point row order for multiple
+    expressions, so those reads are refused before this normalizer is reached.
     """
-    if isinstance(real, Sequence) and not isinstance(real, (str, bytes)):
-        rows = list(real)
-    else:
-        rows = [real]
-    if not rows or len(rows) % num_expressions:
+    _require_supported_evalpoint_expression_count("EvalPoint", num_expressions)
+    if num_expressions != 1:
         raise ExecutionContractError(
-            "FIELD_ARRAY_SHAPE_MISMATCH",
-            f"EvalPoint returned {len(rows)} rows for {num_expressions} expressions",
+            "API_UNSUPPORTED",
+            "EvalPoint rows must be normalized from one independently bound expression at a time",
         )
-    point_count = len(rows) // num_expressions
 
-    def _columns(row: Any) -> list[Any]:
-        if isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
-            return list(row)
-        return [row]
+    def _matrix(payload: Any, label: str, error_code: str) -> list[list[Any]]:
+        if not isinstance(payload, Sequence) or isinstance(payload, (str, bytes)):
+            raise ExecutionContractError(
+                error_code,
+                f"EvalPoint {label} data must be a two-dimensional point-row matrix",
+            )
+        matrix: list[list[Any]] = []
+        solution_count: int | None = None
+        for index, row in enumerate(payload):
+            if not isinstance(row, Sequence) or isinstance(row, (str, bytes)):
+                raise ExecutionContractError(
+                    error_code,
+                    f"EvalPoint {label} point row {index} is not a solution-column sequence",
+                )
+            values = list(row)
+            if not values:
+                raise ExecutionContractError(
+                    error_code,
+                    f"EvalPoint {label} point row {index} has no solution columns",
+                )
+            if solution_count is None:
+                solution_count = len(values)
+            elif len(values) != solution_count:
+                raise ExecutionContractError(
+                    error_code,
+                    f"EvalPoint {label} point rows have inconsistent solution columns",
+                )
+            matrix.append(values)
+        if not matrix:
+            raise ExecutionContractError(error_code, f"EvalPoint {label} returned no point rows")
+        return matrix
 
-    columns = [_columns(row) for row in rows]
-    inner_count = len(columns[0])
-    if inner_count < 1 or any(len(row) != inner_count for row in columns):
-        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", "EvalPoint inner rows have inconsistent lengths")
-    real_out: list[list[list[Any]]] = []
-    for expression_index in range(num_expressions):
-        block = columns[expression_index * point_count : (expression_index + 1) * point_count]
-        real_out.append([
-            [block[point_index][inner_index] for point_index in range(point_count)]
-            for inner_index in range(inner_count)
-        ])
+    columns = _matrix(real, "real", "FIELD_ARRAY_SHAPE_MISMATCH")
+    solution_count = len(columns[0])
+    point_count = len(columns)
+    real_out = [[
+        [columns[point_index][solution_index] for point_index in range(point_count)]
+        for solution_index in range(solution_count)
+    ]]
 
     imag_out = None
     if imag is not None:
-        imag_rows = list(imag) if isinstance(imag, Sequence) and not isinstance(imag, (str, bytes)) else [imag]
-        if len(imag_rows) != len(rows):
-            raise ExecutionContractError("COMPLEX_DATA_ERROR", "EvalPoint imaginary row count differs from real data")
-        imag_columns = [_columns(row) for row in imag_rows]
-        if any(len(row) != inner_count for row in imag_columns):
-            raise ExecutionContractError("COMPLEX_DATA_ERROR", "EvalPoint imaginary inner rows differ from real data")
-        imag_out = []
-        for expression_index in range(num_expressions):
-            block = imag_columns[expression_index * point_count : (expression_index + 1) * point_count]
-            imag_out.append([
-                [block[point_index][inner_index] for point_index in range(point_count)]
-                for inner_index in range(inner_count)
-            ])
+        imag_columns = _matrix(imag, "imaginary", "COMPLEX_DATA_ERROR")
+        if len(imag_columns) != point_count:
+            raise ExecutionContractError("COMPLEX_DATA_ERROR", "EvalPoint imaginary point-row count differs from real data")
+        if any(len(row) != solution_count for row in imag_columns):
+            raise ExecutionContractError("COMPLEX_DATA_ERROR", "EvalPoint imaginary solution columns differ from real data")
+        imag_out = [[
+            [imag_columns[point_index][solution_index] for point_index in range(point_count)]
+            for solution_index in range(solution_count)
+        ]]
     return real_out, imag_out, point_count
 
 
@@ -4797,6 +5453,46 @@ def _field_array_is_complex(
     return aggregate not in {"std", "rms"}
 
 
+def _legacy_aggregate_public_values(
+    values: Any,
+    *,
+    feature_kind: str,
+    aggregate: str,
+    layout: str,
+    entity_dimension: int,
+) -> Any:
+    """Retain the public singleton point axis for scalar spatial aggregates."""
+    if (aggregate not in {"integral", "average", "minimum", "maximum", "std", "rms"}
+            or feature_kind in _API_ONLY_NUMERICAL_TYPES or feature_kind == "EvalPoint"
+            or entity_dimension < 1 or layout != "expression,solnum"):
+        return values
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes, Mapping)):
+        raise ExecutionContractError(
+            "FIELD_ARRAY_SHAPE_MISMATCH",
+            "scalar spatial aggregate has no expression axis for legacy result shaping",
+        )
+    output: list[list[list[Any]]] = []
+    for expression_index, expression_row in enumerate(values):
+        if not isinstance(expression_row, Sequence) or isinstance(expression_row, (str, bytes, Mapping)):
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"scalar spatial aggregate expression {expression_index} has no solution axis",
+            )
+        point_rows: list[list[Any]] = []
+        for solution_value in expression_row:
+            if isinstance(solution_value, Sequence) and not isinstance(solution_value, (str, bytes, Mapping)):
+                if len(solution_value) != 1:
+                    raise ExecutionContractError(
+                        "FIELD_ARRAY_SHAPE_MISMATCH",
+                        "scalar spatial aggregate has an unexpected multi-value point axis",
+                    )
+                point_rows.append(list(solution_value))
+            else:
+                point_rows.append([solution_value])
+        output.append(point_rows)
+    return output
+
+
 def _axisymmetric_measure_readback(feature: Any, *, role: str) -> dict[str, Any]:
     """Enable COMSOL's native axisymmetric measure and verify its readback.
 
@@ -4902,39 +5598,96 @@ def _feature_point_count(data: Any, layout: str) -> int:
     return len(point_values)
 
 
-def _result_solution_binding(model: Any, solution_tag: Any, *,
+def _result_solution_context(
+    model: Any,
+    solution_tag: Any,
+    *,
+    solution_node: Any | None = None,
+    solution_info: Any | None = None,
+) -> tuple[Any | None, Any | None]:
+    """Resolve one solution node and reuse its single SolutionInfo handle."""
+    from ._java_worker import RemoteJava
+
+    remote_native = isinstance(model, RemoteJava) or isinstance(solution_node, RemoteJava)
+    if not isinstance(solution_tag, str) or not solution_tag:
+        return None, None
+    try:
+        if solution_node is None:
+            sol_list = _call(model, "sol")
+            if solution_tag not in tag_list(sol_list):
+                raise ExecutionContractError("NODE_NOT_FOUND", f"solution {solution_tag!r} is not present in model.sol()")
+            solution_node = _call(sol_list, "get", solution_tag)
+        if solution_info is None:
+            solution_info = _call(solution_node, "getSolutioninfo")
+    except ExecutionContractError as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        if exc.code in {"API_UNSUPPORTED", "NODE_NOT_FOUND"}:
+            # These are optional absences only for concrete legacy adapters.
+            # A RemoteJava proxy routes arbitrary attribute names dynamically,
+            # so a failed Worker read must remain visible to the caller.
+            if not remote_native:
+                return None, None
+        raise
+    return solution_node, solution_info
+
+
+def _result_solution_binding(
+    model: Any,
+    solution_tag: Any,
+    *,
     _skip_empty_outer_tuple_diagnostic: bool = False,
     _empty_outer_singleton_witness: Any = None,
+    _solution_node: Any | None = None,
+    _solution_info: Any | None = None,
 ) -> dict[str, Any] | None:
-    """Return a typed SolutionInfo binding when the selected solution publishes it."""
+    """Return a typed SolutionInfo binding using one caller-reusable handle."""
     if not isinstance(solution_tag, str) or not solution_tag:
         return None
-    try:
-        from ._solution_binding import SolutionBinding
-        sol_list = _call(model, "sol")
-        if solution_tag not in tag_list(sol_list):
-            raise ExecutionContractError("NODE_NOT_FOUND", f"solution {solution_tag!r} is not present in model.sol()")
-        sol_node = _call(sol_list, "get", solution_tag)
-        info = _call(sol_node, "getSolutioninfo")
-    except ExecutionContractError as exc:
-        if exc.code in {"API_UNSUPPORTED", "NODE_NOT_FOUND"}:
-            return None
-        raise
-    dispatch_info = _fence_native_receiver(info)
-    if not callable(getattr(dispatch_info, "getSolnum", None)):
+    from ._solution_binding import SolutionBinding
+
+    solution_node, info = _result_solution_context(
+        model, solution_tag, solution_node=_solution_node, solution_info=_solution_info,
+    )
+    if solution_node is None or info is None:
         return None
+    # Preserve the legacy adapter contract: a concrete fake without the
+    # per-outer mapping method has no typed pair mapping.  Do not let the
+    # SolutionBinding helper dispatch unrelated level/outer diagnostics first.
+    # RemoteJava remains on its dynamic, strict Worker route.
+    if _python_method_is_declared(info, "getSolnum") is False:
+        return None
+    dispatch_info = _fence_native_receiver(info)
+    empty_outer_witness = _empty_outer_singleton_witness
+    if callable(empty_outer_witness):
+        callback = empty_outer_witness
+        try:
+            import inspect
+            callback_parameters = inspect.signature(callback).parameters
+        except (TypeError, ValueError):
+            callback_parameters = {}
+        if {"_solution_node", "_solution_info"} <= set(callback_parameters):
+            def empty_outer_witness() -> Any:
+                return callback(_solution_node=solution_node, _solution_info=info)
+
     from ._ephemeral_result_ticket import current_scope
     scope = current_scope()
     if scope is None:
-        return SolutionBinding.resolve_solution_info(dispatch_info,
+        binding = SolutionBinding.resolve_solution_info(
+            dispatch_info,
             _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic,
-            _empty_outer_singleton_witness=_empty_outer_singleton_witness)
+            _empty_outer_singleton_witness=empty_outer_witness,
+        )
+        _raise_solution_binding_unknown(binding)
+        return binding
     with scope.supplemental_solution_info(info) as handled:
         # Witness getters are required-phase count/identity RPCs, not
         # supplemental SolutionInfo probes.
-        binding = SolutionBinding.resolve_solution_info(dispatch_info,
-            _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic)
+        binding = SolutionBinding.resolve_solution_info(
+            dispatch_info,
+            _skip_empty_outer_tuple_diagnostic=_skip_empty_outer_tuple_diagnostic,
+        )
         handled.append(binding)
+        _raise_solution_binding_unknown(binding)
         return binding
 
 
@@ -5005,26 +5758,28 @@ def _raise_dataset_binding_unknown(dataset_binding: Any) -> None:
         return
     read_errors = dataset_binding.get("read_errors")
     read_errors = read_errors if isinstance(read_errors, (list, tuple)) else []
-    candidates = [dataset_binding.get("error"), *read_errors]
+    candidates = [dataset_binding.get("error"), *read_errors,
+                  {"status": dataset_binding.get("status")}]
     unknown_error = next((
         error for error in candidates
-        if isinstance(error, Mapping)
-        and (error.get("execution_state_unknown") is True
-             or error.get("engine_state_unknown") is True
-             or error.get("code") == "EXECUTION_STATE_UNKNOWN")
+        if isinstance(error, Mapping) and _result_binding_error_unknown(error)
     ), None)
     if unknown_error is None:
         return
-    raise ExecutionContractError(
+    error = ExecutionContractError(
         "EXECUTION_STATE_UNKNOWN",
         "dataset binding contains an unresolved Worker read",
         stage="post_dispatch",
         details={
-            "dataset_binding": dict(dataset_binding),
-            "worker_error": dict(unknown_error),
+            "dataset_binding": _result_identity_json_projection(dataset_binding),
+            "worker_error": _result_identity_json_projection(unknown_error),
             "execution_state_unknown": True,
         },
     )
+    attempt = _active_unknown_dispatch_attempt()
+    if attempt is not None:
+        attempt.latch(error, dataset_binding, "dataset_binding", ())
+    raise error
 
 
 def _refuse_incompatible_multi_source_join_solutions(
@@ -5099,6 +5854,10 @@ def _single_stored_solution_count_observation(
     model: Any,
     dataset_binding: Mapping[str, Any] | None,
     solution_tag: Any,
+    *,
+    _solution_node: Any | None = None,
+    _solution_info: Any | None = None,
+    _study_collection: Any | None = None,
 ) -> dict[str, Any]:
     """Prove a bounded numeric allocation without inventing solution axes.
 
@@ -5190,12 +5949,12 @@ def _single_stored_solution_count_observation(
         base["reasons"].append("dataset binding is not a complete direct Solution or supported single-source derived chain terminating at Solution")
         return base
 
-    solutions = _call(model, "sol")
-    if solution_tag not in tag_list(solutions):
-        base["reasons"].append("dataset-bound solution tag is absent from model.sol().tags()")
+    node, info = _result_solution_context(
+        model, solution_tag, solution_node=_solution_node, solution_info=_solution_info,
+    )
+    if node is None or info is None:
+        base["reasons"].append("dataset-bound solution or SolutionInfo is unavailable")
         return base
-    node = _call(solutions, "get", solution_tag)
-    info = _call(node, "getSolutioninfo")
     identity_errors: list[dict[str, Any]] = []
     study_tag = _record(node, "study", errors=identity_errors)
     observation = _solver_sequence_parameter_observation(
@@ -5287,7 +6046,8 @@ def _single_stored_solution_count_observation(
         final_study = None
         if isinstance(study_tag, str) and study_tag and isinstance(observation.get("study"), str) and observation["study"]:
             for _ in range(2):
-                collection = _record(model, "study", errors=membership_errors)
+                collection = (_study_collection if _study_collection is not None
+                              else _record(model, "study", errors=membership_errors))
                 membership_tags.append(_record(collection, "tags", errors=membership_errors)
                                        if collection is not None else None)
             final_study = _record(node, "study", errors=membership_errors)
@@ -5454,7 +6214,8 @@ def _single_stored_solution_count_observation(
         membership_errors: list[dict[str, Any]] = []
         membership_tags = []
         for _ in range(2):
-            collection = _record(model, "study", errors=membership_errors)
+            collection = (_study_collection if _study_collection is not None
+                          else _record(model, "study", errors=membership_errors))
             membership_tags.append(_record(collection, "tags", errors=membership_errors))
         final_study = _record(node, "study", errors=membership_errors)
         tag_rows_valid = all(
@@ -5776,14 +6537,68 @@ def _run_bound_feature(
     binding: Mapping[str, Any] | None,
     *,
     num_expressions: int,
+    feature_kind: str | None = None,
     point_feature: bool = False,
     budget_guard: Any | None = None,
     pre_getdata_check: Any | None = None,
+    solution_binding_guard: Any | None = None,
     native_payload_guard: Any | None = None,
     outer_getters: bool = False,
     strict_field_reader: Any | None = None,
+    expressions: Sequence[str] | None = None,
+    expression_units: Sequence[str] | None = None,
+    expression_payload_guard: Any | None = None,
 ) -> tuple[Any, Any, bool, str]:
     """Run a feature once per typed outer and return explicit layout data."""
+    def _check_solution_binding(stage: str) -> None:
+        if callable(solution_binding_guard):
+            solution_binding_guard(stage)
+
+    def _check_before_getdata() -> None:
+        if callable(pre_getdata_check):
+            pre_getdata_check()
+        _check_solution_binding("before_getdata")
+
+    _require_supported_evalpoint_expression_count(feature_kind, num_expressions)
+    if feature_kind == "EvalPoint" and num_expressions > 1:
+        raise ExecutionContractError(
+            "POINT_IDENTITY_UNVERIFIED",
+            "multi-expression EvalPoint output cannot combine separate reads without an ordered point-identity witness",
+            details={
+                "point_identity_witness": "UNAVAILABLE",
+                "cross_read_path": "multi_expression_evalpoint",
+                "publish_allowed": False,
+            },
+            stage="post_dispatch",
+        )
+    # A CutPoint dataset has entity dimension zero, but a global aggregate
+    # still creates EvalGlobal and returns expression/solution rows rather
+    # than an EvalPoint point axis. Keep the legacy helper default for callers
+    # that do not provide a feature kind.
+    point_feature = point_feature and feature_kind in {None, "EvalPoint"}
+    if feature_kind == "EvalPoint" and isinstance(binding, Mapping):
+        outer_indices = binding.get("outer_indices")
+        outer_count = binding.get("outer_count")
+        has_outer_indices = (
+            isinstance(outer_indices, Sequence)
+            and not isinstance(outer_indices, (str, bytes))
+        )
+        multiple_outer_reads = (
+            (len(outer_indices) > 1
+             or (not outer_indices and type(outer_count) is int and outer_count > 1))
+            if has_outer_indices else type(outer_count) is int and outer_count > 1
+        )
+        if multiple_outer_reads:
+            raise ExecutionContractError(
+                "POINT_IDENTITY_UNVERIFIED",
+                "multi-outer EvalPoint reads cannot be combined without an ordered point-identity witness",
+                details={
+                    "point_identity_witness": "UNAVAILABLE",
+                    "cross_read_path": "multiple_outer_evalpoint_reads",
+                    "publish_allowed": False,
+                },
+                stage="post_dispatch",
+            )
     if binding and len(binding.get("outer_indices", [])) > 1:
         if strict_field_reader is not None:
             raise ExecutionContractError(
@@ -5797,7 +6612,9 @@ def _run_bound_feature(
                 _call(feature, "set", "outersolnum", int(outer))
             except Exception as exc:
                 raise ExecutionContractError("SOLUTION_SELECTION_FAILED", f"could not select outer solution {outer}") from exc
+            _check_solution_binding("before_run")
             _call(feature, "run")
+            _check_solution_binding("after_run")
             budget_decision = budget_guard(feature, int(outer)) if budget_guard is not None else None
             if native_payload_guard is not None:
                 native_payload_guard(feature, "before_payload_read", int(outer))
@@ -5806,16 +6623,23 @@ def _run_bound_feature(
                 budget_decision=budget_decision,
                 outer=int(outer),
                 use_outer_getters=outer_getters,
-                pre_getdata_check=pre_getdata_check,
+                pre_getdata_check=_check_before_getdata,
                 native_payload_guard=native_payload_guard,
+                feature_kind=feature_kind,
+                num_expressions=num_expressions,
+                expressions=expressions,
+                expression_units=expression_units,
+                expression_payload_guard=expression_payload_guard,
             )
+            _check_solution_binding("after_native_read")
             if native_payload_guard is not None:
                 native_payload_guard(feature, "after_payload_read", int(outer))
             if point_feature:
-                real, imag, _ = _normalise_evalpoint_components(
-                    real, imag, num_expressions=num_expressions
-                )
-                layout = "expression,solnum,point"
+                if layout != "expression,solnum,point":
+                    raise ExecutionContractError(
+                        "FIELD_ARRAY_SHAPE_MISMATCH",
+                        f"{feature_kind or 'numerical feature'} did not return a normalized point layout",
+                    )
             rows.append((real, imag, layout))
             statuses.append(status)
         layout = rows[0][2]
@@ -5830,14 +6654,31 @@ def _run_bound_feature(
                 _call(feature, "set", "outersolnum", outer)
             except Exception as exc:
                 raise ExecutionContractError("SOLUTION_SELECTION_FAILED", f"could not select outer solution {outer}") from exc
+    _check_solution_binding("before_run")
     _call(feature, "run")
+    _check_solution_binding("after_run")
     outer_label = None
     if binding and binding.get("outer_indices"):
         outer_label = int(binding["outer_indices"][0])
     if strict_field_reader is not None:
         if native_payload_guard is not None:
             native_payload_guard(feature, "before_payload_read", outer_label)
+        if feature_kind == "EvalPoint" and _feature_complex_status(
+            feature, outer=outer_label, use_outer_getters=outer_getters,
+        ):
+            raise ExecutionContractError(
+                "POINT_IDENTITY_UNVERIFIED",
+                "complex EvalPoint strict field reads cannot be paired without an ordered point-identity witness",
+                details={
+                    "point_identity_witness": "UNAVAILABLE",
+                    "cross_read_path": "complex_real_imag",
+                    "publish_allowed": False,
+                },
+                stage="post_dispatch",
+            )
+        _check_before_getdata()
         payload = strict_field_reader(feature, outer_label, budget_guard)
+        _check_solution_binding("after_native_read")
         if native_payload_guard is not None:
             native_payload_guard(feature, "after_payload_read", outer_label)
         return payload
@@ -5849,16 +6690,23 @@ def _run_bound_feature(
         budget_decision=budget_decision,
         outer=outer_label,
         use_outer_getters=outer_getters,
-        pre_getdata_check=pre_getdata_check,
+        pre_getdata_check=_check_before_getdata,
         native_payload_guard=native_payload_guard,
+        feature_kind=feature_kind,
+        num_expressions=num_expressions,
+        expressions=expressions,
+        expression_units=expression_units,
+        expression_payload_guard=expression_payload_guard,
     )
+    _check_solution_binding("after_native_read")
     if native_payload_guard is not None:
         native_payload_guard(feature, "after_payload_read", outer_label)
     if point_feature:
-        real, imag, _ = _normalise_evalpoint_components(
-            real, imag, num_expressions=num_expressions
-        )
-        layout = "expression,solnum,point"
+        if layout != "expression,solnum,point":
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{feature_kind or 'numerical feature'} did not return a normalized point layout",
+            )
     return real, imag, status, layout
 
 
@@ -6241,6 +7089,10 @@ def _confirmed_component_free_global_dataset(model: Any, dataset_node: Any) -> b
         attempt = _active_unknown_dispatch_attempt()
         if attempt is not None and attempt.first_unknown is not None:
             raise attempt.block(node, method, args)
+        if type(method) is not str:
+            return False, None
+        if method not in {"properties", "getString", "modelNode", "tags", "geom"}:
+            return False, None
         probe = _common_call_probe(node, method, *args, include_engine_failure_details=True)
         error = probe.get("error")
         unknown = (
@@ -6571,11 +7423,14 @@ def _result_evaluate_body(
     # retains the getSolnums([]) path.
     singleton_count_witness: dict[str, Any] | None = None
 
-    def _empty_outer_singleton_witness() -> bool:
+    def _empty_outer_singleton_witness(
+        *, _solution_node: Any | None = None, _solution_info: Any | None = None,
+    ) -> bool:
         nonlocal singleton_count_witness
         if singleton_count_witness is None:
             singleton_count_witness = _single_stored_solution_count_observation(
-                model, dataset_binding, solution_tag
+                model, dataset_binding, solution_tag,
+                _solution_node=_solution_node, _solution_info=_solution_info,
             )
         witness = singleton_count_witness
         count_witness_verified = (
@@ -6610,6 +7465,9 @@ def _result_evaluate_body(
     pair_mapping_complete = (
         isinstance(solution_binding, Mapping)
         and solution_binding.get("pair_mapping_complete") is True
+    )
+    result_binding_identity = _result_binding_identity_snapshot(
+        dataset_binding, solution_binding, solution_tag,
     )
     _refuse_unmapped_multi_source_join(
         dataset_binding,
@@ -6715,16 +7573,18 @@ def _result_evaluate_body(
 
     entity_dim = spec.get("entity_dim")
     if entity_dim is None:
-        try:
-            dset_type = _call(dset_node, "getType")
-            if dset_type in ("CutPoint2D", "CutPoint3D"):
-                entity_dim = 0
-            elif dset_type in ("CutLine2D", "CutLine3D"):
-                entity_dim = 1
-            elif dset_type in ("CutPlane",):
-                entity_dim = 2
-        except Exception:
-            pass
+        dset_type = dataset_type
+        if dset_type is None:
+            try:
+                dset_type = _call(dset_node, "getType")
+            except Exception:
+                pass
+        if dset_type in ("CutPoint1D", "CutPoint2D", "CutPoint3D"):
+            entity_dim = 0
+        elif dset_type in ("CutLine2D", "CutLine3D"):
+            entity_dim = 1
+        elif dset_type in ("CutPlane",):
+            entity_dim = 2
 
     ms = MeasureSpec(
         aggregate=aggregate,
@@ -6734,6 +7594,52 @@ def _result_evaluate_body(
         selection=spec.get("selection"),
     )
     feat_type = ms.feature_type
+    evalpoint_point_reads = feat_type == "EvalPoint"
+    if evalpoint_point_reads:
+        outer_indices = (
+            solution_binding.get("outer_indices")
+            if isinstance(solution_binding, Mapping) else None
+        )
+        outer_count = (
+            solution_binding.get("outer_count")
+            if isinstance(solution_binding, Mapping) else None
+        )
+        has_outer_indices = (
+            isinstance(outer_indices, Sequence)
+            and not isinstance(outer_indices, (str, bytes))
+        )
+        multiple_outer_reads = (
+            (len(outer_indices) > 1
+             or (not outer_indices and type(outer_count) is int and outer_count > 1))
+            if has_outer_indices else type(outer_count) is int and outer_count > 1
+        )
+        cross_read_path: str | None = None
+        if len(expressions) > 1:
+            cross_read_path = "multi_expression_evalpoint"
+        elif multiple_outer_reads:
+            cross_read_path = "multiple_outer_evalpoint_reads"
+        elif weight_expression is not None:
+            cross_read_path = "weighted_numerator_denominator"
+        elif aggregate == "average":
+            cross_read_path = "point_sum_measure_denominator"
+        elif aggregate == "std":
+            cross_read_path = "centered_variance"
+        elif aggregate == "rms":
+            cross_read_path = "rms_square_integral"
+        if cross_read_path is not None:
+            raise PreWriteRefusal(
+                "POINT_IDENTITY_UNVERIFIED",
+                "EvalPoint results that combine independent point reads require an ordered point-identity witness",
+                details={
+                    "dataset": dataset_tag,
+                    "dataset_type": dataset_type,
+                    "numerical_feature": feat_type,
+                    "cross_read_path": cross_read_path,
+                    "point_identity_witness": "UNAVAILABLE",
+                    "publish_allowed": False,
+                    "mutation_issued": False,
+                },
+            )
 
     # Native Int*/Av* already aggregate before their result is read. Only
     # Python point sums and mean normalization need retained components so
@@ -6831,16 +7737,52 @@ def _result_evaluate_body(
     )
 
     def verify_count_only_solution_binding(stage: str) -> None:
-        if count_only_identity is None:
+        # Count-only results retain their established checks at the native
+        # payload boundary. The run-boundary identity checks below belong to
+        # complete pair mappings and would otherwise move count-only drift
+        # detection earlier than its existing before_getdata stage.
+        attempt = _active_unknown_dispatch_attempt()
+        if attempt is not None and attempt.first_unknown is not None:
+            raise attempt.first_unknown
+        if not pair_mapping_complete and (
+            count_only_identity is None or stage in {"before_run", "after_run"}
+        ):
             return
         current_binding = _resolve_dataset_binding(
             model,
             str(dataset_tag),
             requested_solution=solution_tag if isinstance(solution_tag, str) else None,
         )
+        _raise_dataset_binding_unknown(current_binding)
+        if pair_mapping_complete:
+            current_dataset_identity = _result_binding_identity_snapshot(
+                current_binding, None, solution_tag,
+            )
+            current_dataset_identity["selected_solution"] = result_binding_identity["selected_solution"]
+            _require_result_binding_identity(
+                current_dataset_identity, result_binding_identity, stage=stage,
+            )
+            current_solution_binding = _result_solution_binding(
+                model,
+                solution_tag,
+                _skip_empty_outer_tuple_diagnostic=explicit_axes,
+                _empty_outer_singleton_witness=(
+                    None if explicit_axes else _empty_outer_singleton_witness
+                ),
+            )
+            _raise_solution_binding_unknown(current_solution_binding)
+            current_binding_identity = _result_binding_identity_snapshot(
+                current_binding, current_solution_binding, solution_tag,
+            )
+            _require_result_binding_identity(
+                current_binding_identity, result_binding_identity, stage=stage,
+            )
+        if count_only_identity is None:
+            return
         current_count = _single_stored_solution_count_observation(
             model, current_binding, solution_tag
         )
+        _raise_dataset_binding_unknown(current_count)
         current_identity = _count_only_identity_snapshot(
             current_binding,
             current_count,
@@ -6852,7 +7794,7 @@ def _result_evaluate_body(
                 "before": count_only_identity,
                 "after": current_identity,
                 "native_read_completed": stage in {
-                    "after_native_read", "after_axisymmetric_measure_restore",
+                    "after_native_read", "after_axisymmetric_measure_restore", "before_publish",
                 },
                 "publish_allowed": False,
             }
@@ -6980,6 +7922,7 @@ def _result_evaluate_body(
         target_feature: Any,
         *,
         num_expressions: int,
+        feature_kind: str,
         point_feature: bool,
         role: str,
         expected_expressions: Sequence[str],
@@ -6987,34 +7930,42 @@ def _result_evaluate_body(
         outer_getters: bool = True,
         expected_solution_count: int | None = None,
     ) -> tuple[Any, Any, bool, str]:
-        verify_count_only_solution_binding("before_native_read")
         native_guard = None
         if native_binding_checks_enabled:
-            _native_result_binding_snapshot(
-                target_feature, role=role, expected_expressions=expected_expressions,
-                stage="before_run", outer=None,
-            )
+            try:
+                _native_result_binding_snapshot(
+                    target_feature, role=role, expected_expressions=expected_expressions,
+                    stage="before_run", outer=None,
+                )
+            except Exception as exc:
+                _raise_preserved_unknown_native_failure(exc)
+                raise
 
             def native_guard(native_feature: Any, stage: str, outer: int | None) -> None:
-                if (stage in {"before_payload_read", "before_secondary_payload_read"}
-                        and count_only_identity is not None):
-                    verify_count_only_solution_binding("before_getdata")
-                _native_result_binding_snapshot(
-                    native_feature, role=role, expected_expressions=expected_expressions,
-                    stage=stage, outer=outer,
-                )
+                try:
+                    _native_result_binding_snapshot(
+                        native_feature, role=role, expected_expressions=expected_expressions,
+                        stage=stage, outer=outer,
+                    )
+                except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    raise
 
         raw = _run_bound_feature(
             target_feature,
             None,
             num_expressions=num_expressions,
+            feature_kind=feature_kind,
             point_feature=point_feature,
             budget_guard=budget_guard,
-            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+            solution_binding_guard=verify_count_only_solution_binding,
             native_payload_guard=native_guard,
             outer_getters=outer_getters,
+            expressions=expected_expressions,
+            expression_payload_guard=_native_expression_payload_guard_for(
+                role, expected_expressions,
+            ),
         )
-        verify_count_only_solution_binding("after_native_read")
         validate_count_only_components(
             raw[0], raw[1], status=raw[2], layout=raw[3],
             num_expressions=num_expressions, role=role,
@@ -7029,6 +7980,7 @@ def _result_evaluate_body(
         numerator_role: str,
         numerator_expressions: Sequence[str],
         num_expressions: int,
+        feature_kind: str,
     ) -> tuple[tuple[Any, Any, bool, str], Any, dict[str, Any]]:
         """Read one numerator and its denominator under the same verified solnum."""
         if meas_feat is None:
@@ -7044,6 +7996,7 @@ def _result_evaluate_body(
         numerator_raw = run_stationary_measure_feature(
             numerator_feature,
             num_expressions=num_expressions,
+            feature_kind=feature_kind,
             point_feature=ms.entity_dim == 0,
             role=numerator_role,
             expected_expressions=expected_expressions,
@@ -7067,6 +8020,7 @@ def _result_evaluate_body(
             run_stationary_measure_feature(
                 meas_feat,
                 num_expressions=1,
+                feature_kind=ms.integral_feature_type,
                 point_feature=ms.entity_dim == 0,
                 role="denominator measure",
                 expected_expressions=measure_expr,
@@ -7107,6 +8061,7 @@ def _result_evaluate_body(
         numerator_role: str,
         numerator_expressions: Sequence[str],
         num_expressions: int,
+        feature_kind: str,
         transform_numerator: bool = True,
         require_real: bool = False,
     ) -> tuple[list[list[Any]], list[Any]]:
@@ -7126,6 +8081,7 @@ def _result_evaluate_body(
                 numerator_role=numerator_role,
                 numerator_expressions=numerator_expressions,
                 num_expressions=num_expressions,
+                feature_kind=feature_kind,
             )
             selected_real, selected_imag, selected_complex, _selected_layout = selected_raw
             if require_real and (selected_complex or selected_imag is not None):
@@ -7171,8 +8127,9 @@ def _result_evaluate_body(
             measure_rows.append(measure_value)
         return numerator_rows, measure_rows
 
-    # Catch a count/binding change before even creating a transient feature.
-    # Count-only aggregate reads repeat this check around every native read.
+    # Catch a dataset/solution identity or count change before creating a
+    # transient feature; the read helper repeats the identity check at each
+    # run and numeric payload boundary.
     verify_count_only_solution_binding("before_feature_create")
 
     ephemeral_tag = _unique_tag(tag_list(numerical_list))
@@ -7202,6 +8159,7 @@ def _result_evaluate_body(
 
     feature = None
     engine_error = None
+    contract_error: ExecutionContractError | None = None
     transformed = None
     is_complex: bool | None = None
     field_array_payload: Any = None
@@ -7230,7 +8188,7 @@ def _result_evaluate_body(
     unit_conversion_stages: list[dict[str, Any]] = []
     unit_conversion_reader: Any = None
     stationary_native_binding_evidence: list[dict[str, Any]] = []
-    stationary_native_feature_baselines: dict[int, dict[str, Any]] = {}
+    stationary_native_feature_baselines: dict[Any, dict[str, Any]] = {}
     stationary_native_roi_identity: dict[str, Any] | None = None
     denominator_tuple_values: dict[tuple[int, int, int], float] | None = None
     # §3: reported in every outcome, including the failure path, so the response
@@ -7260,6 +8218,9 @@ def _result_evaluate_body(
         expected_expressions: Sequence[str],
         stage: str,
         outer: int | None,
+        baseline_key: Any = None,
+        units_request: Any = None,
+        units_request_present: bool | None = None,
     ) -> dict[str, Any]:
         nonlocal stationary_native_roi_identity
         data_readback = _call(target_feature, "getString", "data")
@@ -7308,7 +8269,25 @@ def _result_evaluate_body(
         component_tag = selection_map.get("component") or context.get("component")
         geometry_tag = selection_map.get("geometry") or context.get("geometry")
         entity_dimension = ms.entity_dim
-        if entity_dimension < 0:
+        selection_accessor = getattr(target_feature, "selection", None)
+        legacy_selection_unavailable = (
+            entity_dimension >= 0
+            and feat_type in _API_ONLY_NUMERICAL_TYPES
+            and requested_selection is None
+            and not callable(selection_accessor)
+        )
+        if legacy_selection_unavailable:
+            roi_identity = {
+                "scope": "api_only_default_selection_unverified",
+                "component": component_tag,
+                "geometry": geometry_tag,
+                "entity_dimension": entity_dimension,
+                "kind": "unverified_default",
+                "named": None,
+                "entities": None,
+                "is_inheriting": None,
+            }
+        elif entity_dimension < 0:
             roi_identity = {
                 "scope": "global", "component": None, "geometry": None,
                 "entity_dimension": entity_dimension, "kind": "global",
@@ -7505,12 +8484,16 @@ def _result_evaluate_body(
             }
             if selection_kind == "all":
                 roi_identity["all_coverage"] = all_coverage
+        requested_units = spec.get("units") if units_request_present is None else units_request
+        requested_units_present = (
+            "units" in spec if units_request_present is None else units_request_present
+        )
         unit_map, unit_observation = _feature_units_and_observation(
             target_feature,
             list(expected_expressions),
             feature_expressions=actual_expressions,
-            requested_units=spec.get("units"),
-            requested_units_present="units" in spec,
+            requested_units=requested_units,
+            requested_units_present=requested_units_present,
             setter_called=target_feature is feature and unit_setter_called,
         )
         snapshot = {
@@ -7528,21 +8511,21 @@ def _result_evaluate_body(
                 f"{role} actual ROI differs from the common native ROI used by this result attempt",
                 details={"stage": stage, "role": role, "publish_allowed": False},
             )
-        feature_key = id(target_feature)
+        feature_key = id(target_feature) if baseline_key is None else baseline_key
         baseline = stationary_native_feature_baselines.get(feature_key)
         if stage == "before_payload_read":
             # A single native feature can legitimately change expr/units for
             # each centered-variance tuple. Bind each payload to the latest
             # actual pre-read snapshot, then compare its immediate readback.
             stationary_native_feature_baselines[feature_key] = dict(snapshot)
-        elif stage == "before_secondary_payload_read":
+        elif stage in {"before_primary_payload_read", "before_secondary_payload_read"}:
             # A secondary numeric getter belongs to the same payload read.
             # Compare with the original pre-read baseline without replacing it;
             # otherwise drift after getData could bless a mixed real/imag pair.
             if baseline is None or snapshot != baseline:
                 raise ExecutionContractError(
                     "NATIVE_RESULT_BINDING_DRIFT",
-                    f"{role} actual data/expr/ROI/unit binding changed before a secondary numeric read",
+                    f"{role} actual data/expr/ROI/unit binding changed before a primary or secondary numeric read",
                     details={"stage": stage, "role": role, "publish_allowed": False},
                 )
         elif stage == "after_payload_read":
@@ -7559,7 +8542,11 @@ def _result_evaluate_body(
             "roi": dict(roi_identity), "unit_readback": unit_map,
             "unit_observation": unit_observation,
             "same_native_feature_pre_post": baseline is not None or stage == "before_payload_read",
-            "status": "VERIFIED_ACTUAL_NATIVE_BINDING",
+            "status": (
+                "PARTIAL_API_ONLY_SELECTION_UNVERIFIED"
+                if roi_identity.get("scope") == "api_only_default_selection_unverified"
+                else "VERIFIED_ACTUAL_NATIVE_BINDING"
+            ),
         })
         return snapshot
 
@@ -7567,21 +8554,65 @@ def _result_evaluate_body(
         target_feature: Any, *, role: str, expected_expressions: Sequence[str]
     ) -> None:
         if native_binding_checks_enabled:
-            _native_result_binding_snapshot(
-                target_feature, role=role, expected_expressions=expected_expressions,
-                stage="before_run", outer=None,
-            )
+            try:
+                _native_result_binding_snapshot(
+                    target_feature, role=role, expected_expressions=expected_expressions,
+                    stage="before_run", outer=None,
+                )
+            except Exception as exc:
+                _raise_preserved_unknown_native_failure(exc)
+                raise
 
     def _native_payload_guard_for(role: str, expected_expressions: Sequence[str]) -> Any | None:
         if not native_binding_checks_enabled:
             return None
 
         def _guard(target_feature: Any, stage: str, outer: int | None) -> None:
-            if stage in {"before_payload_read", "before_secondary_payload_read"} and count_only_identity is not None:
-                verify_count_only_solution_binding("before_getdata")
-            _native_result_binding_snapshot(
-                target_feature, role=role, expected_expressions=expected_expressions,
-                stage=stage, outer=outer,
+            try:
+                _native_result_binding_snapshot(
+                    target_feature, role=role, expected_expressions=expected_expressions,
+                    stage=stage, outer=outer,
+                )
+            except Exception as exc:
+                _raise_preserved_unknown_native_failure(exc)
+                raise
+
+        return _guard
+
+    def _native_expression_payload_guard_for(
+        role: str, expected_expressions: Sequence[str]
+    ) -> Any | None:
+        if not native_binding_checks_enabled:
+            return None
+        expected = list(expected_expressions)
+
+        def _guard(
+            target_feature: Any, expression_index: int, stage: str, outer: int | None
+        ) -> dict[str, Any]:
+            if (type(expression_index) is not int
+                    or not 0 <= expression_index < len(expected)):
+                raise ExecutionContractError(
+                    "NATIVE_RESULT_BINDING_UNVERIFIED",
+                    f"{role} EvalPoint expression index is outside the verified binding",
+                )
+            requested_units = spec.get("units")
+            if (isinstance(requested_units, Sequence)
+                    and not isinstance(requested_units, (str, bytes, Mapping))
+                    and len(requested_units) == len(expected)):
+                units_for_expression = [requested_units[expression_index]]
+                units_present = "units" in spec
+            else:
+                units_for_expression = None
+                units_present = False
+            return _native_result_binding_snapshot(
+                target_feature,
+                role=role,
+                expected_expressions=[expected[expression_index]],
+                stage=stage,
+                outer=outer,
+                baseline_key=(id(target_feature), role, expression_index),
+                units_request=units_for_expression,
+                units_request_present=units_present,
             )
 
         return _guard
@@ -7898,19 +8929,24 @@ def _result_evaluate_body(
 
         primary_native_guard = None
         if native_binding_checks_enabled and not count_only_measure:
-            _native_result_binding_snapshot(
-                feature, role="primary", expected_expressions=effective_expressions,
-                stage="before_run", outer=None,
-            )
+            try:
+                _native_result_binding_snapshot(
+                    feature, role="primary", expected_expressions=effective_expressions,
+                    stage="before_run", outer=None,
+                )
+            except Exception as exc:
+                _raise_preserved_unknown_native_failure(exc)
+                raise
 
             def primary_native_guard(native_feature: Any, stage: str, outer: int | None) -> None:
-                if (stage == "before_payload_read" and feat_type != "Eval"
-                        and count_only_identity is not None):
-                    verify_count_only_solution_binding("before_getdata")
-                _native_result_binding_snapshot(
-                    native_feature, role="primary", expected_expressions=effective_expressions,
-                    stage=stage, outer=outer,
-                )
+                try:
+                    _native_result_binding_snapshot(
+                        native_feature, role="primary", expected_expressions=effective_expressions,
+                        stage=stage, outer=outer,
+                    )
+                except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    raise
 
         # A mapped feature is scoped to its real SolutionInfo tuple. Count-only
         # stationary aggregates deliberately pass no incomplete binding: the
@@ -7919,29 +8955,40 @@ def _result_evaluate_body(
             raw_real, raw_imag, is_complex, raw_layout = run_stationary_measure_feature(
                 feature,
                 num_expressions=len(expressions),
+                feature_kind=feat_type,
                 point_feature=ms.entity_dim == 0,
                 role="aggregate",
                 expected_expressions=effective_expressions,
                 budget_guard=result_budget_guard,
-                outer_getters=feat_type not in {"Eval", "Interp", "EvalGlobal"},
+                outer_getters=feat_type not in _API_ONLY_NUMERICAL_TYPES,
             )
         else:
             # A numerical feature is scoped to one outer solution. The helper
             # selects each real outer label and preserves its documented local
-            # inner axis; EvalPoint normalises its expression*point rows.
+            # inner axis; multi-expression EvalPoint reads bind one expression
+            # at a time because COMSOL does not document mixed point/expression row order.
             raw_real, raw_imag, is_complex, raw_layout = _run_bound_feature(
                 feature,
                 solution_binding,
                 num_expressions=len(expressions),
+                feature_kind=feat_type,
                 point_feature=ms.entity_dim == 0,
                 budget_guard=result_budget_guard,
-                pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+                solution_binding_guard=verify_count_only_solution_binding,
                 native_payload_guard=primary_native_guard,
-                outer_getters=feat_type not in {"Eval", "Interp", "EvalGlobal"},
+                outer_getters=feat_type not in _API_ONLY_NUMERICAL_TYPES,
                 strict_field_reader=(_strict_field_reader if strict_field_readback else None),
+                expressions=effective_expressions,
+                expression_units=(
+                    spec.get("units")
+                    if isinstance(spec.get("units"), Sequence)
+                    and not isinstance(spec.get("units"), (str, bytes, Mapping))
+                    else None
+                ),
+                expression_payload_guard=_native_expression_payload_guard_for(
+                    "primary", effective_expressions,
+                ),
             )
-        if aggregate == "none" and count_only_identity is not None:
-            verify_count_only_solution_binding("after_native_read")
         expression_units, expression_unit_observation = _feature_units_and_observation(
             feature,
             expressions,
@@ -8051,12 +9098,26 @@ def _result_evaluate_body(
                     _verify_native_feature_before_run(
                         weight_feature, role="weight_validation", expected_expressions=[weight_expression]
                     )
-                    _call(weight_feature, "run")
                 except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                        raise
                     raise ExecutionContractError(
                         "WEIGHT_MINIMUM_READBACK_FAILED",
                         f"native weight minimum did not run for SolutionInfo tuple ({outer}, {inner})",
                     ) from exc
+                verify_count_only_solution_binding("before_run")
+                try:
+                    _call(weight_feature, "run")
+                except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                        raise
+                    raise ExecutionContractError(
+                        "WEIGHT_MINIMUM_READBACK_FAILED",
+                        f"native weight minimum did not run for SolutionInfo tuple ({outer}, {inner})",
+                    ) from exc
+                verify_count_only_solution_binding("after_run")
 
                 if ms.entity_dim == 0:
                     try:
@@ -8065,13 +9126,29 @@ def _result_evaluate_body(
                         )
                         if minimum_guard is not None:
                             minimum_guard(weight_feature, "before_payload_read", int(outer))
-                        raw_weight = _call(weight_feature, "getData")
+                        raw_weight, imag_weight, is_weight_complex, _weight_layout = _feature_components(
+                            weight_feature,
+                            outer=outer,
+                            use_outer_getters=True,
+                            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+                            native_payload_guard=minimum_guard,
+                            feature_kind=minimum_type,
+                            num_expressions=1,
+                        )
                         if minimum_guard is not None:
                             minimum_guard(weight_feature, "after_payload_read", int(outer))
-                        normalized_weight, _unused_imag, point_count = _normalise_evalpoint_components(
-                            raw_weight, None, num_expressions=1
-                        )
+                        verify_count_only_solution_binding("after_native_read")
+                        if is_weight_complex or imag_weight is not None:
+                            raise ExecutionContractError(
+                                "WEIGHT_MINIMUM_READBACK_FAILED",
+                                "native EvalPoint weight samples are unexpectedly complex",
+                            )
+                        normalized_weight = raw_weight
+                        point_count = len(normalized_weight[0][0])
                     except Exception as exc:
+                        _raise_preserved_unknown_native_failure(exc)
+                        if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                            raise
                         if isinstance(exc, ExecutionContractError):
                             raise
                         raise ExecutionContractError(
@@ -8102,11 +9179,18 @@ def _result_evaluate_body(
                             minimum_guard(weight_feature, "before_payload_read", int(outer))
                         raw_weight, imag_weight, is_weight_complex, _weight_layout = _feature_components(
                             weight_feature, outer=outer, use_outer_getters=True,
+                            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
                             native_payload_guard=minimum_guard,
+                            feature_kind=minimum_type,
+                            num_expressions=1,
                         )
                         if minimum_guard is not None:
                             minimum_guard(weight_feature, "after_payload_read", int(outer))
+                        verify_count_only_solution_binding("after_native_read")
                     except Exception as exc:
+                        _raise_preserved_unknown_native_failure(exc)
+                        if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                            raise
                         if isinstance(exc, ExecutionContractError):
                             raise
                         raise ExecutionContractError(
@@ -8329,6 +9413,7 @@ def _result_evaluate_body(
                         guard_real, guard_imag, guard_status, guard_layout = run_stationary_measure_feature(
                             guard_feat,
                             num_expressions=1,
+                            feature_kind=ms.integral_feature_type,
                             point_feature=True,
                             role="selection measure guard",
                             expected_expressions=["1"],
@@ -8342,7 +9427,9 @@ def _result_evaluate_body(
                             guard_feat,
                             solution_binding,
                             num_expressions=1,
+                            feature_kind=ms.integral_feature_type,
                             point_feature=True,
+                            solution_binding_guard=verify_count_only_solution_binding,
                             native_payload_guard=_native_payload_guard_for("selection_guard", ["1"]),
                             outer_getters=True,
                         )
@@ -8371,6 +9458,7 @@ def _result_evaluate_body(
                         guard_real, guard_imag, guard_status, guard_layout = run_stationary_measure_feature(
                             guard_feat,
                             num_expressions=1,
+                            feature_kind=ms.integral_feature_type,
                             point_feature=False,
                             role="selection measure guard",
                             expected_expressions=["1"],
@@ -8384,6 +9472,8 @@ def _result_evaluate_body(
                             guard_feat,
                             solution_binding,
                             num_expressions=1,
+                            feature_kind=ms.integral_feature_type,
+                            solution_binding_guard=verify_count_only_solution_binding,
                             native_payload_guard=_native_payload_guard_for("selection_guard", ["1"]),
                             outer_getters=True,
                         )
@@ -8479,6 +9569,7 @@ def _result_evaluate_body(
                     m_raw, m_imag, m_status, m_layout = run_stationary_measure_feature(
                         meas_feat,
                         num_expressions=1,
+                        feature_kind=ms.integral_feature_type,
                         point_feature=ms.entity_dim == 0,
                         role="denominator measure",
                         expected_expressions=measure_expr,
@@ -8491,7 +9582,9 @@ def _result_evaluate_body(
                         meas_feat,
                         solution_binding,
                         num_expressions=1,
+                        feature_kind=ms.integral_feature_type,
                         point_feature=ms.entity_dim == 0,
+                        solution_binding_guard=verify_count_only_solution_binding,
                         native_payload_guard=_native_payload_guard_for("denominator", measure_expr),
                         outer_getters=True,
                     )
@@ -8533,6 +9626,9 @@ def _result_evaluate_body(
                 try:
                     props = list(_call(meas_feat, "properties"))
                 except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                        raise
                     raise ExecutionContractError(
                         "AXISYMMETRY_RESTORE_FAILED",
                         "axisymmetric measure property inventory could not be read before cross-section probing",
@@ -8557,7 +9653,9 @@ def _result_evaluate_body(
                         meas_feat, role="denominator_measure_cross_section",
                         expected_expressions=measure_expr,
                     )
+                    verify_count_only_solution_binding("before_run")
                     _call(meas_feat, "run")
+                    verify_count_only_solution_binding("after_run")
                     if count_only_measure:
                         cross_section_guard = _native_payload_guard_for(
                             "denominator_measure_cross_section", measure_expr
@@ -8568,6 +9666,8 @@ def _result_evaluate_body(
                             meas_feat,
                             pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
                             native_payload_guard=cross_section_guard,
+                            feature_kind=ms.integral_feature_type,
+                            num_expressions=1,
                         )
                         if cross_section_guard is not None:
                             cross_section_guard(meas_feat, "after_payload_read", None)
@@ -8588,12 +9688,21 @@ def _result_evaluate_body(
                         )
                         if cross_section_guard is not None:
                             cross_section_guard(meas_feat, "before_payload_read", None)
-                        try:
-                            cs_raw = _call(meas_feat, "getData")
-                        except Exception:
-                            cs_raw = _call(meas_feat, "getReal")
+                        cs_raw, cs_imag, cs_status, _cs_layout = _feature_components(
+                            meas_feat,
+                            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+                            native_payload_guard=cross_section_guard,
+                            feature_kind=ms.integral_feature_type,
+                            num_expressions=1,
+                        )
                         if cross_section_guard is not None:
                             cross_section_guard(meas_feat, "after_payload_read", None)
+                        verify_count_only_solution_binding("after_native_read")
+                        if cs_status or cs_imag is not None:
+                            raise ExecutionContractError(
+                                "COMPLEX_DATA_ERROR",
+                                "axisymmetric cross-section measure is unexpectedly complex",
+                            )
                         cross_section_measure = _to_float(cs_raw)
                 finally:
                     try:
@@ -8606,8 +9715,10 @@ def _result_evaluate_body(
                             meas_feat, role="denominator_measure_restore",
                             expected_expressions=measure_expr,
                         )
-                        _call(meas_feat, "run")
                     except Exception as restore_exc:
+                        _raise_preserved_unknown_native_failure(restore_exc)
+                        if error_code_of(restore_exc) == "EXECUTION_STATE_UNKNOWN":
+                            raise
                         raise ExecutionContractError(
                             "AXISYMMETRY_RESTORE_FAILED",
                             "axisymmetric native measure could not be restored and verified after cross-section probing",
@@ -8617,6 +9728,35 @@ def _result_evaluate_body(
                                 "cause_message": str(restore_exc)[:500],
                             },
                         ) from restore_exc
+                    restore_binding_error: ExecutionContractError | None = None
+                    try:
+                        verify_count_only_solution_binding("before_run")
+                    except ExecutionContractError as binding_exc:
+                        if binding_exc.code != "NATIVE_RESULT_BINDING_DRIFT":
+                            raise
+                        restore_binding_error = binding_exc
+                        # Keep the existing restoration run even when the
+                        # result binding drifted; its after-run check still
+                        # refuses publication. UNKNOWN is never recovered
+                        # through this path.
+                    try:
+                        _call(meas_feat, "run")
+                    except Exception as restore_exc:
+                        _raise_preserved_unknown_native_failure(restore_exc)
+                        if error_code_of(restore_exc) == "EXECUTION_STATE_UNKNOWN":
+                            raise
+                        raise ExecutionContractError(
+                            "AXISYMMETRY_RESTORE_FAILED",
+                            "axisymmetric native measure could not be restored and verified after cross-section probing",
+                            details={
+                                "native_property": native_property,
+                                "cause_code": error_code_of(restore_exc),
+                                "cause_message": str(restore_exc)[:500],
+                            },
+                        ) from restore_exc
+                    verify_count_only_solution_binding("after_run")
+                    if restore_binding_error is not None:
+                        raise restore_binding_error
                     if count_only_measure:
                         verify_count_only_solution_binding("after_axisymmetric_measure_restore")
 
@@ -8689,6 +9829,7 @@ def _result_evaluate_body(
                         num_real, num_imag, num_status, num_layout = run_stationary_measure_feature(
                             num_feat,
                             num_expressions=len(expressions),
+                            feature_kind=ms.integral_feature_type,
                             point_feature=ms.entity_dim == 0,
                             role="weighted numerator",
                             expected_expressions=[f"({weight_expression})*({e})" for e in effective_expressions],
@@ -8704,9 +9845,15 @@ def _result_evaluate_body(
                             num_feat,
                             solution_binding,
                             num_expressions=len(expressions),
+                            feature_kind=ms.integral_feature_type,
                             point_feature=ms.entity_dim == 0,
+                            solution_binding_guard=verify_count_only_solution_binding,
                             native_payload_guard=_native_payload_guard_for("numerator", numerator_expressions),
                             outer_getters=True,
+                            expressions=numerator_expressions,
+                            expression_payload_guard=_native_expression_payload_guard_for(
+                                "numerator", numerator_expressions,
+                            ),
                         )
                     if transform_before_statistics and complex_mode != "preserve":
                         if num_status:
@@ -9053,6 +10200,7 @@ def _result_evaluate_body(
                             numerator_role="weighted numerator",
                             numerator_expressions=numerator_expressions,
                             num_expressions=len(expressions),
+                            feature_kind=ms.integral_feature_type,
                         )
                         denominator_measure = [measure_rows]
                         transformed = numerator_before_division
@@ -9090,6 +10238,7 @@ def _result_evaluate_body(
                         numerator_role="primary",
                         numerator_expressions=effective_expressions,
                         num_expressions=len(expressions),
+                        feature_kind=feat_type,
                     )
                     denominator_measure = [measure_rows]
                     transformed = _divide_by_measure(numerator_before_division)
@@ -9136,6 +10285,7 @@ def _result_evaluate_body(
                         numerator_role=numerator_role,
                         numerator_expressions=mean_expressions,
                         num_expressions=len(expressions),
+                        feature_kind=(feat_type if mean_feature is feature else ms.integral_feature_type),
                     )
                     numerator_before_division = numerator_rows
                     denominator_measure = [measure_rows]
@@ -9274,11 +10424,17 @@ def _result_evaluate_body(
                                         f"missing SolutionInfo pair ({outer}, {inner}) for centered variance",
                                     )
                                 centered_expressions = _centered_exprs(outer_position, inner_position)
+                                _require_supported_evalpoint_expression_count(
+                                    ms.integral_feature_type, len(centered_expressions),
+                                )
                                 _call(aggregate_feature, "set", "expr", centered_expressions)
                                 try:
                                     _call(aggregate_feature, "set", "outersolnum", int(pair["outer"]))
                                     _call(aggregate_feature, "set", "solnum", int(pair["solnum"]))
                                 except Exception as exc:
+                                    _raise_preserved_unknown_native_failure(exc)
+                                    if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                                        raise
                                     raise ExecutionContractError(
                                         "SOLUTION_SELECTION_FAILED",
                                         f"could not select centered variance solution ({pair['outer']}, {pair['inner']})",
@@ -9287,7 +10443,13 @@ def _result_evaluate_body(
                                     aggregate_feature, role="centered variance",
                                     expected_expressions=centered_expressions,
                                 )
-                                _call(aggregate_feature, "run")
+                                if not (
+                                    ms.integral_feature_type == "EvalPoint"
+                                    and len(centered_expressions) > 1
+                                ):
+                                    verify_count_only_solution_binding("before_run")
+                                    _call(aggregate_feature, "run")
+                                    verify_count_only_solution_binding("after_run")
                                 centered_guard = _native_payload_guard_for(
                                     "centered variance", centered_expressions
                                 )
@@ -9297,21 +10459,24 @@ def _result_evaluate_body(
                                     aggregate_feature,
                                     outer=int(pair["outer"]),
                                     use_outer_getters=True,
+                                    pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
                                     native_payload_guard=centered_guard,
+                                    feature_kind=ms.integral_feature_type,
+                                    num_expressions=len(centered_expressions),
+                                    expressions=centered_expressions,
+                                    expression_payload_guard=_native_expression_payload_guard_for(
+                                        "centered variance", centered_expressions,
+                                    ),
                                 )
                                 if centered_guard is not None:
                                     centered_guard(aggregate_feature, "after_payload_read", int(pair["outer"]))
+                                verify_count_only_solution_binding("after_native_read")
                                 if centered_status:
                                     raise ExecutionContractError(
                                         "COMPLEX_DATA_ERROR",
                                         "centered variance integral returned complex data",
                                     )
                                 if ms.entity_dim == 0:
-                                    centered_real, _unused_imag, _unused_points = _normalise_evalpoint_components(
-                                        centered_real,
-                                        centered_imag,
-                                        num_expressions=len(expressions),
-                                    )
                                     centered_real = _point_reduce(centered_real, "sum")
                                 cells = _selected_inner_expression_cells(
                                     centered_real,
@@ -9349,6 +10514,7 @@ def _result_evaluate_body(
                                 run_stationary_measure_feature(
                                     aggregate_feature,
                                     num_expressions=len(expressions),
+                                    feature_kind=ms.integral_feature_type,
                                     point_feature=ms.entity_dim == 0,
                                     role="centered variance",
                                     expected_expressions=centered_expressions,
@@ -9377,6 +10543,9 @@ def _result_evaluate_body(
                         sq_value = centered_value
                     else:
                         centered_expressions = _centered_exprs(None, None)
+                        _require_supported_evalpoint_expression_count(
+                            ms.integral_feature_type, len(centered_expressions),
+                        )
                         _call(aggregate_feature, "set", "expr", centered_expressions)
                         if count_only_measure:
                             verify_count_only_solution_binding("before_native_read")
@@ -9384,7 +10553,13 @@ def _result_evaluate_body(
                             aggregate_feature, role="centered variance",
                             expected_expressions=centered_expressions,
                         )
-                        _call(aggregate_feature, "run")
+                        if not (
+                            ms.integral_feature_type == "EvalPoint"
+                            and len(centered_expressions) > 1
+                        ):
+                            verify_count_only_solution_binding("before_run")
+                            _call(aggregate_feature, "run")
+                            verify_count_only_solution_binding("after_run")
                         centered_guard = _native_payload_guard_for(
                             "centered variance", centered_expressions
                         )
@@ -9397,6 +10572,12 @@ def _result_evaluate_body(
                                 if count_only_measure else None
                             ),
                             native_payload_guard=centered_guard,
+                            feature_kind=ms.integral_feature_type,
+                            num_expressions=len(centered_expressions),
+                            expressions=centered_expressions,
+                            expression_payload_guard=_native_expression_payload_guard_for(
+                                "centered variance", centered_expressions,
+                            ),
                         )
                         if centered_guard is not None:
                             centered_guard(aggregate_feature, "after_payload_read", None)
@@ -9406,12 +10587,6 @@ def _result_evaluate_body(
                             raise ExecutionContractError(
                                 "COMPLEX_DATA_ERROR",
                                 "centered variance integral returned complex data",
-                            )
-                        if ms.entity_dim == 0:
-                            centered_real, _unused_imag, _unused_points = _normalise_evalpoint_components(
-                                centered_real,
-                                centered_imag,
-                                num_expressions=len(expressions),
                             )
                         if count_only_measure:
                             validate_count_only_components(
@@ -9438,6 +10613,9 @@ def _result_evaluate_body(
                             )
                             sq_value = cells[0] if len(cells) == 1 else cells
                 except Exception as exc:
+                    _raise_preserved_unknown_native_failure(exc)
+                    if error_code_of(exc) == "EXECUTION_STATE_UNKNOWN":
+                        raise
                     if isinstance(exc, ExecutionContractError):
                         raise
                     raise ExecutionContractError(
@@ -9483,6 +10661,7 @@ def _result_evaluate_body(
                             numerator_role="RMS square integral",
                             numerator_expressions=sq_exprs,
                             num_expressions=len(expressions),
+                            feature_kind=ms.integral_feature_type,
                             transform_numerator=False,
                             require_real=True,
                         )
@@ -9493,6 +10672,7 @@ def _result_evaluate_body(
                             sq_real, sq_imag, sq_status, sq_layout = run_stationary_measure_feature(
                                 aggregate_feature,
                                 num_expressions=len(expressions),
+                                feature_kind=ms.integral_feature_type,
                                 point_feature=ms.entity_dim == 0,
                                 role="RMS square integral",
                                 expected_expressions=sq_exprs,
@@ -9505,9 +10685,15 @@ def _result_evaluate_body(
                                 aggregate_feature,
                                 solution_binding,
                                 num_expressions=len(expressions),
+                                feature_kind=ms.integral_feature_type,
                                 point_feature=ms.entity_dim == 0,
+                                solution_binding_guard=verify_count_only_solution_binding,
                                 native_payload_guard=_native_payload_guard_for("RMS square integral", sq_exprs),
                                 outer_getters=True,
+                                expressions=sq_exprs,
+                                expression_payload_guard=_native_expression_payload_guard_for(
+                                    "RMS square integral", sq_exprs,
+                                ),
                             )
                         if sq_status:
                             raise ExecutionContractError("COMPLEX_DATA_ERROR", "|f|² second moment returned complex data")
@@ -9584,18 +10770,70 @@ def _result_evaluate_body(
 
     except Exception as exc:
         if isinstance(exc, ExecutionContractError):
-            raise
-        engine_error = str(exc)
+            contract_error = exc
+        else:
+            engine_error = str(exc)
         transformed = None
     finally:
-        for record in reversed(cleanup_records):
-            if record["created"] and not record["removed"]:
-                _remove_ephemeral(numerical_list, record["tag"], record, [])
+        attempt = _active_unknown_dispatch_attempt()
+        if attempt is not None and attempt.first_unknown is not None:
+            for record in cleanup_records:
+                if record["created"] and not record["removed"]:
+                    record["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
+                    record["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
+                    record["cleanup_failed"] = True
+                    record["error"] = {
+                        "code": "EXECUTION_STATE_UNKNOWN",
+                        "message": "ephemeral cleanup was not attempted after structured UNKNOWN",
+                    }
+        else:
+            for record in reversed(cleanup_records):
+                if record["created"] and not record["removed"]:
+                    _remove_ephemeral(numerical_list, record["tag"], record, [])
         cleanup["children"] = [record for record in cleanup_records if record is not cleanup]
         cleanup["cleanup_failed"] = any(record.get("cleanup_failed") for record in cleanup_records)
         if cleanup["cleanup_failed"] and cleanup.get("error") is None:
             failed = next((record for record in cleanup_records if record.get("cleanup_failed")), None)
             cleanup["error"] = failed.get("error") if failed else {"code": "EXECUTION_STATE_UNKNOWN", "message": "ephemeral cleanup failed"}
+
+    if contract_error is not None:
+        attempt = _active_unknown_dispatch_attempt()
+        if attempt is not None and attempt.first_unknown is not None:
+            raise attempt.first_unknown
+        if cleanup["cleanup_failed"]:
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "result evaluation failed and ephemeral cleanup could not be verified",
+                details={
+                    "operation_error": {
+                        "code": contract_error.code,
+                        "message": str(contract_error),
+                        "safe_retry": getattr(contract_error, "safe_retry", False),
+                    },
+                    "cleanup": cleanup,
+                    "publish_allowed": False,
+                },
+            ) from contract_error
+        if isinstance(contract_error, _ResultBindingDrift):
+            if _bind_result_binding_drift_proof(
+                contract_error,
+                operation="result.evaluate",
+                cleanup_records=cleanup_records,
+                cleanup_failed=cleanup["cleanup_failed"],
+                attempt=attempt,
+            ):
+                raise contract_error
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "result binding drift could not be certified after transient-feature cleanup",
+                stage="post_dispatch",
+                details={
+                    "operation_error": contract_error.as_dict(),
+                    "cleanup": cleanup,
+                    "publish_allowed": False,
+                },
+            ) from contract_error
+        raise contract_error
 
     # The feature property describes the native expression/configuration.  It
     # must remain available to native readback evidence even when Python has
@@ -9656,7 +10894,17 @@ def _result_evaluate_body(
         if value_unit_derivation is not None:
             field_array_payload.metadata["value_unit_derivation"] = dict(value_unit_derivation)
 
-    total_elements = _count_elements(transformed)
+    public_values = (
+        _legacy_aggregate_public_values(
+            transformed,
+            feature_kind=feat_type,
+            aggregate=aggregate,
+            layout=raw_layout,
+            entity_dimension=ms.entity_dim,
+        )
+        if transformed is not None and field_array_payload is None else transformed
+    )
+    total_elements = _count_elements(public_values)
     artifact_meta = None
     if (
         engine_error is None
@@ -9683,7 +10931,7 @@ def _result_evaluate_body(
             artifact_eval_context["field_array"] = field_array_payload.to_dict()
 
         artifact_meta = _export_to_artifact(
-            transformed,
+            public_values,
             dataset_tag,
             project_root=trusted_project_root(worker),
             eval_context=artifact_eval_context,
@@ -9696,7 +10944,7 @@ def _result_evaluate_body(
         }
     else:
         result_payload = {
-            "values": transformed,
+            "values": public_values,
             "storage": "inline",
         }
 
@@ -9839,7 +11087,7 @@ def _result_evaluate_body(
                 "minimum": {
                     "status": sampling_status,
                     "source": (
-                        "EvalPoint.getData_native_samples"
+                        "EvalPoint.getReal_native_samples"
                         if ms.entity_dim == 0
                         else f"{minimum_types[ms.entity_dim]}.getReal_native_minimum"
                     ),
@@ -9856,6 +11104,30 @@ def _result_evaluate_body(
                 "same_dataset_solution_tuple_and_selection": True,
             }
 
+    try:
+        verify_count_only_solution_binding("before_publish")
+    except _ResultBindingDrift as exc:
+        attempt = _active_unknown_dispatch_attempt()
+        if attempt is not None and attempt.first_unknown is not None:
+            raise attempt.first_unknown
+        if _bind_result_binding_drift_proof(
+            exc,
+            operation="result.evaluate",
+            cleanup_records=cleanup_records,
+            cleanup_failed=cleanup["cleanup_failed"],
+            attempt=attempt,
+        ):
+            raise
+        raise ExecutionContractError(
+            "EXECUTION_STATE_UNKNOWN",
+            "result binding drift could not be certified after transient-feature cleanup",
+            stage="post_dispatch",
+            details={
+                "operation_error": exc.as_dict(),
+                "cleanup": cleanup,
+                "publish_allowed": False,
+            },
+        ) from exc
     response = {
         **result_payload,
         "expressions": expressions,
@@ -10367,11 +11639,15 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         skip_empty_tuple_diagnostic = count_witness_verified or stationary_type_observed
     explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
 
-    def _empty_outer_count_witness() -> bool:
+    def _empty_outer_count_witness(
+        *, _solution_node: Any | None = None, _solution_info: Any | None = None,
+    ) -> bool:
         nonlocal single_solution_count_observation
         if single_solution_count_observation is None:
             single_solution_count_observation = _single_stored_solution_count_observation(
-                model, dataset_binding, solution_tag)
+                model, dataset_binding, solution_tag,
+                _solution_node=_solution_node, _solution_info=_solution_info,
+            )
         observation = single_solution_count_observation
         count_witness_verified = (
             observation.get("status") in {
@@ -10407,6 +11683,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                        skip_empty_tuple_diagnostic or explicit_axes or user_owned_probe}
     if point_scope is None and not explicit_axes:
         binding_options["_empty_outer_singleton_witness"] = _empty_outer_count_witness
+    solution_binding_options = dict(binding_options)
     solution_binding = _result_solution_binding(model, solution_tag, **binding_options)
     skipped_empty_axis = (isinstance(solution_binding, Mapping) and any(
         isinstance(error, Mapping) and error.get("method") == "getOuterSolnum"
@@ -10459,6 +11736,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             pass
         else:
             # Preserve the original tuple diagnostic for every other case.
+            solution_binding_options = {}
             solution_binding = _result_solution_binding(model, solution_tag)
     pair_mapping_complete = (isinstance(solution_binding, Mapping)
                              and solution_binding.get("pair_mapping_complete") is True)
@@ -10501,14 +11779,43 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         count_only_identity = _count_only_identity_snapshot(
             dataset_binding, single_solution_count_observation,
         )
+    result_binding_identity = _result_binding_identity_snapshot(
+        dataset_binding, solution_binding, solution_tag,
+    )
 
     def verify_count_only_solution_binding(stage: str) -> None:
-        if count_only_identity is None:
+        # Keep incomplete-map reads on their original count-only check stages;
+        # complete mappings additionally receive the stronger binding check.
+        if not pair_mapping_complete and (
+            count_only_identity is None or stage in {"before_run", "after_run"}
+        ):
             return
         current_binding = _resolve_dataset_binding(
             model, str(dataset_tag), requested_solution=solution_tag if isinstance(solution_tag, str) else None,
         )
+        _raise_dataset_binding_unknown(current_binding)
+        if pair_mapping_complete:
+            current_dataset_identity = _result_binding_identity_snapshot(
+                current_binding, None, solution_tag,
+            )
+            current_dataset_identity["selected_solution"] = result_binding_identity["selected_solution"]
+            _require_result_binding_identity(
+                current_dataset_identity, result_binding_identity, stage=stage,
+            )
+            current_solution_binding = _result_solution_binding(
+                model, solution_tag, **solution_binding_options,
+            )
+            _raise_solution_binding_unknown(current_solution_binding)
+            current_binding_identity = _result_binding_identity_snapshot(
+                current_binding, current_solution_binding, solution_tag,
+            )
+            _require_result_binding_identity(
+                current_binding_identity, result_binding_identity, stage=stage,
+            )
+        if count_only_identity is None:
+            return
         current_count = _single_stored_solution_count_observation(model, current_binding, solution_tag)
+        _raise_dataset_binding_unknown(current_count)
         current_identity = _count_only_identity_snapshot(current_binding, current_count)
         if (not isinstance(current_binding, Mapping)
                 or current_binding.get("binding_complete") is not True
@@ -10520,11 +11827,14 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                     "stage": stage,
                     "before": count_only_identity,
                     "after": current_identity,
-                    "native_read_completed": stage == "after_native_read",
+                    "native_read_completed": stage in {"after_native_read", "before_publish"},
                     "publish_allowed": False,
                 },
                 stage="post_dispatch",
             )
+
+    if pair_mapping_complete:
+        verify_count_only_solution_binding("before_feature_create")
 
     point_selection_expected = None
     if point_selection is not None:
@@ -10551,6 +11861,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
 
     feature = None
     engine_error = None
+    contract_error: ExecutionContractError | None = None
     transformed = None
     expression_units: dict[str, str | None] = {}
     requested_unit_evidence: dict[str, Any] | None = None
@@ -10616,13 +11927,10 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             feature,
             solution_binding if pair_mapping_complete else None,
             num_expressions=len(expressions),
+            feature_kind="Interp",
             budget_guard=result_budget_guard,
-            pre_getdata_check=lambda: verify_count_only_solution_binding("before_getdata"),
+            solution_binding_guard=verify_count_only_solution_binding,
         )
-        # The budget callback repeats the count-only witness immediately
-        # before getData. Repeat it after the native read as well so a change
-        # during evaluation withholds publication without claiming tuple axes.
-        verify_count_only_solution_binding("after_native_read")
         if requested_units is not None:
             after_units = _requested_interp_properties(
                 feature, expressions, requested_units, stage="after_numeric_read", before=before_units,
@@ -10771,13 +12079,83 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
 
     except Exception as exc:
         if isinstance(exc, ExecutionContractError):
-            raise
-        engine_error = str(exc)
-        transformed = None
+            contract_error = exc
+        else:
+            engine_error = str(exc)
+            transformed = None
     finally:
-        if cleanup["created"]:
+        attempt = _active_unknown_dispatch_attempt()
+        if cleanup["created"] and attempt is not None and attempt.first_unknown is not None:
+            cleanup["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
+            cleanup["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
+            cleanup["cleanup_failed"] = True
+            cleanup["error"] = {
+                "code": "EXECUTION_STATE_UNKNOWN",
+                "message": "ephemeral cleanup was not attempted after structured UNKNOWN",
+            }
+        elif cleanup["created"]:
             _remove_ephemeral(numerical_list, ephemeral_tag, cleanup, [])
 
+    attempt = _active_unknown_dispatch_attempt()
+    if attempt is not None and attempt.first_unknown is not None:
+        raise attempt.first_unknown
+    if contract_error is not None:
+        if isinstance(contract_error, _ResultBindingDrift):
+            if cleanup["cleanup_failed"]:
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    "result.at_points binding drift could not be resolved because Interp cleanup was not verified",
+                    stage="post_dispatch",
+                    details={
+                        "operation_error": contract_error.as_dict(),
+                        "cleanup": cleanup,
+                        "publish_allowed": False,
+                    },
+                ) from contract_error
+            if _bind_result_binding_drift_proof(
+                contract_error,
+                operation="result.at_points",
+                cleanup_records=[cleanup],
+                cleanup_failed=cleanup["cleanup_failed"],
+                attempt=attempt,
+            ):
+                raise contract_error
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "result.at_points binding drift could not be certified after Interp cleanup",
+                stage="post_dispatch",
+                details={
+                    "operation_error": contract_error.as_dict(),
+                    "cleanup": cleanup,
+                    "publish_allowed": False,
+                },
+            ) from contract_error
+        raise contract_error
+
+    try:
+        verify_count_only_solution_binding("before_publish")
+    except _ResultBindingDrift as exc:
+        attempt = _active_unknown_dispatch_attempt()
+        if attempt is not None and attempt.first_unknown is not None:
+            raise attempt.first_unknown
+        if cleanup["cleanup_failed"] or not _bind_result_binding_drift_proof(
+            exc,
+            operation="result.at_points",
+            cleanup_records=[cleanup],
+            cleanup_failed=cleanup["cleanup_failed"],
+            attempt=attempt,
+        ):
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "result.at_points binding drift could not be certified after Interp cleanup",
+                stage="post_dispatch",
+                details={
+                    "operation_error": exc.as_dict(),
+                    "cleanup": cleanup,
+                    "publish_allowed": False,
+                },
+            ) from exc
+        raise
     return {
         "values": transformed,
         "points": points,
@@ -11388,6 +12766,1410 @@ def _table_write(node: Any, definition: Mapping[str, Any]) -> tuple[list[Any], l
             unknown = not readback.get("readable")
     return applied, failed, not_executed, unknown
 
+def _validate_direct_numerical_components(
+    data: Any,
+    *,
+    layout: str,
+    num_expressions: int,
+    label: str,
+) -> tuple[int, ...]:
+    """Validate a direct numerical getter's documented rectangular numeric axes."""
+    dimensions = {
+        "expression,solnum": 2,
+        "expression,solnum,point": 3,
+    }
+    rank = dimensions.get(layout)
+    if rank is None:
+        raise ExecutionContractError(
+            "FIELD_ARRAY_SHAPE_MISMATCH",
+            f"{label} returned unsupported numerical layout {layout!r}",
+        )
+
+    def visit(value: Any, depth: int, path: str) -> tuple[int, ...]:
+        if depth == rank:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ExecutionContractError("INVALID_RESULT", f"{label} {path} is not a real numeric cell")
+            try:
+                finite = math.isfinite(float(value))
+            except (TypeError, ValueError, OverflowError):
+                finite = False
+            if not finite:
+                raise ExecutionContractError("INVALID_JSON_RESULT", f"{label} {path} is not finite JSON")
+            return ()
+        if (not isinstance(value, Sequence)
+                or isinstance(value, (str, bytes, Mapping)) or not value):
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{label} {path} is not a non-empty numeric axis",
+            )
+        items = list(value)
+        if depth == 0 and len(items) != num_expressions:
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{label} returned {len(items)} expression rows, expected {num_expressions}",
+            )
+        child_shapes = [visit(item, depth + 1, f"{path}[{index}]")
+                        for index, item in enumerate(items)]
+        expected_child = child_shapes[0]
+        if any(shape != expected_child for shape in child_shapes[1:]):
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                f"{label} returned ragged numeric axes",
+            )
+        return (len(items), *expected_child)
+
+    if type(num_expressions) is not int or num_expressions < 1:
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", f"{label} has no positive expression count")
+    return visit(data, 0, "data")
+
+
+def _direct_binding_properties(node: Any, stage: str) -> dict[str, Any]:
+    """Read each published property through its declared native value type."""
+    from copy import deepcopy
+
+    names = _call(node, "properties")
+    if (not isinstance(names, Sequence) or isinstance(names, (str, bytes, Mapping))
+            or any(type(name) is not str or not name for name in names)
+            or len(set(names)) != len(names)):
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"property inventory is unreadable at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    methods = {
+        "Boolean": ("getBoolean", 0, bool),
+        "BooleanArray": ("getBooleanArray", 1, bool),
+        "BooleanMatrix": ("getBooleanMatrix", 2, bool),
+        "String": ("getString", 0, str),
+        "StringArray": ("getStringArray", 1, str),
+        "StringMatrix": ("getStringMatrix", 2, str),
+        "Int": ("getInt", 0, int),
+        "IntArray": ("getIntArray", 1, int),
+        "IntMatrix": ("getIntMatrix", 2, int),
+        "Double": ("getDouble", 0, float),
+        "DoubleArray": ("getDoubleArray", 1, float),
+        "DoubleMatrix": ("getDoubleMatrix", 2, float),
+        # COMSOL documents StringArray as the unevaluated representation.
+        "DoubleRowMatrix": ("getStringArray", 1, str),
+    }
+
+    declared_value_type = _python_method_is_declared(node, "getValueType")
+    fixture_props: Mapping[str, Any] | None = None
+    if declared_value_type is False:
+        # The lightweight fixture adapter predates getValueType(). Its
+        # concrete ``props`` mapping is a safe positive-control readback; do
+        # not ask a dynamic proxy whether an arbitrary getter is callable.
+        from inspect import getattr_static
+        try:
+            candidate = getattr_static(node, "props")
+        except AttributeError:
+            candidate = None
+        if isinstance(candidate, Mapping):
+            fixture_props = candidate
+        else:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                f"property value types are unavailable at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+
+    def fixture_type(name: str, value: Any) -> str:
+        if name == "data" and value is None:
+            # COMSOL's unset String data property reads back as an empty tag.
+            return "String"
+        if type(value) is bool:
+            return "Boolean"
+        if type(value) is str:
+            return "String"
+        if type(value) is int:
+            return "Int"
+        if type(value) is float:
+            return "Double"
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            if not value:
+                return "StringArray" if name in {"expr", "unit"} else "FixtureEmptyArray"
+            if all(type(item) is str for item in value):
+                return "StringArray"
+            if all(type(item) is bool for item in value):
+                return "BooleanArray"
+            if all(type(item) is int for item in value):
+                return "IntArray"
+            if all(type(item) in (int, float) for item in value):
+                return "DoubleArray"
+            if all(isinstance(item, Sequence) and not isinstance(item, (str, bytes))
+                   for item in value):
+                if value and all(all(type(cell) is str for cell in row) for row in value):
+                    return "StringMatrix"
+                if value and all(all(type(cell) is bool for cell in row) for row in value):
+                    return "BooleanMatrix"
+                if value and all(all(type(cell) is int for cell in row) for row in value):
+                    return "IntMatrix"
+                if value and all(all(type(cell) in (int, float) for cell in row) for row in value):
+                    return "DoubleMatrix"
+        if value is None:
+            return "FixtureNull"
+        return f"Fixture:{type(value).__name__}"
+
+    def valid(value: Any, rank: int, scalar: type) -> bool:
+        if rank:
+            return (isinstance(value, Sequence) and not isinstance(value, (str, bytes, Mapping))
+                    and all(valid(item, rank - 1, scalar) for item in value))
+        if scalar is float:
+            return type(value) in (int, float) and math.isfinite(value)
+        return type(value) is scalar
+
+    values: dict[str, Any] = {}
+    for name in sorted(names):
+        if fixture_props is not None:
+            if name not in fixture_props:
+                raise ExecutionContractError(
+                    "NATIVE_RESULT_BINDING_UNVERIFIED",
+                    f"property {name!r} is absent from the fixture readback at {stage}",
+                    details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                )
+            raw_value = fixture_props[name]
+            value_type = fixture_type(name, raw_value)
+            if name == "data":
+                # Read the feature's actual data property when it has a
+                # non-empty tag. Lightweight fixtures use None for unset.
+                value = ("" if raw_value is None or raw_value == ""
+                         else _call(node, "getString", name))
+            elif name in {"expr", "unit"} and value_type == "StringArray":
+                value = _call(node, "getStringArray", name)
+            else:
+                value = raw_value
+            values[name] = {"type": value_type, "value": deepcopy(value)}
+            continue
+        value_type = _call(node, "getValueType", name)
+        spec = methods.get(value_type) if type(value_type) is str else None
+        if spec is None:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"property {name!r} has no supported native type at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        method, rank, scalar = spec
+        value = _call(node, method, name)
+        if not valid(value, rank, scalar):
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"property {name!r} has malformed native readback at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        values[name] = {"type": value_type, "value": deepcopy(value)}
+    return values
+
+
+def _direct_numerical_dataset_tag(properties: Mapping[str, Any], stage: str) -> str | None:
+    """Return data only when the property inventory exposes a non-empty string."""
+    entry = properties.get("data")
+    if entry is None:
+        return None
+    if not isinstance(entry, Mapping) or entry.get("type") != "String":
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"numerical data property has no verified string value at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    value = entry.get("value")
+    if type(value) is not str:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"numerical data property is not a readable string at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    if not value:
+        return None
+    if value != value.strip():
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"numerical data property is not a normalized tag at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    return value
+
+
+def _python_method_is_declared(receiver: Any, method: str) -> bool | None:
+    """Inspect concrete fake adapters without trusting RemoteJava.__getattr__."""
+    from inspect import getattr_static
+    from ._java_worker import RemoteJava
+
+    if isinstance(receiver, RemoteJava):
+        return None
+    try:
+        declared = getattr_static(receiver, method)
+    except AttributeError:
+        return False
+    return callable(declared)
+
+
+def _python_method_accepts_positional(receiver: Any, method: str, count: int) -> bool:
+    """Inspect concrete adapter signatures without probing a possibly absent overload."""
+    from inspect import (
+        getattr_static, isfunction, ismethod, ismethoddescriptor, signature,
+    )
+
+    try:
+        declared = getattr_static(receiver, method)
+    except AttributeError:
+        return False
+    if isinstance(declared, property):
+        return False
+    leading_arguments = 0
+    try:
+        instance_namespace = getattr_static(receiver, "__dict__")
+    except AttributeError:
+        instance_namespace = None
+    is_instance_attribute = (
+        isinstance(instance_namespace, Mapping)
+        and instance_namespace.get(method) is declared
+    )
+    if is_instance_attribute:
+        pass
+    elif isinstance(declared, staticmethod):
+        declared = declared.__func__
+    elif isinstance(declared, classmethod):
+        declared = declared.__func__
+        leading_arguments = 1
+    elif isfunction(declared) or ismethoddescriptor(declared):
+        leading_arguments = 1
+    elif not ismethod(declared) and not callable(declared):
+        return False
+    try:
+        signature(declared).bind(*([object()] * (leading_arguments + count)))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _direct_numerical_node_snapshot(
+    node: Any, feature_type: str, stage: str,
+    expected: Mapping[str, Any] | None = None,
+    *, model: Any | None = None, results: Any | None = None,
+    feature_tag: str | None = None,
+) -> dict[str, Any]:
+    """Recheck node-local result identity when no dataset collection is exposed."""
+    def refuse(code: str, message: str) -> None:
+        raise ExecutionContractError(
+            code, message, details={"stage": stage, "publish_allowed": False},
+            stage="post_dispatch",
+        )
+
+    def string_array(value: Any, name: str) -> list[str]:
+        if type(value) is str:
+            return [value]
+        if (isinstance(value, Sequence) and not isinstance(value, (str, bytes, Mapping))
+                and all(type(item) is str for item in value)):
+            return list(value)
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"{name} is not readable at {stage}")
+        raise AssertionError("unreachable")
+
+    if model is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"model handle is unavailable for Results verification at {stage}")
+    if results is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"captured Results handle is unavailable at {stage}")
+    try:
+        current_results = _call(model, "result")
+    except Exception as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"current model.result() is unreadable at {stage}",
+            details={"stage": stage, "publish_allowed": False},
+            stage="post_dispatch",
+        ) from exc
+    _require_direct_entity_reference(
+        results, current_results, stage, kind="Results",
+    )
+    if _result_dataset_collection_exposed(results) is not None:
+        refuse(
+            "NATIVE_RESULT_BINDING_DRIFT" if expected is not None else "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"Results.dataset() became available during node-only evaluation at {stage}",
+        )
+
+    actual_type = _call(node, "getType")
+    if actual_type != feature_type:
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical feature type changed at {stage}")
+    expressions = string_array(_call(node, "getStringArray", "expr"), "expressions")
+    units = string_array(_call(node, "getStringArray", "unit"), "units")
+    if not expressions or any(not value for value in expressions):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical expressions are empty at {stage}")
+    if len(units) not in (0, len(expressions)):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical units do not align at {stage}")
+
+    property_capability = _python_method_is_declared(node, "properties")
+    properties = (
+        None if property_capability is False
+        else _direct_binding_properties(node, stage)
+    )
+    dataset_tag = (
+        _direct_numerical_dataset_tag(properties, stage)
+        if isinstance(properties, Mapping) else None
+    )
+    snapshot = {
+        "type": actual_type,
+        "dataset": dataset_tag,
+        "expressions": expressions,
+        "units": units,
+        "properties": properties,
+    }
+    if results is not None and type(feature_tag) is str and feature_tag:
+        declared = _python_method_is_declared(results, "numerical")
+        if declared is None or (
+            declared and _python_method_accepts_positional(results, "numerical", 1)
+        ):
+            _direct_numerical_feature_witness(
+                node, feature_tag, {"results": results}, stage,
+            )
+        else:
+            _direct_numerical_feature_collection_witness(
+                node, feature_tag, results, stage,
+            )
+    if expected is not None and snapshot != expected:
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical node binding changed at {stage}")
+    return snapshot
+
+
+def _direct_binding_selection(node: Any, stage: str, *, optional: bool) -> dict[str, Any]:
+    """Observe ROI membership when the receiver type exposes a selection API."""
+    declared = _python_method_is_declared(node, "selection")
+    if declared is False:
+        if optional:
+            return {"scope": "none"}
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"selection is unavailable at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    selection = _call(node, "selection")
+    if selection is None:
+        if optional:
+            return {"scope": "none"}
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"selection is absent at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    geometry = _call(selection, "geom")
+    dimension = _call(selection, "dim")
+    dimensions = _call(selection, "dimension")
+    named = _call(selection, "named")
+    entities = require_entity_id_array(
+        _call(selection, "entities"), "Result.selection().entities()", allow_empty=True,
+    )
+    inheriting = _call(selection, "isInheriting")
+    if (type(geometry) is not str or not geometry
+            or type(dimension) is not int or dimension < 0
+            or not isinstance(dimensions, (list, tuple)) or not dimensions
+            or any(type(value) is not int or not 0 <= value <= 3 for value in dimensions)
+            or len(set(dimensions)) != len(dimensions) or max(dimensions) != dimension
+            or (named is not None and type(named) is not str)
+            or type(inheriting) is not bool):
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"selection readback is incomplete at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    checked_dimensions = set(dimensions)
+    if inheriting:
+        checked_dimensions.update(range(dimension + 1))
+    entities_by_dimension = {
+        dim: require_entity_id_array(
+            _call(selection, "entities", dim), f"Result.selection().entities({dim})", allow_empty=True,
+        )
+        for dim in sorted(checked_dimensions)
+    }
+    if entities_by_dimension[dimension] != list(entities):
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"selection dimension readbacks disagree at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    return {"geometry": geometry, "dimension": dimension, "dimensions": list(dimensions),
+            "named": named, "entities": list(entities), "entities_by_dimension": entities_by_dimension,
+            "is_inheriting": inheriting}
+
+
+def _direct_solution_metadata(
+    solution: Any, solution_tag: str, binding: Mapping[str, Any], stage: str,
+    *, expected: Mapping[str, Any] | None, solution_info: Any,
+) -> dict[str, Any]:
+    """Verify solution ownership and complete real/imaginary parameter identity.
+
+    The fixed Worker exposes SolutionInfo.getSolverSequence and
+    SolverSequence.getPValsImag. The solver witness is admitted only after
+    getISol, parameter names, and real rows reconcile with the SolutionInfo
+    mapping.
+    """
+    def refuse(message: str) -> None:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT" if expected is not None else "NATIVE_RESULT_BINDING_UNVERIFIED",
+            message, details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+
+    if binding.get("read_errors") != []:
+        refuse(f"solution parameter metadata is incomplete at {stage}")
+    info = solution_info
+    if info is None:
+        refuse(f"SolutionInfo is unavailable at {stage}")
+    levels = _call(info, "getLevels")
+    level_names = _call(info, "getLevelNames")
+    if (type(levels) is not int or levels < 0
+            or not isinstance(level_names, (list, tuple)) or len(level_names) != levels
+            or any(type(name) is not str or not name for name in level_names)
+            or list(level_names) != binding.get("level_names")):
+        refuse(f"solution levels are incomplete or inconsistent at {stage}")
+    labels = binding.get("outer_indices")
+    pairs = binding.get("solnum_pairs")
+    if (not isinstance(labels, (list, tuple)) or len(labels) != 1
+            or type(labels[0]) is not int or not isinstance(pairs, (list, tuple))):
+        refuse(f"solution owner mapping is incomplete at {stage}")
+    owner = _call(info, "getSolverSequence", labels[0])
+    if type(owner) is not str or not owner or owner != solution_tag:
+        refuse(f"solution owner differs from the dataset binding at {stage}")
+
+    solver_names = _call(solution, "getPNames")
+    if (not isinstance(solver_names, (list, tuple))
+            or any(type(name) is not str or not name for name in solver_names)
+            or len(set(solver_names)) != len(solver_names)):
+        refuse(f"solver parameter names are incomplete at {stage}")
+    names_by_pair = binding.get("parameter_names_by_pair")
+    values_by_pair = binding.get("parameter_values_by_pair")
+    units_by_pair = binding.get("parameter_units_by_pair")
+    if any(not isinstance(value, Mapping) for value in (names_by_pair, values_by_pair, units_by_pair)):
+        refuse(f"solution parameter rows are incomplete at {stage}")
+    pair_keys = {(row["outer"], row["inner"]) for row in pairs}
+    if any(set(value) != pair_keys for value in (names_by_pair, values_by_pair, units_by_pair)):
+        refuse(f"solution parameter rows do not cover every pair at {stage}")
+
+    # SolutionBinding supports legacy single-row normalization. A direct CRUD
+    # identity witness needs the actual documented two-dimensional readback,
+    # including an explicit empty row for a solution with no parameters.
+    pair_arguments = [[row["outer"], row["inner"]] for row in pairs]
+    raw_rows: dict[str, Any] = {}
+    for method in ("getPNames", "getPvals", "getUnits"):
+        rows = _call(info, method, pair_arguments)
+        if (not isinstance(rows, (list, tuple)) or len(rows) != len(pairs)
+                or any(not isinstance(row, (list, tuple)) for row in rows)):
+            refuse(f"{method} returned incomplete parameter rows at {stage}")
+        raw_rows[method] = rows
+
+    observations: list[dict[str, Any]] = []
+    for index, row in enumerate(pairs):
+        key = (row["outer"], row["inner"])
+        names, real, units = names_by_pair[key], values_by_pair[key], units_by_pair[key]
+        if (not isinstance(names, (list, tuple)) or list(names) != list(solver_names)
+                or not isinstance(real, (list, tuple)) or len(real) != len(names)
+                or not isinstance(units, (list, tuple)) or len(units) != len(names)
+                or any(type(unit) is not str and unit is not None for unit in units)
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in real)):
+            refuse(f"solution parameter rows are malformed at {stage}")
+        raw_units = [None if value is None or value == "" else value for value in raw_rows["getUnits"][index]]
+        if (any(type(value) not in (int, float) or not math.isfinite(value)
+                for value in raw_rows["getPvals"][index])
+                or list(raw_rows["getPNames"][index]) != list(names)
+                or list(raw_rows["getPvals"][index]) != list(real)
+                or raw_units != list(units)):
+            refuse(f"solution parameter rows changed during readback at {stage}")
+        local_index = _call(info, "getISol", row["outer"], row["inner"])
+        if (not isinstance(local_index, (list, tuple)) or len(local_index) != 2
+                or any(type(value) is not int for value in local_index)
+                or not 0 <= local_index[1] < len(pairs)
+                or list(local_index) != [0, row["solnum"] - 1]):
+            refuse(f"solution index mapping does not match the solver at {stage}")
+        imaginary: list[Any] = []
+        if names:
+            solver_real = _call(solution, "getPVals", row["solnum"])
+            solver_imag = _call(solution, "getPValsImag", row["solnum"])
+            if (not isinstance(solver_real, (list, tuple))
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in solver_real)
+                    or list(solver_real) != list(real)
+                    or not isinstance(solver_imag, (list, tuple)) or len(solver_imag) != len(names)
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in solver_imag)):
+                refuse(f"solver parameter values do not match SolutionInfo at {stage}")
+            imaginary = list(solver_imag)
+        observations.append({"outer": row["outer"], "inner": row["inner"],
+                             "solnum": row["solnum"], "local_index": list(local_index), "names": list(names),
+                             "real": list(real), "imaginary": imaginary, "units": list(units)})
+    return {"owner": owner, "levels": levels, "level_names": list(level_names),
+            "parameters": observations}
+
+
+def _direct_selected_solution_count(
+    solution_binding: Mapping[str, Any], properties: Mapping[str, Any],
+    size: Sequence[int], size_multi: Sequence[int], count: int, stage: str,
+    *, expected: Mapping[str, Any] | None,
+) -> int:
+    """Admit only a complete, unambiguous single-outer solution mapping."""
+    def refuse(message: str) -> None:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT" if expected is not None else "NATIVE_RESULT_BINDING_UNVERIFIED",
+            message, details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+
+    labels = solution_binding.get("outer_indices")
+    by_outer = solution_binding.get("inner_indices_by_outer")
+    pairs = solution_binding.get("solnum_pairs")
+    by_pair = solution_binding.get("solnum_by_pair")
+    if (not isinstance(labels, (list, tuple)) or len(labels) != 1
+            or type(labels[0]) is not int or labels[0] < 1
+            or not isinstance(by_outer, Mapping)
+            or not isinstance(pairs, (list, tuple))
+            or not isinstance(by_pair, Mapping)
+            or len(size_multi) != 2 or list(size_multi) != [1, count]
+            or size[0] < 1 or size[1] != count or len(pairs) != count):
+        refuse(f"solution count or mapping cannot be reconciled at {stage}")
+    outer = labels[0]
+    inner = by_outer.get(outer, by_outer.get(str(outer)))
+    if (set(by_outer) not in ({outer}, {str(outer)})
+            or not isinstance(inner, (list, tuple)) or len(inner) != count
+            or any(type(v) is not int or v < 1 for v in inner)
+            or len(set(inner)) != count):
+        refuse(f"solution indices are incomplete or duplicated at {stage}")
+    observed: dict[tuple[int, int], int] = {}
+    for row in pairs:
+        if not isinstance(row, Mapping):
+            refuse(f"solution mapping contains a malformed pair at {stage}")
+        row_outer, row_inner, solnum = row.get("outer"), row.get("inner"), row.get("solnum")
+        if (type(row_outer) is not int or row_outer != outer or type(row_inner) is not int or row_inner not in inner
+                or type(solnum) is not int or solnum < 1 or (row_outer, row_inner) in observed):
+            refuse(f"solution mapping contains invalid or repeated indices at {stage}")
+        observed[(row_outer, row_inner)] = solnum
+    if (set(observed) != {(outer, value) for value in inner}
+            or len(set(observed.values())) != count
+            or dict(by_pair) != observed):
+        refuse(f"solution mapping is incomplete or inconsistent at {stage}")
+    available = set(observed.values())
+
+    def prop(name: str) -> Any:
+        record = properties.get(name)
+        return record.get("value") if isinstance(record, Mapping) else None
+
+    representation = prop("solrepresentation")
+    level_modes = prop("looplevelinput")
+    if representation == "solutioninfo":
+        level_names = solution_binding.get("level_names")
+        if (not isinstance(level_modes, (list, tuple))
+                or not isinstance(level_names, (list, tuple))
+                or len(level_modes) != len(level_names)
+                or any(value != "all" for value in level_modes)):
+            refuse(f"solution-info level selection is not verifiable at {stage}")
+        # In solutioninfo representation, innerinput/solnum are inactive.
+        return count
+    if representation not in (None, "solnum"):
+        refuse(f"solution representation is not verifiable at {stage}")
+    if representation is None and any(prop(name) is not None for name in (
+        "looplevelinput", "looplevel", "looplevelindices",
+    )):
+        refuse(f"active solution representation is not verifiable at {stage}")
+
+    outer_mode = prop("outerinput")
+    if outer_mode not in (None, "all", "first", "last", "manual"):
+        refuse(f"outer solution selector is not verifiable at {stage}")
+    if outer_mode is None and prop("outersolnumindices") is not None:
+        refuse(f"outer index selector mode is not verifiable at {stage}")
+    outer_value = prop("outersolnum")
+    if outer_mode == "manual" or (outer_mode is None and outer_value is not None):
+        selected_outer = [outer_value] if type(outer_value) is int else outer_value
+        if not isinstance(selected_outer, (list, tuple)) or list(selected_outer) != [outer]:
+            refuse(f"outer solution selection is not verifiable at {stage}")
+
+    mode = prop("innerinput")
+    if mode is None and prop("solnumindices") is not None:
+        refuse(f"inner index selector mode is not verifiable at {stage}")
+    if mode in ("first", "last"):
+        return 1
+    if mode not in (None, "all", "manual"):
+        refuse(f"inner solution selector is not verifiable at {stage}")
+    raw_selected = prop("solnum")
+    if mode == "all" or (mode is None and raw_selected is None):
+        return count
+    selected = [raw_selected] if type(raw_selected) is int else raw_selected
+    if (not isinstance(selected, (list, tuple)) or not selected
+            or any(type(value) is not int or value not in available for value in selected)
+            or len(set(selected)) != len(selected)):
+        refuse(f"selected solution numbers are invalid at {stage}")
+    if mode is None and set(selected) != available:
+        refuse(f"selected solution mode is not verifiable at {stage}")
+    return len(selected)
+
+
+def _check_resolved_direct_source_drift(
+    binding: Any, expected: Mapping[str, Any], stage: str,
+) -> None:
+    """Compare a complete resolved chain before consulting its new solver."""
+    source = expected.get("source")
+    previous = source.get("dataset_binding") if isinstance(source, Mapping) else None
+    if (not isinstance(binding, Mapping) or binding.get("binding_complete") is not True
+            or not isinstance(previous, Mapping)):
+        return
+    provenance = binding.get("provenance")
+    chain_types = provenance.get("dataset_chain_types") if isinstance(provenance, Mapping) else None
+    if (any(binding.get(name) != previous.get(name) for name in (
+            "dataset", "dataset_type", "solution", "component", "geometry", "dataset_chain", "dataset_edges",
+            "sources"))
+            or chain_types != previous.get("dataset_chain_types")
+            or binding.get("properties") != source.get("dataset_properties")):
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT", f"numerical source binding changed at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+
+
+def _require_direct_entity_reference(original: Any, current: Any, stage: str, *, kind: str) -> None:
+    """Require the same engine entity, including when its tag is reused."""
+    from ._java_worker import RemoteJava
+
+    if isinstance(original, RemoteJava) or isinstance(current, RemoteJava):
+        if (not isinstance(original, RemoteJava) or not isinstance(current, RemoteJava)
+                or original._worker is not current._worker):
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"{kind} identity cannot be compared at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        try:
+            same = _call(original._worker, "entity_identity", original, current)
+        except Exception as exc:
+            _raise_preserved_unknown_native_failure(exc)
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"{kind} identity is unavailable at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            ) from None
+        if type(same) is not bool:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"{kind} identity readback is malformed at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+    else:
+        same = original is current
+    if not same:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT",
+            f"numerical {kind} object changed at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+
+
+def _require_direct_solution_reference(original: Any, current: Any, stage: str) -> None:
+    _require_direct_entity_reference(original, current, stage, kind="solution")
+
+
+def _result_dataset_collection_exposed(results: Any) -> Any | None:
+    """Resolve the dataset collection, returning None only for a missing accessor."""
+    from inspect import getattr_static
+    from ._java_worker import RemoteJava
+
+    try:
+        getattr_static(results, "dataset")
+        accessor_declared = True
+    except AttributeError:
+        accessor_declared = False
+
+    try:
+        dataset_collection = _call(results, "dataset")
+    except Exception as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        # A concrete adapter may genuinely omit dataset(). RemoteJava's
+        # dynamic method routing is different: its documented allowlisted call
+        # must remain strict, including API/Worker failures.
+        if (not isinstance(results, RemoteJava)
+                and not accessor_declared
+                and isinstance(exc, ExecutionContractError)
+                and exc.code == "API_UNSUPPORTED"):
+            return None
+        raise
+    if dataset_collection is None:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            "Results.dataset() returned no collection",
+            details={"publish_allowed": False}, stage="post_dispatch",
+        )
+    return dataset_collection
+
+
+def _check_direct_numerical_reference(model: Any, node: Any, tag: str, stage: str) -> None:
+    numerical = _call(_call(model, "result"), "numerical")
+    if _call(node, "tag") != tag or tag not in tag_list(numerical):
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT", f"numerical feature disappeared or changed tag at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    _require_direct_entity_reference(node, _call(numerical, "get", tag), stage, kind="feature")
+
+
+def _check_direct_dataset_references(model: Any, anchors: Any, stage: str) -> None:
+    if not isinstance(anchors, Mapping) or not anchors:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"original dataset witnesses are unavailable at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    datasets = _call(_call(model, "result"), "dataset")
+    tags = tag_list(datasets)
+    for tag, original in anchors.items():
+        if type(tag) is not str or not tag or original is None:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED", f"original dataset witness is malformed at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        if tag not in tags:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_DRIFT", f"numerical source dataset disappeared at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        _require_direct_entity_reference(original, _call(datasets, "get", tag), stage, kind="dataset")
+
+
+def _direct_binding_handle_context(
+    model: Any,
+    *,
+    results_collection: Any | None = None,
+    numerical_collection: Any | None = None,
+    dataset_collection: Any | None = None,
+) -> dict[str, Any]:
+    """Acquire the result collections once for one numerical evaluation."""
+    results = results_collection if results_collection is not None else _call(model, "result")
+    return {
+        "results": results,
+        "numerical": (numerical_collection if numerical_collection is not None
+                      else _call(results, "numerical")),
+        "datasets": (dataset_collection if dataset_collection is not None
+                     else _call(results, "dataset")),
+        "solutions": _call(model, "sol"),
+        "dataset_anchors": {},
+        "solution_anchor": None,
+        "component_anchor": None,
+        "geometry_anchor": None,
+        "study_collection": None,
+    }
+
+
+class _DirectDatasetResolverResultsView:
+    """Reuse the operation's result.dataset collection in the shared resolver."""
+
+    __slots__ = ("_results", "_datasets")
+
+    def __init__(self, results: Any, datasets: Any) -> None:
+        self._results = results
+        self._datasets = datasets
+
+    def dataset(self) -> Any:
+        _retain_unknown_dispatch_owner(self._results, self._datasets)
+        return _fence_native_receiver(self._datasets)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._results, name)
+
+
+class _DirectDatasetResolverModelView:
+    """Route resolver reads through already retained result and solver lists."""
+
+    __slots__ = ("_model", "_context")
+
+    def __init__(self, model: Any, context: Mapping[str, Any]) -> None:
+        self._model = model
+        self._context = context
+
+    def result(self) -> _DirectDatasetResolverResultsView:
+        results = self._context.get("results")
+        datasets = self._context.get("datasets")
+        if results is None or datasets is None:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                "retained result/dataset collections are unavailable to the resolver",
+            )
+        _retain_unknown_dispatch_owner(self._model, results)
+        return _DirectDatasetResolverResultsView(results, datasets)
+
+    def sol(self) -> Any:
+        solutions = self._context.get("solutions")
+        if solutions is None:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                "retained solution collection is unavailable to the resolver",
+            )
+        _retain_unknown_dispatch_owner(self._model, solutions)
+        return _fence_native_receiver(solutions)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._model, name)
+
+
+def _direct_numerical_feature_witness(
+    node: Any, feature_tag: str, context: Mapping[str, Any], stage: str,
+) -> None:
+    """Re-resolve the tagged feature through the current Results accessor."""
+    results = context.get("results")
+    if results is None:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_UNVERIFIED", f"Results handle is unavailable at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    if _call(node, "tag") != feature_tag:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT", f"numerical feature disappeared or changed tag at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    current = _direct_current_tagged_entity(
+        results, "numerical", feature_tag, stage, kind="numerical feature",
+    )
+    _require_direct_entity_reference(
+        node, current, stage, kind="feature",
+    )
+
+
+def _direct_numerical_feature_collection_witness(
+    node: Any, feature_tag: str, results: Any, stage: str,
+) -> None:
+    """Re-read a concrete adapter's current numerical list when it lacks tag lookup."""
+    if _call(node, "tag") != feature_tag:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT", f"numerical feature changed tag at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    try:
+        numerical_collection = _call(results, "numerical")
+        current_tags = tag_list(numerical_collection)
+    except Exception as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        raise
+    if feature_tag not in current_tags:
+        raise ExecutionContractError(
+            "NATIVE_RESULT_BINDING_DRIFT", f"numerical feature disappeared at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+    current = _direct_current_tagged_entity(
+        numerical_collection, "get", feature_tag, stage, kind="numerical feature",
+    )
+    _require_direct_entity_reference(node, current, stage, kind="feature")
+
+
+def _direct_current_tagged_entity(
+    receiver: Any, accessor: str, tag: str, stage: str, *, kind: str,
+) -> Any:
+    """Resolve a bound tag through its current documented model accessor."""
+    try:
+        return _call(receiver, accessor, tag)
+    except Exception as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        code = _worker_failure_code(exc)
+        message = str(exc).lower()
+        if code in {"NODE_NOT_FOUND", "TAG_NOT_FOUND"} or "no such tag" in message:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_DRIFT",
+                f"{kind} disappeared at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            ) from exc
+        raise
+
+
+def _direct_dataset_chain_witness(
+    model: Any,
+    dataset_binding: Mapping[str, Any],
+    context: dict[str, Any],
+    stage: str,
+    *,
+    previous_nodes: Any = None,
+) -> dict[str, Any]:
+    """Re-read each tagged source node and the selected solver through retained collections."""
+    def refuse(code: str, message: str) -> None:
+        raise ExecutionContractError(
+            code, message, details={"stage": stage, "publish_allowed": False},
+            stage="post_dispatch",
+        )
+
+    if dataset_binding.get("binding_complete") is not True:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical dataset chain is incomplete at {stage}")
+    chain = dataset_binding.get("dataset_chain")
+    dataset_tag = dataset_binding.get("dataset")
+    if (not isinstance(chain, Sequence) or isinstance(chain, (str, bytes, Mapping))
+            or not chain or any(type(tag) is not str or not tag for tag in chain)
+            or len(set(chain)) != len(chain) or dataset_tag not in chain):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical dataset chain is unreadable at {stage}")
+
+    datasets = context.get("datasets")
+    results = context.get("results")
+    if datasets is None or results is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset collection is unavailable at {stage}")
+
+    prior_rows_by_tag: dict[str, Mapping[str, Any]] = {}
+    if previous_nodes is not None:
+        if (not isinstance(previous_nodes, Sequence) or isinstance(previous_nodes, (str, bytes, Mapping))
+                or any(not isinstance(row, Mapping) or type(row.get("tag")) is not str for row in previous_nodes)):
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"original dataset-node witness is malformed at {stage}")
+        prior_rows_by_tag = {row["tag"]: row for row in previous_nodes}
+        if list(prior_rows_by_tag) != list(chain):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical dataset chain changed at {stage}")
+
+    anchors = context.get("dataset_anchors")
+    if not isinstance(anchors, dict):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset-node anchors are unavailable at {stage}")
+    rows: list[dict[str, Any]] = []
+    row_by_tag: dict[str, dict[str, Any]] = {}
+    for chain_tag in chain:
+        current = _direct_current_tagged_entity(
+            results, "dataset", chain_tag, stage, kind="dataset",
+        )
+        original = anchors.get(chain_tag)
+        if original is None:
+            if previous_nodes is not None:
+                refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset anchor {chain_tag!r} is unavailable at {stage}")
+            anchors[chain_tag] = current
+        else:
+            _require_direct_entity_reference(original, current, stage, kind="dataset")
+        row = {
+            "tag": chain_tag,
+            "type": _call(current, "getType"),
+            "properties": _direct_binding_properties(current, stage),
+        }
+        prior = prior_rows_by_tag.get(chain_tag)
+        if prior is not None and row != dict(prior):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical source dataset properties changed at {stage}")
+        rows.append(row)
+        row_by_tag[chain_tag] = row
+
+    def string_property(row: Mapping[str, Any], name: str) -> str | None:
+        properties = row.get("properties")
+        entry = properties.get(name) if isinstance(properties, Mapping) else None
+        if entry is None:
+            return None
+        if not isinstance(entry, Mapping) or entry.get("type") != "String":
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset {name!r} reference is unreadable at {stage}")
+        value = entry.get("value")
+        if type(value) is not str:
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset {name!r} reference is malformed at {stage}")
+        return value
+
+    observed_edges: set[tuple[str, str, str]] = set()
+    for row in rows:
+        dtype, source_tag = row.get("type"), row.get("tag")
+        if dtype in _DERIVED_DATASET_TYPES:
+            target = string_property(row, "data")
+            if target:
+                observed_edges.add((source_tag, "data", target))
+            elif dtype != "Join":
+                refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset data edge is unreadable at {stage}")
+        if dtype == "Join":
+            target = string_property(row, "data2")
+            if target:
+                observed_edges.add((source_tag, "data2", target))
+            else:
+                refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"Join data2 edge is unreadable at {stage}")
+    raw_edges = dataset_binding.get("dataset_edges")
+    if not isinstance(raw_edges, Sequence) or isinstance(raw_edges, (str, bytes, Mapping)):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical dataset edges are unreadable at {stage}")
+    expected_edges = {
+        (edge.get("from"), edge.get("property"), edge.get("to"))
+        for edge in raw_edges if isinstance(edge, Mapping)
+    }
+    if (len(expected_edges) != len(raw_edges) or observed_edges != expected_edges
+            or any(target not in chain for _source, _property, target in observed_edges)):
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical dataset edges changed at {stage}")
+
+    root_row = row_by_tag.get(dataset_tag)
+    binding_properties = dataset_binding.get("properties")
+    root_properties = root_row.get("properties") if isinstance(root_row, Mapping) else None
+    if not isinstance(binding_properties, Mapping) or not isinstance(root_properties, Mapping):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"root dataset properties are unavailable at {stage}")
+    for name, value in binding_properties.items():
+        observed = root_properties.get(name)
+        if not isinstance(observed, Mapping) or observed.get("value") != value:
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"root dataset property {name!r} changed at {stage}")
+
+    solution_tag = dataset_binding.get("solution")
+    solutions = context.get("solutions")
+    if type(solution_tag) is not str or not solution_tag or solutions is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"selected solution is unavailable at {stage}")
+    solution_node = _direct_current_tagged_entity(
+        model, "sol", solution_tag, stage, kind="solution",
+    )
+    solution_anchor = context.get("solution_anchor")
+    if solution_anchor is None:
+        if previous_nodes is not None:
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"original solution anchor is unavailable at {stage}")
+        context["solution_anchor"] = solution_node
+        solution_anchor = solution_node
+    else:
+        _require_direct_solution_reference(solution_anchor, solution_node, stage)
+
+    component_tag, geometry_tag = dataset_binding.get("component"), dataset_binding.get("geometry")
+    if type(component_tag) is not str or not component_tag or type(geometry_tag) is not str or not geometry_tag:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset component/geometry binding is incomplete at {stage}")
+    try:
+        component_node = _call(model, "component", component_tag)
+    except Exception as exc:
+        _raise_preserved_unknown_native_failure(exc)
+        refuse("NATIVE_RESULT_BINDING_DRIFT" if previous_nodes is not None
+               else "NATIVE_RESULT_BINDING_UNVERIFIED",
+               f"dataset component disappeared or became unreadable at {stage}")
+    component_anchor = context.get("component_anchor")
+    if component_anchor is None:
+        if previous_nodes is not None:
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"original component anchor is unavailable at {stage}")
+        context["component_anchor"] = component_node
+    else:
+        _require_direct_entity_reference(component_anchor, component_node, stage, kind="component")
+
+    geometry_anchor = context.get("geometry_anchor")
+    geometry_accessor = _python_method_is_declared(component_node, "geom")
+    if geometry_accessor is None or (
+        geometry_accessor and _python_method_accepts_positional(component_node, "geom", 1)
+    ):
+        if geometry_anchor is None:
+            # Establish the original geometry from its owning collection once;
+            # subsequent boundaries use the current tagged accessor directly.
+            geometry_collection = _call(component_node, "geom")
+            if geometry_tag not in tag_list(geometry_collection):
+                refuse("NATIVE_RESULT_BINDING_DRIFT", f"dataset geometry disappeared at {stage}")
+            geometry_node = _call(geometry_collection, "get", geometry_tag)
+        else:
+            geometry_node = _direct_current_tagged_entity(
+                component_node, "geom", geometry_tag, stage, kind="geometry",
+            )
+    else:
+        # Legacy concrete adapters may expose only geom() -> list. Keep their
+        # path without probing geom(tag), but re-read the list at each boundary
+        # so a same-tag collection replacement cannot leave a stale witness.
+        geometry_collection = _call(component_node, "geom")
+        if geometry_tag not in tag_list(geometry_collection):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"dataset geometry disappeared at {stage}")
+        geometry_node = _call(geometry_collection, "get", geometry_tag)
+    if geometry_anchor is None:
+        if previous_nodes is not None:
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"original geometry anchor is unavailable at {stage}")
+        context["geometry_anchor"] = geometry_node
+    else:
+        try:
+            _require_direct_entity_reference(geometry_anchor, geometry_node, stage, kind="geometry")
+        except ExecutionContractError as exc:
+            if (exc.code == "NATIVE_RESULT_BINDING_DRIFT"
+                    and geometry_accessor is None):
+                # Record the current list only on an observed tagged-identity
+                # change. The direct geom(tag) witness remains authoritative;
+                # this is an economical diagnostic for collection replacement.
+                try:
+                    current_geometry_collection = _call(component_node, "geom")
+                    tag_list(current_geometry_collection)
+                except Exception as observation_exc:
+                    _raise_preserved_unknown_native_failure(observation_exc)
+                    raise
+            raise
+
+    return {
+        "dataset_nodes": rows,
+        "dataset_anchors": anchors,
+        "solution_node": solution_node,
+        "solution_anchor": solution_anchor,
+    }
+
+
+def _direct_study_collection(model: Any, context: dict[str, Any]) -> Any:
+    """Reuse one model study collection while re-reading its tags at each boundary."""
+    if context.get("study_collection") is None:
+        context["study_collection"] = _call(model, "study")
+    return context["study_collection"]
+
+
+
+def _check_incomplete_direct_source_drift(model: Any, expected: Mapping[str, Any], stage: str) -> None:
+    """Identify observed source changes even if the new chain cannot resolve."""
+    source = expected.get("source")
+    nodes = source.get("dataset_nodes") if isinstance(source, Mapping) else None
+    if not isinstance(nodes, (list, tuple)):
+        return
+    datasets = _call(_call(model, "result"), "dataset")
+    tags = tag_list(datasets)
+    for previous in nodes:
+        if not isinstance(previous, Mapping) or type(previous.get("tag")) is not str:
+            return
+        tag = previous["tag"]
+        if tag not in tags:
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_DRIFT", f"numerical source dataset disappeared at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+        node = _call(datasets, "get", tag)
+        if (_call(node, "getType") != previous.get("type")
+                or _direct_binding_properties(node, stage) != previous.get("properties")):
+            raise ExecutionContractError(
+                "NATIVE_RESULT_BINDING_DRIFT", f"numerical source dataset changed at {stage}",
+                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+            )
+    selected = source.get("selected_solution") if isinstance(source, Mapping) else None
+    solution_tag = selected.get("tag") if isinstance(selected, Mapping) else None
+    if type(solution_tag) is str and solution_tag not in tag_list(_call(model, "sol")):
+        raise ExecutionContractError(
+            "SOLUTION_IDENTITY_DRIFT", f"numerical source solution disappeared at {stage}",
+            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+        )
+
+
+def _direct_numerical_binding_snapshot(
+    model: Any, node: Any, feature_type: str, stage: str,
+    expected: Mapping[str, Any] | None = None,
+    *,
+    feature_tag: str,
+    results_collection: Any | None = None,
+    numerical_collection: Any | None = None,
+    dataset_collection: Any | None = None,
+) -> dict[str, Any]:
+    """Observe a persistent numerical node and its resolved source before publication."""
+    from copy import deepcopy
+
+    def refuse(code: str, message: str) -> None:
+        raise ExecutionContractError(
+            code, message, details={"stage": stage, "publish_allowed": False},
+            stage="post_dispatch",
+        )
+
+    def string_array(value: Any, name: str) -> list[str]:
+        if type(value) is str:
+            return [value]
+        if (isinstance(value, Sequence) and not isinstance(value, (str, bytes, Mapping))
+                and all(type(item) is str for item in value)):
+            return list(value)
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"{name} is not a readable string array at {stage}")
+        raise AssertionError("unreachable")
+
+    actual_type = _call(node, "getType")
+    if actual_type != feature_type:
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical feature type changed at {stage}")
+    expressions = string_array(_call(node, "getStringArray", "expr"), "expressions")
+    units = string_array(_call(node, "getStringArray", "unit"), "units")
+
+    # Snapshot the complete published inventory, including solution selectors
+    # that vary across numerical feature types. The declared value type chooses
+    # exactly one getter; a failed read is never hidden by another getter.
+    properties = _direct_binding_properties(node, stage)
+    dataset_tag = _direct_numerical_dataset_tag(properties, stage)
+    if expected is not None and dataset_tag != expected.get("dataset"):
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical dataset changed at {stage}")
+
+    dataset_collection_witness = dataset_collection
+    if dataset_collection_witness is None and isinstance(expected, Mapping):
+        handle_context = expected.get("_handle_context")
+        if isinstance(handle_context, Mapping):
+            dataset_collection_witness = handle_context.get("datasets")
+    if dataset_collection_witness is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset collection witness is unavailable at {stage}")
+    if dataset_tag is None:
+        refuse(
+            "NATIVE_RESULT_BINDING_UNVERIFIED",
+            f"numerical data selection is empty while Results.dataset() is exposed at {stage}",
+        )
+
+    if not expressions or any(not item for item in expressions):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical expressions are empty at {stage}")
+    if len(units) not in (0, len(expressions)):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical units do not align with expressions at {stage}")
+
+    if expected is None:
+        handle_context = _direct_binding_handle_context(
+            model, results_collection=results_collection,
+            numerical_collection=numerical_collection,
+            dataset_collection=dataset_collection,
+        )
+        dataset_binding = _resolve_dataset_binding(
+            _DirectDatasetResolverModelView(model, handle_context), dataset_tag,
+        )
+        _raise_dataset_binding_unknown(dataset_binding)
+    else:
+        handle_context = expected.get("_handle_context")
+        dataset_binding = expected.get("_resolved_dataset_binding")
+        if not isinstance(handle_context, dict) or not isinstance(dataset_binding, Mapping):
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"retained result binding handles are unavailable at {stage}")
+    _direct_numerical_feature_witness(node, feature_tag, handle_context, stage)
+    if expected is not None and any((
+        dataset_tag != expected.get("dataset"),
+        expressions != expected.get("expressions"),
+        units != expected.get("units"),
+        properties != expected.get("properties"),
+    )):
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical node binding changed at {stage}")
+    if (not isinstance(dataset_binding, Mapping)
+            or dataset_binding.get("binding_complete") is not True
+            or dataset_binding.get("dataset") != dataset_tag
+            or type(dataset_binding.get("solution")) is not str
+            or not dataset_binding.get("solution")):
+        if expected is not None:
+            _check_incomplete_direct_source_drift(model, expected, stage)
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical dataset chain is incomplete at {stage}")
+
+    solution_tag = dataset_binding["solution"]
+    prior_nodes = None
+    if expected is not None:
+        previous_source = expected.get("source")
+        prior_nodes = previous_source.get("dataset_nodes") if isinstance(previous_source, Mapping) else None
+    source_witness = _direct_dataset_chain_witness(
+        model, dataset_binding, handle_context, stage, previous_nodes=prior_nodes,
+    )
+    chain_nodes = source_witness["dataset_nodes"]
+    dataset_anchors = source_witness["dataset_anchors"]
+    solution = source_witness["solution_node"]
+    solution_anchor = source_witness["solution_anchor"]
+    solution, solution_info = _result_solution_context(
+        model, solution_tag, solution_node=solution,
+    )
+    if solution is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"dataset-bound solution is unavailable at {stage}")
+    if solution_info is None:
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"SolutionInfo is unavailable at {stage}")
+    solution_type = _call(solution, "getType")
+    sequence_type = _call(solution, "getSequenceType")
+    attached = _call(solution, "isAttached")
+    study = _call(solution, "study")
+    size = _call(solution, "getSize")
+    size_multi = _call(solution, "getSizeMulti")
+    count = _call(solution, "getNU", "Sol")
+
+    solution_binding = _result_solution_binding(
+        model, solution_tag, _skip_empty_outer_tuple_diagnostic=True,
+        _solution_node=solution, _solution_info=solution_info,
+    )
+    _raise_solution_binding_unknown(solution_binding)
+    previous_counts = expected.get("solution_counts") if isinstance(expected, Mapping) else None
+    if isinstance(previous_counts, Mapping):
+        changed_size = (
+            isinstance(size, (list, tuple)) and len(size) == 2
+            and all(type(value) is int and value >= 0 for value in size)
+            and size[1] != previous_counts.get("size")
+        )
+        changed_multi = (
+            isinstance(size_multi, (list, tuple)) and len(size_multi) == 2
+            and all(type(value) is int and value >= 0 for value in size_multi)
+            and list(size_multi) != previous_counts.get("size_multi")
+        )
+        changed_nu = (type(count) is int and count >= 0 and count != previous_counts.get("nu_sol"))
+        if changed_size or changed_multi or changed_nu:
+            refuse("SOLUTION_COUNT_DRIFT", f"numerical solution count changed at {stage}")
+    if (type(solution_type) is not str or not solution_type
+            or type(sequence_type) is not str or not sequence_type
+            or type(attached) is not bool or (study is not None and type(study) is not str)
+            or not isinstance(size, Sequence) or isinstance(size, (str, bytes, Mapping))
+            or len(size) != 2 or any(type(v) is not int or v < 0 for v in size)
+            or not isinstance(size_multi, Sequence) or isinstance(size_multi, (str, bytes, Mapping))
+            or not size_multi or any(type(v) is not int or v < 0 for v in size_multi)
+            or type(count) is not int or not 1 <= count <= 4096):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical solution identity is incomplete at {stage}")
+
+    # A count alone cannot detect reordered solutions. Only a complete native
+    # pair mapping or the existing independently verified singleton witness
+    # can bind the components to the same selected solution identities.
+    singleton_witness = None
+    solution_metadata = None
+    if (isinstance(solution_binding, Mapping)
+            and solution_binding.get("pair_mapping_complete") is True
+            and isinstance(solution_binding.get("solnum_pairs"), Sequence)
+            and bool(solution_binding.get("solnum_pairs"))):
+        selected_count = _direct_selected_solution_count(
+            solution_binding, properties, size, size_multi, count, stage, expected=expected,
+        )
+        solution_metadata = _direct_solution_metadata(
+            solution, solution_tag, solution_binding, stage, expected=expected,
+            solution_info=solution_info,
+        )
+    else:
+        study_collection = _direct_study_collection(model, handle_context)
+        observation = _single_stored_solution_count_observation(
+            model, dataset_binding, solution_tag,
+            _solution_node=solution, _solution_info=solution_info,
+            _study_collection=study_collection,
+        )
+        _raise_dataset_binding_unknown(observation)
+        _raise_dataset_binding_unknown(observation.get("observation") if isinstance(observation, Mapping) else None)
+        if (not _has_bounded_count_only_witness(observation)
+                or observation.get("numeric_solution_count") != 1
+                or count != 1 or size[1] != 1):
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical solution mapping is incomplete at {stage}")
+        def singleton_prop(name: str) -> Any:
+            entry = properties.get(name)
+            return entry.get("value") if isinstance(entry, Mapping) else None
+
+        inner_mode, outer_mode = singleton_prop("innerinput"), singleton_prop("outerinput")
+        representation = singleton_prop("solrepresentation")
+        if (representation not in (None, "solnum")
+                or (representation is None and any(singleton_prop(name) is not None for name in (
+                    "looplevelinput", "looplevel", "looplevelindices")))
+                or inner_mode not in (None, "all", "first", "last")
+                or outer_mode not in (None, "all", "first", "last")
+                or (inner_mode is None and singleton_prop("solnum") is not None)
+                or (inner_mode is None and singleton_prop("solnumindices") is not None)
+                or (outer_mode is None and singleton_prop("outersolnum") is not None)
+                or (outer_mode is None and singleton_prop("outersolnumindices") is not None)):
+            refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"singleton selection lacks a mapped identity at {stage}")
+        singleton_witness = _count_only_identity_snapshot(dataset_binding, observation)
+        selected_count = 1
+
+    roi = ({"scope": "none"} if feature_type in {"EvalGlobal", "Global"}
+           else _direct_binding_selection(node, stage, optional=True))
+    if expected is not None and roi != expected.get("roi"):
+        refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical selection changed at {stage}")
+    if roi.get("scope") != "none" and roi.get("geometry") != dataset_binding.get("geometry"):
+        refuse("NATIVE_RESULT_BINDING_UNVERIFIED", f"numerical selection geometry differs at {stage}")
+
+    source_identity = _result_binding_identity_snapshot(dataset_binding, solution_binding, solution_tag)
+    source_identity["dataset_properties"] = deepcopy(dataset_binding.get("properties"))
+    source_identity["dataset_nodes"] = chain_nodes
+    source_identity["singleton_witness"] = singleton_witness
+    source_identity["solver_metadata"] = solution_metadata
+    axis_counts: dict[str, Any] = {}
+    if isinstance(solution_binding, Mapping):
+        for name in ("outer_indices", "inner_indices", "solnum_pairs"):
+            axis = solution_binding.get(name)
+            if isinstance(axis, Sequence) and not isinstance(axis, (str, bytes, Mapping)):
+                axis_counts[name] = len(axis)
+        inner_by_outer = solution_binding.get("inner_indices_by_outer")
+        if isinstance(inner_by_outer, Mapping):
+            axis_counts["inner_indices_by_outer"] = {
+                key: len(axis) for key, axis in inner_by_outer.items()
+                if isinstance(axis, Sequence) and not isinstance(axis, (str, bytes, Mapping))
+            }
+    snapshot = {
+        "type": actual_type, "dataset": dataset_tag, "expressions": expressions,
+        "units": units, "properties": properties, "roi": roi,
+        "source": source_identity,
+        "solution_counts": {"size": size[1], "size_multi": list(size_multi),
+                            "nu_sol": count, "axes": axis_counts, "selected": selected_count},
+        "solver": {"solution": solution_tag, "type": solution_type, "sequence": sequence_type,
+                   "attached": attached, "study": study, "degrees_of_freedom": size[0]},
+        "_solution_anchor": solution_anchor,
+        "_dataset_anchors": dataset_anchors,
+        "_resolved_dataset_binding": dataset_binding,
+        "_handle_context": handle_context,
+    }
+    if expected is not None:
+        previous_solution_counts = expected.get("solution_counts")
+        current_solution_counts = snapshot["solution_counts"]
+
+        def axis_count_signature(value: Any) -> tuple[Any, ...] | None:
+            if not isinstance(value, Mapping):
+                return None
+            inner_counts = value.get("inner_indices_by_outer", {})
+            if not isinstance(inner_counts, Mapping):
+                return None
+            lengths = list(inner_counts.values())
+            if any(type(item) is not int or item < 0 for item in lengths):
+                return None
+            return (
+                value.get("outer_indices"), value.get("inner_indices"),
+                value.get("solnum_pairs"), tuple(sorted(lengths)),
+            )
+
+        count_fields_changed = (
+            not isinstance(previous_solution_counts, Mapping)
+            or any(current_solution_counts.get(name) != previous_solution_counts.get(name)
+                   for name in ("size", "size_multi", "nu_sol", "selected"))
+            or axis_count_signature(current_solution_counts.get("axes"))
+            != axis_count_signature(previous_solution_counts.get("axes"))
+        )
+        if count_fields_changed:
+            refuse("SOLUTION_COUNT_DRIFT", f"numerical solution count changed at {stage}")
+        if snapshot["solver"] != expected.get("solver"):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical solution identity changed at {stage}")
+        expected_source = expected.get("source")
+        if (isinstance(expected_source, Mapping)
+                and source_identity.get("selected_solution") != expected_source.get("selected_solution")):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical solution axes changed at {stage}")
+        if (isinstance(expected_source, Mapping)
+                and source_identity.get("solver_metadata") != expected_source.get("solver_metadata")):
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical solution values changed at {stage}")
+        if snapshot != expected:
+            refuse("NATIVE_RESULT_BINDING_DRIFT", f"numerical source binding changed at {stage}")
+    return snapshot
+
+
 def result_numerical_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Manage user-visible Numerical features with typed paths/readback."""
     action = require_string(arguments.get("action"), "action")
@@ -11467,7 +14249,16 @@ def result_numerical_manage(worker: Any, model_tag: str, arguments: Mapping[str,
         return {"action": action, "tag": tag, "type_id": type_id, "created": True, "path": canonical,
                 **_probe_completion(applied=applied, failed=failed, not_executed=not_executed, readback=readback, execution_state_unknown=prop_unknown)}
 
-    canonical, tag, owner, node = _result_feature_target(worker, model_tag, arguments.get("path"), "numerical")
+    if action in {"run", "evaluate"}:
+        canonical, tag = _validate_result_feature_path(arguments.get("path"), "numerical")
+        if tag not in tags:
+            raise node_not_found(f"numerical feature {tag!r} does not exist; existing: {tags}")
+        owner = numerical_list
+        node = _call(owner, "get", tag)
+    else:
+        canonical, tag, owner, node = _result_feature_target(
+            worker, model_tag, arguments.get("path"), "numerical",
+        )
     if action in {"get", "inspect"}:
         props: dict[str, Any] = {}
         names_probe = call_probe(node, "properties")
@@ -11485,15 +14276,720 @@ def result_numerical_manage(worker: Any, model_tag: str, arguments: Mapping[str,
                 **_probe_completion(applied=applied, failed=failed, not_executed=not_executed,
                                     readback=_result_readback(node, properties), execution_state_unknown=execution_unknown)}
     if action in {"run", "evaluate"}:
+        feature_type: str | None = None
         try:
-            _call(node, "run")
-            data = _call(node, "getData")
-            return {"action": action, "tag": tag, "path": canonical, "data": data,
-                    "status": {"ok": True, "execution_state_unknown": False}}
+            feature_type = _call(node, "getType")
+            if type(feature_type) is not str or not feature_type:
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    "existing numerical feature type could not be verified before run",
+                )
+            if feature_type not in SUPPORTED_NUMERICAL_TYPES:
+                return {
+                    "action": action,
+                    "tag": tag,
+                    "path": canonical,
+                    "status": {
+                        "ok": False,
+                        "execution_state_unknown": False,
+                        "engine_error": {
+                            "code": "API_UNSUPPORTED",
+                            "message": f"existing numerical feature type {feature_type!r} is not supported for evaluation",
+                        },
+                    },
+                }
+            if feature_type == "EvalPoint":
+                def _evalpoint_solution_snapshot(
+                    dataset_binding: Mapping[str, Any],
+                    roi_identity: Mapping[str, Any],
+                    stage: str,
+                    expected_binding: Mapping[str, Any] | None = None,
+                    *,
+                    solution_node: Any,
+                    handle_context: dict[str, Any],
+                ) -> tuple[int, dict[str, Any]]:
+                    solution_tag = dataset_binding.get("solution")
+                    if type(solution_tag) is not str or not solution_tag:
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint dataset has no verified solution identity at {stage}",
+                        )
+                    try:
+                        solution_info = _call(solution_node, "getSolutioninfo")
+                        solution_type = _call(solution_node, "getType")
+                        sequence_type = _call(solution_node, "getSequenceType")
+                        attached = _call(solution_node, "isAttached")
+                        study = _call(solution_node, "study")
+                        size = _call(solution_node, "getSize")
+                        size_multi = _call(solution_node, "getSizeMulti")
+                        numeric_count = _call(solution_node, "getNU", "Sol")
+                    except Exception as exc:
+                        _raise_preserved_unknown_native_failure(exc)
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint SolverSequence count/identity could not be read at {stage}",
+                        ) from exc
+
+                    # Reuse this one SolutionInfo handle for mapping and fallback count evidence.
+                    solution_binding = _result_solution_binding(
+                        model, solution_tag, _skip_empty_outer_tuple_diagnostic=True,
+                        _solution_node=solution_node, _solution_info=solution_info,
+                    )
+                    _raise_solution_binding_unknown(solution_binding)
+                    previous_identity = expected_binding.get("solution_identity") if expected_binding else None
+                    previous_solver = (previous_identity.get("solver_sequence")
+                                       if isinstance(previous_identity, Mapping) else None)
+                    if isinstance(previous_solver, Mapping):
+                        previous_size = previous_solver.get("get_size")
+                        changed_size = (
+                            isinstance(size, (list, tuple)) and len(size) == 2
+                            and all(type(value) is int and value >= 0 for value in size)
+                            and isinstance(previous_size, (list, tuple)) and len(previous_size) == 2
+                            and size[1] != previous_size[1]
+                        )
+                        changed_multi = (
+                            isinstance(size_multi, (list, tuple)) and len(size_multi) == 2
+                            and all(type(value) is int and value >= 0 for value in size_multi)
+                            and list(size_multi) != previous_solver.get("get_size_multi")
+                        )
+                        changed_nu = (type(numeric_count) is int and numeric_count >= 0
+                                      and numeric_count != previous_solver.get("get_nu_sol"))
+                        if changed_size or changed_multi or changed_nu:
+                            raise ExecutionContractError(
+                                "SOLUTION_COUNT_DRIFT", f"EvalPoint solution count changed at {stage}",
+                                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                            )
+                    if (type(solution_type) is not str or not solution_type
+                            or type(sequence_type) is not str or not sequence_type
+                            or type(attached) is not bool
+                            or (study is not None and type(study) is not str)
+                            or not isinstance(size, Sequence)
+                            or isinstance(size, (str, bytes))
+                            or len(size) != 2
+                            or any(type(value) is not int or value < 0 for value in size)
+                            or size[0] <= 0 or not 1 <= size[1] <= 4096
+                            or not isinstance(size_multi, Sequence)
+                            or isinstance(size_multi, (str, bytes))
+                            or len(size_multi) != 2
+                            or any(type(value) is not int or value < 0 for value in size_multi)
+                            or type(numeric_count) is not int
+                            or not 1 <= numeric_count <= 4096):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint SolverSequence count/identity is malformed at {stage}",
+                        )
+                    solver_identity = {
+                        "solution": solution_tag,
+                        "solution_type": solution_type,
+                        "sequence_type": sequence_type,
+                        "attached": attached,
+                        "study": study,
+                        "get_size": list(size),
+                        "get_size_multi": list(size_multi),
+                        "get_nu_sol": numeric_count,
+                    }
+
+                    def _verify_solution_count(solution_count: int) -> None:
+                        if (size[1] != solution_count
+                                or list(size_multi) != [1, solution_count]
+                                or numeric_count != solution_count):
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                                f"EvalPoint numeric count differs across SolverSequence witnesses at {stage}",
+                                details={"stage": stage, "publish_allowed": False},
+                            )
+
+                    outer_indices = (
+                        solution_binding.get("outer_indices")
+                        if isinstance(solution_binding, Mapping) else None
+                    )
+                    inner_by_outer = (
+                        solution_binding.get("inner_indices_by_outer")
+                        if isinstance(solution_binding, Mapping) else None
+                    )
+                    if (not isinstance(solution_binding, Mapping)
+                            or solution_binding.get("pair_mapping_complete") is not True
+                            or not isinstance(outer_indices, Sequence)
+                            or isinstance(outer_indices, (str, bytes))
+                            or len(outer_indices) != 1
+                            or type(outer_indices[0]) is not int
+                            or outer_indices[0] < 1
+                            or not isinstance(inner_by_outer, Mapping)):
+                        solution_binding = None
+
+                    if isinstance(solution_binding, Mapping):
+                        outer_index = outer_indices[0]
+                        inner_indices = inner_by_outer.get(outer_index)
+                        if inner_indices is None:
+                            inner_indices = inner_by_outer.get(str(outer_index))
+                        if (not isinstance(inner_indices, Sequence)
+                                or isinstance(inner_indices, (str, bytes))
+                                or not inner_indices
+                                or any(type(index) is not int or index < 1 for index in inner_indices)
+                                or len(set(inner_indices)) != len(inner_indices)):
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                                f"EvalPoint inner solution count is unavailable at {stage}",
+                            )
+                        solution_count = len(inner_indices)
+                        if solution_count > 4096:
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                                f"EvalPoint solution count exceeds the bounded direct-read limit at {stage}",
+                            )
+                        _verify_solution_count(solution_count)
+                        pairs = solution_binding.get("solnum_pairs")
+                        if (not isinstance(pairs, Sequence)
+                                or isinstance(pairs, (str, bytes))
+                                or len(pairs) != solution_count):
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                                f"EvalPoint solution pair count differs from its inner axis at {stage}",
+                            )
+                        count_identity = _count_only_identity_snapshot(
+                            dataset_binding, None, requested_roi_selection=roi_identity,
+                        )
+                        axes_identity = {
+                            name: solution_binding.get(name)
+                            for name in (
+                                "outer_indices", "inner_indices", "inner_indices_by_outer",
+                                "solnum_pairs", "solnum_by_pair", "parameter_names_by_pair",
+                                "parameter_values_by_pair", "parameter_units_by_pair",
+                                "level_names", "pair_mapping_complete", "read_errors",
+                            )
+                        }
+                        return solution_count, {
+                            "source": "verified_single_outer_SolutionInfo_mapping",
+                            "count_identity": count_identity,
+                            "solver_sequence": solver_identity,
+                            "solution_axes": axes_identity,
+                        }, solution_node
+
+                    count_observation = _single_stored_solution_count_observation(
+                        model, dataset_binding, solution_tag,
+                        _solution_node=solution_node, _solution_info=solution_info,
+                        _study_collection=_direct_study_collection(model, handle_context),
+                    )
+                    _raise_dataset_binding_unknown(count_observation)
+                    solver_observation = count_observation.get("observation")
+                    if isinstance(solver_observation, Mapping):
+                        _raise_dataset_binding_unknown(solver_observation)
+                    if not _has_bounded_count_only_witness(count_observation):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint has neither a complete single-outer SolutionInfo mapping nor a bounded numeric-count witness at {stage}",
+                        )
+                    solution_count = int(count_observation["numeric_solution_count"])
+                    _verify_solution_count(solution_count)
+                    return solution_count, {
+                        "source": "verified_bounded_numeric_count",
+                        "count_identity": _count_only_identity_snapshot(
+                            dataset_binding, count_observation,
+                            requested_roi_selection=roi_identity,
+                        ),
+                        "solver_sequence": solver_identity,
+                    }, solution_node
+
+                def _evalpoint_binding_snapshot(
+                    stage: str,
+                    expected_binding: Mapping[str, Any] | None = None,
+                ) -> dict[str, Any]:
+                    actual_type = _call(node, "getType")
+                    if actual_type != "EvalPoint":
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_DRIFT",
+                            f"EvalPoint type changed or became unreadable at {stage}",
+                        )
+                    feature_properties = _direct_binding_properties(node, stage)
+                    dataset_tag = _direct_numerical_dataset_tag(feature_properties, stage)
+                    if dataset_tag is None:
+                        if expected_binding is not None and expected_binding.get("dataset") is not None:
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_DRIFT",
+                                f"EvalPoint dataset changed at {stage}",
+                                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                            )
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint dataset readback is unavailable at {stage}",
+                        )
+
+                    def _string_array(value: Any, name: str) -> list[str]:
+                        if type(value) is str:
+                            return [value]
+                        if (isinstance(value, Sequence)
+                                and not isinstance(value, (str, bytes, Mapping))
+                                and all(type(item) is str for item in value)):
+                            return list(value)
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint {name} readback is not a string array at {stage}",
+                        )
+
+                    expressions = _string_array(
+                        _call(node, "getStringArray", "expr"), "expression",
+                    )
+                    units = _string_array(
+                        _call(node, "getStringArray", "unit"), "unit",
+                    )
+
+                    if expected_binding is None:
+                        handle_context = _direct_binding_handle_context(
+                            model, results_collection=results,
+                            numerical_collection=numerical_list,
+                        )
+                        dataset_binding = _resolve_dataset_binding(
+                            _DirectDatasetResolverModelView(model, handle_context), dataset_tag,
+                        )
+                        _raise_dataset_binding_unknown(dataset_binding)
+                    else:
+                        handle_context = expected_binding.get("_handle_context")
+                        dataset_binding = expected_binding.get("_resolved_dataset_binding")
+                        if not isinstance(handle_context, dict) or not isinstance(dataset_binding, Mapping):
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_UNVERIFIED",
+                                f"EvalPoint retained binding handles are unavailable at {stage}",
+                                details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                            )
+                    _direct_numerical_feature_witness(node, tag, handle_context, stage)
+                    prior_dataset = (expected_binding.get("dataset_binding")
+                                     if isinstance(expected_binding, Mapping) else None)
+                    prior_nodes = prior_dataset.get("dataset_nodes") if isinstance(prior_dataset, Mapping) else None
+                    source_witness = _direct_dataset_chain_witness(
+                        model, dataset_binding, handle_context, stage, previous_nodes=prior_nodes,
+                    )
+                    dataset_nodes = source_witness["dataset_nodes"]
+                    dataset_anchors = source_witness["dataset_anchors"]
+                    if expected_binding is not None and (
+                            expressions != expected_binding.get("expressions")
+                            or units != expected_binding.get("units")):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_DRIFT",
+                            f"EvalPoint expression or unit changed at {stage}",
+                            details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                        )
+                    if not expressions or any(not expression for expression in expressions):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint expression readback is empty at {stage}",
+                        )
+                    if len(units) != len(expressions):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint units cannot be aligned to its expressions at {stage}",
+                        )
+
+                    if (not isinstance(dataset_binding, Mapping)
+                            or dataset_binding.get("binding_complete") is not True
+                            or dataset_binding.get("dataset") != dataset_tag
+                            or not isinstance(dataset_binding.get("dataset_type"), str)
+                            or not dataset_binding.get("dataset_type")):
+                        if expected_binding is not None:
+                            if dataset_tag != expected_binding.get("dataset"):
+                                raise ExecutionContractError(
+                                    "NATIVE_RESULT_BINDING_DRIFT",
+                                    f"EvalPoint dataset changed at {stage}",
+                                    details={"stage": stage, "publish_allowed": False}, stage="post_dispatch",
+                                )
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint dataset binding is incomplete at {stage}",
+                        )
+                    try:
+                        selection_node = _call(node, "selection")
+                        roi_geometry = _call(selection_node, "geom")
+                        roi_dimension = _call(selection_node, "dim")
+                        roi_named = _call(selection_node, "named")
+                        roi_entities = require_entity_id_array(
+                            _call(selection_node, "entities"),
+                            "EvalPoint.selection().entities()",
+                            allow_empty=False,
+                        )
+                        roi_inheriting = _call(selection_node, "isInheriting")
+                    except Exception as exc:
+                        _raise_preserved_unknown_native_failure(exc)
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint ROI could not be read at {stage}",
+                        ) from exc
+                    if (type(dataset_binding.get("component")) is not str
+                            or not dataset_binding.get("component")
+                            or type(dataset_binding.get("geometry")) is not str
+                            or not dataset_binding.get("geometry")
+                            or type(roi_dimension) is not int
+                            or roi_dimension != 0
+                            or (roi_named is not None and type(roi_named) is not str)
+                            or type(roi_inheriting) is not bool):
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint ROI identity is incomplete or differs from its dataset at {stage}",
+                            details={"stage": stage, "publish_allowed": False},
+                        )
+                    if roi_geometry != dataset_binding.get("geometry"):
+                        expected_roi = (
+                            expected_binding.get("roi_identity")
+                            if isinstance(expected_binding, Mapping) else None
+                        )
+                        if (isinstance(expected_roi, Mapping)
+                                and type(roi_geometry) is str
+                                and roi_geometry != expected_roi.get("geometry")):
+                            raise ExecutionContractError(
+                                "NATIVE_RESULT_BINDING_DRIFT",
+                                f"EvalPoint ROI geometry changed at {stage}",
+                                details={"stage": stage, "publish_allowed": False},
+                            )
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_UNVERIFIED",
+                            f"EvalPoint ROI identity differs from its dataset at {stage}",
+                            details={"stage": stage, "publish_allowed": False},
+                        )
+                    roi_identity = {
+                        "component": dataset_binding["component"],
+                        "geometry": roi_geometry,
+                        "entity_dimension": roi_dimension,
+                        "named": roi_named,
+                        "entities": sorted(roi_entities),
+                        "is_inheriting": roi_inheriting,
+                    }
+                    solution_count, solution_identity, solution_anchor = _evalpoint_solution_snapshot(
+                        dataset_binding, roi_identity, stage, expected_binding,
+                        solution_node=source_witness["solution_node"],
+                        handle_context=handle_context,
+                    )
+                    dataset_identity = {
+                        key: dataset_binding.get(key)
+                        for key in (
+                            "dataset", "dataset_type", "solution", "component", "geometry",
+                            "dataset_chain", "dataset_edges", "properties",
+                        )
+                    }
+                    dataset_identity["dataset_nodes"] = dataset_nodes
+                    return {
+                        "type": actual_type,
+                        "dataset": dataset_tag,
+                        "dataset_binding": dataset_identity,
+                        "expressions": expressions,
+                        "units": units,
+                        "roi_identity": roi_identity,
+                        "solution_count": solution_count,
+                        "solution_identity": solution_identity,
+                        "_solution_anchor": source_witness["solution_anchor"],
+                        "_dataset_anchors": dataset_anchors,
+                        "_resolved_dataset_binding": dataset_binding,
+                        "_handle_context": handle_context,
+                    }
+
+                def _require_evalpoint_binding_match(
+                    current: Mapping[str, Any],
+                    expected: Mapping[str, Any],
+                    stage: str,
+                ) -> None:
+                    if current.get("solution_count") != expected.get("solution_count"):
+                        raise ExecutionContractError(
+                            "SOLUTION_COUNT_DRIFT",
+                            f"EvalPoint solution count changed at {stage}",
+                            details={"stage": stage, "publish_allowed": False},
+                        )
+                    expected_solution_identity = expected.get("solution_identity")
+                    if (isinstance(expected_solution_identity, Mapping)
+                            and expected_solution_identity.get("source") == "verified_bounded_numeric_count"
+                            and all(current.get(key) == expected.get(key) for key in (
+                                "type", "dataset", "expressions", "units", "roi_identity",
+                            ))
+                            and current.get("solution_identity") != expected_solution_identity):
+                        raise ExecutionContractError(
+                            "SOLUTION_COUNT_DRIFT",
+                            f"EvalPoint count-only dataset or solution identity changed at {stage}",
+                            details={"stage": stage, "publish_allowed": False},
+                            stage="post_dispatch",
+                        )
+                    current_public = {key: value for key, value in current.items() if not key.startswith("_")}
+                    expected_public = {key: value for key, value in expected.items() if not key.startswith("_")}
+                    if current_public != expected_public:
+                        raise ExecutionContractError(
+                            "NATIVE_RESULT_BINDING_DRIFT",
+                            f"EvalPoint dataset, ROI, expression, unit, or solution identity changed at {stage}",
+                            details={"stage": stage, "publish_allowed": False},
+                        )
+
+                binding_before_run = _evalpoint_binding_snapshot("before run")
+                if len(binding_before_run["expressions"]) != 1:
+                    raise ExecutionContractError(
+                        "POINT_IDENTITY_UNVERIFIED",
+                        "multi-expression EvalPoint output is withheld because no reliable ordered point identity is available",
+                        details={"point_identity_witness": "UNAVAILABLE", "publish_allowed": False},
+                    )
+
+                _call(node, "run")
+                binding_after_run = _evalpoint_binding_snapshot(
+                    "after run", expected_binding=binding_before_run,
+                )
+                _require_evalpoint_binding_match(
+                    binding_after_run, binding_before_run, "after run",
+                )
+
+                # The post-run snapshot is also the pre-read baseline. The
+                # next native operation is isComplex(), followed by the
+                # retained pre_getdata_check immediately before each payload
+                # getter, so another full snapshot here would duplicate the
+                # same boundary without adding an observation.
+                read_stages = iter(("before real getter", "before imaginary getter"))
+
+                def _verify_evalpoint_before_component_read() -> None:
+                    stage = next(read_stages, "before additional component getter")
+                    current = _evalpoint_binding_snapshot(
+                        stage, expected_binding=binding_before_run,
+                    )
+                    _require_evalpoint_binding_match(
+                        current, binding_before_run, stage,
+                    )
+
+                raw_real, raw_imag, is_complex, raw_layout = _feature_components(
+                    node,
+                    feature_kind="EvalPoint",
+                    num_expressions=1,
+                    pre_getdata_check=_verify_evalpoint_before_component_read,
+                    # A selected-entity count says nothing about EvalPoint's
+                    # ordered numeric sample axis. No current witness binds
+                    # the separate real/imaginary reads to point identities.
+                )
+                binding_after_read = _evalpoint_binding_snapshot(
+                    "after numeric read", expected_binding=binding_before_run,
+                )
+                _require_evalpoint_binding_match(
+                    binding_after_read, binding_before_run, "after numeric read",
+                )
+                real_shape = _validate_direct_numerical_components(
+                    raw_real,
+                    layout=raw_layout,
+                    num_expressions=1,
+                    label="EvalPoint real component",
+                )
+                if real_shape[1] != binding_before_run["solution_count"]:
+                    raise ExecutionContractError(
+                        "FIELD_ARRAY_SHAPE_MISMATCH",
+                        "EvalPoint numeric solution columns differ from the verified selection",
+                    )
+                if is_complex:
+                    if raw_imag is None:
+                        raise ExecutionContractError("COMPLEX_DATA_ERROR", "complex EvalPoint has no imaginary component")
+                    imag_shape = _validate_direct_numerical_components(
+                        raw_imag,
+                        layout=raw_layout,
+                        num_expressions=1,
+                        label="EvalPoint imaginary component",
+                    )
+                    if imag_shape != real_shape:
+                        raise ExecutionContractError("COMPLEX_DATA_ERROR", "EvalPoint real and imaginary shapes differ")
+                elif raw_imag is not None:
+                    raise ExecutionContractError("COMPLEX_DATA_ERROR", "real EvalPoint unexpectedly returned imaginary data")
+                if is_complex:
+                    data = raw_real
+                    imaginary_data = raw_imag
+                else:
+                    # Keep the legacy point-row/solution-column matrix while
+                    # retaining numeric cells for a real-only result.
+                    data = [
+                        [
+                            raw_real[0][solution_index][point_index]
+                            for solution_index in range(real_shape[1])
+                        ]
+                        for point_index in range(real_shape[2])
+                    ]
+                    imaginary_data = None
+            elif (dataset_collection := _result_dataset_collection_exposed(results)) is not None:
+                binding_before_run = _direct_numerical_binding_snapshot(
+                    model, node, feature_type, "before run", feature_tag=tag,
+                    results_collection=results, numerical_collection=numerical_list,
+                    dataset_collection=dataset_collection,
+                )
+                _call(node, "run")
+                _direct_numerical_binding_snapshot(
+                    model, node, feature_type, "after run", binding_before_run, feature_tag=tag,
+                )
+
+                def _verify_direct_component_binding() -> None:
+                    _direct_numerical_binding_snapshot(
+                        model, node, feature_type, "before component read", binding_before_run, feature_tag=tag,
+                    )
+
+                expressions = binding_before_run["expressions"]
+
+                def _verify_direct_real_payload(payload: Any, layout: str) -> tuple[int, ...]:
+                    shape = _validate_direct_numerical_components(
+                        payload, layout=layout, num_expressions=len(expressions),
+                        label=f"{feature_type} real component",
+                    )
+                    selected_solution_count = binding_before_run["solution_counts"].get("selected")
+                    if (type(selected_solution_count) is int
+                            and shape[1] != selected_solution_count):
+                        raise ExecutionContractError(
+                            "FIELD_ARRAY_SHAPE_MISMATCH",
+                            f"{feature_type} solution axis differs from the verified selection",
+                        )
+                    return shape
+
+                raw_real, raw_imag, is_complex, raw_layout = _feature_components(
+                    node,
+                    feature_kind=feature_type,
+                    num_expressions=len(expressions),
+                    pre_getdata_check=_verify_direct_component_binding,
+                    real_payload_guard=_verify_direct_real_payload,
+                )
+                _direct_numerical_binding_snapshot(
+                    model, node, feature_type, "after component read", binding_before_run, feature_tag=tag,
+                )
+                real_shape = _verify_direct_real_payload(raw_real, raw_layout)
+                if is_complex:
+                    if raw_imag is None:
+                        raise ExecutionContractError(
+                            "COMPLEX_DATA_ERROR",
+                            f"{feature_type} is complex but has no imaginary component",
+                        )
+                    imag_shape = _validate_direct_numerical_components(
+                        raw_imag,
+                        layout=raw_layout,
+                        num_expressions=len(expressions),
+                        label=f"{feature_type} imaginary component",
+                    )
+                    if imag_shape != real_shape:
+                        raise ExecutionContractError(
+                            "COMPLEX_DATA_ERROR",
+                            f"{feature_type} real and imaginary shapes differ",
+                        )
+                elif raw_imag is not None:
+                    raise ExecutionContractError(
+                        "COMPLEX_DATA_ERROR",
+                        f"{feature_type} returned imaginary values with a real complex-status flag",
+                    )
+                data = raw_real
+                imaginary_data = raw_imag if is_complex else None
+            else:
+                # Keep the established fake-model path when its result
+                # collection does not expose dataset entities. Such adapters
+                # cannot provide stable chain/solver witnesses; still bind
+                # every read to the node-local type, data, expr and unit
+                # observations that the adapter does expose.
+                node_binding_before_run = _direct_numerical_node_snapshot(
+                    node, feature_type, "before run", model=model,
+                    results=results, feature_tag=tag,
+                )
+                _call(node, "run")
+                _direct_numerical_node_snapshot(
+                    node, feature_type, "after run", node_binding_before_run,
+                    model=model, results=results, feature_tag=tag,
+                )
+
+                def _verify_direct_node_binding_before_getdata() -> None:
+                    _direct_numerical_node_snapshot(
+                        node, feature_type, "before component read", node_binding_before_run,
+                        model=model, results=results, feature_tag=tag,
+                    )
+
+                expressions = node_binding_before_run["expressions"]
+                raw_real, raw_imag, is_complex, raw_layout = _feature_components(
+                    node,
+                    feature_kind=feature_type,
+                    num_expressions=len(expressions),
+                    pre_getdata_check=_verify_direct_node_binding_before_getdata,
+                )
+                _direct_numerical_node_snapshot(
+                    node, feature_type, "after component read", node_binding_before_run,
+                    model=model, results=results, feature_tag=tag,
+                )
+                real_shape = _validate_direct_numerical_components(
+                    raw_real,
+                    layout=raw_layout,
+                    num_expressions=len(expressions),
+                    label=f"{feature_type} real component",
+                )
+                if is_complex:
+                    if raw_imag is None:
+                        raise ExecutionContractError(
+                            "COMPLEX_DATA_ERROR",
+                            f"{feature_type} is complex but has no imaginary component",
+                        )
+                    imag_shape = _validate_direct_numerical_components(
+                        raw_imag,
+                        layout=raw_layout,
+                        num_expressions=len(expressions),
+                        label=f"{feature_type} imaginary component",
+                    )
+                    if imag_shape != real_shape:
+                        raise ExecutionContractError(
+                            "COMPLEX_DATA_ERROR",
+                            f"{feature_type} real and imaginary shapes differ",
+                        )
+                elif raw_imag is not None:
+                    raise ExecutionContractError(
+                        "COMPLEX_DATA_ERROR",
+                        f"{feature_type} returned imaginary values with a real complex-status flag",
+                    )
+                data = raw_real
+                imaginary_data = raw_imag if is_complex else None
+            try:
+                json_payload = {"data": data}
+                if is_complex:
+                    json_payload["imaginary"] = imaginary_data
+                json.dumps(json_payload, allow_nan=False)
+            except (TypeError, ValueError, OverflowError):
+                return {
+                    "action": action,
+                    "tag": tag,
+                    "path": canonical,
+                    "status": {
+                        "ok": False,
+                        "execution_state_unknown": False,
+                        "engine_error": {
+                            "code": "INVALID_JSON_RESULT",
+                            "message": "numerical feature result is not finite JSON",
+                        },
+                    },
+                }
+            response = {"action": action, "tag": tag, "path": canonical, "data": data,
+                        "status": {"ok": True, "execution_state_unknown": False}}
+            if is_complex:
+                response.update({"is_complex": True, "imaginary": imaginary_data})
+            return response
         except Exception as exc:
+            known_direct_refusal = _is_known_direct_numerical_refusal(exc)
+            getter_failure = getattr(exc, _NUMERICAL_GETTER_FAILURE_ATTR, None)
+            failure_code = (
+                getter_failure.get("failure_code")
+                if isinstance(getter_failure, Mapping)
+                else None
+            )
+            unknown_state = _worker_failure_unknown(exc)
+            worker_code = _worker_failure_code(exc) or error_code_of(exc) or getattr(exc, "code", None)
+            from ._java_worker import JavaWorkerError, JavaWorkerTimeout
+            seen: set[int] = set()
+            cause: BaseException | None = exc
+            java_worker_failure = False
+            while cause is not None and id(cause) not in seen:
+                seen.add(id(cause))
+                if isinstance(cause, (JavaWorkerError, JavaWorkerTimeout)):
+                    java_worker_failure = True
+                    break
+                cause = cause.__cause__
+            if unknown_state and (java_worker_failure or worker_code in (None, "EXECUTION_STATE_UNKNOWN")):
+                error_code = "EXECUTION_STATE_UNKNOWN"
+            elif unknown_state:
+                # Keep the original structured code for concrete synthetic
+                # adapters while retaining execution_state_unknown=True below.
+                error_code = worker_code
+            else:
+                error_code = (
+                    failure_code if isinstance(failure_code, str) and failure_code
+                    else getattr(exc, "code", "ENGINE_CALL_FAILED")
+                )
+            engine_error = {
+                "code": error_code,
+                "message": ("numerical feature result is not finite JSON"
+                            if error_code == "INVALID_JSON_RESULT" else str(exc)),
+            }
             return {"action": action, "tag": tag, "path": canonical,
-                    "status": {"ok": False, "execution_state_unknown": True,
-                               "engine_error": {"code": getattr(exc, "code", "ENGINE_CALL_FAILED"), "message": str(exc)}}}
+                    "status": {"ok": False, "execution_state_unknown": not known_direct_refusal,
+                               "engine_error": engine_error}}
     try:
         _call(owner, "remove", tag)
     except Exception as exc:
@@ -11751,6 +15247,193 @@ def result_field_export(worker: Any, model_tag: str, arguments: Mapping[str, Any
     return store.export_field_data(
         str(planned_destination), eval_res, fmt=fmt, allow_overwrite=overwrite
     )
+
+
+class _QuarantineReturnedResult(Exception):
+    """Carry a returned failure envelope through lease exit without changing it."""
+
+    def __init__(self, result: Any) -> None:
+        super().__init__("result lease must quarantine returned failure or UNKNOWN data")
+        self.result = result
+
+
+def _validate_result_lease_data(result: Any) -> None:
+    """Reject Worker proxies and non-JSON values before a result lease can release."""
+    from ._java_worker import RemoteJava
+
+    active: set[int] = set()
+
+    def visit(value: Any) -> None:
+        if isinstance(value, RemoteJava):
+            raise ExecutionContractError(
+                "INVALID_JSON_RESULT",
+                "result output contains a RemoteJava proxy instead of JSON data",
+            )
+        if value is None or type(value) in (str, bool, int):
+            return
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise ExecutionContractError(
+                    "INVALID_JSON_RESULT", "result output contains a non-finite number",
+                )
+            return
+        if isinstance(value, Mapping):
+            marker = id(value)
+            if marker in active:
+                raise ExecutionContractError(
+                    "INVALID_JSON_RESULT", "result output contains a cyclic mapping",
+                )
+            active.add(marker)
+            try:
+                for key, child in value.items():
+                    if type(key) is not str:
+                        raise ExecutionContractError(
+                            "INVALID_JSON_RESULT", "result output mapping keys must be strings",
+                        )
+                    visit(child)
+            finally:
+                active.remove(marker)
+            return
+        if isinstance(value, (list, tuple)):
+            marker = id(value)
+            if marker in active:
+                raise ExecutionContractError(
+                    "INVALID_JSON_RESULT", "result output contains a cyclic sequence",
+                )
+            active.add(marker)
+            try:
+                for child in value:
+                    visit(child)
+            finally:
+                active.remove(marker)
+            return
+        raise ExecutionContractError(
+            "INVALID_JSON_RESULT", "result output contains a non-JSON value",
+        )
+
+    visit(result)
+
+
+def _result_lease_output_requires_quarantine(result: Any) -> bool:
+    """Recognize structured UNKNOWN and returned failure envelopes recursively."""
+    from ._java_worker import _structured_worker_unknown
+
+    if _structured_worker_unknown(result):
+        return True
+
+    def visit_history(value: Any) -> bool:
+        """Safety signals that stay live even inside expected diagnostic records."""
+        if isinstance(value, Mapping):
+            if (value.get("cleanup_failed") is True
+                    or any(value.get(key) is True for key in (
+                        "execution_state_unknown", "engine_state_unknown"))):
+                return True
+            for key in ("status", "verification_status", "solve_status", "acceptance_status"):
+                state = value.get(key)
+                if isinstance(state, str) and state.strip().upper() in {
+                        "FAILED", "FAILURE", "ERROR", "PARTIAL", "BLOCKED",
+                        "NOT_RUN", "UNKNOWN"}:
+                    return True
+            return any(visit_history(child) for child in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(visit_history(child) for child in value)
+        return False
+
+    def visit(value: Any, below_success: bool = False) -> bool:
+        if isinstance(value, Mapping):
+            if (any(value.get(key) is False for key in ("ok", "success"))
+                    or value.get("cleanup_failed") is True):
+                return True
+            for key in ("error", "engine_error", "failure"):
+                error = value.get(key)
+                if error is not None and error != "" and error != [] and error != {} and error is not False:
+                    return True
+            for key in ("failed", "read_errors", "errors"):
+                failures = value.get(key)
+                if failures is not None and failures != [] and failures != {} and failures != "":
+                    return True
+            for key in ("status", "verification_status", "solve_status", "acceptance_status"):
+                state = value.get(key)
+                if isinstance(state, str):
+                    normalized = state.strip().upper()
+                    if normalized in {"FAILED", "FAILURE", "ERROR", "PARTIAL", "BLOCKED", "NOT_RUN"}:
+                        return True
+                    # Scientific provenance may legitimately be unverified
+                    # while the Worker execution and cleanup remain known.
+                    # Keep UNKNOWN quarantined on every status field, including
+                    # solve_status; UNVERIFIED alone is not a handle-lifetime
+                    # failure.
+                    if normalized == "UNKNOWN":
+                        return True
+            # A resolved, explicitly successful row keeps its parameter- and
+            # EvalGlobal-evaluation attempt records as historical evidence:
+            # their ok:false/error entries are expected non-fatal diagnostics
+            # wherever they nest below that successful row.  Safety-critical
+            # signals (cleanup_failed, execution/engine state unknown, UNKNOWN
+            # status) still quarantine from inside those records.
+            below_success = below_success or (
+                value.get("ok") is True or value.get("success") is True
+                or any(isinstance(value.get(key), str)
+                       and str(value.get(key)).strip().upper() in {"SUCCESS", "SUCCEEDED", "OK"}
+                       for key in ("status", "solve_status"))
+            )
+            for key, child in value.items():
+                if below_success and key in {
+                        "attempt", "attempts", "attempted_evalglobal",
+                        "expression_evaluator_attempts"}:
+                    if visit_history(child):
+                        return True
+                    continue
+                if visit(child, below_success):
+                    return True
+            return False
+        if isinstance(value, (list, tuple)):
+            # A successful envelope does not vouch for entries collected in a
+            # list: each row must state its own success before its attempt
+            # history is read as non-fatal evidence.
+            return any(visit(child, False) for child in value)
+        return False
+
+    return visit(result)
+
+
+def _with_result_handle_lease(worker: Any, callback):
+    """Lease a complete public result call and quarantine failures before return."""
+    from ._java_worker import PersistentJavaWorker, handle_lease
+
+    if type(worker) is not PersistentJavaWorker:
+        return callback()
+    try:
+        with handle_lease(worker):
+            result = callback()
+            _validate_result_lease_data(result)
+            if _result_lease_output_requires_quarantine(result):
+                raise _QuarantineReturnedResult(result)
+    except _QuarantineReturnedResult as signal:
+        return signal.result
+    return result
+
+
+def _lease_public_result(function):
+    """Apply the direct-call lease without replacing nested result identities."""
+
+    @wraps(function)
+    def leased(worker, model_tag, arguments, *args, **kwargs):
+        return _with_result_handle_lease(
+            worker,
+            lambda: function(worker, model_tag, arguments, *args, **kwargs),
+        )
+
+    return leased
+
+
+# Direct users and managed dispatch both enter leases. The Worker lease nests
+# by identity, so a returned failure/UNKNOWN also quarantines the outer owner.
+# The ticket must bind the same wrapped function that the dispatcher calls.
+result_evaluate = _lease_public_result(result_evaluate)
+result_at_points = _lease_public_result(result_at_points)
+_BUILTIN_RESULT_AT_POINTS = result_at_points
+result_numerical_manage = _lease_public_result(result_numerical_manage)
 
 
 

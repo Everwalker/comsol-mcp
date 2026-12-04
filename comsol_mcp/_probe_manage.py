@@ -139,6 +139,18 @@ def _safe_tags(container: Any) -> list[str]:
 
 def _optional_call(node: Any, method: str, *args: Any) -> tuple[bool, Any, dict[str, Any] | None]:
     """Read an optional COMSOL method without turning absence into data."""
+    if type(method) is not str:
+        return False, None, {"code": "API_UNSUPPORTED", "message": "unsupported optional probe",
+                             "allowlist_entry_required": None, "execution_state_unknown": False}
+    if method not in {
+        "getString", "getBoolean", "getInt", "getDouble", "getStringArray", "getIntArray",
+        "getDoubleArray", "getStringMatrix", "getIntMatrix", "getDoubleMatrix", "model",
+        "getColumnHeaders", "getReal", "getTableData", "getImag", "isComplex", "getRowHeaders",
+        "getFrequencyValues", "getFrequencies", "getFrequency", "getParameterValues",
+        "getParameters", "getPVals",
+    }:
+        return False, None, {"code": "API_UNSUPPORTED", "message": "unsupported optional probe",
+                             "allowlist_entry_required": None, "execution_state_unknown": False}
     probe = call_probe(node, method, *args)
     if probe["ok"]:
         return True, probe["value"], None

@@ -203,6 +203,17 @@ def _remove_short_owned_temp_root(tmp_root: Path, owned_root: Path) -> None:
     shutil.rmtree(owned_root)
 
 
+def _remove_short_prepared_run(tmp_root: Path, run_root: Path) -> None:
+    if (run_root.parent.parent.resolve(strict=True) != tmp_root.resolve(strict=True)
+            or run_root.parent.name != "6.4" or run_root.is_symlink()
+            or not run_root.is_dir() or run_root.resolve(strict=True) != run_root):
+        raise AssertionError("refusing to remove a changed prepared test run")
+    for path in (run_root, *run_root.rglob("*")):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise AssertionError("refusing to remove a prepared run containing a special path")
+    shutil.rmtree(run_root)
+
+
 def _patch_prepare_environment(monkeypatch):
     monkeypatch.setattr(runner.platform, "system", lambda: "Windows")
     monkeypatch.setenv("COMSOL_MCP_TOOL_PROFILE", "full")
@@ -1020,7 +1031,8 @@ def _run_solve_readback(tmp_path, monkeypatch, *, solve_fault=None, unknown_on=N
     return plan, state, fake, report
 
 
-def _prepare_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_on=None):
+def _prepare_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_on=None,
+                           event_padding_total=None):
     _patch_isolation(monkeypatch)
     plan = _plan(tmp_path, mode=runner.INITIAL_STAGE_MODE)
     fixture = None
@@ -1044,6 +1056,7 @@ def _prepare_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_o
                 "queue_timeout_s": 30, "execution_timeout_s": 240,
                 "rpc_timeout_s": runner.RPC_WAIT_S,
             },
+            event_padding_total=event_padding_total,
         )
         if fixture.get("defined", {}).get("success") is not True:
             raise AssertionError(f"initial-stage producer fixture definition failed: {fixture.get('defined')}")
@@ -1084,9 +1097,11 @@ def _prepare_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_o
     return plan, state, fake
 
 
-def _run_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_on=None):
+def _run_initial_stage(tmp_path, monkeypatch, *, stage_fault=None, unknown_on=None,
+                       event_padding_total=None):
     plan, state, fake = _prepare_initial_stage(
         tmp_path, monkeypatch, stage_fault=stage_fault, unknown_on=unknown_on,
+        event_padding_total=event_padding_total,
     )
     report = asyncio.run(runner.run_metadata_protocol(
         runner._MCPCalls(fake), plan, state, clock=lambda: 100.0, preflight=lambda: [],
@@ -1170,8 +1185,19 @@ def test_initial_stage_public_route_accepts_only_scoped_saved_output(tmp_path, m
     assert receipt_path.stat().st_size <= runner.W21_FIELD_READBACK_MAX_JSON_BYTES
     assert json.loads(receipt_path.read_text(encoding="utf-8")) == report
     stage = report["initial_stage"]
+    compact_terminal = stage["stage_run"]["terminal_response"]
+    assert compact_terminal["data"]["initial_output_acceptance"]["native_evidence"] == (
+        runner._initial_stage_reference(
+            runner.INITIAL_STAGE_NATIVE_EVIDENCE_REFERENCE,
+            report["initial_stage_acceptance"]["native_evidence"],
+        )
+    )
+    terminal = runner._initial_stage_terminal_acceptance_evidence_reference(
+        compact_terminal,
+        evidence=report["initial_stage_acceptance"]["native_evidence"], restore=True,
+    )
     terminal = runner._initial_stage_terminal_evidence_reference(
-        stage["stage_run"]["terminal_response"], restore=True,
+        terminal, restore=True,
     )
     assert terminal == fixture["result"]
     assert stage["stage_run"]["terminal_response_sha256"] == runner.sha256_value(terminal)
@@ -1180,9 +1206,1301 @@ def test_initial_stage_public_route_accepts_only_scoped_saved_output(tmp_path, m
     )
 
 
+def test_initial_stage_oversized_acceptance_is_refused_before_mutation_and_cleans_up(
+        tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    state_limit = 1024 * 1024
+    monkeypatch.setattr(runner, "W21_DURABLE_STATE_MAX_JSON_BYTES", state_limit)
+    original_validate = runner._validate_initial_stage_acceptance
+    injected = {}
+
+    def oversized_acceptance_after_validation(*args, **kwargs):
+        acceptance = original_validate(*args, **kwargs)
+        acceptance["synthetic_test_padding"] = "x" * (state_limit + 64 * 1024)
+        injected["acceptance"] = acceptance
+        return acceptance
+
+    monkeypatch.setattr(
+        runner, "_validate_initial_stage_acceptance", oversized_acceptance_after_validation,
+    )
+
+    with pytest.raises(
+            runner.RunnerError,
+            match="durable state exceeds the frozen 32 MiB JSON byte limit"):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+
+    assert len(injected["acceptance"]["synthetic_test_padding"]) > state_limit
+    persisted = json.loads(state.path.read_text(encoding="utf-8"))
+    assert persisted["status"] == "FAILED"
+    assert persisted["failure"] == "deterministic refusal; no implicit replay"
+    assert persisted["failure_cleanup"]["status"] == "CLEANUP_COMPLETE"
+    assert "initial_stage_acceptance" not in persisted
+    assert "initial_stage" not in persisted
+    assert state.path.stat().st_size <= state_limit
+    assert not state.path.with_name(state.path.name + ".pending").exists()
+
+    stage_run_calls = [params for action, params in fake.calls if action == "experiment.stage_run"]
+    assert len(stage_run_calls) == 1
+    stage_run = stage_run_calls[0]
+    frozen_operation = plan["initial_stage_operations"][1]
+    assert stage_run["operation_id"] == frozen_operation["operation_id"] == "experiment.stage_run"
+    assert stage_run["arguments"] == frozen_operation["arguments"]
+    assert stage_run["execution"]["request_id"] == plan["request_ids"]["stage_run"]
+    assert stage_run["execution"]["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+    durable_stage_run = persisted["actions"]["stage_run"]
+    assert durable_stage_run["status"] == "RESPONSE_RECORDED"
+    assert durable_stage_run["request_id"] == plan["request_ids"]["stage_run"]
+    assert durable_stage_run["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+    assert durable_stage_run["params_sha256"] == runner.sha256_value(stage_run)
+
+    actions = [action for action, _params in fake.calls]
+    assert actions.count("session.disconnect") == 1
+    assert actions.count("session.stop") == 1
+    assert persisted["actions"]["failure_cleanup.session_disconnect"]["request_id"] == (
+        plan["request_ids"]["failure_session_disconnect"]
+    )
+    assert persisted["actions"]["failure_cleanup.session_stop"]["request_id"] == (
+        plan["request_ids"]["failure_session_stop"]
+    )
+    assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
+
+
+def _watch_r38_cleanup_dispatches(plan, state, fake):
+    """Capture the durable state immediately before each fake cleanup call."""
+    snapshots = []
+    original_assert = fake._assert_pre_dispatch_intent
+    cleanup_ids = {
+        plan["request_ids"]["failure_session_disconnect"]: "failure_cleanup.session_disconnect",
+        plan["request_ids"]["failure_session_stop"]: "failure_cleanup.session_stop",
+    }
+
+    def capture(params):
+        original_assert(params)
+        request_id, idempotency_key = fake._identity_in_params(params)
+        action = cleanup_ids.get(request_id)
+        if action is not None:
+            snapshots.append({
+                "action": action,
+                "request_id": request_id,
+                "idempotency_key": idempotency_key,
+                "params": copy.deepcopy(params),
+                "state": json.loads(state.path.read_text(encoding="utf-8")),
+            })
+
+    fake._assert_pre_dispatch_intent = capture
+    return snapshots
+
+
+def _assert_r38_stage_identity(plan, fake, persisted, *, action, operation_id,
+                               dispatch_counter):
+    calls = [params for name, params in fake.calls if name == operation_id]
+    assert len(calls) <= 1
+    if not calls:
+        assert persisted.get(f"{dispatch_counter}_dispatch", 0) == 0
+        assert persisted.get(f"{dispatch_counter}_dispatch_possible", 0) == 0
+        prior = persisted.get("actions", {}).get(action)
+        assert prior is None or str(prior.get("status", "")).startswith("NOT_DISPATCHED")
+        return
+
+    params = calls[0]
+    frozen = next(row for row in plan["initial_stage_operations"]
+                  if row["operation_id"] == operation_id)
+    assert params["operation_id"] == frozen["operation_id"] == operation_id
+    assert params["arguments"] == frozen["arguments"]
+    assert params["execution"]["request_id"] == plan["request_ids"][action]
+    assert params["execution"]["idempotency_key"] == plan["idempotency_keys"][action]
+    durable = persisted["actions"][action]
+    assert durable["request_id"] == plan["request_ids"][action]
+    assert durable["idempotency_key"] == plan["idempotency_keys"][action]
+    assert durable["params_sha256"] == runner.sha256_value(params)
+    assert persisted[f"{dispatch_counter}_dispatch_possible"] == 1
+    assert persisted[f"{dispatch_counter}_dispatch"] in (0, 1)
+    assert persisted[f"{dispatch_counter}_dispatch_status"] in {
+        "RESPONSE_RECEIVED", "CONFIRMED",
+    }
+
+
+def _assert_r38_failed_run_and_cleanup(plan, state, fake, cleanup_snapshots):
+    persisted = json.loads(state.path.read_text(encoding="utf-8"))
+    assert state.value["status"] == persisted["status"] == "FAILED"
+    assert persisted.get("failure")
+    assert state.path.stat().st_size <= runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+    assert not state.path.with_name(state.path.name + ".pending").exists()
+    assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
+
+    _assert_r38_stage_identity(
+        plan, fake, persisted, action="stage_define", operation_id="experiment.stage_define",
+        dispatch_counter="stage_define",
+    )
+    _assert_r38_stage_identity(
+        plan, fake, persisted, action="stage_run", operation_id="experiment.stage_run",
+        dispatch_counter="stage_run",
+    )
+
+    acceptance = persisted.get("initial_stage_acceptance")
+    if acceptance is None:
+        assert "initial_stage_acceptance_sha256" not in persisted
+    else:
+        # A committed acceptance survives failure only as the same hash-bound
+        # record attached to the original stage_run dispatch.
+        assert persisted["initial_stage_acceptance_sha256"] == runner.sha256_value(acceptance)
+        assert persisted["stage_run_progress"]["request_id"] == plan["request_ids"]["stage_run"]
+        assert persisted["stage_run_progress"]["idempotency_key"] == (
+            plan["idempotency_keys"]["stage_run"]
+        )
+
+    calls = [name for name, _params in fake.calls]
+    if "session.connect" not in calls:
+        assert calls.count("session.disconnect") == calls.count("session.stop") == 0
+        assert persisted.get("failure_cleanup", {}).get("status") != "CLEANUP_COMPLETE"
+        assert cleanup_snapshots == []
+        return persisted
+
+    assert calls.count("session.disconnect") == calls.count("session.stop") == 1
+    assert {row["action"] for row in cleanup_snapshots} == {
+        "failure_cleanup.session_disconnect", "failure_cleanup.session_stop",
+    }
+    expected = {
+        "failure_cleanup.session_disconnect": (
+            "session.disconnect", "failure_session_disconnect", "DISCONNECT_INTENT",
+        ),
+        "failure_cleanup.session_stop": (
+            "session.stop", "failure_session_stop", "STOP_INTENT",
+        ),
+    }
+    for row in cleanup_snapshots:
+        operation, identity_key, cleanup_status = expected[row["action"]]
+        params = row["params"]
+        durable = row["state"]
+        assert row["request_id"] == plan["request_ids"][identity_key]
+        assert row["idempotency_key"] == plan["idempotency_keys"][identity_key]
+        assert params["operation_id"] == operation
+        assert params["arguments"]["request_id"] == row["request_id"]
+        assert params["arguments"]["idempotency_key"] == row["idempotency_key"]
+        assert params["execution"]["request_id"] == row["request_id"]
+        assert params["execution"]["idempotency_key"] == row["idempotency_key"]
+        assert durable["status"] == "FAILED"
+        assert durable.get("failure")
+        assert durable["failure_cleanup"]["status"] == cleanup_status
+        if operation == "session.stop":
+            assert durable["failure_cleanup"]["worker_retired"] is True
+        durable_intent = durable["actions"][row["action"]]
+        assert durable_intent["request_id"] == row["request_id"]
+        assert durable_intent["idempotency_key"] == row["idempotency_key"]
+        committed = durable.get("initial_stage_acceptance")
+        if committed is not None:
+            assert durable["initial_stage_acceptance_sha256"] == runner.sha256_value(committed)
+            assert durable["stage_run_progress"]["request_id"] == plan["request_ids"]["stage_run"]
+            assert durable["stage_run_progress"]["idempotency_key"] == (
+                plan["idempotency_keys"]["stage_run"]
+            )
+
+    committed_at_cleanup = [row["state"]["initial_stage_acceptance"]
+                            for row in cleanup_snapshots
+                            if "initial_stage_acceptance" in row["state"]]
+    if committed_at_cleanup:
+        assert persisted["initial_stage_acceptance"] == committed_at_cleanup[-1]
+        assert persisted["initial_stage_acceptance_sha256"] == runner.sha256_value(
+            committed_at_cleanup[-1],
+        )
+
+    assert persisted["failure_cleanup"]["status"] == "CLEANUP_COMPLETE"
+    assert persisted["actions"]["failure_cleanup.session_disconnect"]["status"] == (
+        "RESPONSE_RECORDED"
+    )
+    assert persisted["actions"]["failure_cleanup.session_stop"]["status"] == (
+        "RESPONSE_RECORDED"
+    )
+    return persisted
+
+
+def test_initial_stage_preprotocol_padding_retains_failure_and_cleanup_headroom(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    state.value["synthetic_padding"] = "x" * 26_313_800
+    state.save()
+    assert runner.W21_DURABLE_STATE_MAX_JSON_BYTES == 33_554_432
+    assert state.path.stat().st_size == 26_314_899
+    cleanup_snapshots = _watch_r38_cleanup_dispatches(plan, state, fake)
+
+    with pytest.raises(runner.RunnerError):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+
+    _assert_r38_failed_run_and_cleanup(plan, state, fake, cleanup_snapshots)
+
+
+def test_initial_stage_acceptance_preflight_reserves_failure_cleanup_headroom(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    limit = runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+    assert limit == 33_554_432
+    original_serialized_bytes = runner._RunState._serialized_bytes
+    injected = {}
+
+    def inject_before_acceptance_preflight(value):
+        if "initial_stage_acceptance" in value and not injected:
+            dispatched = [params for name, params in fake.calls
+                          if name == "experiment.stage_run"]
+            assert len(dispatched) == 1
+            stage_run = dispatched[0]
+            assert stage_run["operation_id"] == "experiment.stage_run"
+            assert stage_run["execution"]["request_id"] == plan["request_ids"]["stage_run"]
+            assert stage_run["execution"]["idempotency_key"] == (
+                plan["idempotency_keys"]["stage_run"]
+            )
+            prior = json.loads(state.path.read_text(encoding="utf-8"))
+            prior_dispatch = prior["actions"]["stage_run"]
+            assert prior_dispatch["status"] == "RESPONSE_RECORDED"
+            assert prior_dispatch["request_id"] == plan["request_ids"]["stage_run"]
+            assert prior_dispatch["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+            value["synthetic_padding"] = ""
+            unpadded_size = len(original_serialized_bytes(value))
+            padding = "x" * (limit - unpadded_size - 16)
+            value["synthetic_padding"] = padding
+            state.value["synthetic_padding"] = padding
+            # Keep the real state writer and real 32 MiB guard in this probe.
+            state.save()
+            injected.update(
+                acceptance_preflight_bytes=len(original_serialized_bytes(value)),
+                prior_durable_bytes=state.path.stat().st_size,
+                padding_bytes=len(padding),
+                limit=limit,
+            )
+        return original_serialized_bytes(value)
+
+    monkeypatch.setattr(
+        runner._RunState, "_serialized_bytes", staticmethod(inject_before_acceptance_preflight),
+    )
+    cleanup_snapshots = _watch_r38_cleanup_dispatches(plan, state, fake)
+
+    with pytest.raises(runner.RunnerError):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+
+    assert injected["acceptance_preflight_bytes"] == limit - 16
+    assert injected["prior_durable_bytes"] < limit
+    assert injected["padding_bytes"] > 0
+    _assert_r38_failed_run_and_cleanup(plan, state, fake, cleanup_snapshots)
+
+
+def test_initial_stage_cleanup_capacity_forecast_uses_stop_identity(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    original_serialized_bytes = runner._RunState._serialized_bytes
+    forecast_identities = []
+
+    def inspect_capacity(value):
+        actions = value.get("actions", {})
+        stop = actions.get("session.stop") if isinstance(actions, dict) else None
+        if "initial_stage_acceptance" in value and isinstance(stop, dict):
+            forecast_identities.append((stop.get("request_id"), stop.get("idempotency_key")))
+        return original_serialized_bytes(value)
+
+    monkeypatch.setattr(runner._RunState, "_serialized_bytes", staticmethod(inspect_capacity))
+    report = asyncio.run(runner.run_metadata_protocol(
+        runner._MCPCalls(fake), plan, state, clock=lambda: 100.0, preflight=lambda: [],
+    ))
+
+    assert report["cleanup"]["status"] == "CLEANUP_COMPLETE"
+    assert forecast_identities
+    assert all(identity == (plan["request_ids"]["session_stop"],
+                            plan["idempotency_keys"]["session_stop"])
+               for identity in forecast_identities)
+
+
+def test_initial_stage_near_limit_cleanup_intents_precede_dispatch_and_complete(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    padding_bytes = 26_281_273
+    state.value["synthetic_preprotocol_padding"] = "x" * padding_bytes
+    state.save()
+    limit = runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+    assert limit == 33_554_432
+    assert len(state.value["synthetic_preprotocol_padding"].encode("utf-8")) == padding_bytes
+    assert state.path.stat().st_size < limit
+
+    cleanup_by_request = {
+        plan["request_ids"][key]: {
+            "action": action, "operation": operation,
+            "idempotency_key": plan["idempotency_keys"][key],
+            "failure": key.startswith("failure_"),
+        }
+        for key, action, operation in (
+            ("session_disconnect", "session.disconnect", "session.disconnect"),
+            ("session_stop", "session.stop", "session.stop"),
+            ("failure_session_disconnect", "failure_cleanup.session_disconnect", "session.disconnect"),
+            ("failure_session_stop", "failure_cleanup.session_stop", "session.stop"),
+        )
+    }
+    cleanup_snapshots = []
+    original_assert_pre_dispatch = fake._assert_pre_dispatch_intent
+
+    def capture_durable_cleanup_intent(params):
+        original_assert_pre_dispatch(params)
+        operation = params.get("operation_id")
+        if operation not in {"session.disconnect", "session.stop"}:
+            return
+        request_id, idempotency_key = fake._identity_in_params(params)
+        expected = cleanup_by_request[request_id]
+        assert idempotency_key == expected["idempotency_key"]
+        assert operation == expected["operation"]
+        arguments = params["arguments"]
+        execution = params["execution"]
+        assert arguments["request_id"] == execution["request_id"] == request_id
+        assert arguments["idempotency_key"] == execution["idempotency_key"] == idempotency_key
+        assert arguments["project_id"] == execution["project_id"] == fake.project_id
+        assert arguments["session_id"] == execution["session_id"] == fake.session_id
+
+        durable = json.loads(state.path.read_text(encoding="utf-8"))
+        intent = durable["actions"][expected["action"]]
+        assert intent["status"] == "DISPATCH_INTENT"
+        assert intent["tool"] == "operation_call"
+        assert intent["request_id"] == request_id
+        assert intent["idempotency_key"] == idempotency_key
+        assert intent["params_sha256"] == runner.sha256_value(params)
+        assert intent["project_id"] == fake.project_id
+        assert intent["session_id"] == fake.session_id
+        assert intent["plan_run_id"] == plan["run_id"]
+        if expected["failure"]:
+            cleanup = durable["failure_cleanup"]
+            assert durable["status"] == "FAILED"
+            assert cleanup["status"] == (
+                "STOP_INTENT" if operation == "session.stop" else "DISCONNECT_INTENT"
+            )
+            assert cleanup["run_id"] == plan["run_id"]
+            assert cleanup["project_id"] == fake.project_id
+            assert cleanup["session_id"] == fake.session_id
+            assert cleanup["disconnect_request_id"] == plan["request_ids"]["failure_session_disconnect"]
+            assert cleanup["disconnect_idempotency_key"] == plan["idempotency_keys"][
+                "failure_session_disconnect"
+            ]
+            assert cleanup["stop_request_id"] == plan["request_ids"]["failure_session_stop"]
+            assert cleanup["stop_idempotency_key"] == plan["idempotency_keys"][
+                "failure_session_stop"
+            ]
+            if operation == "session.stop":
+                assert cleanup["worker_retired"] is True
+        if operation == "session.stop":
+            prior_disconnect = (
+                "failure_cleanup.session_disconnect" if expected["failure"]
+                else "session.disconnect"
+            )
+            assert durable["actions"][prior_disconnect]["status"] == "RESPONSE_RECORDED"
+            assert durable["actions"][prior_disconnect]["response"]["success"] is True
+
+        acceptance = durable.get("initial_stage_acceptance")
+        acceptance_sha256 = durable.get("initial_stage_acceptance_sha256")
+        if acceptance is None:
+            assert acceptance_sha256 is None
+        else:
+            assert acceptance_sha256 == runner.sha256_value(acceptance)
+            progress = durable["stage_run_progress"]
+            fixture_execution = fake.initial_stage_fixture["result"]["execution"]
+            assert progress["request_id"] == plan["request_ids"]["stage_run"]
+            assert progress["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+            assert progress["operation_id"] == fixture_execution["operation_id"]
+            assert progress["job_id"] == fixture_execution["job_id"]
+            assert progress["attempt_id"] == acceptance["attempt_id"]
+            assert progress["attempt_sha256"] == acceptance["attempt_sha256"]
+        cleanup_snapshots.append({
+            "action": expected["action"], "operation": operation,
+            "request_id": request_id, "idempotency_key": idempotency_key,
+            "params": copy.deepcopy(params),
+            "params_sha256": intent["params_sha256"],
+            "acceptance_sha256": acceptance_sha256,
+        })
+
+    fake._assert_pre_dispatch_intent = capture_durable_cleanup_intent
+    report = None
+    run_error = None
+    try:
+        report = asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+    except runner.RunnerError as exc:
+        run_error = exc
+
+    persisted = json.loads(state.path.read_text(encoding="utf-8"))
+    assert state.path.stat().st_size <= limit
+    assert not state.path.with_name(state.path.name + ".pending").exists()
+    stage_run_calls = [params for action, params in fake.calls if action == "experiment.stage_run"]
+    assert len(stage_run_calls) == 1
+    stage_run = stage_run_calls[0]
+    frozen_stage_run = plan["initial_stage_operations"][1]
+    assert stage_run["operation_id"] == frozen_stage_run["operation_id"] == "experiment.stage_run"
+    assert stage_run["arguments"] == frozen_stage_run["arguments"]
+    assert stage_run["execution"]["request_id"] == plan["request_ids"]["stage_run"]
+    assert stage_run["execution"]["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+    stage_run_intent = persisted["actions"]["stage_run"]
+    assert stage_run_intent["status"] == "RESPONSE_RECORDED"
+    assert stage_run_intent["request_id"] == plan["request_ids"]["stage_run"]
+    assert stage_run_intent["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+    assert stage_run_intent["params_sha256"] == runner.sha256_value(stage_run)
+    acceptance = persisted.get("initial_stage_acceptance")
+    if acceptance is None:
+        assert "initial_stage_acceptance_sha256" not in persisted
+    else:
+        assert persisted["initial_stage_acceptance_sha256"] == runner.sha256_value(acceptance)
+        progress = persisted["stage_run_progress"]
+        fixture_execution = fake.initial_stage_fixture["result"]["execution"]
+        assert progress["request_id"] == plan["request_ids"]["stage_run"]
+        assert progress["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+        assert progress["operation_id"] == fixture_execution["operation_id"]
+        assert progress["job_id"] == fixture_execution["job_id"]
+        assert progress["attempt_id"] == acceptance["attempt_id"]
+        assert progress["attempt_sha256"] == acceptance["attempt_sha256"]
+
+    cleanup_calls = [
+        (action, params) for action, params in fake.calls
+        if action in {"session.disconnect", "session.stop"}
+    ]
+    assert [action for action, _params in cleanup_calls] == ["session.disconnect", "session.stop"]
+    assert len(cleanup_snapshots) == 2
+    assert [row["operation"] for row in cleanup_snapshots] == [
+        "session.disconnect", "session.stop",
+    ]
+    for (called_operation, params), snapshot in zip(cleanup_calls, cleanup_snapshots):
+        request_id, idempotency_key = fake._identity_in_params(params)
+        assert called_operation == snapshot["operation"]
+        assert request_id == snapshot["request_id"]
+        assert idempotency_key == snapshot["idempotency_key"]
+        assert params == snapshot["params"]
+        assert snapshot["params_sha256"] == runner.sha256_value(params)
+        final_action = persisted["actions"][snapshot["action"]]
+        assert final_action["status"] == "RESPONSE_RECORDED"
+        assert final_action["request_id"] == request_id
+        assert final_action["idempotency_key"] == idempotency_key
+        assert final_action["params_sha256"] == snapshot["params_sha256"]
+        response = final_action["response"]
+        assert response["success"] is True
+        assert response["project_id"] == fake.project_id
+        assert response["session_id"] == fake.session_id
+        if called_operation == "session.stop":
+            assert response["status"] == "STOPPED"
+
+    if acceptance is not None:
+        assert run_error is None
+        assert report is not None
+        assert persisted["status"] == "INITIAL_STAGE_OUTPUT_ACCEPTED_WITHIN_SCOPE"
+        assert persisted["initial_stage_acceptance_sha256"] == runner.sha256_value(acceptance)
+        progress = persisted["stage_run_progress"]
+        fixture_execution = fake.initial_stage_fixture["result"]["execution"]
+        assert progress["request_id"] == plan["request_ids"]["stage_run"]
+        assert progress["idempotency_key"] == plan["idempotency_keys"]["stage_run"]
+        assert progress["operation_id"] == fixture_execution["operation_id"]
+        assert progress["job_id"] == fixture_execution["job_id"]
+        assert progress["attempt_id"] == acceptance["attempt_id"]
+        assert progress["attempt_sha256"] == acceptance["attempt_sha256"]
+        assert report["initial_stage_acceptance"] == acceptance
+        assert report["initial_stage"]["definition"]["stages"][0]["stage_id"] == (
+            runner.INITIAL_STAGE_ID
+        )
+        assert report["initial_stage"]["stage_run"]["request_id"] == plan["request_ids"]["stage_run"]
+        assert report["initial_stage"]["stage_run"]["idempotency_key"] == (
+            plan["idempotency_keys"]["stage_run"]
+        )
+        assert report["initial_stage"]["stage_run"]["operation_id"] == (
+            fixture_execution["operation_id"]
+        )
+        assert report["initial_stage"]["stage_run"]["job_id"] == fixture_execution["job_id"]
+        assert report["cleanup"]["status"] == "CLEANUP_COMPLETE"
+        assert report["cleanup"]["worker_retired"] is True
+        assert report["cleanup"]["owned_server_stopped"] is True
+        assert {row["action"] for row in cleanup_snapshots} == {
+            "session.disconnect", "session.stop",
+        }
+        assert all(row["acceptance_sha256"] == persisted["initial_stage_acceptance_sha256"]
+                   for row in cleanup_snapshots)
+        receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+        assert json.loads(receipt_path.read_text(encoding="utf-8")) == report
+        assert persisted["receipt_sha256"] == runner.sha256_file(receipt_path)
+    else:
+        assert run_error is not None
+        assert report is None
+        assert persisted["status"] == "FAILED"
+        assert persisted.get("failure")
+        assert "initial_stage_acceptance_sha256" not in persisted
+        assert persisted["failure_cleanup"]["status"] == "CLEANUP_COMPLETE"
+        assert persisted["failure_cleanup"]["worker_retired"] is True
+        assert persisted["failure_cleanup"]["server_stopped"] is True
+        assert {row["action"] for row in cleanup_snapshots} == {
+            "failure_cleanup.session_disconnect", "failure_cleanup.session_stop",
+        }
+        assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
+
+
+def test_initial_stage_atomic_failure_state_write_fails_closed_before_cleanup(tmp_path, monkeypatch):
+    plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
+    original_validate = runner._validate_initial_stage_acceptance
+    original_replace = runner.os.replace
+    failed_replaces = []
+
+    def fail_state_replace(source, destination):
+        if os.path.abspath(os.fsdecode(os.fspath(destination))) == os.path.abspath(str(state.path)):
+            failed_replaces.append((os.fspath(source), os.fspath(destination)))
+            raise OSError("injected atomic state replacement failure")
+        return original_replace(source, destination)
+
+    def fail_after_valid_acceptance(*args, **kwargs):
+        acceptance = original_validate(*args, **kwargs)
+        assert acceptance["attempt_id"]
+        monkeypatch.setattr(runner.os, "replace", fail_state_replace)
+        raise runner.RunnerError("injected deterministic failure after stage_run")
+
+    monkeypatch.setattr(runner, "_validate_initial_stage_acceptance", fail_after_valid_acceptance)
+    with pytest.raises(OSError, match="injected atomic state replacement failure"):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+
+    persisted = json.loads(state.path.read_text(encoding="utf-8"))
+    calls = [name for name, _params in fake.calls]
+    assert failed_replaces
+    assert state.value["status"] == "FAILED"
+    assert persisted["status"] == "RUNNING"
+    assert "failure" not in persisted
+    assert persisted.get("failure_cleanup", {}).get("status") != "CLEANUP_COMPLETE"
+    assert "failure_cleanup.session_disconnect" not in persisted.get("actions", {})
+    assert "failure_cleanup.session_stop" not in persisted.get("actions", {})
+    assert calls.count("experiment.stage_run") == 1
+    assert calls.count("session.disconnect") == calls.count("session.stop") == 0
+    _assert_r38_stage_identity(
+        plan, fake, persisted, action="stage_run", operation_id="experiment.stage_run",
+        dispatch_counter="stage_run",
+    )
+    assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
+    pending = state.path.with_name(state.path.name + ".pending")
+    if pending.is_file():
+        uncommitted = json.loads(pending.read_text(encoding="utf-8"))
+        assert uncommitted["status"] == "FAILED"
+        assert uncommitted.get("failure_cleanup", {}).get("status") != "CLEANUP_COMPLETE"
+
+
+def test_initial_stage_compact_native_evidence_reference_is_hash_bound(tmp_path, monkeypatch):
+    _patch_prepare_environment(monkeypatch)
+    plan, state, fake, report = _run_initial_stage(tmp_path, monkeypatch)
+    _write_frozen_plan(plan)
+    Path(plan["isolation_receipt"]).write_text(json.dumps({"status": "STOPPED"}), encoding="utf-8")
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    original = json.loads(receipt_path.read_text(encoding="utf-8"))
+    stage_run = original["initial_stage"]["stage_run"]
+    stored_terminal = stage_run["terminal_response"]
+    reference = stored_terminal["data"]["initial_output_acceptance"]["native_evidence"]
+    native_evidence = original["initial_stage_acceptance"]["native_evidence"]
+    assert reference == runner._initial_stage_reference(
+        runner.INITIAL_STAGE_NATIVE_EVIDENCE_REFERENCE, native_evidence,
+    )
+
+    restored = runner._initial_stage_terminal_acceptance_evidence_reference(
+        stored_terminal, evidence=native_evidence, restore=True,
+    )
+    restored = runner._initial_stage_terminal_evidence_reference(restored, restore=True)
+    assert restored == fake.initial_stage_fixture["result"]
+    checked = runner._check_64_receipt(
+        receipt_path, mode=runner.INITIAL_STAGE_MODE,
+        expected_source_manifest_sha256=plan["source_manifest_sha256"],
+    )
+    assert checked["acceptance_sha256"] == runner.sha256_value(report["initial_stage_acceptance"])
+
+    for tamper in ("reference-value", "reference-target", "referenced-evidence"):
+        candidate = copy.deepcopy(original)
+        stored_reference = candidate["initial_stage"]["stage_run"]["terminal_response"]\
+            ["data"]["initial_output_acceptance"]["native_evidence"]
+        if tamper == "reference-value":
+            stored_reference["sha256"] = "not-a-sha256"
+        elif tamper == "reference-target":
+            stored_reference["reference"] = "data.initial_output_acceptance.native_evidence"
+        else:
+            candidate["initial_stage_acceptance"]["native_evidence"]["tampered"] = True
+        state.value["initial_stage_acceptance"] = candidate["initial_stage_acceptance"]
+        state.value["initial_stage_acceptance_sha256"] = runner.sha256_value(
+            candidate["initial_stage_acceptance"],
+        )
+        receipt_path.write_text(json.dumps(candidate, sort_keys=True), encoding="utf-8")
+        state.value["receipt_sha256"] = runner.sha256_file(receipt_path)
+        state.save()
+        with pytest.raises(runner.RunnerError, match="compact native evidence reference or digest differs"):
+            runner._check_64_receipt(
+                receipt_path, mode=runner.INITIAL_STAGE_MODE,
+                expected_source_manifest_sha256=plan["source_manifest_sha256"],
+            )
+
+
+def test_initial_stage_revalidates_legacy_compact_and_uncompacted_evidence(tmp_path, monkeypatch):
+    _patch_prepare_environment(monkeypatch)
+    plan, state, fake, _report = _run_initial_stage(tmp_path, monkeypatch)
+    _write_frozen_plan(plan)
+    Path(plan["isolation_receipt"]).write_text(json.dumps({"status": "STOPPED"}), encoding="utf-8")
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    original = json.loads(receipt_path.read_text(encoding="utf-8"))
+    original_terminal = fake.initial_stage_fixture["result"]
+
+    def check_candidate(candidate):
+        state.value["initial_stage_acceptance"] = candidate["initial_stage_acceptance"]
+        state.value["initial_stage_acceptance_sha256"] = runner.sha256_value(
+            candidate["initial_stage_acceptance"],
+        )
+        # This full-fidelity fake's legacy encodings exceed the new input cap.
+        # Exercise their downstream semantic validation directly; the separate
+        # oversize test verifies the input boundary for these same formats.
+        return runner._revalidate_initial_stage_receipt(
+            receipt_path, candidate, state.value,
+            expected_source_manifest_sha256=plan["source_manifest_sha256"],
+        )
+
+    legacy_compact = copy.deepcopy(original)
+    legacy_compact["initial_stage"]["stage_run"]["terminal_response"] = (
+        runner._initial_stage_terminal_evidence_reference(original_terminal, restore=False)
+    )
+    assert check_candidate(legacy_compact) == legacy_compact["initial_stage_acceptance"]
+
+    uncompacted = copy.deepcopy(original)
+    stage_run = uncompacted["initial_stage"]["stage_run"]
+    stage_run["terminal_response"] = copy.deepcopy(original_terminal)
+    stage_run.pop("terminal_response_sha256")
+    uncompacted["initial_stage"]["acceptance"] = copy.deepcopy(
+        uncompacted["initial_stage_acceptance"],
+    )
+    assert check_candidate(uncompacted) == uncompacted["initial_stage_acceptance"]
+
+
+def test_oversized_legacy_compact_and_uncompacted_receipts_are_rejected(tmp_path, monkeypatch):
+    _patch_prepare_environment(monkeypatch)
+    plan, state, fake, _report = _run_initial_stage(tmp_path, monkeypatch)
+    _write_frozen_plan(plan)
+    Path(plan["isolation_receipt"]).write_text(json.dumps({"status": "STOPPED"}), encoding="utf-8")
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    original = json.loads(receipt_path.read_text(encoding="utf-8"))
+    original_terminal = fake.initial_stage_fixture["result"]
+    legacy_compact = copy.deepcopy(original)
+    legacy_compact["initial_stage"]["stage_run"]["terminal_response"] = (
+        runner._initial_stage_terminal_evidence_reference(original_terminal, restore=False)
+    )
+    uncompacted = copy.deepcopy(original)
+    stage_run = uncompacted["initial_stage"]["stage_run"]
+    stage_run["terminal_response"] = copy.deepcopy(original_terminal)
+    stage_run.pop("terminal_response_sha256")
+    uncompacted["initial_stage"]["acceptance"] = copy.deepcopy(
+        uncompacted["initial_stage_acceptance"],
+    )
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    assert limit == 8 * 1024 * 1024
+
+    for label, candidate in (("compact", legacy_compact), ("uncompacted", uncompacted)):
+        payload = json.dumps(candidate, sort_keys=True).encode("utf-8")
+        receipt_path.write_bytes(payload)
+        measured_bytes = receipt_path.stat().st_size
+        assert measured_bytes > limit, f"measured {label} legacy receipt is {measured_bytes} bytes"
+        state.value["initial_stage_acceptance"] = candidate["initial_stage_acceptance"]
+        state.value["initial_stage_acceptance_sha256"] = runner.sha256_value(
+            candidate["initial_stage_acceptance"],
+        )
+        state.value["receipt_sha256"] = runner.sha256_file(receipt_path)
+        state.save()
+        with pytest.raises(runner.RunnerError,
+                           match="receipt exceeds the frozen 8 MiB JSON byte limit"):
+            runner._check_64_receipt(
+                receipt_path, mode=runner.INITIAL_STAGE_MODE,
+                expected_source_manifest_sha256=plan["source_manifest_sha256"],
+            )
+
+
+def test_initial_stage_revalidates_bounded_receipt_with_large_durable_state(tmp_path, monkeypatch):
+    _patch_prepare_environment(monkeypatch)
+    plan, state, fake, _report = _run_initial_stage(
+        tmp_path, monkeypatch, event_padding_total=7000,
+    )
+    _write_frozen_plan(plan)
+    Path(plan["isolation_receipt"]).write_text(json.dumps({"status": "STOPPED"}), encoding="utf-8")
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    assert limit == 8 * 1024 * 1024
+    assert fake.initial_stage_fixture["event_padding_receipt"]["final_event_count"] == 7000
+    assert receipt_path.stat().st_size <= limit
+    assert state.path.stat().st_size > limit
+    assert state.path.stat().st_size <= runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+
+    checked = runner._check_64_receipt(
+        receipt_path, mode=runner.INITIAL_STAGE_MODE,
+        expected_source_manifest_sha256=plan["source_manifest_sha256"],
+    )
+    assert checked["mode"] == runner.INITIAL_STAGE_MODE
+    assert checked["acceptance_sha256"] == runner.sha256_value(
+        state.value["initial_stage_acceptance"],
+    )
+
+
+def test_oversized_durable_state_is_rejected_before_payload_read(tmp_path, monkeypatch):
+    plan, state, receipt_path = _initial_stage_receipt_for_size_tests(tmp_path, monkeypatch)
+    state_path = state.path
+    limit = runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+    assert limit == 32 * 1024 * 1024
+    os.truncate(state_path, limit + 1)
+    assert state_path.stat().st_size == limit + 1
+
+    opened_state_fds = set()
+    read_attempts = []
+    original_os_open = os.open
+    original_os_read = os.read
+    target = os.path.abspath(str(state_path))
+
+    def is_state_path(file):
+        try:
+            return os.path.abspath(os.fsdecode(os.fspath(file))) == target
+        except (TypeError, ValueError):
+            return False
+
+    def guarded_os_open(file, flags, *args, **kwargs):
+        fd = original_os_open(file, flags, *args, **kwargs)
+        if is_state_path(file):
+            opened_state_fds.add(fd)
+        return fd
+
+    def guarded_os_read(fd, size):
+        if fd in opened_state_fds:
+            read_attempts.append("state payload read attempted")
+            raise AssertionError("oversized durable state payload was read")
+        return original_os_read(fd, size)
+
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "read", guarded_os_read)
+
+    with pytest.raises(
+            runner.RunnerError,
+            match="6.4 initial-stage durable state receipt exceeds the frozen 32 MiB JSON byte limit"):
+        runner._check_64_receipt(
+            receipt_path, mode=runner.INITIAL_STAGE_MODE,
+            expected_source_manifest_sha256=plan["source_manifest_sha256"],
+        )
+    assert read_attempts == []
+
+
+def test_run_state_save_refuses_unicode_document_whose_newline_crosses_32mib(tmp_path):
+    state = _state(tmp_path)
+    previous = state.path.read_bytes()
+    limit = runner.W21_DURABLE_STATE_MAX_JSON_BYTES
+    assert limit == 32 * 1024 * 1024
+
+    state.value["unicode_padding"] = ""
+    empty_document = json.dumps(
+        state.value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+    padding_bytes = limit - len(empty_document)
+    assert padding_bytes > 0
+    fitting_padding_bytes = padding_bytes - 1
+    fitting_padding = (
+        "é" * (fitting_padding_bytes // 2)
+        + ("x" if fitting_padding_bytes % 2 else "")
+    )
+    state.value["unicode_padding"] = fitting_padding + "x"
+    document = json.dumps(
+        state.value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+    assert len(document) == limit
+    assert len(document + b"\n") == limit + 1
+    del document
+
+    with pytest.raises(runner.RunnerError,
+                       match="durable state exceeds the frozen 32 MiB JSON byte limit"):
+        state.save()
+
+    assert state.path.read_bytes() == previous
+    assert not state.path.with_name(state.path.name + ".pending").exists()
+
+    state.value["unicode_padding"] = fitting_padding
+    state.save()
+    assert state.path.stat().st_size == limit
+    reread, _ = runner._read_json_receipt(
+        state.path, description="durable state", max_bytes=limit,
+    )
+    assert reread["unicode_padding"] == fitting_padding
+
+
+def _inject_eight_byte_receipt_write_failure(monkeypatch):
+    written = []
+
+    class FailingStream:
+        def __init__(self, fd):
+            self.fd = fd
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def write(self, raw):
+            written.append(os.write(self.fd, raw[:8]))
+            raise OSError("synthetic write failure after eight bytes")
+
+    original_fdopen = runner.os.fdopen
+    monkeypatch.setattr(
+        runner.os, "fdopen",
+        lambda fd, *_args, **_kwargs: FailingStream(fd),
+    )
+    return original_fdopen, written
+
+
+def test_write_json_atomic_mid_write_failure_cleans_temporary_and_retry_succeeds(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "receipt.json"
+    value = {"status": "completed", "value": 42}
+    original_fdopen, written = _inject_eight_byte_receipt_write_failure(monkeypatch)
+
+    with pytest.raises((OSError, runner.RunnerError)):
+        runner.write_json_atomic(receipt_path, value)
+
+    monkeypatch.setattr(runner.os, "fdopen", original_fdopen)
+    assert written == [8]
+    assert not receipt_path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+    digest = runner.write_json_atomic(receipt_path, value)
+    raw = receipt_path.read_bytes()
+    assert json.loads(raw) == value
+    assert digest == hashlib.sha256(raw).hexdigest()
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+def test_mark_isolation_receipt_stopped_mid_write_cleans_temporary_and_retry_succeeds(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    original_value = {"status": "RUNNING", "process": {"pid": 42}}
+    receipt_path.write_text(json.dumps(original_value) + "\n", encoding="utf-8")
+    original_bytes = receipt_path.read_bytes()
+    original_stat = receipt_path.stat()
+    original_fdopen, written = _inject_eight_byte_receipt_write_failure(monkeypatch)
+
+    with pytest.raises((OSError, runner.RunnerError)):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    monkeypatch.setattr(runner.os, "fdopen", original_fdopen)
+    assert written == [8]
+    assert receipt_path.read_bytes() == original_bytes
+    after_failure = receipt_path.stat()
+    assert (after_failure.st_dev, after_failure.st_ino, after_failure.st_size,
+            after_failure.st_mtime_ns) == (
+        original_stat.st_dev, original_stat.st_ino, original_stat.st_size,
+        original_stat.st_mtime_ns,
+    )
+    assert not stopped_path.exists()
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+    runner._mark_isolation_receipt_stopped(receipt_path)
+    stopped_value = json.loads(stopped_path.read_text(encoding="utf-8"))
+    assert stopped_value["status"] == "STOPPED"
+    assert stopped_value["process"] == {"pid": 42}
+    assert stopped_value["source_sha256"] == hashlib.sha256(original_bytes).hexdigest()
+    assert receipt_path.read_bytes() == original_bytes
+    after_retry = receipt_path.stat()
+    assert (after_retry.st_dev, after_retry.st_ino, after_retry.st_size,
+            after_retry.st_mtime_ns) == (
+        original_stat.st_dev, original_stat.st_ino, original_stat.st_size,
+        original_stat.st_mtime_ns,
+    )
+    assert sorted(tmp_path.iterdir()) == sorted([receipt_path, stopped_path])
+
+
+def test_mark_isolation_receipt_stopped_rejects_concurrent_original_update_during_write(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    original_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 42}},
+    ).encode("utf-8") + b"\n"
+    updated_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 43}, "revision": 2},
+    ).encode("utf-8") + b"\n"
+    receipt_path.write_bytes(original_bytes)
+    original_fdopen = runner.os.fdopen
+    race = {"updated": False, "stat": None}
+
+    class UpdatingStream:
+        def __init__(self, fd, *args, **kwargs):
+            self.stream = original_fdopen(fd, *args, **kwargs)
+
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def write(self, raw):
+            if not race["updated"]:
+                receipt_path.write_bytes(updated_bytes)
+                race["stat"] = receipt_path.stat()
+                race["updated"] = True
+            return self.stream.write(raw)
+
+        def flush(self):
+            self.stream.flush()
+
+    monkeypatch.setattr(
+        runner.os, "fdopen",
+        lambda fd, *args, **kwargs: UpdatingStream(fd, *args, **kwargs),
+    )
+
+    with pytest.raises(runner.RunnerError):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    assert race["updated"] is True
+    assert receipt_path.read_bytes() == updated_bytes
+    after = receipt_path.stat()
+    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+        race["stat"].st_dev, race["stat"].st_ino, race["stat"].st_size,
+        race["stat"].st_mtime_ns,
+    )
+    stopped = json.loads(stopped_path.read_bytes())
+    assert stopped["source_sha256"] == hashlib.sha256(original_bytes).hexdigest()
+    with pytest.raises(runner.RunnerError):
+        runner._read_stopped_isolation_receipt(receipt_path, description="isolation receipt")
+    assert sorted(tmp_path.iterdir()) == sorted([receipt_path, stopped_path])
+
+
+def test_mark_isolation_receipt_stopped_rejects_concurrent_original_update_at_publication(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    original_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 42}},
+    ).encode("utf-8") + b"\n"
+    updated_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 44}, "revision": 3},
+    ).encode("utf-8") + b"\n"
+    receipt_path.write_bytes(original_bytes)
+    original_link = runner.os.link
+    race = {"updated": False, "stat": None}
+
+    def update_at_publication(source, destination, *args, **kwargs):
+        destination_path = Path(os.fsdecode(os.fspath(destination)))
+        if destination_path == stopped_path and not race["updated"]:
+            receipt_path.write_bytes(updated_bytes)
+            race["stat"] = receipt_path.stat()
+            race["updated"] = True
+        return original_link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(runner.os, "link", update_at_publication)
+
+    with pytest.raises(runner.RunnerError):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    assert race["updated"] is True
+    assert receipt_path.read_bytes() == updated_bytes
+    after = receipt_path.stat()
+    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+        race["stat"].st_dev, race["stat"].st_ino, race["stat"].st_size,
+        race["stat"].st_mtime_ns,
+    )
+    stopped = json.loads(stopped_path.read_bytes())
+    assert stopped["source_sha256"] == hashlib.sha256(original_bytes).hexdigest()
+    with pytest.raises(runner.RunnerError):
+        runner._read_stopped_isolation_receipt(receipt_path, description="isolation receipt")
+    assert sorted(tmp_path.iterdir()) == sorted([receipt_path, stopped_path])
+
+
+def test_mark_isolation_receipt_stopped_preserves_sidecar_created_at_publication(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    original_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 42}},
+    ).encode("utf-8") + b"\n"
+    competing_sidecar = b"concurrent stopped evidence\n"
+    receipt_path.write_bytes(original_bytes)
+    original_stat = receipt_path.stat()
+    original_link = runner.os.link
+    race = {"created": False, "stat": None}
+
+    def create_sidecar_at_publication(source, destination, *args, **kwargs):
+        destination_path = Path(os.fsdecode(os.fspath(destination)))
+        if destination_path == stopped_path and not race["created"]:
+            stopped_path.write_bytes(competing_sidecar)
+            race["stat"] = stopped_path.stat()
+            race["created"] = True
+        return original_link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(runner.os, "link", create_sidecar_at_publication)
+
+    with pytest.raises(runner.RunnerError):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    assert race["created"] is True
+    assert receipt_path.read_bytes() == original_bytes
+    after_receipt = receipt_path.stat()
+    assert (after_receipt.st_dev, after_receipt.st_ino, after_receipt.st_size,
+            after_receipt.st_mtime_ns) == (
+        original_stat.st_dev, original_stat.st_ino, original_stat.st_size,
+        original_stat.st_mtime_ns,
+    )
+    assert stopped_path.read_bytes() == competing_sidecar
+    after_stopped = stopped_path.stat()
+    assert (after_stopped.st_dev, after_stopped.st_ino, after_stopped.st_size,
+            after_stopped.st_mtime_ns) == (
+        race["stat"].st_dev, race["stat"].st_ino, race["stat"].st_size,
+        race["stat"].st_mtime_ns,
+    )
+    assert sorted(tmp_path.iterdir()) == sorted([receipt_path, stopped_path])
+
+
+def test_write_json_atomic_rejects_existing_final_evidence_unchanged(tmp_path):
+    receipt_path = tmp_path / "receipt.json"
+    receipt_path.write_bytes(b"existing final evidence\n")
+    before = receipt_path.stat()
+
+    with pytest.raises(runner.RunnerError, match="refusing to replace evidence"):
+        runner.write_json_atomic(receipt_path, {"status": "replacement"})
+
+    after = receipt_path.stat()
+    assert receipt_path.read_bytes() == b"existing final evidence\n"
+    assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
+        before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns,
+    )
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+def test_mark_isolation_receipt_stopped_rejects_existing_stopped_evidence_unchanged(
+        tmp_path):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    receipt_path.write_text(json.dumps({"status": "RUNNING"}) + "\n", encoding="utf-8")
+    stopped_path.write_bytes(b"existing stopped evidence\n")
+    before_receipt = receipt_path.stat()
+    before_stopped = stopped_path.stat()
+    original_receipt = receipt_path.read_bytes()
+    original_stopped = stopped_path.read_bytes()
+
+    with pytest.raises(runner.RunnerError):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    after_receipt = receipt_path.stat()
+    after_stopped = stopped_path.stat()
+    assert receipt_path.read_bytes() == original_receipt
+    assert stopped_path.read_bytes() == original_stopped
+    assert (after_receipt.st_ino, after_receipt.st_size, after_receipt.st_mtime_ns) == (
+        before_receipt.st_ino, before_receipt.st_size, before_receipt.st_mtime_ns,
+    )
+    assert (after_stopped.st_ino, after_stopped.st_size, after_stopped.st_mtime_ns) == (
+        before_stopped.st_ino, before_stopped.st_size, before_stopped.st_mtime_ns,
+    )
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [receipt_path.name, stopped_path.name],
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param({"not_json": object()}, id="nonserializable"),
+        pytest.param({"padding": "x" * 128}, id="oversized-serialized-payload"),
+    ],
+)
+def test_write_json_atomic_existing_evidence_refusal_precedes_payload_validation(
+        tmp_path, value):
+    receipt_path = tmp_path / "receipt.json"
+    receipt_path.write_bytes(b"existing final evidence\n")
+    original = receipt_path.read_bytes()
+
+    with pytest.raises(runner.RunnerError, match="refusing to replace evidence"):
+        runner.write_json_atomic(receipt_path, value, max_bytes=64)
+
+    assert receipt_path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+def test_mark_isolation_receipt_stopped_existing_sidecar_precedes_oversized_output(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "owned_server_isolation.json"
+    stopped_path = receipt_path.with_name(receipt_path.name + ".stopped")
+    value = {"status": "RUNNING", "padding": "x" * 32}
+    original_receipt = json.dumps(value, separators=(",", ":")).encode("utf-8")
+    receipt_path.write_bytes(original_receipt)
+    limit = len(original_receipt) + 1
+    monkeypatch.setattr(runner, "W21_FIELD_READBACK_MAX_JSON_BYTES", limit)
+    assert len(runner._json_document_bytes({**value, "status": "STOPPED"})) > limit
+    stopped_path.write_bytes(b"existing stopped evidence\n")
+    before_receipt = receipt_path.stat()
+    before_stopped = stopped_path.stat()
+    original_stopped = stopped_path.read_bytes()
+
+    with pytest.raises(
+            runner.RunnerError,
+            match="stopped isolation receipt destination already exists"):
+        runner._mark_isolation_receipt_stopped(receipt_path)
+
+    after_receipt = receipt_path.stat()
+    after_stopped = stopped_path.stat()
+    assert (after_receipt.st_ino, after_receipt.st_size, after_receipt.st_mtime_ns) == (
+        before_receipt.st_ino, before_receipt.st_size, before_receipt.st_mtime_ns,
+    )
+    assert (after_stopped.st_ino, after_stopped.st_size, after_stopped.st_mtime_ns) == (
+        before_stopped.st_ino, before_stopped.st_size, before_stopped.st_mtime_ns,
+    )
+    assert stopped_path.read_bytes() == original_stopped
+    assert receipt_path.read_bytes() == original_receipt
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [receipt_path.name, stopped_path.name],
+    )
+
+
+def test_write_json_atomic_retries_successful_short_writes_to_complete_receipt(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "receipt.json"
+    value = {"status": "complete", "note": "café" * 40}
+    original_fdopen = runner.os.fdopen
+    original_write = os.write
+    write_counts = []
+    chunk_size = 7
+
+    class ShortWriteStream:
+        def __init__(self, fd):
+            self.fd = fd
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def write(self, raw):
+            count = original_write(self.fd, raw[:chunk_size])
+            write_counts.append(count)
+            return count
+
+        def flush(self):
+            return None
+
+    monkeypatch.setattr(
+        runner.os, "fdopen", lambda fd, *_args, **_kwargs: ShortWriteStream(fd),
+    )
+    digest = runner.write_json_atomic(receipt_path, value)
+    monkeypatch.setattr(runner.os, "fdopen", original_fdopen)
+
+    raw = receipt_path.read_bytes()
+    assert len(write_counts) > 1
+    assert all(0 < count <= chunk_size for count in write_counts)
+    assert json.loads(raw) == value
+    assert raw == runner._json_document_bytes(value)
+    assert digest == hashlib.sha256(raw).hexdigest()
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+@pytest.mark.parametrize("failure_point", ["file_fsync", "os.link"])
+def test_write_json_atomic_prepublication_failure_cleans_and_retry_succeeds(
+        tmp_path, monkeypatch, failure_point):
+    receipt_path = tmp_path / "receipt.json"
+    value = {"status": "complete", "value": 42}
+    original_fsync = runner.os.fsync
+    original_link = runner.os.link
+    calls = []
+
+    if failure_point == "file_fsync":
+        def fail_file_fsync(fd):
+            calls.append("file_fsync")
+            raise OSError("synthetic receipt file fsync failure")
+
+        monkeypatch.setattr(runner.os, "fsync", fail_file_fsync)
+    else:
+        def fail_link(source, destination, *args, **kwargs):
+            calls.append("os.link")
+            raise OSError("synthetic receipt publication failure")
+
+        monkeypatch.setattr(runner.os, "link", fail_link)
+
+    with pytest.raises(runner.RunnerError):
+        runner.write_json_atomic(receipt_path, value)
+
+    assert calls == [failure_point]
+    assert not receipt_path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setattr(runner.os, "fsync", original_fsync)
+    monkeypatch.setattr(runner.os, "link", original_link)
+    digest = runner.write_json_atomic(receipt_path, value)
+    raw = receipt_path.read_bytes()
+    assert json.loads(raw) == value
+    assert digest == hashlib.sha256(raw).hexdigest()
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+def test_write_json_atomic_directory_sync_behavior_keeps_published_receipt(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "receipt.json"
+    value = {"status": "complete", "value": 42}
+    original_fsync = runner.os.fsync
+    fsync_calls = []
+
+    def fail_directory_fsync(fd):
+        fsync_calls.append(fd)
+        if len(fsync_calls) == 1:
+            return original_fsync(fd)
+        raise OSError("synthetic receipt directory fsync failure")
+
+    monkeypatch.setattr(runner.os, "fsync", fail_directory_fsync)
+    if os.name == "nt":
+        # The Windows runtime cannot fsync a directory using this helper.
+        runner.write_json_atomic(receipt_path, value)
+        assert len(fsync_calls) == 1
+    else:
+        with pytest.raises(runner.RunnerError, match="was published"):
+            runner.write_json_atomic(receipt_path, value)
+        assert len(fsync_calls) == 2
+    raw = receipt_path.read_bytes()
+    assert json.loads(raw) == value
+    assert raw == runner._json_document_bytes(value)
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
+def test_write_json_atomic_concurrent_no_replace_publishers_keep_one_complete_receipt(
+        tmp_path, monkeypatch):
+    receipt_path = tmp_path / "receipt.json"
+    payloads = [
+        {"writer": 1, "payload": "a" * 4096},
+        {"writer": 2, "payload": "b" * 4096},
+    ]
+    start = threading.Barrier(2)
+    publish_barrier = threading.Barrier(2)
+    original_link = runner.os.link
+
+    def synchronize_publication(source, destination, *args, **kwargs):
+        if Path(destination) == receipt_path:
+            publish_barrier.wait(timeout=5)
+        return original_link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(runner.os, "link", synchronize_publication)
+
+    def publish(payload):
+        start.wait(timeout=5)
+        try:
+            return ("published", runner.write_json_atomic(receipt_path, payload))
+        except runner.RunnerError as exc:
+            return ("rejected", exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(publish, payload) for payload in payloads]
+        outcomes = [future.result(timeout=10) for future in futures]
+    monkeypatch.setattr(runner.os, "link", original_link)
+
+    published = [outcome for outcome in outcomes if outcome[0] == "published"]
+    rejected = [outcome for outcome in outcomes if outcome[0] == "rejected"]
+    assert len(published) == len(rejected) == 1
+    assert isinstance(rejected[0][1], runner.RunnerError)
+    raw = receipt_path.read_bytes()
+    assert json.loads(raw) in payloads
+    assert published[0][1] == hashlib.sha256(raw).hexdigest()
+    assert list(tmp_path.iterdir()) == [receipt_path]
+
+
 def test_initial_stage_complete_receipt_still_enforces_real_8mib_cap(tmp_path, monkeypatch):
     plan, state, fake = _prepare_initial_stage(tmp_path, monkeypatch)
-    plan["selected_jdk"]["test_evidence_padding"] = "x" * (3 * 1024 * 1024)
+    plan["selected_jdk"]["test_evidence_padding"] = "x" * (8 * 1024 * 1024)
     plan.pop("freeze_sha256")
     plan["freeze_sha256"] = runner.sha256_value(plan)
     state.value["freeze_sha256"] = plan["freeze_sha256"]
@@ -1195,6 +2513,146 @@ def test_initial_stage_complete_receipt_still_enforces_real_8mib_cap(tmp_path, m
     assert actions.count("experiment.stage_run") == 1
     assert state.value["status"] == "FAILED"
     assert not (Path(plan["run_root"]) / "initial_stage_receipt.json").exists()
+
+
+def _initial_stage_receipt_for_size_tests(tmp_path, monkeypatch):
+    _patch_prepare_environment(monkeypatch)
+    plan, state, _fake, _report = _run_initial_stage(tmp_path, monkeypatch)
+    _write_frozen_plan(plan)
+    receipt_path = Path(plan["run_root"]) / "initial_stage_receipt.json"
+    Path(plan["isolation_receipt"]).write_text(
+        json.dumps({"status": "STOPPED"}), encoding="utf-8",
+    )
+    return plan, state, receipt_path
+
+
+def test_initial_stage_prerequisite_receipt_accepts_exact_frozen_json_limit(tmp_path, monkeypatch):
+    plan, state, receipt_path = _initial_stage_receipt_for_size_tests(tmp_path, monkeypatch)
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    assert limit == 8 * 1024 * 1024
+
+    payload = receipt_path.read_bytes()
+    assert len(payload) < limit
+    payload += b" " * (limit - len(payload))
+    receipt_path.write_bytes(payload)
+    state.value["receipt_sha256"] = hashlib.sha256(payload).hexdigest()
+    state.save()
+
+    checked = runner._check_64_receipt(
+        receipt_path, mode=runner.INITIAL_STAGE_MODE,
+        expected_source_manifest_sha256=plan["source_manifest_sha256"],
+    )
+    assert receipt_path.stat().st_size == limit
+    assert checked["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
+def test_oversized_initial_stage_prerequisite_receipt_is_rejected_before_payload_read(
+        tmp_path, monkeypatch):
+    import builtins
+    import io
+
+    plan, state, receipt_path = _initial_stage_receipt_for_size_tests(tmp_path, monkeypatch)
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    payload = receipt_path.read_bytes() + b" " * (
+        limit + 1 - receipt_path.stat().st_size
+    )
+    receipt_path.write_bytes(payload)
+    receipt_hash = hashlib.sha256(payload).hexdigest()
+    state.value["receipt_sha256"] = receipt_hash
+    state.save()
+    assert receipt_path.stat().st_size == limit + 1
+    assert state.value["receipt_sha256"] == receipt_hash
+
+    read_attempts = []
+
+    class _ReadGuard:
+        def __init__(self, stream):
+            self._stream = stream
+
+        def _reject(self, *args, **kwargs):
+            read_attempts.append("receipt payload read attempted")
+            raise AssertionError("oversized receipt payload was read")
+
+        def __getattr__(self, name):
+            if name in {"read", "read1", "readinto", "readinto1", "readline", "readlines"}:
+                return self._reject
+            return getattr(self._stream, name)
+
+        def __enter__(self):
+            self._stream.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._stream.__exit__(*args)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return self._reject()
+
+    target = os.path.abspath(str(receipt_path))
+    opened_receipt_fds = set()
+
+    def is_receipt_path(file):
+        if isinstance(file, int):
+            return file in opened_receipt_fds
+        try:
+            return os.path.abspath(os.fsdecode(os.fspath(file))) == target
+        except (TypeError, ValueError):
+            return False
+
+    def guard_open(open_func):
+        def wrapped(file, *args, **kwargs):
+            stream = open_func(file, *args, **kwargs)
+            return _ReadGuard(stream) if is_receipt_path(file) else stream
+        return wrapped
+
+    monkeypatch.setattr(builtins, "open", guard_open(builtins.open))
+    monkeypatch.setattr(io, "open", guard_open(io.open))
+
+    original_os_open = os.open
+    original_os_fdopen = os.fdopen
+    original_os_read = os.read
+
+    def guarded_os_open(file, flags, *args, **kwargs):
+        fd = original_os_open(file, flags, *args, **kwargs)
+        if is_receipt_path(file):
+            opened_receipt_fds.add(fd)
+        return fd
+
+    def guarded_os_fdopen(fd, *args, **kwargs):
+        stream = original_os_fdopen(fd, *args, **kwargs)
+        return _ReadGuard(stream) if fd in opened_receipt_fds else stream
+
+    def guarded_os_read(fd, size):
+        if fd in opened_receipt_fds:
+            read_attempts.append("receipt payload read attempted")
+            raise AssertionError("oversized receipt payload was read")
+        return original_os_read(fd, size)
+
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "fdopen", guarded_os_fdopen)
+    monkeypatch.setattr(os, "read", guarded_os_read)
+
+    with pytest.raises(runner.RunnerError, match="6.4 initial-stage receipt exceeds the frozen 8 MiB JSON byte limit"):
+        runner._check_64_receipt(
+            receipt_path, mode=runner.INITIAL_STAGE_MODE,
+            expected_source_manifest_sha256=plan["source_manifest_sha256"],
+        )
+    assert read_attempts == []
+
+
+def test_initial_stage_prerequisite_receipt_rejects_symlink(tmp_path, monkeypatch):
+    plan, _state, receipt_path = _initial_stage_receipt_for_size_tests(tmp_path, monkeypatch)
+    receipt_link = receipt_path.with_name("initial_stage_receipt_link.json")
+    receipt_link.symlink_to(receipt_path)
+
+    with pytest.raises(runner.RunnerError, match="6.4 initial-stage receipt must be a regular non-symlink file"):
+        runner._check_64_receipt(
+            receipt_link, mode=runner.INITIAL_STAGE_MODE,
+            expected_source_manifest_sha256=plan["source_manifest_sha256"],
+        )
 
 
 def test_initial_stage_dispatch_and_worker_event_evidence_is_exactly_bound():
@@ -1649,8 +3107,11 @@ def test_initial_stage_receipt_is_same_source_6_4_prerequisite_for_6_3(tmp_path,
     assert step63["plan"]["prerequisite_64_receipt"] == checked
 
     original = json.loads(receipt_path.read_text(encoding="utf-8"))
-    initial_native = original["initial_stage"]["stage_run"]["terminal_response"]\
-        ["data"]["initial_output_acceptance"]["native_evidence"]
+    terminal = runner._initial_stage_terminal_acceptance_evidence_reference(
+        original["initial_stage"]["stage_run"]["terminal_response"],
+        evidence=original["initial_stage_acceptance"]["native_evidence"], restore=True,
+    )
+    initial_native = terminal["data"]["initial_output_acceptance"]["native_evidence"]
     worker_dispatches = {row["operation"]: row for row in initial_native["solve_save_dispatches"]}
     tamper_cases = (
         ("drop-solve-observed", "run_study"),
@@ -1662,8 +3123,12 @@ def test_initial_stage_receipt_is_same_source_6_4_prerequisite_for_6_3(tmp_path,
     )
     for tamper, operation in tamper_cases:
         candidate = copy.deepcopy(original)
-        evidence = candidate["initial_stage"]["stage_run"]["terminal_response"]\
-            ["data"]["initial_output_acceptance"]["native_evidence"]
+        terminal = runner._initial_stage_terminal_acceptance_evidence_reference(
+            candidate["initial_stage"]["stage_run"]["terminal_response"],
+            evidence=candidate["initial_stage_acceptance"]["native_evidence"], restore=True,
+        )
+        candidate["initial_stage"]["stage_run"]["terminal_response"] = terminal
+        evidence = terminal["data"]["initial_output_acceptance"]["native_evidence"]
         worker_id = worker_dispatches[operation]["worker_request_id"]
         observed = next(row for row in evidence["worker_event_rows"]
                         if row.get("metadata", {}).get("request_id") == worker_id
@@ -1747,6 +3212,132 @@ def test_initial_stage_waited_64_receipt_is_bound_to_the_original_run_job(tmp_pa
         )
     assert step63["plan"]["mode"] == runner.INITIAL_STAGE_MODE
     assert step63["plan"]["source_manifest_sha256"] == plan["source_manifest_sha256"]
+
+
+def test_solve_readback_producer_refuses_pretty_receipt_before_capture_success(
+        tmp_path, monkeypatch):
+    _patch_isolation(monkeypatch)
+    short_home_root = tmp_path.parent.parent
+    plan = _plan(
+        tmp_path, mode=runner.SOLVE_READBACK_MODE,
+        task_root_override=short_home_root,
+        server_home_root_override=short_home_root,
+    )
+    state = _state(tmp_path, schema=runner.SOLVE_READBACK_SCHEMA)
+    fake = _FakeStdioSession(plan, state)
+    exact_field_response_bytes = 8_388_557
+    observed = {}
+    state_save_snapshots = []
+
+    original_call_tool = _FakeStdioSession.call_tool
+    original_canonical_bytes = runner.canonical_bytes
+    original_document_bytes = runner._json_document_bytes
+    original_state_save = runner._RunState.save
+
+    def record_state_save(target):
+        if target is state:
+            state_save_snapshots.append(copy.deepcopy(target.value))
+        return original_state_save(target)
+
+    async def with_exact_canonical_field_response(self, name, params):
+        response = await original_call_tool(self, name, params)
+        if params.get("operation_id") == "result.evaluate":
+            data = response["data"]
+            metadata = data["field_array"]["metadata"]
+            metadata["padding"] = ""
+            before = len(original_canonical_bytes(data))
+            assert before < exact_field_response_bytes
+            metadata["padding"] = "x" * (exact_field_response_bytes - before)
+            observed["field_response_bytes"] = len(original_canonical_bytes(data))
+        return response
+
+    def record_producer_document(value):
+        payload = original_document_bytes(value)
+        if isinstance(value, dict) and value.get("mode") == runner.SOLVE_READBACK_MODE:
+            observed["producer_receipt_bytes"] = len(payload)
+        return payload
+
+    monkeypatch.setattr(_FakeStdioSession, "call_tool", with_exact_canonical_field_response)
+    monkeypatch.setattr(runner, "_json_document_bytes", record_producer_document)
+    monkeypatch.setattr(runner._RunState, "save", record_state_save)
+
+    with pytest.raises(runner.RunnerError,
+                       match="solve-readback receipt exceeds its frozen JSON byte limit"):
+        asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    assert limit == 8 * 1024 * 1024
+    assert observed["field_response_bytes"] == exact_field_response_bytes
+    assert observed["field_response_bytes"] < limit
+    assert observed["producer_receipt_bytes"] > limit
+    assert state.value["status"] == "FAILED"
+    assert "solve_readback_capture" not in state.value
+    assert state_save_snapshots
+    assert all(
+        snapshot.get("solve_readback_capture", {}).get("status") != "CAPTURED"
+        for snapshot in state_save_snapshots
+    )
+    persisted_state = json.loads(state.path.read_text(encoding="utf-8"))
+    assert persisted_state["status"] == "FAILED"
+    assert "solve_readback_capture" not in persisted_state
+    receipt_path = Path(plan["run_root"]) / "solve_readback_receipt.json"
+    assert not receipt_path.exists()
+    assert not receipt_path.with_name(receipt_path.name + ".pending").exists()
+
+
+def test_near_limit_solve_readback_receipt_is_published_and_accepted(tmp_path, monkeypatch):
+    baseline_root = tmp_path / "baseline"
+    baseline_root.mkdir()
+
+    def run_case(root, *, receipt_padding=None):
+        _patch_isolation(monkeypatch)
+        short_home_root = tmp_path.parent.parent
+        plan = _plan(
+            root, mode=runner.SOLVE_READBACK_MODE,
+            task_root_override=short_home_root,
+            server_home_root_override=short_home_root,
+        )
+        if receipt_padding is not None:
+            plan["selected_jdk"]["receipt_padding"] = "x" * receipt_padding
+            plan.pop("freeze_sha256")
+            plan["freeze_sha256"] = runner.sha256_value(plan)
+        state = _state(root, schema=runner.SOLVE_READBACK_SCHEMA)
+        state.value["freeze_sha256"] = plan["freeze_sha256"]
+        state.save()
+        fake = _FakeStdioSession(plan, state)
+        report = asyncio.run(runner.run_metadata_protocol(
+            runner._MCPCalls(fake), plan, state,
+            clock=lambda: 100.0, preflight=lambda: [],
+        ))
+        return plan, state, report
+
+    _base_plan, _base_state, baseline_report = run_case(baseline_root)
+    baseline_bytes = len(runner._json_document_bytes(baseline_report))
+    limit = runner.W21_FIELD_READBACK_MAX_JSON_BYTES
+    target_margin = 2048
+    padding_length = limit - baseline_bytes - target_margin
+    assert padding_length > 0
+
+    near_limit_root = tmp_path / "near-limit"
+    near_limit_root.mkdir()
+    plan, _state_value, report = run_case(
+        near_limit_root, receipt_padding=padding_length,
+    )
+
+    receipt_path = Path(plan["run_root"]) / "solve_readback_receipt.json"
+    receipt_bytes = receipt_path.read_bytes()
+    assert receipt_bytes == runner._json_document_bytes(report)
+    assert limit - 4096 <= len(receipt_bytes) <= limit
+    isolation_path = Path(plan["isolation_receipt"])
+    isolation_path.write_text(json.dumps({"status": "STOPPED"}), encoding="utf-8")
+    checked = runner._check_64_receipt(
+        receipt_path, mode=runner.SOLVE_READBACK_MODE,
+    )
+    assert checked["mode"] == runner.SOLVE_READBACK_MODE
+    assert checked["sha256"] == hashlib.sha256(receipt_bytes).hexdigest()
 
 
 def test_srb_ok(tmp_path, monkeypatch):
@@ -2741,6 +4332,56 @@ def test_srb_receipt_gate_requires_durable_solve_capture_and_cleanup(tmp_path):
         )
 
 
+def test_initial_stage_status_rejects_stopped_sidecar_with_stale_source_hash(
+        tmp_path, monkeypatch):
+    mark_stopped = runner._mark_isolation_receipt_stopped
+    plan, _state, receipt_path = _initial_stage_receipt_for_size_tests(
+        tmp_path, monkeypatch,
+    )
+    isolation_path = Path(plan["isolation_receipt"])
+    stopped_path = isolation_path.with_name(isolation_path.name + ".stopped")
+    original_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 42}},
+    ).encode("utf-8") + b"\n"
+    updated_bytes = json.dumps(
+        {"status": "RUNNING", "process": {"pid": 45}, "revision": 4},
+    ).encode("utf-8") + b"\n"
+    isolation_path.write_bytes(original_bytes)
+
+    mark_stopped(isolation_path)
+    sidecar_bytes = stopped_path.read_bytes()
+    sidecar_stat = stopped_path.stat()
+
+    checked = runner._check_64_receipt(
+        receipt_path, mode=runner.INITIAL_STAGE_MODE,
+        expected_source_manifest_sha256=plan["source_manifest_sha256"],
+    )
+    assert checked["mode"] == runner.INITIAL_STAGE_MODE
+
+    isolation_path.write_bytes(updated_bytes)
+    updated_stat = isolation_path.stat()
+    with pytest.raises(runner.RunnerError):
+        runner._check_64_receipt(
+            receipt_path, mode=runner.INITIAL_STAGE_MODE,
+            expected_source_manifest_sha256=plan["source_manifest_sha256"],
+        )
+
+    assert isolation_path.read_bytes() == updated_bytes
+    after_isolation = isolation_path.stat()
+    assert (after_isolation.st_dev, after_isolation.st_ino, after_isolation.st_size,
+            after_isolation.st_mtime_ns) == (
+        updated_stat.st_dev, updated_stat.st_ino, updated_stat.st_size,
+        updated_stat.st_mtime_ns,
+    )
+    assert stopped_path.read_bytes() == sidecar_bytes
+    after_stopped = stopped_path.stat()
+    assert (after_stopped.st_dev, after_stopped.st_ino, after_stopped.st_size,
+            after_stopped.st_mtime_ns) == (
+        sidecar_stat.st_dev, sidecar_stat.st_ino, sidecar_stat.st_size,
+        sidecar_stat.st_mtime_ns,
+    )
+
+
 def test_srb_auto_unit_controls_receipt_must_match_profile_and_recompute(tmp_path, monkeypatch):
     _patch_prepare_environment(monkeypatch)
     run_root = tmp_path / "v6.4-auto"
@@ -2871,11 +4512,13 @@ def test_srb_auto_unit_controls_receipt_must_match_profile_and_recompute(tmp_pat
 
 def test_prepare_freezes_full_source_identity_without_starting_services(tmp_path, monkeypatch):
     _patch_prepare_environment(monkeypatch)
-    tmp_root, evidence = _short_owned_temp_root(tmp_path.parent)
+    tmp_root, server_home_root = _short_owned_temp_root(tmp_path.parent)
+    evidence = tmp_root
+    result = None
     try:
         result = runner.prepare(version="6.4", comsol_root=evidence / "COMSOL64",
                                 jdk_home=evidence / "JDK11", evidence_root=evidence,
-                                server_home_root=evidence / "h")
+                                server_home_root=server_home_root)
         plan = result["plan"]
         expected_files = {
             "tools/run_w21_stage_native.py", "tools/java/W21Fixture.java",
@@ -2891,7 +4534,8 @@ def test_prepare_freezes_full_source_identity_without_starting_services(tmp_path
         assert plan["probe_sha256"] == plan["source_manifest"]["tools/java/W21FieldIdentityProbe.java"]
         assert plan["budgets"]["study_dispatch"] == plan["budgets"]["solver_dispatch"] == 0
         assert Path(plan["server_home"]).parent == Path(plan["server_home_root"])
-        assert Path(plan["server_home_root"]).name == "h"
+        assert Path(plan["server_home_root"]) == server_home_root
+        assert Path(plan["server_home_root"]).parent == evidence
         assert len(plan["server_home_id"]) == 16
         assert plan["server_home_path_budget"]["command_line_utf16_units_including_nul"] <= 32767
         assert max(plan["server_home_path_budget"]["path_utf16_units_including_nul"].values()) <= 260
@@ -2906,25 +4550,32 @@ def test_prepare_freezes_full_source_identity_without_starting_services(tmp_path
         assert not Path(plan["server_home"]).exists()
         assert json.loads((Path(result["run_root"]) / "state.json").read_text())["status"] == "PREPARED"
     finally:
-        _remove_short_owned_temp_root(tmp_root, evidence)
+        if result is not None:
+            _remove_short_prepared_run(tmp_root, Path(result["run_root"]))
+        _remove_short_owned_temp_root(tmp_root, server_home_root)
 
 
 def test_prepare_accepts_explicit_short_runtime_root_inside_task(tmp_path, monkeypatch):
     _patch_prepare_environment(monkeypatch)
-    # Exercise a genuinely short requested root inside a uniquely owned temp dir.
-    tmp_root, evidence = _short_owned_temp_root(tmp_path.parent)
+    # Keep the task root at basetemp and use a unique one-character server root
+    # inside it, so Windows path checks remain valid under the mandated prefix.
+    tmp_root, requested_root = _short_owned_temp_root(tmp_path.parent)
+    evidence = tmp_root
+    result = None
     try:
-        requested_root = evidence / "r"
         result = runner.prepare(version="6.4", comsol_root=evidence / "COMSOL64",
                                 jdk_home=evidence / "JDK11", evidence_root=evidence,
                                 server_home_root=requested_root)
         plan = result["plan"]
         assert Path(plan["server_home_root"]) == requested_root
+        assert requested_root.parent == evidence
         assert Path(plan["server_home"]).parent == requested_root
         assert not Path(plan["server_home"]).exists()
         assert max(plan["server_home_path_budget"]["path_utf16_units_including_nul"].values()) <= 260
     finally:
-        _remove_short_owned_temp_root(tmp_root, evidence)
+        if result is not None:
+            _remove_short_prepared_run(tmp_root, Path(result["run_root"]))
+        _remove_short_owned_temp_root(tmp_root, requested_root)
 
 
 def test_prepare_assigns_distinct_uncreated_runtime_homes_per_run(tmp_path, monkeypatch):
@@ -2992,7 +4643,12 @@ def test_execute_stdio_uses_the_frozen_server_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
     monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
     plan = _plan(tmp_path)
+    plan["source_manifest_sha256"] = runner.sha256_value(plan["source_manifest"])
+    plan.pop("freeze_sha256")
+    plan["freeze_sha256"] = runner.sha256_value(plan)
     state = _state(tmp_path)
+    state.value["freeze_sha256"] = plan["freeze_sha256"]
+    state.save()
     captured = {}
 
     class FakeStdioServerParameters:

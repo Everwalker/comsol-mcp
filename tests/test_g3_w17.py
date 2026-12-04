@@ -233,8 +233,85 @@ class FNumericalFeature(FNode):
         self._guard("isComplex", args)
         return self.is_complex_flag
 
+    def _single_expression_solution_rows(self, values: Any) -> Any:
+        expressions = self.props.get("expr", [])
+        expression_count = (
+            len(expressions)
+            if isinstance(expressions, Sequence) and not isinstance(expressions, (str, bytes))
+            else 1
+        )
+        if (expression_count != 1 or not isinstance(values, Sequence)
+                or isinstance(values, (str, bytes)) or len(values) < 2):
+            return values
+        rows = list(values)
+        if all(
+            isinstance(row, Sequence) and not isinstance(row, (str, bytes))
+            and len(row) == 1
+            and not isinstance(row[0], Sequence)
+            for row in rows
+        ):
+            # COMSOL getReal/getImag rows are expressions and columns are
+            # solution numbers. A one-expression 3x1 fixture is a column
+            # encoded backwards; return the native 1x3 matrix.
+            return [[row[0] for row in rows]]
+        return values
+
+    def _standard_double_rows(self, values: Any, outer: Any) -> list[list[Any]]:
+        if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+            return [[values]]
+        if not values:
+            return []
+        if self.type_id == "EvalPoint":
+            # EvalPoint rows are points, not expressions. Keep the documented
+            # point-by-solution matrix orientation, including singleton columns.
+            return [
+                list(row) if isinstance(row, Sequence) and not isinstance(row, (str, bytes))
+                else [row]
+                for row in values
+            ]
+        if not isinstance(values[0], Sequence) or isinstance(values[0], (str, bytes)):
+            expressions = self.props.get("expr", [])
+            expression_count = len(expressions) if isinstance(expressions, Sequence) and not isinstance(expressions, (str, bytes)) else 1
+            return [[value] for value in values] if len(values) == expression_count else [list(values)]
+
+        expression_rows: list[Any] = list(values)
+        if (expression_rows[0] and isinstance(expression_rows[0][0], Sequence)
+                and not isinstance(expression_rows[0][0], (str, bytes))
+                and expression_rows[0][0]
+                and isinstance(expression_rows[0][0][0], Sequence)
+                and not isinstance(expression_rows[0][0][0], (str, bytes))):
+            outer_index = outer - 1 if type(outer) is int and outer > 0 else 0
+            expression_rows = [row[outer_index] for row in expression_rows]
+
+        expression_rows = self._single_expression_solution_rows(expression_rows)
+        if not expression_rows:
+            return []
+
+        if (expression_rows[0] and isinstance(expression_rows[0][0], Sequence)
+                and not isinstance(expression_rows[0][0], (str, bytes))):
+            native_rows: list[list[Any]] = []
+            for expression_row in expression_rows:
+                native_row = []
+                for value in expression_row:
+                    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                        if len(value) != 1:
+                            raise AssertionError(
+                                "a standard spatial numerical feature must return one value per solution"
+                            )
+                        value = value[0]
+                    native_row.append(value)
+                native_rows.append(native_row)
+            return native_rows
+
+        # A two-dimensional input is already the native Java double[][]:
+        # expression rows and solution columns.
+        return [list(row) if isinstance(row, Sequence) and not isinstance(row, (str, bytes)) else [row]
+                for row in expression_rows]
+
     def getData(self) -> Any:
         self._guard("getData", ())
+        if self.type_id not in {"Eval", "Global", "Interp"}:
+            raise FakeEngineError("getData is unavailable on a standard NumericalFeature", code="API_UNSUPPORTED")
         values = self.real_data
         expr = self.props.get("expr")
         expression_count = len(expr) if isinstance(expr, Sequence) and not isinstance(expr, (str, bytes)) else 1
@@ -268,6 +345,10 @@ class FNumericalFeature(FNode):
 
     def getReal(self, *args: Any) -> Any:
         self._guard("getReal", args)
+        if self.type_id not in {"Eval", "Global", "Interp"}:
+            return self._standard_double_rows(
+                self.real_data, args[-1] if args else None,
+            )
         if len(args) == 2:
             values = self.real_data
             expr = self.props.get("expr")
@@ -287,14 +368,18 @@ class FNumericalFeature(FNode):
                 return rows
             if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
                 if values and isinstance(values[0], Sequence) and not isinstance(values[0], (str, bytes)):
-                    return values
+                    return self._single_expression_solution_rows(values)
                 return [list(values)]
             inner_count = 3
             return [[values for _ in range(inner_count)]]
-        return self.real_data
+        return self._single_expression_solution_rows(self.real_data)
 
     def getImag(self, *args: Any) -> Any:
         self._guard("getImag", args)
+        if self.type_id not in {"Eval", "Global", "Interp"}:
+            return self._standard_double_rows(
+                self.imag_data, args[-1] if args else None,
+            )
         if len(args) == 1:
             values = self.imag_data
             expr = self.props.get("expr")
@@ -314,14 +399,16 @@ class FNumericalFeature(FNode):
                 return rows
             if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
                 if values and isinstance(values[0], Sequence) and not isinstance(values[0], (str, bytes)):
-                    return values
+                    return self._single_expression_solution_rows(values)
                 return [list(values)]
             inner_count = 3
             return [[values for _ in range(inner_count)]]
-        return self.imag_data
+        return self._single_expression_solution_rows(self.imag_data)
 
     def getImagData(self) -> Any:
         self._guard("getImagData", ())
+        if self.type_id not in {"Eval", "Global", "Interp"}:
+            raise FakeEngineError("getImagData is unavailable on a standard NumericalFeature", code="API_UNSUPPORTED")
         values = self.imag_data
         expr = self.props.get("expr")
         expression_count = len(expr) if isinstance(expr, Sequence) and not isinstance(expr, (str, bytes)) else 1
@@ -531,6 +618,14 @@ class FWiredTree:
                 if feat_type in {"MinLine", "MinSurface", "MinVolume"} and self.weight_minimum is not None
                 else numerical_real
             )
+            feature_imag = numerical_imag
+            if (feat_type not in {"Eval", "Global", "Interp"}
+                    and not isinstance(feature_values, Sequence)):
+                # Standard NumericalFeature double[][] reads return one row
+                # per expression and one column per stored solution.
+                feature_values = [[feature_values for _ in range(_inner_count())]]
+                if feature_imag is not None and not isinstance(feature_imag, Sequence):
+                    feature_imag = [[feature_imag for _ in range(_inner_count())]]
             feature_rule_props = {}
             if feat_type in {"MinLine", "MinSurface", "MinVolume"}:
                 feature_rule_props = {"points": "lagrange", "intorder": 4}
@@ -538,7 +633,7 @@ class FWiredTree:
                 feature_rule_props = {"method": "auto", "intorderactive": "off", "intorder": 4}
             return FNumericalFeature(
                 tag=tag, type_id=feat_type,
-                real_data=feature_values, imag_data=numerical_imag,
+                real_data=feature_values, imag_data=feature_imag,
                 is_complex=is_complex, coordinates=[[0.0, 0.01], [0.0, 0.01], [0.0, 0.01]],
                 props=(
                     {
@@ -1197,7 +1292,9 @@ def test_result_evaluate_does_not_dereference_null_binding_error(monkeypatch: py
     proving it is a mapping; the old ``binding.get("error", {}).get(...)``
     expression raised ``AttributeError`` for an otherwise valid C04 request.
     """
-    tree = FWiredTree(numerical_real=[[[2.0]], [[3.0]]])
+    # The fake stores [expression][solution][aggregate point] values; two
+    # expressions each retain both native solution rows.
+    tree = FWiredTree(numerical_real=[[[2.0], [2.0]], [[3.0], [3.0]]])
     monkeypatch.setattr(
         results,
         "_resolve_dataset_binding",
@@ -1282,7 +1379,7 @@ def test_complex_phase_std_transforms_before_statistics() -> None:
             expression = self._expression()
             return not any(token in expression for token in ("real(", "imag(", "abs(", "arg(", "1"))
 
-        def getData(self) -> Any:
+        def _real_value(self) -> float:
             expression = self._expression()
             if expression == "1":
                 return 2.0
@@ -1300,7 +1397,7 @@ def test_complex_phase_std_transforms_before_statistics() -> None:
             return 3.0
 
         def getReal(self, *args: Any) -> Any:
-            value = self.getData()
+            value = self._real_value()
             return [[value, value, value]] if args else value
 
         def getImag(self, *args: Any) -> Any:
@@ -1387,8 +1484,11 @@ def test_result_evaluate_measures_and_axisymmetric() -> None:
     assert res_max["cleanup"]["type_id"] == "MaxVolume"
 
 
-def test_axisymmetric_point_average_uses_counting_measure() -> None:
-    """0D EvalPoint statistics must not request a revolved spatial measure."""
+@pytest.mark.parametrize("weighted", [False, True], ids=["counting-measure", "weighted"])
+def test_axisymmetric_point_average_refuses_unverified_cross_read(weighted: bool) -> None:
+    """EvalPoint averages with independent reads need an ordered identity witness."""
+    from comsol_mcp._execution_contract import ExecutionContractError
+
     tree = FWiredTree(sdim=2, is_axisymmetric=True, numerical_real=42.0)
     tree.solution_info.props["getMaxInner"] = 1
     tree.solver.getSizeMulti = lambda: tree.solver._guard("getSizeMulti", ()) or [1, 1]
@@ -1407,37 +1507,25 @@ def test_axisymmetric_point_average_uses_counting_measure() -> None:
         return node
 
     tree.numerical_list.factory = factory
-    result = dispatch("result.evaluate", tree.worker, "Model", {
-        "spec": {
-            "expressions": ["T"], "solution": {"dataset": "dset1"},
-            "aggregate": "average", "entity_dim": 0, "complex_mode": "real",
-        }
-    })
+    spec = {
+        "expressions": ["T"], "solution": {"dataset": "dset1"},
+        "aggregate": "average", "entity_dim": 0, "complex_mode": "real",
+    }
+    if weighted:
+        spec["weight_expression"] = "1"
 
-    assert [node.type_id for node in created] == ["EvalPoint", "EvalPoint"]
-    assert result["values"] == [[[[3.0]]]]
-    assert result["expression_units"] == {"T": "K"}
-    assert result["denominator_measure"] == [[[[2.0]]]]
-    assert result["axisymmetric"] is True
-    assert result["axisymmetric_measure_evidence"] == []
-    assert result["axisymmetric_factor_applied"] is False
-    assert result["axisymmetric_applied_count"] == 0
-    assert result["revolved_measure"] is None
-    assert result["denominator_source"] == (
-        "EvalPoint samples of 1 reduced by adapter counting-measure sum"
-    )
-    assert all("intvolume" not in node.props and "intsurface" not in node.props for node in created)
+    with pytest.raises(ExecutionContractError) as raised:
+        dispatch("result.evaluate", tree.worker, "Model", {"spec": spec})
 
-    weighted = dispatch("result.evaluate", tree.worker, "Model", {
-        "spec": {
-            "expressions": ["T"], "solution": {"dataset": "dset1"},
-            "aggregate": "average", "entity_dim": 0, "complex_mode": "real",
-            "weight_expression": "1",
-        }
-    })
-    assert weighted["denominator_source"] == (
-        "EvalPoint samples of w='1' reduced by adapter counting-measure sum"
+    assert raised.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert raised.value.details["cross_read_path"] == (
+        "weighted_numerator_denominator" if weighted else "point_sum_measure_denominator"
     )
+    assert raised.value.details["point_identity_witness"] == "UNAVAILABLE"
+    assert raised.value.details["publish_allowed"] is False
+    assert raised.value.details["mutation_issued"] is False
+    assert created == []
+    assert not tree.numerical_list.items
 
 
 def test_pinned_selection_without_entities_is_refused() -> None:
@@ -1456,7 +1544,7 @@ def test_pinned_selection_without_entities_is_refused() -> None:
         return FNumericalFeature(
             tag=tag,
             type_id=str(args[0]) if args else "EvalGlobal",
-            real_data=0.0 if empty_guard else 150.0,
+            real_data=[[0.0 if empty_guard else 150.0] * 3],
         )
 
     tree.numerical_list.factory = factory
@@ -1605,12 +1693,10 @@ def test_result_at_points_and_coordinate_readback() -> None:
 def test_result_at_points_rejects_aggregate_getreal_for_multiple_points(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An aggregate getReal read cannot be published as per-point data.
+    """After explicit getData rejection, aggregate getReal is not per-point data.
 
-    NumericalFeature.getData/getImagData are the only documented getters that
-    carry a point axis.  If a backend exposes only getReal/getImag, attaching
-    all requested interpolation coordinates to its singleton point axis would
-    manufacture a false FieldArray shape.
+    API-only fallback is allowed for the explicit method-rejection condition;
+    its aggregate result still cannot be attached to multiple coordinates.
     """
     tree = FWiredTree(numerical_real=[[42.0]])
     original = tree.numerical_list.factory
@@ -1620,7 +1706,7 @@ def test_result_at_points_rejects_aggregate_getreal_for_multiple_points(
         def getData(self) -> Any:
             self._guard("getData", ())
             numeric_reads.append("getData")
-            raise FakeEngineError("getData is unavailable", code="API_UNSUPPORTED")
+            raise FakeEngineError("getData method is rejected", code="METHOD_REJECTED")
 
         def getReal(self) -> Any:
             self._guard("getReal", ())
@@ -1671,7 +1757,8 @@ def test_result_at_points_rejects_aggregate_getreal_for_multiple_points(
     assert exc_info.value.code == "FIELD_ARRAY_SHAPE_MISMATCH"
     assert "getData/getImagData" in str(exc_info.value)
     assert numeric_reads == ["getData", "getReal"]
-    assert binding_calls == [("sol1", False)]
+    assert len(binding_calls) >= 2
+    assert all(call == ("sol1", False) for call in binding_calls)
     assert tree.numerical_list.tags() == []
 
 
@@ -1685,13 +1772,13 @@ def test_result_at_points_does_not_accept_wrong_or_unavailable_axes(
     elif fault == "missing-inner":
         tree.solution_info.unavailable.add("getSolnum")
     numeric_reads = []
-    get_data = FNumericalFeature.getData
-
-    def observed_data(self: FNumericalFeature) -> Any:
+    def unexpected_numeric_read(self: FNumericalFeature, *args: Any) -> Any:
         numeric_reads.append(self.tag_)
-        return get_data(self)
+        raise AssertionError("unavailable solution axes reached a numerical getter")
 
-    monkeypatch.setattr(FNumericalFeature, "getData", observed_data)
+    if fault != "wrong-outer":
+        monkeypatch.setattr(FNumericalFeature, "getData", unexpected_numeric_read)
+        monkeypatch.setattr(FNumericalFeature, "getReal", unexpected_numeric_read)
     with pytest.raises(ExecutionContractError) as exc_info:
         dispatch("result.at_points", tree.worker, "Model", {
             "spec": {"expressions": ["T"], "complex_mode": "real",

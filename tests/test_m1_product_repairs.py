@@ -38,6 +38,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -586,21 +587,96 @@ class _TinyNumerical:
 
     def __init__(self, *, remove_error: bool = False) -> None:
         self.features = {"gev1": _TinyFeature(), "user_table_bound": _TinyFeature()}
+        self.created_features: dict[str, _TinyFeature] = {}
         self.remove_error = remove_error
+        self._cas_lock = threading.RLock()
+        self._cas_sequence = 0
+        self.cas_receipts: list[dict[str, Any]] = []
+        self.remove_calls: list[str] = []
 
-    def create(self, tag: str, _type: str) -> None:
-        self.features[tag] = _TinyFeature()
+    def create(self, tag: str, _type: str) -> _TinyFeature:
+        feature = _TinyFeature()
+        with self._cas_lock:
+            self.features[tag] = feature
+            self.created_features[tag] = feature
+        return feature
 
     def remove(self, tag: str) -> None:
+        self.remove_calls.append(tag)
         if self.remove_error:
             raise RuntimeError("remove denied")
-        del self.features[tag]
+        with self._cas_lock:
+            del self.features[tag]
+
+    def remove_if_same_entity(self, tag: str, expected_feature: Any) -> dict[str, Any]:
+        with self._cas_lock:
+            self._cas_sequence += 1
+            if self.remove_error:
+                status = "unknown"
+                matched = False
+                receipt = {
+                    "tag": tag,
+                    "status": status,
+                    "authoritative": False,
+                    "atomic": False,
+                    "matched_expected": matched,
+                    "verified_removed": False,
+                    "actor_scope": "all_competing_server_actors",
+                    "authority_id": "synthetic-tiny-collection-authority",
+                    "fence_token": f"synthetic-tiny-fence-{self._cas_sequence}",
+                }
+                self.cas_receipts.append(receipt)
+                return receipt
+            current = self.features.get(tag)
+            matched = tag in self.features and current is expected_feature
+            if matched:
+                del self.features[tag]
+                status = "removed"
+            elif tag not in self.features:
+                status = "missing"
+            else:
+                status = "identity_mismatch"
+            receipt = {
+                "tag": tag,
+                "status": status,
+                "authoritative": True,
+                "atomic": True,
+                "matched_expected": matched,
+                "verified_removed": status == "removed",
+                "actor_scope": "all_competing_server_actors",
+                "authority_id": "synthetic-tiny-collection-authority",
+                "fence_token": f"synthetic-tiny-fence-{self._cas_sequence}",
+            }
+            self.cas_receipts.append(receipt)
+            return receipt
 
     def __call__(self, tag: str) -> Any:
-        return self.features[tag]
+        with self._cas_lock:
+            return self.features[tag]
 
     def tags(self) -> list[str]:
-        return list(self.features)
+        with self._cas_lock:
+            return list(self.features)
+
+
+class _TinyRemoveOnlyNumerical:
+    """Negative control exposing raw remove(tag) but no collection CAS."""
+
+    def __init__(self, collection: _TinyNumerical) -> None:
+        self.collection = collection
+        self.remove_calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        if name in {"remove_if_same_entity", "remove"}:
+            raise AttributeError(name)
+        return getattr(self.collection, name)
+
+    def remove(self, tag: str) -> None:
+        self.remove_calls.append(tag)
+        self.collection.remove(tag)
+
+    def __call__(self, tag: str) -> Any:
+        return self.collection(tag)
 
 
 class _TinyModel:
@@ -645,7 +721,18 @@ def test_evaluation_publishes_the_owned_temporary_node_inventory(tiny_tools):
     assert row["tags_before"] == ["gev1", "user_table_bound"]
     assert row["tags_after"] == ["gev1", "user_table_bound"]
     assert row["created"] is True and row["removed"] is True
+    # This is the local collection-CAS path; its verification stays distinct from Worker locking.
+    assert row["cleanup_status"] == "LOCAL_COLLECTION_CAS_VERIFIED"
     assert row["verified_removed"] is True
+    assert row["cross_client_atomic_verified"] is True
+    receipt = numerical.cas_receipts[-1]
+    assert receipt["tag"] == row["tag"]
+    assert receipt["status"] == "removed"
+    assert receipt["authoritative"] is True and receipt["atomic"] is True
+    assert receipt["matched_expected"] is True and receipt["verified_removed"] is True
+    assert receipt["actor_scope"] == "all_competing_server_actors"
+    assert receipt["authority_id"].strip() and receipt["fence_token"].strip()
+    assert numerical.remove_calls == []
     cleanup = payload["cleanup"]
     assert cleanup["cleanup_failed"] is False
     assert cleanup["created_count"] == 1 and cleanup["verified_removed_count"] == 1
@@ -667,7 +754,7 @@ def test_a_failed_cleanup_publishes_the_leaked_node_and_reaches_unknown_through_
     assert data["cleanup"]["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
     leaked = data["cleanup"]["unremoved_tags"]
     assert len(leaked) == 1 and leaked == [data["temporary_nodes"][0]["tag"]]
-    assert data["temporary_nodes"][0]["verified_removed"] is False
+    assert data["temporary_nodes"][0]["verified_removed"] is not True
     # The shared contract is what turns it into an unresolved engine state.
     assert final_state({"success": False, "data": data})[0] == STATE_UNKNOWN
     assert json.loads(json.dumps(data))["cleanup"]["cleanup_failed"] is True
@@ -675,24 +762,198 @@ def test_a_failed_cleanup_publishes_the_leaked_node_and_reaches_unknown_through_
 
 def test_metric_evaluation_publishes_the_same_inventory(tiny_tools, monkeypatch):
     from comsol_mcp import _tools_params
-    from comsol_mcp import _model_ops
 
-    numerical = _TinyNumerical()
-    tiny_tools["model"] = _TinyModel(numerical)
+    script = _script(
+        datasets={"dset1": {"type": "Solution", "solution": "sol1"}},
+        solutions=("sol1",),
+        read_by_data={"dset1": {"u": ((1.0,),)}},
+    )
+    model = _ScriptedModel(script)
+    tiny_tools["model"] = model
     monkeypatch.setattr(_tools_params, "_find_initialized_solution_tag", lambda _model: "sol1")
+    payload = _tools_params.get_core_metrics(
+        '[{"name": "u", "expression": "u", "aggregate": "none"}]'
+    )
 
-    def aggregate(model, expression, *_args):
-        from comsol_mcp._g3_units import unit_dimension  # noqa: F401  (import sanity)
-        with _model_ops._temporary_numerical_feature(model, "EvalGlobal") as node:
-            return node.getData()
-
-    monkeypatch.setattr(_tools_params, "_evaluate_aggregate", aggregate)
-    payload = _tools_params.get_core_metrics('[{"name": "u", "expression": "u", "aggregate": "avg"}]')
-
-    assert payload["temporary_nodes"][0]["owner"]["operation"] == "get_core_metrics"
-    assert payload["temporary_nodes"][0]["verified_removed"] is True
+    metric_node = payload["temporary_nodes"][0]
+    assert metric_node["owner"]["operation"] == "get_core_metrics"
+    assert metric_node["cleanup_status"] == "LOCAL_COLLECTION_CAS_VERIFIED"
+    assert metric_node["verified_removed"] is True
+    assert metric_node["cross_client_atomic_verified"] is True
     assert payload["cleanup"]["cleanup_failed"] is False
-    assert set(numerical.tags()) == {"gev1", "user_table_bound"}
+    receipt = model.numerical.cas_receipts[-1]
+    assert receipt["tag"] == payload["temporary_nodes"][0]["tag"]
+    assert receipt["status"] == "removed"
+    assert receipt["authoritative"] is True and receipt["atomic"] is True
+    assert receipt["matched_expected"] is True and receipt["verified_removed"] is True
+    assert receipt["actor_scope"] == "all_competing_server_actors"
+    assert receipt["authority_id"].strip() and receipt["fence_token"].strip()
+    assert model.numerical.remove_calls == []
+    assert model.numerical.tags() == []
+
+
+def _run_scripted_core_metric(monkeypatch, tiny_tools, script):
+    from comsol_mcp import _tools_params
+
+    model = _ScriptedModel(script)
+    tiny_tools["model"] = model
+    monkeypatch.setattr(
+        _tools_params,
+        "_find_initialized_solution_tag",
+        lambda _model: "sol1" if script.get("solutions") else None,
+    )
+    payload = _tools_params.get_core_metrics(
+        '[{"name": "q1_metric", "expression": "q1", "aggregate": "none"}]'
+    )
+    return model, payload
+
+
+def test_core_metric_evalglobal_provenance_matches_expression_tool(monkeypatch, tiny_tools):
+    from comsol_mcp import _tools_params
+
+    script = _script(
+        datasets={"dset1": {"type": "Solution", "solution": "sol1"}},
+        solutions=("sol1",),
+        read_by_data={"dset1": {"q1": ((2.0,),)}},
+    )
+    model, payload = _run_scripted_core_metric(monkeypatch, tiny_tools, script)
+    expression_payload = _tools_params.evaluate_expressions(
+        '[{"name": "q1_expression", "expression": "q1", "aggregate": "none"}]'
+    )
+    row = payload["results"][0]
+    expression_row = expression_payload["results"][0]
+
+    assert row["ok"] is True and row["last_value"] == 2.0
+    assert row["route"] == expression_row["route"] == "results:EvalGlobal"
+    assert row["result_source"] == expression_row["diagnosis"]["result_source"] == "getReal"
+    assert row["dataset"] == expression_row["dataset"] == "dset1"
+    assert row["solution"] == expression_row["solution"] == "sol1"
+    assert row["binding"] == expression_row["diagnosis"]["binding"]
+    assert row["diagnosis"]["dataset_inventory"]
+    assert payload["value_source"]["route"] == "results:EvalGlobal"
+    assert payload["dataset"] == "dset1" and payload["solution"] == "sol1"
+    assert model.numerical.tags() == []
+
+
+def test_core_metric_parameter_fallback_keeps_evalglobal_binding_as_attempt_only(
+    monkeypatch, tiny_tools,
+):
+    from comsol_mcp import _tools_params
+
+    script = _script(
+        datasets={"dset1": {"type": "Solution", "solution": "sol1"}},
+        solutions=("sol1",),
+        read_by_data={"dset1": {"q1": []}},
+        param_values={"q1": 4.0},
+        param_names=("q1",),
+    )
+    model, payload = _run_scripted_core_metric(monkeypatch, tiny_tools, script)
+    expression_payload = _tools_params.evaluate_expressions(
+        '[{"name": "q1_expression", "expression": "q1", "aggregate": "none"}]'
+    )
+    row = payload["results"][0]
+    expression_row = expression_payload["results"][0]
+
+    assert row["ok"] is True and row["last_value"] == 4.0
+    assert row["route"] == expression_row["route"] == "engine:model.param().evaluate"
+    assert row["result_source"] == expression_row["diagnosis"]["result_source"]
+    assert row["result_source"] == "model.param().evaluate(String)"
+    assert row["dataset"] is None and row["solution"] is None
+    assert "binding" not in row and "dataset_inventory" not in row and "data_mode" not in row
+    attempted = row["diagnosis"]["attempted_evalglobal"]
+    assert attempted["binding"]["bound"] == "dset1"
+    assert attempted["dataset_inventory"]
+    assert payload["value_source"] == {
+        "kind": "parameter_evaluator",
+        "route": "engine:model.param().evaluate",
+        "dataset": None,
+        "solution": None,
+    }
+    assert payload["dataset"] is None and payload["solution"] is None
+    assert "binding" not in payload and "dataset_inventory" not in payload
+    assert model.numerical.tags() == []
+
+
+def test_empty_core_metric_matches_expression_diagnosis_and_fails_closed(
+    monkeypatch, tiny_tools,
+):
+    from comsol_mcp import _tools_params
+    from comsol_mcp._state import ToolExecutionError
+
+    script = _script(datasets=None, read=[])
+    model = _ScriptedModel(script)
+    tiny_tools["model"] = model
+    monkeypatch.setattr(_tools_params, "_find_initialized_solution_tag", lambda _model: None)
+
+    with pytest.raises(ToolExecutionError) as metric_error:
+        _tools_params.get_core_metrics(
+            '[{"name": "q1_metric", "expression": "q1", "aggregate": "none"}]'
+        )
+    with pytest.raises(ToolExecutionError) as expression_error:
+        _tools_params.evaluate_expressions(
+            '[{"name": "q1_expression", "expression": "q1", "aggregate": "none"}]'
+        )
+
+    metric_data = metric_error.value.data
+    expression_data = expression_error.value.data
+    row = metric_data["results"][0]
+    expression_row = expression_data["results"][0]
+    assert metric_data["solve_status"] == "partial"
+    assert row["ok"] is False
+    assert row["error"] == "metric evaluated to an empty value"
+    assert row["error_code"] == "EMPTY_METRIC_VALUE"
+    assert "value" not in row and row["last_value"] is None
+    assert row["route"] == expression_row["route"] == "results:EvalGlobal"
+    assert row["result_source"] == expression_row["diagnosis"]["result_source"] == "getReal"
+    assert row["dataset"] is None and row["solution"] is None
+    assert row["diagnosis"]["empty_results_read"] == expression_row["diagnosis"]["empty_results_read"]
+    assert metric_data["acceptance_status"] == "failed"
+    assert model.numerical.tags() == []
+
+
+def test_aggregate_none_with_selections_is_rejected_before_any_temporary_node(tiny_tools):
+    from comsol_mcp import _tools_params
+
+    script = _script(
+        datasets={"dset1": {"type": "Solution", "solution": "sol1"}},
+        solutions=("sol1",),
+        read_by_data={"dset1": {"u": ((1.0,),)}},
+    )
+    model = _ScriptedModel(script)
+    tiny_tools["model"] = model
+
+    with pytest.raises(ValueError, match="selections require an aggregate"):
+        _tools_params.get_core_metrics(
+            '[{"name": "u", "expression": "u", "aggregate": "none", "domains": [1]}]'
+        )
+    with pytest.raises(ValueError, match="selections require an aggregate"):
+        _tools_params.evaluate_expressions(
+            '[{"name": "u", "expression": "u", "aggregate": "none", "boundaries": [2]}]'
+        )
+
+    assert model.numerical.tags() == []
+    assert model.numerical.cas_receipts == []
+
+
+def test_remove_only_numerical_fake_fails_closed_without_removal_or_verified_claim(tiny_tools):
+    underlying = _TinyNumerical()
+    remove_only = _TinyRemoveOnlyNumerical(underlying)
+    tiny_tools["model"] = _TinyModel(remove_only)
+    assert not hasattr(remove_only, "remove_if_same_entity")
+    from comsol_mcp._tools_params import evaluate_expressions
+
+    with pytest.raises(ToolExecutionError) as info:
+        evaluate_expressions('[{"name": "T", "expression": "T"}]')
+
+    data = info.value.data
+    assert data["cleanup_failed"] is True
+    assert data["cleanup"]["status"] == "NONATOMIC_CLEANUP_UNVERIFIED"
+    assert len(data["temporary_nodes"]) == 1
+    node = data["temporary_nodes"][0]
+    assert node["verified_removed"] is not True
+    assert node["tag"] in underlying.features
+    assert remove_only.remove_calls == []
+    assert underlying.remove_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -855,18 +1116,57 @@ class _ScriptedNumerical:
     def __init__(self, script: dict[str, Any]) -> None:
         self.script = script
         self.features: dict[str, _ScriptedFeature] = {}
+        self._cas_lock = threading.RLock()
+        self._cas_sequence = 0
+        self.cas_receipts: list[dict[str, Any]] = []
+        self.remove_calls: list[str] = []
 
-    def create(self, tag: str, feature_type: str) -> None:
-        self.features[tag] = _ScriptedFeature(self.script, feature_type)
+    def create(self, tag: str, feature_type: str) -> _ScriptedFeature:
+        feature = _ScriptedFeature(self.script, feature_type)
+        with self._cas_lock:
+            self.features[tag] = feature
+        return feature
 
     def remove(self, tag: str) -> None:
-        del self.features[tag]
+        self.remove_calls.append(tag)
+        with self._cas_lock:
+            del self.features[tag]
+
+    def remove_if_same_entity(
+        self, tag: str, expected_feature: _ScriptedFeature,
+    ) -> dict[str, Any]:
+        with self._cas_lock:
+            current = self.features.get(tag)
+            matched = tag in self.features and current is expected_feature
+            if matched:
+                del self.features[tag]
+                status = "removed"
+            elif tag not in self.features:
+                status = "missing"
+            else:
+                status = "identity_mismatch"
+            self._cas_sequence += 1
+            receipt = {
+                "tag": tag,
+                "status": status,
+                "authoritative": True,
+                "atomic": True,
+                "matched_expected": matched,
+                "verified_removed": status == "removed",
+                "actor_scope": "all_competing_server_actors",
+                "authority_id": "synthetic-scripted-collection-authority",
+                "fence_token": f"synthetic-scripted-fence-{self._cas_sequence}",
+            }
+            self.cas_receipts.append(receipt)
+            return receipt
 
     def __call__(self, tag: str) -> Any:
-        return self.features[tag]
+        with self._cas_lock:
+            return self.features[tag]
 
     def tags(self) -> list[str]:
-        return list(self.features)
+        with self._cas_lock:
+            return list(self.features)
 
 
 class _ScriptedDataset:
@@ -882,13 +1182,16 @@ class _ScriptedDataset:
 
 class _ScriptedCollection:
     def __init__(self, rows: Mapping[str, Any]) -> None:
-        self.rows = dict(rows)
+        self.rows = {
+            tag: _ScriptedDataset(row) if isinstance(row, Mapping) else row
+            for tag, row in rows.items()
+        }
 
     def tags(self) -> list[str]:
         return list(self.rows)
 
     def __call__(self, tag: str) -> Any:
-        return _ScriptedDataset(self.rows[tag]) if isinstance(self.rows[tag], Mapping) else self.rows[tag]
+        return self.rows[tag]
 
     get = __call__
 
@@ -946,20 +1249,25 @@ class _ScriptedModel:
         self.script = script
         self.numerical = _ScriptedNumerical(script)
         holder = self
+        datasets = (_ScriptedCollection(script["datasets"])
+                    if script["datasets"] is not None else None)
+        solutions = _ScriptedCollection({tag: object() for tag in script["solutions"]})
 
         class _Result:
             def numerical(self_inner, tag: str | None = None) -> Any:
                 return holder.numerical if tag is None else holder.numerical(tag)
 
-            def dataset(self_inner) -> Any:
-                return _ScriptedCollection(script["datasets"])
+            def dataset(self_inner, tag: str | None = None) -> Any:
+                if datasets is None:
+                    raise RuntimeError("dataset collection unavailable")
+                return datasets if tag is None else datasets.get(tag)
 
         class _Java:
             def result(self_inner) -> Any:
                 return _Result()
 
-            def sol(self_inner) -> Any:
-                return _ScriptedCollection({tag: {} for tag in script["solutions"]})
+            def sol(self_inner, tag: str | None = None) -> Any:
+                return solutions if tag is None else solutions.get(tag)
 
             def param(self_inner) -> Any:
                 return _ScriptedParam(script)
@@ -986,7 +1294,8 @@ def test_an_evaluation_publishes_the_value_with_its_binding_and_result_shape(tin
     # The binding is not just claimed: the documented ``data`` property was set and read back.
     assert ["data", "dset1"] in script["sets"]
     assert payload["dataset"] == "dset1" and payload["solution"] == "sol1"
-    assert payload["binding"]["bound"] == "dset1" and payload["binding"]["bound_verified"] is True
+    feature_binding = row["diagnosis"]["binding"]
+    assert feature_binding["bound"] == "dset1" and feature_binding["bound_verified"] is True
     assert [entry["tag"] for entry in payload["dataset_inventory"]["datasets"]] == ["dset1"]
     # The published dataset is the whole story here: the data-independent state is never requested,
     # and the property's allowed-value set is not probed (m1d behaviour, unchanged).
@@ -994,6 +1303,18 @@ def test_an_evaluation_publishes_the_value_with_its_binding_and_result_shape(tin
     assert row["data_mode"] == "dataset"
     assert "allowed_values" not in row["diagnosis"]["binding"]
     assert "expression_evaluator" not in row["diagnosis"]
+    receipt = tiny_tools["model"].numerical.cas_receipts[-1]
+    cleanup_node = payload["temporary_nodes"][0]
+    assert cleanup_node["cleanup_status"] == "LOCAL_COLLECTION_CAS_VERIFIED"
+    assert cleanup_node["verified_removed"] is True
+    assert cleanup_node["cross_client_atomic_verified"] is True
+    assert receipt["tag"] == payload["temporary_nodes"][0]["tag"]
+    assert receipt["status"] == "removed"
+    assert receipt["authoritative"] is True and receipt["atomic"] is True
+    assert receipt["matched_expected"] is True and receipt["verified_removed"] is True
+    assert receipt["actor_scope"] == "all_competing_server_actors"
+    assert receipt["authority_id"].strip() and receipt["fence_token"].strip()
+    assert tiny_tools["model"].numerical.remove_calls == []
 
 
 def test_a_model_without_a_dataset_is_evaluated_in_the_documented_data_none_state(tiny_tools):

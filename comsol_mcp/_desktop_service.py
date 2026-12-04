@@ -71,17 +71,16 @@ class DesktopOperationError(RuntimeError):
         category: str = UNSUPPORTED_CONTROL,
         side_effect_started: bool = False,
         safe_retry: bool = False,
-        diagnostics: Mapping[str, Any] | None = None,
+        diagnostics: Mapping[str, Any] | None = None, unknown_state: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.category = category
         self.side_effect_started = side_effect_started
         self.safe_retry = safe_retry
-        # Optional low-level evidence is kept separate from the user-facing
-        # message so platform adapters can preserve exact failure context
-        # without encouraging callers to retry a terminal operation.
-        self.diagnostics = dict(diagnostics or {})
+        # An unresolved engine/Worker outcome must stay unresolved even when no
+        # Desktop UI mutation has begun, so the parent job is fenced durably.
+        self.unknown_state, self.diagnostics = bool(unknown_state), dict(diagnostics or {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,9 +711,17 @@ class DesktopCoordinator:
             else:
                 status = "FAILED"
         except DesktopOperationError as exc:
-            status = "UNKNOWN" if effects_started or exc.side_effect_started else "FAILED"
+            unresolved = bool(getattr(exc, "unknown_state", False)) or exc.code == "EXECUTION_STATE_UNKNOWN"
+            status = "UNKNOWN" if effects_started or exc.side_effect_started or unresolved else "FAILED"
             result = self._error(exc.code, str(exc), category=exc.category, safe_retry=False if status == "UNKNOWN" else exc.safe_retry,
                                  execution={**self._execution(record), "status": status})
+            if status == "FAILED" and _raised_engine_failure_proves_no_dispatch(exc):
+                # A refusal that proves nothing was dispatched must reach the wire
+                # as a determinate pre-dispatch failure, not as an unresolved
+                # engine outcome that a caller cannot distinguish from a real
+                # post-dispatch UNKNOWN.
+                result["data"] = {**result["data"], "engine_dispatched": False}
+                result["error"] = {**result["error"], "stage": "validation"}
         except Exception as exc:
             status = "UNKNOWN"
             result = self._error("DESKTOP_EXECUTION_STATE_UNKNOWN", f"Desktop callback failed after claim: {type(exc).__name__}",
@@ -1372,19 +1379,88 @@ class DesktopCoordinator:
         try:
             result = self.engine_queue(operation, dict(arguments), model_ref, context)
         except Exception as exc:
-            raise DesktopOperationError("ENGINE_QUEUE_STATE_UNKNOWN", f"managed engine queue did not return an outcome: {type(exc).__name__}", category=MODEL_BINDING_UNKNOWN, side_effect_started=mutating, safe_retry=not mutating) from exc
+            # A refusal that proves nothing was dispatched is determinate even
+            # when it advertises an unsafe retry: no engine call can have run,
+            # so the parent job must stay FAILED instead of being fenced as
+            # UNKNOWN.  safe_retry stays False and is never upgraded here.
+            if (_raised_engine_failure_proves_no_dispatch(exc)
+                    and _raised_engine_failure_is_unresolved(exc)
+                    and not _raised_engine_failure_is_explicitly_unresolved(exc)):
+                refusal = DesktopOperationError(
+                    _determinate_pre_dispatch_refusal_code(exc),
+                    str(exc) or f"managed engine queue refused the request before dispatch: {type(exc).__name__}",
+                    category=MODEL_BINDING_UNKNOWN,
+                    side_effect_started=False,
+                    safe_retry=False,
+                    diagnostics={"cause_type": type(exc).__name__, "cause_message": str(exc)[:400]},
+                )
+                # Nothing was dispatched, so this refusal is determinate.  Carry
+                # the validation-stage marker the outer envelope and the durable
+                # parent job both need to stay FAILED instead of UNKNOWN.
+                refusal.stage = "validation"
+                raise refusal from exc
+            # A raised engine/Worker failure that carries an unresolved state is
+            # never downgraded to a retryable read: the ledger may already be
+            # dirty and the parent job must remain fenced as UNKNOWN.
+            if _raised_engine_failure_is_unresolved(exc):
+                raise DesktopOperationError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    f"managed engine queue ended in an unresolved state: {type(exc).__name__}",
+                    category=MODEL_BINDING_UNKNOWN,
+                    side_effect_started=mutating,
+                    safe_retry=False,
+                    unknown_state=True,
+                    diagnostics={"cause_type": type(exc).__name__, "cause_message": str(exc)[:400]},
+                ) from exc
+            # Without an explicit pre-dispatch proof the outcome itself is
+            # unknown, so a retry must not be advertised even for a read.
+            proven_pre_dispatch = (_raised_engine_failure_proves_no_dispatch(exc)
+                                   or getattr(exc, "safe_retry", None) is True)
+            raise DesktopOperationError(
+                "ENGINE_QUEUE_STATE_UNKNOWN",
+                f"managed engine queue did not return an outcome: {type(exc).__name__}",
+                category=MODEL_BINDING_UNKNOWN,
+                side_effect_started=mutating,
+                safe_retry=not mutating and proven_pre_dispatch,
+                unknown_state=not proven_pre_dispatch,
+                diagnostics={"cause_type": type(exc).__name__, "cause_message": str(exc)[:400]},
+            ) from exc
         if not isinstance(result, Mapping):
-            raise DesktopOperationError("ENGINE_QUEUE_STATE_UNKNOWN", "managed engine queue returned a non-object", category=MODEL_BINDING_UNKNOWN, side_effect_started=mutating)
+            raise DesktopOperationError("ENGINE_QUEUE_STATE_UNKNOWN", "managed engine queue returned a non-object", category=MODEL_BINDING_UNKNOWN, side_effect_started=mutating, safe_retry=False, unknown_state=True)
         if result.get("success") is False:
             data = result.get("data") if isinstance(result.get("data"), Mapping) else {}
             error = result.get("error") if isinstance(result.get("error"), Mapping) else {}
+            execution = result.get("execution") if isinstance(result.get("execution"), Mapping) else {}
             definitely_not_dispatched = data.get("engine_dispatched") is False or error.get("stage") == "validation" or result.get("execution_state") == "NOT_DISPATCHED"
+            # An explicit FAILED envelope that also proves nothing was dispatched
+            # is a determinate refusal, not an unresolved outcome: the service
+            # rejected the request before any engine call, so an unsafe retry
+            # stays unsafe without fencing the parent job as UNKNOWN.
+            determinate_pre_dispatch = (execution.get("status") == "FAILED"
+                                        and definitely_not_dispatched
+                                        and data.get("execution_state_unknown") is not True
+                                        and error.get("execution_state_unknown") is not True
+                                        and error.get("code") != "EXECUTION_STATE_UNKNOWN")
+            if (error.get("code") == "EXECUTION_STATE_UNKNOWN"
+                    or execution.get("status") == "UNKNOWN"
+                    or data.get("execution_state_unknown") is True
+                    or error.get("execution_state_unknown") is True
+                    or (error.get("safe_retry") is False and not determinate_pre_dispatch)):
+                raise DesktopOperationError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    str(error.get("message") or "managed engine queue reported an unresolved outcome"),
+                    category=MODEL_BINDING_UNKNOWN,
+                    side_effect_started=True,
+                    safe_retry=False,
+                    unknown_state=True,
+                    diagnostics={"reported_code": error.get("code")},
+                )
             raise DesktopOperationError(
                 str(error.get("code") or "ENGINE_QUEUE_REJECTED"),
                 str(error.get("message") or "managed engine queue rejected the request"),
                 category=MODEL_BINDING_UNKNOWN,
                 side_effect_started=mutating and not definitely_not_dispatched,
-                safe_retry=definitely_not_dispatched,
+                safe_retry=definitely_not_dispatched and error.get("safe_retry") is not False,
             )
         return result
 
@@ -1628,3 +1704,100 @@ class MetadataOnlyDesktopAdapter:
 
     def verify_source_preserved(self, identity: WindowIdentity, source: DesktopModelObservation) -> SourcePreservation:
         self._unsupported("desktop.migrate_standalone source preservation check")
+
+
+def _mapping_marks_unresolved(payload: Mapping[str, Any]) -> bool:
+    """True when one structured record explicitly reports an unresolved state."""
+    return bool(
+        payload.get("code") == "EXECUTION_STATE_UNKNOWN"
+        or payload.get("execution_state_unknown") is True
+        or payload.get("engine_state_unknown") is True
+        or payload.get("status") == "UNKNOWN"
+        or payload.get("safe_retry") is False
+    )
+
+
+def _raised_engine_failure_is_unresolved(exc: BaseException) -> bool:
+    """True when a raised engine/Worker failure leaves the outcome unresolved.
+
+    Only structured signals count; message text never does.  The whole cause
+    chain is inspected because a post-dispatch wrapper can hide an explicit
+    Worker UNKNOWN that the outer exception no longer repeats.
+    """
+    try:
+        from ._model_ops import _worker_failure_is_unknown
+    except Exception:
+        pass
+    else:
+        if _worker_failure_is_unknown(exc):
+            return True
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if (getattr(current, "code", None) == "EXECUTION_STATE_UNKNOWN"
+                or getattr(current, "execution_state_unknown", None) is True
+                or getattr(current, "engine_state_unknown", None) is True
+                or getattr(current, "unknown_state", None) is True
+                or getattr(current, "safe_retry", None) is False):
+            return True
+        for field in ("failure", "reply", "details", "execution", "error", "data"):
+            payload = getattr(current, field, None)
+            if isinstance(payload, Mapping) and _mapping_marks_unresolved(payload):
+                return True
+        current = current.__cause__
+    return False
+
+
+def _raised_engine_failure_proves_no_dispatch(exc: BaseException) -> bool:
+    """True only when the raised failure itself proves nothing was dispatched.
+
+    The outermost exception is the final classification of the call; an earlier
+    cause declaring a validation stage says nothing about what happened later.
+    """
+    if (getattr(exc, "stage", None) == "validation"
+            or getattr(exc, "execution_state", None) == "NOT_DISPATCHED"):
+        return True
+    for field in ("failure", "reply", "details", "execution", "error", "data"):
+        payload = getattr(exc, field, None)
+        if isinstance(payload, Mapping) and (
+                payload.get("stage") == "validation"
+                or payload.get("engine_dispatched") is False
+                or payload.get("execution_state") == "NOT_DISPATCHED"):
+            return True
+    return False
+
+
+def _raised_engine_failure_is_explicitly_unresolved(exc: BaseException) -> bool:
+    """True only when some link explicitly declares an unresolved state.
+
+    An ``EXECUTION_STATE_UNKNOWN`` code or an unsafe retry on its own is not a
+    declaration of unknown state: a refusal that proves nothing was dispatched
+    reports both and is still determinate.  Only an explicitly declared unknown
+    state keeps the durable UNKNOWN fence.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if (getattr(current, "execution_state_unknown", None) is True
+                or getattr(current, "engine_state_unknown", None) is True
+                or getattr(current, "unknown_state", None) is True):
+            return True
+        for field in ("failure", "reply", "details", "execution", "error", "data"):
+            payload = getattr(current, field, None)
+            if isinstance(payload, Mapping) and (
+                    payload.get("execution_state_unknown") is True
+                    or payload.get("engine_state_unknown") is True
+                    or payload.get("status") == "UNKNOWN"):
+                return True
+        current = current.__cause__
+    return False
+
+
+def _determinate_pre_dispatch_refusal_code(exc: BaseException) -> str:
+    """Determinate code for a refusal proven to precede any engine dispatch."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code and code != "EXECUTION_STATE_UNKNOWN":
+        return code
+    return "ENGINE_QUEUE_REJECTED"

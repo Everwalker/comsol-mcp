@@ -22,6 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from ._desktop_service import (
     BLOCKED_PERMISSION,
+    MODEL_BINDING_UNKNOWN,
     UNSUPPORTED_CONTROL,
     DesktopOperationError,
     MetadataOnlyDesktopAdapter,

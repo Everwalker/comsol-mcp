@@ -72,6 +72,17 @@ def _refusal() -> FakeEngineError:
                            code="METHOD_REJECTED")
 
 
+#: R46-1: the compiled ``PersistentComsolWorker`` publishes the whole
+#: pre-invocation gate envelope whenever its own allow-list refuses a name.
+#: A transport double that answers a refusal with nothing but ``METHOD_REJECTED``
+#: never proves that nothing was dispatched, so it is now an unresolved reply.
+_PRE_INVOCATION_REFUSAL_MARKERS = {
+    "post_dispatch": False,
+    "allowlist_rejected": True,
+    "pre_invocation_refusal": True,
+}
+
+
 class Entity:
     """Common call/refusal bookkeeping for the fake list and node objects."""
 
@@ -624,7 +635,8 @@ def test_managed_dataset_list_property_existence_outcomes(tmp_path, mode):
                         "execution_state_unknown": unknown,
                         "failure": {"code": "ENGINE_CALL_FAILED" if unknown else "METHOD_REJECTED",
                                     "message": "synthetic terminal refusal",
-                                    "execution_state_unknown": unknown}}
+                                    "execution_state_unknown": unknown,
+                                    **({} if unknown else _PRE_INVOCATION_REFUSAL_MARKERS)}}
             value = "false" if args == ["solution"] and mode == "malformed" else False
         else:
             raise AssertionError((kind, receiver, method, args))
@@ -836,7 +848,8 @@ def test_managed_sample_path_missing_solution_witness(tmp_path, inventory, solut
                         "execution_state_unknown": unknown,
                         "failure": {"code": "ENGINE_CALL_FAILED" if unknown else "METHOD_REJECTED",
                                     "message": "synthetic solution property check",
-                                    "execution_state_unknown": unknown}}
+                                    "execution_state_unknown": unknown,
+                                    **({} if unknown else _PRE_INVOCATION_REFUSAL_MARKERS)}}
             value = "false" if mode == "malformed" else False
         else:
             raise AssertionError((kind, receiver, method, args))
@@ -2065,7 +2078,8 @@ def test_dataset_solution_indices_checks_empty_solver_before_solution_info(tmp_p
         if mode in {"refused", "unknown"}:
             return {**reply, "ok": False, "status": "FAILED", "failure": {
                 "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
-                "execution_state_unknown": mode == "unknown"}}
+                "execution_state_unknown": mode == "unknown",
+                **({} if mode == "unknown" else _PRE_INVOCATION_REFUSAL_MARKERS)}}
         return {**reply, "ok": True, "status": "SUCCEEDED",
                 "result": {"empty": True, "solved": False, "malformed": "false", "solnums_unknown": False}[mode]}
 
@@ -3083,7 +3097,75 @@ class _StationaryAggregateFeature(FInterp):
         super().__init__(tag, type_id, complex_=False,
                          props={"data": None, "expr": [], "unit": []})
         self.values = [[[42.0]]]
+        self.imag_values = None
         self.selection_node = _StationaryAggregateSelection()
+
+    def _standard_rows(self, values: Any, args: Sequence[Any]) -> list[list[Any]]:
+        if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+            return [[values]]
+        if not values:
+            return []
+        if not isinstance(values[0], Sequence) or isinstance(values[0], (str, bytes)):
+            expressions = self.props.get("expr", [])
+            expression_count = len(expressions) if isinstance(expressions, Sequence) and not isinstance(expressions, (str, bytes)) else 1
+            return [[value] for value in values] if len(values) == expression_count else [list(values)]
+
+        # These fixture values are kept in the convenient legacy form
+        # [expression][solution][aggregate point].  Standard NumericalFeature
+        # getReal/getImag return a Java double[][] with one expression per
+        # row and solution columns, so remove the
+        # singleton aggregate-point axis.  A fourth level represents outer
+        # solutions and is selected by the documented overload.
+        expression_rows: list[Any] = list(values)
+        if (args and type(args[-1]) is int
+                and expression_rows and isinstance(expression_rows[0], Sequence)
+                and expression_rows[0]
+                and isinstance(expression_rows[0][0], Sequence)
+                and expression_rows[0][0]
+                and isinstance(expression_rows[0][0][0], Sequence)
+                and not isinstance(expression_rows[0][0][0], (str, bytes))):
+            outer_index = args[-1] - 1
+            expression_rows = [row[outer_index] for row in expression_rows]
+
+        if (expression_rows and isinstance(expression_rows[0], Sequence)
+                and expression_rows[0]
+                and isinstance(expression_rows[0][0], Sequence)
+                and not isinstance(expression_rows[0][0], (str, bytes))):
+            native_rows: list[list[Any]] = []
+            for expression_row in expression_rows:
+                native_row: list[Any] = []
+                for value in expression_row:
+                    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                        if len(value) != 1:
+                            raise AssertionError(
+                                "a standard spatial aggregate fixture must return one scalar per solution"
+                            )
+                        value = value[0]
+                    native_row.append(value)
+                native_rows.append(native_row)
+            return native_rows
+
+        # A two-dimensional input is already the native double[][] layout.
+        return [list(row) if isinstance(row, Sequence) and not isinstance(row, (str, bytes)) else [row]
+                for row in expression_rows]
+
+    def getData(self) -> Any:
+        self._guard("getData", ())
+        if self.type_id in {"Eval", "Global", "Interp"}:
+            return self.values
+        raise FakeEngineError(
+            "getData is unavailable on a standard NumericalFeature", code="API_UNSUPPORTED",
+        )
+
+    def getReal(self, *args: Any) -> list[list[Any]]:
+        self._guard("getReal", args)
+        return self._standard_rows(self.values, args)
+
+    def getImag(self, *args: Any) -> list[list[Any]]:
+        self._guard("getImag", args)
+        if self.imag_values is not None:
+            return self._standard_rows(self.imag_values, args)
+        return [[0.0 for _value in row] for row in self._standard_rows(self.values, args)]
 
     def selection(self, *args: Any) -> Any:
         self._guard("selection", args)
@@ -3149,7 +3231,7 @@ def test_result_evaluate_stationary_singleton_survives_rejected_empty_outer_diag
     assert result["solution_axes"]["pair_mapping_complete"] is False
     assert nodes and nodes[0].type_id == "AvSurface"
     assert nodes[0].props["expr"] == ["real((u))"]
-    assert "getData" in nodes[0].methods()
+    assert "getReal" in nodes[0].methods()
     assert result["cleanup"]["removed"] is True
     assert tree.numerical.items == {}
 
@@ -3189,7 +3271,7 @@ def test_result_evaluate_stationary_count_only_preserves_two_aggregate_values() 
     assert result["solution_axes"]["outer"] == result["solution_axes"]["inner"] == []
     assert result["field_array"] is None
     assert result["values"] == [[[12.5], [87.25]]]
-    assert nodes and "getData" in nodes[0].methods()
+    assert nodes and "getReal" in nodes[0].methods()
     assert result["cleanup"]["removed"] is True
 
 
@@ -3219,7 +3301,7 @@ def test_result_evaluate_stationary_count_only_rejects_aggregate_row_count_misma
 
     assert raised.value.code == "FIELD_ARRAY_SHAPE_MISMATCH"
     assert "getSolnums" not in tree.engine_methods()
-    assert nodes and "getData" in nodes[0].methods()
+    assert nodes and "getReal" in nodes[0].methods()
     assert tree.numerical.items == {}
 
 
@@ -3375,11 +3457,11 @@ def test_result_evaluate_first_unknown_at_native_read_still_latches_fence() -> N
     def factory(tag: str, *args: Any) -> _StationaryAggregateFeature:
         node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
 
-        def rejected_get_data() -> Any:
-            node._guard("getData", ())
+        def rejected_get_real(*args: Any) -> Any:
+            node._guard("getReal", args)
             raise _UnknownSolutionFlError()
 
-        node.getData = rejected_get_data
+        node.getReal = rejected_get_real
         return node
 
     tree.numerical.factory = factory
@@ -3416,7 +3498,7 @@ def test_result_evaluate_all_selection_accepts_documented_empty_string_named_rea
     result = results.result_evaluate(tree.worker, "Model", _t07_stationary_aggregate_body())
     assert result["status"]["ok"] is True, result["status"]
     assert nodes and nodes[0].type_id == "AvSurface"
-    assert "getData" in nodes[0].methods()
+    assert "getReal" in nodes[0].methods()
     assert result["cleanup"]["removed"] is True
     assert tree.numerical.items == {}
     # The published binding evidence must carry the coverage proof used for
@@ -3437,7 +3519,7 @@ def test_result_evaluate_all_selection_still_rejects_nonempty_named_readback() -
     Accepting the documented empty-string manual marker must not weaken the
     ROI binding.  When the engine reports a non-empty named-selection tag for
     a requested all-entity selection, the before_run check must refuse before
-    any getData payload read and surface the actual readback value.
+    any numerical payload read and surface the actual readback value.
     """
     tree = _stationary_count_tree(1)
     tree.solver.solution_info.getSolnum = lambda outer, strict: (
@@ -3455,7 +3537,7 @@ def test_result_evaluate_all_selection_still_rejects_nonempty_named_readback() -
     assert exc_info.value.code == "NATIVE_RESULT_BINDING_MISMATCH"
     assert exc_info.value.details.get("named_readback") == "walls"
     assert exc_info.value.details.get("role") == "aggregate"
-    assert "getData" not in tree.engine_methods()
+    assert not {"getData", "getImagData", "getReal", "getImag"} & tree.engine_methods()
 
 
 def test_result_evaluate_all_selection_rejects_partial_membership_readback() -> None:
@@ -3486,7 +3568,7 @@ def test_result_evaluate_all_selection_rejects_partial_membership_readback() -> 
     assert exc_info.value.code == "NATIVE_RESULT_BINDING_MISMATCH"
     assert exc_info.value.details.get("geometry_entity_count") == 2
     assert exc_info.value.details.get("entity_count") == 1
-    assert "getData" not in tree.engine_methods()
+    assert not {"getData", "getImagData", "getReal", "getImag"} & tree.engine_methods()
 
 
 def test_result_evaluate_explicit_selection_never_runs_singleton_witness() -> None:
@@ -4215,7 +4297,7 @@ def test_result_evaluate_accepts_supported_singleton_count_aggregate_without_axe
     assert result["field_array"] is None
     assert result["expression_units"] == {"u": "K"}
     assert result["values"] == [[[12.5]]]
-    assert nodes and "getData" in nodes[0].methods()
+    assert nodes and "getReal" in nodes[0].methods()
     assert result["cleanup"]["removed"] is True
     assert tree.numerical.items == {}
 
@@ -4331,7 +4413,7 @@ def test_result_evaluate_singleton_identity_drift_before_native_read_skips_getda
         results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
 
     assert raised.value.code == "SOLUTION_COUNT_DRIFT"
-    assert nodes and "getData" not in nodes[0].methods()
+    assert nodes and not ({"getData", "getImagData", "getReal", "getImag"} & nodes[0].methods())
     assert tree.numerical.items == {}
 
 
@@ -4341,14 +4423,14 @@ def test_result_evaluate_singleton_count_drift_after_native_read_refuses_publish
 
     def factory(tag, *args):
         node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
-        original_get_data = node.getData
+        original_get_real = node.getReal
 
-        def drift_after_read():
-            values = original_get_data()
+        def drift_after_read(*args: Any):
+            values = original_get_real(*args)
             tree.solver.props["getSize"] = [100, 2]
             return values
 
-        node.getData = drift_after_read
+        node.getReal = drift_after_read
         nodes.append(node)
         return node
 
@@ -4358,7 +4440,7 @@ def test_result_evaluate_singleton_count_drift_after_native_read_refuses_publish
 
     assert raised.value.code == "SOLUTION_COUNT_DRIFT"
     assert raised.value.details.get("native_read_completed") is True
-    assert nodes and "getData" in nodes[0].methods()
+    assert nodes and "getReal" in nodes[0].methods()
     assert tree.numerical.items == {}
 
 
@@ -4381,13 +4463,441 @@ def test_result_evaluate_singleton_native_unknown_remains_unknown():
     def factory(tag, *args):
         node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
 
-        def unknown_get_data():
-            node._guard("getData", ())
+        def unknown_get_real(*args: Any):
+            node._guard("getReal", args)
             raise _UnknownSolutionFlError()
 
-        node.getData = unknown_get_data
+        node.getReal = unknown_get_real
         return node
 
     tree.numerical.factory = factory
     with pytest.raises(_UnknownSolutionFlError):
         results.result_evaluate(tree.worker, "Model", _singleton_aggregate_body())
+
+
+# ---------------------------------------------------------------------------
+# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not
+# quarantine the result handle lease
+# ---------------------------------------------------------------------------
+
+
+class _FallbackParamEntity(Entity):
+    """model.param() fake for the correlated-Worker transport tests.
+
+    An unresolvable candidate answers with a non-numeric value instead of
+    raising: a genuine engine refusal becomes a terminal FAILED Worker reply,
+    and _java_worker._decode_reply fail-closes the active lease
+    (terminal_worker_failure) before the output predicate ever runs. The
+    message-bearing failure shape is asserted separately on the m1 scripted
+    model payloads.
+    """
+
+    def __init__(self, *, resolvable: Sequence[str] = ("comp1.q1",),
+                 value: float = 3.0) -> None:
+        super().__init__()
+        self.resolvable = set(resolvable)
+        self.value = value
+
+    def varnames(self) -> list[str]:
+        self._guard("varnames", ())
+        return ["T0"]
+
+    def evaluate(self, expression: str) -> Any:
+        self._guard("evaluate", (expression,))
+        return self.value if expression in self.resolvable else None
+
+    def evaluateComplex(self, expression: str) -> Any:
+        self._guard("evaluateComplex", (expression,))
+        return None
+
+
+def _fix1410c_fallback_worker_case(tmp_path, monkeypatch, *,
+                                   resolvable: Sequence[str] = ("comp1.q1",)):
+    """Real PersistentJavaWorker over the correlated in-process object table.
+
+    The temporary EvalGlobal node reads an empty matrix, so production falls
+    through to the parameter evaluator: q1 is refused and comp1.q1 answers
+    3.0 - the same shape the r42x fallback probe used to quarantine the lease
+    and retain handles (1,2,3,4,5) with zero release frames.
+    """
+    from comsol_mcp import _model, _server, _state
+    from tests import test_fix14_6f_handle_lease as lease6f
+    from tests import test_fix14_evalpoint as evalpoint
+
+    tree = evalpoint._fix145c_tree()
+    evalpoint._fix145c_prepare_remote_tree(tree)
+    tree.numerical.factory = lambda tag, *args: evalpoint._Fix145CRemoteStandardFeature(
+        tag, complex_mode=False, real=[[]], imag=None,
+    )
+    tree.model.collections["param"] = _FallbackParamEntity(resolvable=resolvable)
+    tree.solver.isInitialized = lambda *args: True
+    worker, transport = lease6f._worker(tmp_path, monkeypatch, tree)
+    borrowed_root = worker.client().model("Model")
+    server = _server.session_server
+    monkeypatch.setattr(server, "_client", worker.client(), raising=False)
+    monkeypatch.setattr(server, "_client_connected", True, raising=False)
+    monkeypatch.setattr(server, "_current_model", borrowed_root, raising=False)
+    monkeypatch.setattr(server, "_current_model_origin", "bound-request", raising=False)
+    monkeypatch.setattr(_state, "_setup_logging", lambda: None)
+    monkeypatch.setattr(_state, "_read_workflow_state", lambda: {})
+    monkeypatch.setattr(_state, "_append_operation", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_state, "_write_status", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_model, "_read_workflow_state", lambda: {})
+    return tree, worker, transport, borrowed_root
+
+
+@pytest.mark.parametrize("operation", ["evaluate_expressions", "get_core_metrics"])
+def test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root(
+    tmp_path, monkeypatch, record_property, operation,
+):
+    """R42-5: five successful fallback calls each release their handles.
+
+    The retained totals come from the Worker-side object table
+    (transport.counts()), not from Python owner-bookkeeping inference: they
+    must stay retained_total=1 (the protected Model root only) after every
+    call, and each call must complete exactly one successful release frame.
+    """
+    from comsol_mcp import _tools_params
+    from tests import test_fix14_6f_handle_lease as lease6f
+
+    _tree, _worker, transport, borrowed_root = _fix1410c_fallback_worker_case(
+        tmp_path, monkeypatch)
+    if operation == "evaluate_expressions":
+        def call() -> str:
+            return _tools_params.evaluate_expressions(json.dumps(
+                [{"name": "q1_probe", "expression": "q1"}]))
+    else:
+        def call() -> str:
+            return _tools_params.get_core_metrics(json.dumps(
+                [{"name": "q1_probe", "expression": "q1", "aggregate": "none"}]))
+
+    observations = []
+    for index in range(1, 6):
+        release_start = len(transport.release_frames)
+        decoded = json.loads(call())
+        assert decoded["success"] is True, json.dumps(decoded, sort_keys=True)[:2000]
+        payload = decoded["data"]
+        row = payload["results"][0]
+        assert row["ok"] is True and row["last_value"] == pytest.approx(3.0), row
+        assert row["route"] == "engine:model.param().evaluate"
+        attempts = row["diagnosis"]["expression_evaluator_attempts"]
+        assert attempts[0]["expression"] == "q1" and attempts[0]["ok"] is False
+        assert attempts[1]["expression"] == "comp1.q1" and attempts[1]["ok"] is True
+        if operation == "get_core_metrics":
+            assert isinstance(row["diagnosis"]["attempted_evalglobal"], Mapping)
+        assert results._result_lease_output_requires_quarantine(payload) is False, (
+            "a successful fallback reply may not quarantine the result lease")
+        assert not lease6f._contains_remote_java(payload)
+        assert payload["cleanup"]["cleanup_failed"] is False
+        assert len(transport.release_frames) == release_start + 1, (
+            "each fallback call must complete exactly one handle release")
+        frame = transport.release_frames[-1]
+        assert frame["body"]["handles"], "the lease must release the call's handles"
+        assert all(handle not in transport.live for handle in frame["body"]["handles"])
+        assert frame["root_ids_at_release"] == {borrowed_root._handle}
+        lease6f._assert_successful_release(transport, frame)
+        assert borrowed_root.tag() == "Model", "the borrowed Model root was released"
+        observations.append({"operation": index, **transport.counts()})
+
+    expected = [
+        {"operation": index, "retained_total": 1,
+         "retained_roots": 1, "retained_nonroot": 0}
+        for index in range(1, 6)
+    ]
+    report = json.dumps(observations, sort_keys=True)
+    record_property(f"fix1410c_{operation}_retained_handles_after_each_operation", report)
+    assert observations == expected, f"Fix14.10C fallback handle retention drifted: {report}"
+    assert transport.model_requests == ["Model"]
+    assert transport.model_return_handles == [borrowed_root._handle]
+    lease6f._assert_correlated(transport)
+
+
+def test_fix1410c_failed_fallback_row_quarantines_the_lease_and_releases_nothing(
+    tmp_path, monkeypatch,
+):
+    """The masking must not extend to a row that never resolved: fail closed."""
+    from comsol_mcp import _tools_params
+
+    _tree, _worker, transport, _root = _fix1410c_fallback_worker_case(
+        tmp_path, monkeypatch, resolvable=())
+    decoded = json.loads(_tools_params.get_core_metrics(json.dumps(
+        [{"name": "q1_probe", "expression": "q1", "aggregate": "none"}])))
+    assert decoded["success"] is False
+    payload = decoded["data"]
+    assert payload["solve_status"] == "partial"
+    assert payload["results"][0]["ok"] is False
+    assert results._result_lease_output_requires_quarantine(decoded) is True
+    assert results._result_lease_output_requires_quarantine(payload) is True
+    assert transport.release_frames == [], (
+        "a failed call leaves the lease quarantined and must not release handles")
+    counts = transport.counts()
+    assert counts["retained_roots"] == 1
+    assert counts["retained_nonroot"] > 0, "quarantined handles must stay retained"
+
+
+def test_fix1410c_scripted_fallback_payloads_do_not_require_quarantine(monkeypatch):
+    """The real message-bearing fallback payloads pass the predicate.
+
+    Driven through the m1 scripted model: evaluate_expressions records the
+    component-qualified retry as expression_evaluator_attempts
+    [failure, success] with the engine's own refusal message, and
+    get_core_metrics keeps the refused EvalGlobal binding as an
+    attempted_evalglobal attempt record on a successful row.
+    """
+    from comsol_mcp import _tools_params
+    from tests import test_m1_product_repairs as m1
+
+    model_holder: dict[str, Any] = {}
+    monkeypatch.setattr(_tools_params, "_run_tool", m1._run_tool_directly)
+    monkeypatch.setattr(_tools_params, "_require_visible_main",
+                        lambda _name: model_holder["model"])
+    monkeypatch.setattr(_tools_params, "_safe_model_label", lambda _model: "tiny")
+
+    script = m1._script(read=[], components=("comp1",), param_names=("T0",),
+                        param_errors={"q1": RuntimeError("Unknown variable q1.")},
+                        param_values={"comp1.q1": 3.0})
+    model_holder["model"] = m1._ScriptedModel(script)
+    payload = _tools_params.evaluate_expressions(
+        '[{"name": "q1_probe", "expression": "q1"}]')
+    row = payload["results"][0]
+    assert row["ok"] is True and row["last_value"] == 3.0
+    assert row["route"] == "engine:model.param().evaluate"
+    attempts = row["diagnosis"]["expression_evaluator_attempts"]
+    assert attempts[0]["ok"] is False
+    assert "Unknown variable q1." in attempts[0]["evaluate_error"]
+    assert attempts[1]["ok"] is True and attempts[1]["call"] == "evaluate"
+    assert results._result_lease_output_requires_quarantine(payload) is False
+
+    monkeypatch.setattr(_tools_params, "_find_initialized_solution_tag",
+                        lambda _model: "sol1")
+    metrics_script = m1._script(
+        datasets={"dset1": {"type": "Solution", "solution": "sol1"}},
+        solutions=("sol1",),
+        read_by_data={"dset1": {"q1": []}},
+        param_values={"q1": 4.0},
+        param_names=("q1",),
+    )
+    model_holder["model"] = m1._ScriptedModel(metrics_script)
+    metrics_payload = _tools_params.get_core_metrics(
+        '[{"name": "q1_metric", "expression": "q1", "aggregate": "none"}]')
+    metrics_row = metrics_payload["results"][0]
+    assert metrics_row["ok"] is True and metrics_row["last_value"] == 4.0
+    assert metrics_row["route"] == "engine:model.param().evaluate"
+    attempted = metrics_row["diagnosis"]["attempted_evalglobal"]
+    assert attempted["binding"]["bound"] == "dset1"
+    assert metrics_payload["solve_status"] == "success"
+    assert results._result_lease_output_requires_quarantine(metrics_payload) is False
+
+
+def test_fix1410c_scripted_empty_read_failure_payload_stays_quarantined(monkeypatch):
+    """A failure row carrying the same diagnostic keys is never masked."""
+    from comsol_mcp import _tools_params
+    from comsol_mcp._state import ToolExecutionError
+    from tests import test_m1_product_repairs as m1
+
+    model_holder: dict[str, Any] = {}
+    monkeypatch.setattr(_tools_params, "_run_tool", m1._run_tool_directly)
+    monkeypatch.setattr(_tools_params, "_require_visible_main",
+                        lambda _name: model_holder["model"])
+    monkeypatch.setattr(_tools_params, "_safe_model_label", lambda _model: "tiny")
+    model_holder["model"] = m1._ScriptedModel(
+        m1._script(read=[], read_by_data={"none": []}, allowed_values=("none",),
+                   param_names=("T0",)))
+
+    with pytest.raises(ToolExecutionError) as info:
+        _tools_params.evaluate_expressions(
+            '[{"name": "q1_probe", "expression": "q1"}]')
+    data = info.value.data
+    assert data["status"] == "partial"
+    assert data["results"][0]["ok"] is False
+    assert results._result_lease_output_requires_quarantine(data) is True
+    envelope = {"success": False, "tool": "evaluate_expressions",
+                "error": str(info.value), "data": data}
+    assert results._result_lease_output_requires_quarantine(envelope) is True
+
+
+#: Resolved successful rows keep their parameter/EvalGlobal attempt records as
+#: historical evidence; ok:false/error entries inside those keys must not
+#: quarantine (shapes taken from the current actual tool output).
+_FIX1410C_MASKED_DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
+    "attempts_failure_then_success_under_resolved_row": {
+        "label": "synthetic",
+        "results": [{
+            "name": "q1_probe", "expression": "q1", "ok": True,
+            "value": 3.0, "last_value": 3.0, "shape": [],
+            "route": "engine:model.param().evaluate",
+            "dataset": None, "solution": None,
+            "diagnosis": {
+                "route": "engine:model.param().evaluate",
+                "evaluated_expression": "comp1.q1",
+                "attempts": [
+                    {"route": "results:EvalGlobal", "data": "none", "ok": True,
+                     "value_shape": [0]},
+                    {"route": "engine:model.param().evaluate", "ok": True,
+                     "error": "Unknown variable q1."},
+                ],
+                "expression_evaluator_attempts": [
+                    {"expression": "q1", "ok": False,
+                     "evaluate_error": "RuntimeError: Unknown variable q1.",
+                     "evaluateComplex_error": "evaluateComplex() is not exposed by this engine handle"},
+                    {"call": "evaluate", "expression": "comp1.q1", "ok": True,
+                     "value": 3.0},
+                ],
+            },
+        }],
+        "count": 1, "evaluation_policy": "ephemeral_mutation",
+        "ephemeral_mutation": True,
+        "cleanup": {"cleanup_failed": False}, "cleanup_failed": False,
+    },
+    "attempted_evalglobal_refusal_under_resolved_row": {
+        "label": "synthetic", "solve_status": "success",
+        "results": [{
+            "name": "q1_metric", "expression": "q1", "ok": True,
+            "last_value": 4.0, "route": "engine:model.param().evaluate",
+            "diagnosis": {
+                "attempted_evalglobal": {"ok": False,
+                                         "error": "Unknown variable q1."},
+                "expression_evaluator_attempts": [
+                    {"expression": "q1", "ok": False,
+                     "evaluate_error": "RuntimeError: Unknown variable q1."},
+                    {"call": "evaluate", "expression": "q1", "ok": True,
+                     "value": 4.0},
+                ],
+            },
+        }],
+        "cleanup": {"cleanup_failed": False}, "cleanup_failed": False,
+    },
+}
+
+#: Every case below must keep quarantining: ordinary failure envelopes,
+#: non-diagnostic errors, cleanup/UNKNOWN signals (also inside diagnostic
+#: history), solve_status partial/failed (also inside diagnostic history),
+#: whitespace-normalized UNKNOWN on a successful row, and diagnostic keys
+#: that do not sit under a positively successful row.
+_FIX1410C_QUARANTINE_CASES: dict[str, dict[str, Any]] = {
+    "envelope_failure": {
+        "success": False, "tool": "evaluate_expressions",
+        "error": "One or more expressions could not be evaluated.",
+        "data": {"results": [{"name": "q", "ok": False,
+                              "error": "NO_VALUES_RETURNED"}]},
+    },
+    "row_failure_with_diagnostic_history": {
+        "results": [{"name": "q1_probe", "expression": "q1", "ok": False,
+                     "error_code": "NO_VALUES_RETURNED", "last_value": None,
+                     "diagnosis": {"attempts": [
+                         {"route": "results:EvalGlobal", "ok": True,
+                          "value_shape": [0]}]}}],
+        "status": "partial", "cleanup_failed": False,
+    },
+    "payload_cleanup_failed": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0}],
+        "cleanup": {"cleanup_failed": True}, "cleanup_failed": True,
+        "engine_state_unknown": True,
+    },
+    "non_diagnostic_error_under_success": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "diagnosis": {"engine_error": "engine refused"}}],
+        "cleanup_failed": False,
+    },
+    "solve_status_partial_envelope": {
+        "solve_status": "partial",
+        "results": [{"name": "q", "ok": False, "error": "EMPTY_METRIC_VALUE"}],
+        "cleanup_failed": False,
+    },
+    "solve_status_failed_inside_diagnostic_history": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "diagnosis": {"expression_evaluator_attempts": [
+                         {"expression": "q1", "ok": False,
+                          "solve_status": "FAILED"}]}}],
+        "cleanup_failed": False,
+    },
+    "solve_status_whitespace_unknown_on_successful_row": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "solve_status": " unknown ",
+                     "diagnosis": {"attempts": [
+                         {"expression": "q1", "ok": False,
+                          "error": "Unknown variable q1."}]}}],
+        "cleanup_failed": False,
+    },
+    "unknown_status_inside_diagnostic_history": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "diagnosis": {"attempts": [
+                         {"expression": "q1", "ok": False,
+                          "status": "UNKNOWN"}]}}],
+        "cleanup_failed": False,
+    },
+    "engine_state_unknown_inside_diagnostic_history": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "diagnosis": {"attempted_evalglobal": {
+                         "ok": False, "engine_state_unknown": True}}}],
+        "cleanup_failed": False,
+    },
+    "cleanup_failed_inside_diagnostic_history": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0,
+                     "diagnosis": {"expression_evaluator_attempts": [
+                         {"expression": "q1", "ok": False,
+                          "cleanup_failed": True}]}}],
+        "cleanup_failed": False,
+    },
+    "structured_worker_unknown_envelope": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0}],
+        "execution_state_unknown": True,
+    },
+    "success_envelope_without_row_success": {
+        "success": True,
+        "results": [{"name": "q1_probe", "expression": "q1",
+                     "diagnosis": {"attempts": [
+                         {"expression": "q1", "ok": False}]}}],
+        "cleanup_failed": False,
+    },
+    "diagnostic_key_outside_successful_row": {
+        "results": [{"name": "q", "ok": True, "last_value": 1.0}],
+        "diagnosis": {"attempts": [{"expression": "q1", "ok": False}]},
+        "cleanup_failed": False,
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(_FIX1410C_MASKED_DIAGNOSTIC_CASES))
+def test_fix1410c_resolved_row_attempt_history_does_not_quarantine(case):
+    assert results._result_lease_output_requires_quarantine(
+        _FIX1410C_MASKED_DIAGNOSTIC_CASES[case]) is False, case
+
+
+@pytest.mark.parametrize("case", sorted(_FIX1410C_QUARANTINE_CASES))
+def test_fix1410c_quarantine_predicate_stays_fail_closed(case):
+    assert results._result_lease_output_requires_quarantine(
+        _FIX1410C_QUARANTINE_CASES[case]) is True, case
+
+
+@pytest.mark.parametrize("case", sorted(_FIX1410C_MASKED_DIAGNOSTIC_CASES))
+def test_fix1410c_message_bearing_diagnostics_release_each_wrapped_call(
+    tmp_path, monkeypatch, case,
+):
+    """The R42-5 diagnostic shape itself must not strand Worker handles."""
+    from copy import deepcopy
+    from tests import test_fix14_6f_handle_lease as lease6f
+
+    payload = deepcopy(_FIX1410C_MASKED_DIAGNOSTIC_CASES[case])
+    diagnosis = payload["results"][0]["diagnosis"]
+    diagnosis["attempted_evalglobal"] = {"ok": False, "error": "earlier refusal"}
+    diagnosis["attempts"] = [
+        {"ok": False, "error": "earlier refusal"},
+        {"ok": True, "value": 3.0},
+    ]
+    assert results._result_lease_output_requires_quarantine(payload) is False
+    _tree, worker, transport, root = _fix1410c_fallback_worker_case(tmp_path, monkeypatch)
+    retained = []
+    for index in range(5):
+        def callback():
+            root.result()  # A non-root Worker handle owned by this lease.
+            return payload
+
+        assert results._with_result_handle_lease(worker, callback) is payload
+        assert len(transport.release_frames) == index + 1
+        lease6f._assert_successful_release(transport, transport.release_frames[-1])
+        retained.append(transport.counts()["retained_total"])
+        assert transport.counts()["retained_nonroot"] == 0
+        assert root._handle in transport.live
+    assert retained == [1, 1, 1, 1, 1]
+    lease6f._assert_correlated(transport)

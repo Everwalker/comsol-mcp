@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ._artifact_store import ArtifactStore, trusted_project_root
-from ._execution_contract import PreWriteRefusal
+from ._execution_contract import ExecutionContractError, PreWriteRefusal
 from ._g2_engine import _call, _worker_failure_unknown
 from ._g3_common import bound_model, tag_list
 from ._g3_w13 import parameter_get, parameter_set

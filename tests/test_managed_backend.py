@@ -35,10 +35,18 @@ def test_node_inspect_checks_remote_collection_before_tagged_lookup(tmp_path, ta
         elif (receiver, method) in {("model", "component"), ("result", "dataset")} and args == []:
             value = handle("collection")
         elif (receiver, method) == ("collection", "tags"):
-            if mode in {"refused", "unknown"}:
+            if mode == "unknown":
                 return {**reply, "ok": False, "status": "FAILED", "failure": {
-                    "code": "ENGINE_CALL_FAILED" if mode == "unknown" else "METHOD_REJECTED",
-                    "execution_state_unknown": mode == "unknown"}}
+                    "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True}}
+            if mode == "refused":
+                # Verbatim pre-invocation gate envelope the compiled Worker
+                # publishes when its own METHODS allow-list refuses a name:
+                # nothing reached Method.invoke(...), so the engine execution
+                # state is observed and unchanged.
+                return {**reply, "ok": False, "status": "FAILED", "failure": {
+                    "code": "METHOD_REJECTED", "execution_state_unknown": False,
+                    "post_dispatch": False, "safe_retry": False,
+                    "allowlist_rejected": True, "pre_invocation_refusal": True}}
             value = {"missing": ["existing"], "empty": [], "malformed": "not-a-list"}[mode]
         else:
             raise AssertionError(f"blind tagged lookup or unexpected call: {calls[-1]}")
@@ -68,6 +76,58 @@ def test_node_inspect_checks_remote_collection_before_tagged_lookup(tmp_path, ta
         witness = envelope["data"]["witness"]
         assert witness["mutation_issued"] is False and witness.get("unknown_worker_replies", 0) == 0
     assert not any(method == target and args == [missing] for _, _, method, args in calls)
+
+
+def test_node_inspect_rejects_malformed_allowlist_refusal_as_unknown(tmp_path):
+    """A refusal claim without the full pre-invocation proof must stay unresolved."""
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+    from comsol_mcp._java_worker import JavaWorkerError
+    from tests.test_stage_definition import _persistent_worker_with_stub
+
+    calls = []
+
+    def handle(name):
+        return {"$worker_handle": name, "generation": 71, "java_type": "ModelEntityList"}
+
+    def transport(body, **_kwargs):
+        kind, receiver, method, args = (body.get("type"), body.get("handle"),
+                                        body.get("method"), body.get("args", []))
+        calls.append((kind, receiver, method, args))
+        reply = {"request_id": body["request_id"], "type": kind}
+        if kind == "model":
+            value = handle("model")
+        elif (receiver, method) == ("model", "component") and args == []:
+            value = handle("collection")
+        elif (receiver, method) == ("collection", "tags"):
+            # Names an allow-list gate code but omits post_dispatch and both
+            # pre-invocation markers, so nothing proves the engine was spared.
+            return {**reply, "ok": False, "status": "FAILED", "failure": {
+                "code": "METHOD_REJECTED", "execution_state_unknown": False}}
+        else:
+            raise AssertionError(f"blind tagged lookup or unexpected call: {calls[-1]}")
+        return {**reply, "ok": True, "status": "SUCCEEDED", "result": value}
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    backend = object.__new__(ManagedBackend)
+    backend.worker = worker
+    run = lambda: backend._dispatch_with_witness(
+        "node.inspect", lambda: backend._run_g2_action(
+            "node.inspect", "Model", {"path": {"segments": [
+                {"collection": "component", "tag": "no_such_component"}]}}, "job"), effect="inspect")
+
+    with worker.operation_context("malformed-allowlist-refusal"):
+        with pytest.raises(JavaWorkerError) as raised:
+            run()
+        assert _worker_failure_unknown(raised.value) is True
+        assert raised.value.reply["execution_state_unknown"] is True
+        assert raised.value.reply["safe_retry"] is False
+        assert worker.__dict__.get("_unknown_operations") == {
+            "malformed-allowlist-refusal": raised.value}
+        observed = len(calls)
+        with pytest.raises((JavaWorkerError, ExecutionContractError)) as blocked:
+            run()
+        assert _worker_failure_unknown(blocked.value) is True
+        assert len(calls) == observed
 
 
 def test_node_inspect_stops_on_unknown_remote_accessor(tmp_path):

@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
 from comsol_mcp import _java_worker, _physics_ops, _state
 from comsol_mcp._execution_contract import ExecutionContractError, SessionLedger, model_ref_from_mapping
 from comsol_mcp._execution_service import ExecutionService
-from comsol_mcp._java_worker import JavaWorkerError
+from comsol_mcp._java_worker import JavaWorkerError, PersistentJavaWorker
 from comsol_mcp._state import ToolExecutionError
 
 
@@ -26,12 +27,26 @@ def _failed_worker_reply() -> dict[str, object]:
     }
 
 
+def _latching_worker() -> PersistentJavaWorker:
+    """A real PersistentJavaWorker carrying only its operation-latch state.
+
+    R47-2 made ``_decode_reply`` fail closed by driving the worker's own
+    ``_raise_if_operation_unknown``/``_latch_operation_unknown`` pair, so the
+    decoder can no longer be exercised with a bare ``object()``.  Building the
+    instance without ``__init__`` keeps the production latch methods while
+    avoiding process launch and state-directory side effects.
+    """
+    worker = PersistentJavaWorker.__new__(PersistentJavaWorker)
+    worker._operation_context = threading.local()
+    return worker
+
+
 class _WorkerFailSelection:
     def isInheriting(self):
         return False
 
     def set(self, _entities):
-        _java_worker._decode_reply(_failed_worker_reply(), object())
+        _java_worker._decode_reply(_failed_worker_reply(), _latching_worker())
 
 
 class _WorkerFailFeature:
@@ -77,8 +92,10 @@ class _WorkerFailModel:
 
 def _run_wrapped_worker_failure() -> str:
     # This is the production wrapping path: the Java protocol error enters
-    # _physics_ops, becomes ValueError from the original cause, and is then
-    # converted into the legacy envelope by _state._run_tool.
+    # _physics_ops, which re-raises the JavaWorkerError unchanged because its
+    # message no longer matches the selection/edit/inherited keywords that
+    # would wrap it in ValueError, and _state._run_tool then converts it into
+    # the legacy envelope from the exception's structured signals.
     return _physics_ops._set_physics_selection(
         _WorkerFailModel(), "comp1", "c", "cfeq1", [1]
     )
@@ -102,14 +119,22 @@ def _capture_tool_result(monkeypatch, *, return_json: bool = False):
 
 def test_decode_reply_preserves_structured_worker_failure_and_message():
     reply = _failed_worker_reply()
-    with pytest.raises(JavaWorkerError) as raised:
-        _java_worker._decode_reply(reply, object())
+    worker = _latching_worker()
+    with worker.operation_context("decode_reply"):
+        with pytest.raises(JavaWorkerError) as raised:
+            _java_worker._decode_reply(reply, worker)
 
-    error = raised.value
-    assert error.reply == reply
-    assert error.failure == reply["failure"]
-    assert error.execution_state_unknown is True
-    assert json.loads(str(error)) == reply
+        error = raised.value
+        assert error.reply == {**reply, "execution_state_unknown": True, "safe_retry": False}
+        assert error.failure == reply["failure"]
+        assert error.execution_state_unknown is True
+        assert str(error) == "Worker request returned an unresolved reply"
+        # R47-2: the raw nested-UNKNOWN reply must latch the operation, so a
+        # later request in the same operation cannot reach transport.
+        with pytest.raises(JavaWorkerError) as relatched:
+            worker._raise_if_operation_unknown()
+        assert relatched.value is error
+    assert worker.__dict__["_unknown_operations"]["decode_reply"] is error
 
 
 def test_run_tool_collects_unknown_from_cause_without_parsing_error_text(monkeypatch):
@@ -133,7 +158,7 @@ def test_tool_execution_data_cannot_clear_true_cause_signal(monkeypatch):
 
     def callback():
         try:
-            _java_worker._decode_reply(_failed_worker_reply(), object())
+            _java_worker._decode_reply(_failed_worker_reply(), _latching_worker())
         except JavaWorkerError as cause:
             raise ToolExecutionError(
                 "structured failure",

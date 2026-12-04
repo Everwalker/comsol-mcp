@@ -146,6 +146,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from ._execution_contract import PreWriteRefusal
 from ._g2_contract import ExecutionContractError, NodePath, engine_value_spec
 from ._g2_engine import _call, _worker_failure_unknown, property_set
 from ._g3_common import (
@@ -208,11 +209,8 @@ def _raise_if_structured_unknown(exc: BaseException, method: str) -> None:
     ) from exc
 
 
-def call_probe(node: Any, method: str, *args: Any,
-               include_engine_failure_details: bool = False) -> dict[str, Any]:
-    """Keep deterministic optional misses as data and raise structured UNKNOWN."""
-    probe = _common_call_probe(node, method, *args,
-                               include_engine_failure_details=include_engine_failure_details)
+def _checked_probe(probe: dict[str, Any], method: str) -> dict[str, Any]:
+    """Preserve the W16 rule that structured unknowns stop later calls."""
     if probe_state_unknown(probe) or _unknown_record(probe):
         error = probe.get("error")
         worker_error = ({key: error.get(key) for key in ("code", "message", "execution_state_unknown")
@@ -226,6 +224,29 @@ def call_probe(node: Any, method: str, *args: Any,
             stage="post_dispatch",
         )
     return probe
+
+
+
+def call_probe(node: Any, method: str, *args: Any,
+               include_engine_failure_details: bool = False) -> dict[str, Any]:
+    """Keep deterministic optional misses as data and raise structured UNKNOWN."""
+    if type(method) is not str:
+        return {"ok": False, "value": None, "error": {"code": "API_UNSUPPORTED",
+                "message": "probe method is outside the finite W16 read set",
+                "allowlist_entry_required": None}}
+    if method not in {
+        'feature', 'geom', 'getBoolean', 'getBooleanArray', 'getBooleanMatrix', 'getDouble',
+        'getDoubleArray', 'getDoubleMatrix', 'getEntryKeys', 'getInt', 'getIntArray', 'getIntMatrix',
+        'getQualityMeasure', 'getSolverSequences', 'getString', 'getStringArray', 'getStringMatrix', 'getType',
+        'getVariablesXmeshReadback', 'isActive', 'isAutomatic', 'label', 'problem', 'properties',
+        'selection', 'solveFor', 'stat', 'study', 'type',
+    }:
+        return {"ok": False, "value": None, "error": {"code": "API_UNSUPPORTED",
+                "message": "probe method is outside the finite W16 read set",
+                "allowlist_entry_required": None}}
+    probe = _common_call_probe(node, method, *args,
+                               include_engine_failure_details=include_engine_failure_details)
+    return _checked_probe(probe, method)
 
 
 def node_type(node: Any) -> str | None:
@@ -633,6 +654,27 @@ _STUDY_READBACK = ("getLastComputationTime", "getLastComputationDate", "getLastC
                    "getSolverSequences", "isGenPlots", "isGenConv", "isStoreSolution",
                    "isAttached")
 
+# Union of the literal snapshot and solver-readback call-site method sets.
+# Five mesh-feature accessors (status/message/isBuilt/errors/warnings) are
+# intentionally local-only; RemoteJava calls still reach the Worker so its
+# METHOD_REJECTED result remains observable.
+_SNAPSHOT_METHODS = frozenset({
+    "buildTime", "current", "errors", "geom", "getDefaultSolnum",
+    "getErrorMessage", "getGeomEntities", "getInformationMessage",
+    "getLastComputationDate", "getLastComputationTime", "getLastComputationVersion",
+    "getM", "getMaxDimension", "getMaxGrowthRate", "getMaxVolume", "getMeanGrowthRate",
+    "getMeanQuality", "getMinQuality", "getMinVolume", "getN", "getNStepsBack", "getNnz",
+    "getNumElem", "getNumVertex", "getPNames", "getPVals", "getParamNames", "getParamVals",
+    "getQualityDistr", "getQualityMeasure", "getSDim", "getSequenceType", "getSize",
+    "getString", "getTypes", "getVolume", "getWarningMessage", "hasError", "hasInformation",
+    "hasProblem", "hasProblemOrInformation", "hasProblems", "hasProblemsOrInformation",
+    "hasSecondOrderElements", "hasWarning", "isAttached", "isAutomatic", "isBuilt",
+    "isComplete", "isEmpty", "isGenConv", "isGenIntermediatePlots", "isGenPlots",
+    "isGeometry", "isInitialized", "isPlotUndefVals", "isStoreCompleteHistory", "isStoreSolution",
+    "label", "lengthUnit", "message", "problems", "solveFor", "status", "study", "type",
+    "warnings",
+})
+
 _MESH_SELECTION_KINDS = ("named", "explicit", "all", "inherited")
 
 
@@ -708,7 +750,19 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
     errors: dict[str, Any] = {}
     missing: list[str] = []
     for method in methods:
-        probe = call_probe(node, method)
+        if type(method) is not str or method not in _SNAPSHOT_METHODS:
+            probe = {
+                "ok": False,
+                "value": None,
+                "error": {
+                    "code": "API_UNSUPPORTED",
+                    "message": "snapshot method is outside the finite local readback set",
+                    "allowlist_entry_required": None,
+                },
+            }
+        else:
+            probe = _common_call_probe(node, method)
+            probe = _checked_probe(probe, method)
         if probe["ok"]:
             values[method] = _jsonable(probe["value"])
             continue
@@ -3346,10 +3400,20 @@ def solver_run(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             range_label = {"mode": "from_to", "from": start, "to": stop}
         else:
             raise ExecutionContractError("INVALID_REQUEST", "range requires feature or from+to")
+    if method == "runFromTo":
+        from ._java_worker import RemoteJava
+        if isinstance(node, RemoteJava):
+            raise PreWriteRefusal(
+                "API_UNSUPPORTED", "runFromTo is not available in the current Worker method set"
+            )
     before = _readback_block(node, _SOLVER_READBACK)
     started = time.monotonic()
     error: dict[str, Any] | None = None
     try:
+        if type(method) is not str:
+            raise ExecutionContractError("API_UNSUPPORTED", "solver range selected an unsupported run method")
+        if method not in {"runAll", "run", "runFromTo"}:
+            raise ExecutionContractError("API_UNSUPPORTED", "solver range selected an unsupported run method")
         _call(node, method, *call_args)
     except ExecutionContractError as exc:
         _raise_if_structured_unknown(exc, 'run')  # structured UNKNOWN is a hard stop

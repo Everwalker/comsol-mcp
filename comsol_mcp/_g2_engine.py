@@ -58,6 +58,8 @@ def validate_node_action(operation: str, arguments: Mapping[str, Any]) -> dict[s
         if field in body and (not isinstance(body[field], str) or not body[field] or any(c in body[field] for c in "/\\\x00")):
             raise PreWriteRefusal("INVALID_REQUEST", f"{field} must be one nonempty tag/type identifier")
     if operation == "node.create":
+        if type(body["collection"]) is not str:
+            raise PreWriteRefusal("INVALID_NODE_PATH", "collection has no typed path accessor")
         if body["collection"] not in ACCESSOR_METHODS:
             raise PreWriteRefusal("INVALID_NODE_PATH", "collection has no typed path accessor")
         body["properties"] = validate_property_set(body.get("properties", []))
@@ -220,7 +222,12 @@ def prepare_node_action(worker: Any, model_tag: str, operation: str, arguments: 
             )
             descriptor = _public_require(worker, node, MODEL_ENTITY, method, (parameter,), setter_return)
             _public_require(worker, node, MODEL_ENTITY, getter, (), getter_return)
-            prepared.update(method=method, getter=getter, before=_call(node, getter), descriptor=descriptor)
+            if type(getter) is not str:
+                raise PreWriteRefusal("API_UNSUPPORTED", "node setter readback has no reviewed ModelEntity getter")
+            if getter not in {"label", "isActive"}:
+                raise PreWriteRefusal("API_UNSUPPORTED", "node setter readback has no reviewed ModelEntity getter")
+            before = _call(node, getter)
+            prepared.update(method=method, getter=getter, before=before, descriptor=descriptor)
         elif operation == "node.move":
             parent_path, container, leaf = _entity_parent(worker, model_tag, body["path"])
             anchor_field = "before" if "before" in body else "after"
@@ -364,10 +371,22 @@ def execute_node_action(worker: Any, model_tag: str, operation: str, prepared: M
             data["status"] = "INCOMPLETE"
             data["coverage"].append({"path": prepared["target_path"], "field": "complete dependency graph", "status": "UNSUPPORTED", "reason": "no verified public incoming/reference graph getter"})
         elif operation in {"node.label_set", "node.active_set"}:
+            method, getter = prepared.get("method"), prepared.get("getter")
             requested = body["label" if operation == "node.label_set" else "active"]
+            if type(method) is not str:
+                raise PreWriteRefusal("API_UNSUPPORTED", "prepared node setter method is unavailable")
+            if method not in {"label", "active"}:
+                raise PreWriteRefusal("API_UNSUPPORTED", "prepared node setter method is unavailable")
+            if type(getter) is not str:
+                raise PreWriteRefusal("API_UNSUPPORTED", "prepared node readback getter is unavailable")
+            if getter not in {"label", "isActive"}:
+                raise PreWriteRefusal("API_UNSUPPORTED", "prepared node readback getter is unavailable")
+            if ((operation == "node.label_set" and (method, getter) != ("label", "label"))
+                    or (operation == "node.active_set" and (method, getter) != ("active", "isActive"))):
+                raise PreWriteRefusal("API_UNSUPPORTED", "prepared node setter/readback pair is outside the reviewed ModelEntity methods")
             mutation_possible = True
-            _call(prepared["node"], prepared["method"], requested)
-            after = _call(prepared["node"], prepared["getter"])
+            _call(prepared["node"], method, requested)
+            after = _call(prepared["node"], getter)
             if type(after) is not type(requested) or after != requested:
                 raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "setter actual typed readback differs from request")
             data.update(path=body["path"], before=prepared["before"], after=after)
@@ -568,12 +587,15 @@ def _call(node: Any, method: str, *args: Any) -> Any:
     if attempt is not None and attempt.first_unknown is not None:
         raise attempt.block(node, method, args)
     try:
-        return getattr(node, method)(*args)
-    except AttributeError as exc:
-        if attempt is not None and _worker_failure_unknown(exc):
-            attempt.latch(exc, node, method, args)
-            raise
-        raise ExecutionContractError("API_UNSUPPORTED", f"selected node does not expose {method}()") from exc
+        try:
+            callback = getattr(node, method)
+        except AttributeError as exc:
+            if attempt is not None and _worker_failure_unknown(exc):
+                raise
+            raise ExecutionContractError(
+                "API_UNSUPPORTED", f"selected node does not expose {method}()"
+            ) from exc
+        return callback(*args)
     except ExecutionContractError as exc:
         if attempt is not None and _worker_failure_unknown(exc):
             attempt.latch(exc, node, method, args)
@@ -977,9 +999,19 @@ def _probe_children_via_node(node: Any, candidates: list[Mapping[str, str]] | No
     errors: list[dict[str, Any]] = []
     rpc = 0
     for spec in (COLLECTION_CANDIDATES if candidates is None else candidates):
-        collection, method = spec["collection"], spec["method"]
+        collection = spec["collection"]
+        method = spec["method"]
         rpc += 1
         try:
+            if type(method) is not str:
+                raise ExecutionContractError("API_UNSUPPORTED", f"unreviewed child-collection accessor {method!r}")
+            if method not in {
+                "component", "geom", "mesh", "physics", "material", "propertyGroup",
+                "func", "variable", "selection", "coordSystem", "cpl", "pair",
+                "multiphysics", "feature", "study", "sol", "dataset", "numerical",
+                "table", "export", "view", "extraDim",
+            }:
+                raise ExecutionContractError("API_UNSUPPORTED", "unreviewed child-collection accessor")
             container = _call(node, method)
         except ExecutionContractError as exc:
             if _worker_failure_unknown(exc):
@@ -1136,7 +1168,29 @@ def _walk_fixture(worker: Any, node: Any, query: Mapping[str, Any], budget: Mapp
             if len(queue) + visited - skip_visited > budget["max_nodes"]:
                 break
             try:
-                child = _call(current, row["collection"]) if row.get("accessor") else _call(current, row["collection"], row["tag"])
+                child_collection = row["collection"]
+                if row.get("accessor"):
+                    if type(child_collection) is not str:
+                        raise ExecutionContractError("API_UNSUPPORTED", "unreviewed child-collection accessor")
+                    if child_collection not in {
+                        "component", "geom", "mesh", "physics", "material", "propertyGroup",
+                        "func", "variable", "selection", "coordSystem", "cpl", "pair",
+                        "multiphysics", "feature", "study", "sol", "dataset", "numerical",
+                        "table", "export", "view", "extraDim",
+                    }:
+                        raise ExecutionContractError("API_UNSUPPORTED", "unreviewed child-collection accessor")
+                    child = _call(current, child_collection)
+                else:
+                    if type(child_collection) is not str:
+                        raise ExecutionContractError("API_UNSUPPORTED", "unreviewed child-collection accessor")
+                    if child_collection not in {
+                        "component", "geom", "mesh", "physics", "material", "propertyGroup",
+                        "func", "variable", "selection", "coordSystem", "cpl", "pair",
+                        "multiphysics", "feature", "study", "sol", "dataset", "numerical",
+                        "table", "export", "view", "extraDim",
+                    }:
+                        raise ExecutionContractError("API_UNSUPPORTED", "unreviewed child-collection accessor")
+                    child = _call(current, child_collection, row["tag"])
             except ExecutionContractError as exc:
                 if _worker_failure_unknown(exc):
                     raise _discovery_unknown_error(exc, "child resolve")
@@ -1371,7 +1425,16 @@ def property_get(worker: Any, model_tag: str, path: Mapping[str, Any], names: li
         if not row or row.get("metadata_status") != "KNOWN":
             raise ExecutionContractError("API_UNSUPPORTED", f"authoritative value metadata is unavailable for property {name!r}")
         getter, kind, rank = row.get("getter"), row.get("kind"), row.get("shape_rank")
-        if not isinstance(getter, str) or not isinstance(kind, str) or not isinstance(rank, int):
+        if type(getter) is not str:
+            raise ExecutionContractError("API_UNSUPPORTED", f"property {name!r} has unsupported value metadata")
+        if not isinstance(kind, str) or not isinstance(rank, int):
+            raise ExecutionContractError("API_UNSUPPORTED", f"property {name!r} has unsupported value metadata")
+        if getter not in {
+            "getBoolean", "getBooleanArray", "getBooleanMatrix",
+            "getInt", "getIntArray", "getIntMatrix",
+            "getDouble", "getDoubleArray", "getDoubleMatrix",
+            "getString", "getStringArray", "getStringMatrix",
+        }:
             raise ExecutionContractError("API_UNSUPPORTED", f"property {name!r} has unsupported value metadata")
         try:
             raw = _call(node, getter, name)
@@ -1537,7 +1600,12 @@ def _property_set_resolved(node: Any, path: Mapping[str, Any], properties: list[
         # property metadata.  Without a verified getter we cannot prove the
         # write's target or read back its resulting shape, so reject before the
         # first setter call rather than mutating and discovering that later.
-        if not isinstance(row.get("getter"), str) or not row.get("getter"):
+        if type(row.get("getter")) is not str or row.get("getter") not in {
+            "getBoolean", "getBooleanArray", "getBooleanMatrix",
+            "getInt", "getIntArray", "getIntMatrix",
+            "getDouble", "getDoubleArray", "getDoubleMatrix",
+            "getString", "getStringArray", "getStringMatrix",
+        }:
             raise PreWriteRefusal("API_UNSUPPORTED", f"property {item['name']!r} has no authoritative readback getter")
         if not item["value"].get("java_signature"):
             item["value"]["java_signature"] = row.get("java_signature")
@@ -1569,7 +1637,16 @@ def _property_set_resolved(node: Any, path: Mapping[str, Any], properties: list[
             _call(node, "set", item["name"], item["value"])
             row = schemas[item["name"]]
             getter = row.get("getter")
+            if type(getter) is not str:
+                raise PreWriteRefusal("API_UNSUPPORTED", "property readback getter is unavailable")
             if not getter:
+                raise PreWriteRefusal("API_UNSUPPORTED", "property readback getter is unavailable")
+            if getter not in {
+                "getBoolean", "getBooleanArray", "getBooleanMatrix",
+                "getInt", "getIntArray", "getIntMatrix",
+                "getDouble", "getDoubleArray", "getDoubleMatrix",
+                "getString", "getStringArray", "getStringMatrix",
+            }:
                 raise PreWriteRefusal("API_UNSUPPORTED", "property readback getter is unavailable")
             readback = _call(node, getter, item["name"])
             typed_readback = typed_value_from_engine(readback, kind=row.get("kind"))
@@ -1615,7 +1692,17 @@ _INDEXED_GETTERS = {"boolean": "getBoolean", "int32": "getInt", "float64": "getD
 
 
 def _typed_readback(node: Any, getter: str, name: str, kind: str | None, *args: Any) -> dict[str, Any]:
-    return typed_value_from_engine(_call(node, getter, name, *args), kind=kind)
+    if type(getter) is not str:
+        raise ExecutionContractError("API_UNSUPPORTED", "property readback getter is unavailable")
+    if getter not in {
+        "getBoolean", "getBooleanArray", "getBooleanMatrix",
+        "getInt", "getIntArray", "getIntMatrix",
+        "getDouble", "getDoubleArray", "getDoubleMatrix",
+        "getString", "getStringArray", "getStringMatrix",
+    }:
+        raise ExecutionContractError("API_UNSUPPORTED", "property readback getter is outside the reviewed value getters")
+    raw = _call(node, getter, name, *args)
+    return typed_value_from_engine(raw, kind=kind)
 
 
 def _flatten_positions(value: Any, prefix: tuple[int, ...] = ()) -> dict[tuple[int, ...], Any]:
@@ -1904,7 +1991,16 @@ def property_entry_set(worker: Any, model_tag: str, path: Mapping[str, Any], nam
     }
     # Fail closed before the write: without the authoritative key/index/getter
     # path there is no way to prove which entry a setEntry call reached.
-    before = _read_entry_table(node, name, kind)
+    try:
+        before = _read_entry_table(node, name, kind)
+    except ExecutionContractError as exc:
+        # A local Python receiver may signal an absent keyed-readback method
+        # by raising AttributeError from its callback.  This is still a
+        # pre-write refusal; never demote a structured Worker UNKNOWN.
+        if (exc.code == "ENGINE_CALL_FAILED" and type(exc.__cause__) is AttributeError
+                and not _worker_failure_unknown(exc)):
+            raise PreWriteRefusal("API_UNSUPPORTED", "keyed property readback is unavailable") from exc
+        raise
     if key in before:
         cross_check = before[key]["entry_index"]
         if isinstance(cross_check, bool) or not isinstance(cross_check, int) or cross_check < 0:
@@ -2172,7 +2268,17 @@ def evaluate_invariant(worker: Any, model_tag: str, declaration: Mapping[str, An
             return {"status": "FAIL", "reason": "property_metadata_unknown",
                     "observed": {"metadata_status": schema.get("metadata_status"), "value_type": schema.get("value_type")},
                     "expected": expected}
-        raw = _call(node, schema["getter"], name)
+        getter = schema["getter"]
+        if type(getter) is not str:
+            raise ExecutionContractError("API_UNSUPPORTED", "known property metadata has no string getter")
+        if getter not in {
+            "getBoolean", "getBooleanArray", "getBooleanMatrix",
+            "getInt", "getIntArray", "getIntMatrix",
+            "getDouble", "getDoubleArray", "getDoubleMatrix",
+            "getString", "getStringArray", "getStringMatrix",
+        }:
+            raise ExecutionContractError("API_UNSUPPORTED", "known property metadata has an unreviewed getter")
+        raw = _call(node, getter, name)
         observed = typed_value_from_engine(raw, kind=schema.get("kind"))
         if kind == "property_equals":
             requested = validate_typed_value(declaration.get("value"))

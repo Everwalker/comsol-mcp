@@ -813,7 +813,9 @@ def collection_list_node(container: Any, spec: Mapping[str, Any] | None = None) 
     """
     node = container
     if spec is not None and spec.get("list_accessor"):
-        node = _call(node, str(spec["list_accessor"]))
+        if spec.get("list_accessor") != "group":
+            raise PreWriteRefusal("API_UNSUPPORTED", "unsupported collection list accessor")
+        node = _call(node, "group")
     return node
 
 

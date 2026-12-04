@@ -1602,6 +1602,7 @@ class ManagedBackend:
 
     def invoke(self, operation, arguments, execution, operation_id, event_callback):
         from ._g2_registry import NODE_ACTIONS
+        from ._java_worker import PersistentJavaWorker, handle_lease
         unit_a = NODE_ACTIONS | {"api.describe", "api.invoke", "checkpoint.branch", "api.probe", "checkpoint.diff", "model.compare"}
         aliases = {name.replace(".", "_"): name for name in unit_a}
         operation = aliases.get(operation, operation)
@@ -1889,12 +1890,20 @@ class ManagedBackend:
             # inventory protocol to the already resolved Model handle/epoch.
             if stage_marker is not None:
                 backend_binding["inventory_read"] = True
+            leased_legacy_evaluation = actual in {"evaluate_expressions", "get_core_metrics"}
             try:
-                self._require_external_execution_authority(
-                    actual, arguments, model_tag=ref.model_tag if ref is not None else None,
-                    project_id=execution.get("project_id"),
-                    bound_model=bound_model if stage_marker is not None else None,
-                )
+                if leased_legacy_evaluation and type(self.worker) is PersistentJavaWorker:
+                    with handle_lease(self.worker):
+                        self._require_external_execution_authority(
+                            actual, arguments, model_tag=ref.model_tag if ref is not None else None,
+                            project_id=execution.get("project_id"), bound_model=bound_model,
+                        )
+                else:
+                    self._require_external_execution_authority(
+                        actual, arguments, model_tag=ref.model_tag if ref is not None else None,
+                        project_id=execution.get("project_id"),
+                        bound_model=bound_model if stage_marker is not None or leased_legacy_evaluation else None,
+                    )
             finally:
                 if stage_marker is not None:
                     backend_binding.pop("inventory_read", None)
@@ -3615,11 +3624,48 @@ class ManagedBackend:
         fail-closed ``EXECUTION_STATE_UNKNOWN`` (the callback may have changed the
         engine before it died).
         """
-        from ._domain_outcome import classify_envelope, domain_envelope, witness_scope
+        from ._domain_outcome import (
+            _envelope_witness,
+            _envelope_witness_candidates,
+            _merge_witness_provenance,
+            classify_envelope,
+            domain_envelope,
+            is_mutation_call,
+            witness_scope,
+        )
         with witness_scope() as witness:
             try:
                 data = call()
             except (PreWriteRefusal, ExecutionContractError) as exc:
+                if (operation in {"result.evaluate", "result.at_points"}
+                        and witness.mutation_issued
+                        and witness.unknown_worker_replies == 0
+                        and not witness.active_worker_requests):
+                    # Only the result adapter can mint this sealed, one-use
+                    # proof after its actual upstream identity comparison and
+                    # verified transient cleanup. The public code/details are
+                    # deliberately insufficient to enter this branch.
+                    from ._g3_results import _consume_result_binding_drift_proof
+
+                    if _consume_result_binding_drift_proof(exc, operation=operation, witness=witness):
+                        data = {
+                            "status": {
+                                "ok": False,
+                                "status": "PARTIAL_FAILURE",
+                                "partial_change": True,
+                            },
+                            "success": False,
+                            "execution_state_unknown": False,
+                            "partial_change": True,
+                            "dispatch_stage": "post_dispatch",
+                            "error": exc.as_dict(),
+                            "witness": witness.as_dict(),
+                        }
+                        envelope = domain_envelope(
+                            operation, data, dispatch_stage="post_dispatch", witness=witness,
+                        )
+                        envelope["effect"] = effect
+                        return envelope
                 if (exc.code == "API_UNSUPPORTED" and exc.stage == "post_dispatch"
                         and exc.details.get("non_finite_property_read") is True
                         and exc.details.get("execution_state_unknown") is False
@@ -3683,10 +3729,242 @@ class ManagedBackend:
             if isinstance(data.get("success"), bool):
                 # The G2 property/transaction actions own their own envelope
                 # (a boolean ``success`` is the wire contract of that layer), so
-                # it is classified and normalised, never re-wrapped.
+                # it is classified and normalised, never re-wrapped. Preserve
+                # its witness while monotonically merging mutation evidence from
+                # this scope; an owned ``False`` must not mask a mutation the
+                # active scope actually saw.
                 envelope = dict(data)
+                raw_detail = envelope.get("data")
+                detail = raw_detail if isinstance(raw_detail, Mapping) else {}
+                invalid_owned_data = "data" in envelope and not isinstance(raw_detail, Mapping)
+                malformed_owned_witness = False
+                for container in (detail, envelope):
+                    if "witness" in container and not isinstance(container["witness"], Mapping):
+                        malformed_owned_witness = True
+                    domain_outcome = container.get("domain_outcome")
+                    if (isinstance(domain_outcome, Mapping)
+                            and "witness" in domain_outcome
+                            and not isinstance(domain_outcome["witness"], Mapping)):
+                        malformed_owned_witness = True
+                    error = container.get("error")
+                    error_details = error.get("details") if isinstance(error, Mapping) else None
+                    if (isinstance(error_details, Mapping)
+                            and "witness" in error_details
+                            and not isinstance(error_details["witness"], Mapping)):
+                        malformed_owned_witness = True
+                owned_candidates = [item for item in _envelope_witness_candidates(envelope, detail)
+                                    if isinstance(item, Mapping)]
+                owned_witness = _merge_witness_provenance(*owned_candidates)
+                active_witness = witness.as_dict()
+                merged_witness = _merge_witness_provenance(
+                    *owned_candidates, active_witness,
+                ) or active_witness
+                ambiguous_witness = (
+                    malformed_owned_witness
+                    or (owned_witness is not None
+                        and "mutation_issued" in owned_witness
+                        and owned_witness["mutation_issued"] is None
+                        and not active_witness["mutation_issued"])
+                )
+                active_mutation_proven = active_witness["mutation_issued"] is True
+                owned_provenance_ambiguous = False
+
+                def _row_mutation_semantics(row: Mapping[str, Any]) -> bool | None:
+                    command = row.get("command")
+                    method = row.get("method")
+                    args_count = row.get("args_count")
+                    receiver = row.get("receiver")
+                    if (not isinstance(command, str) or not command
+                            or not isinstance(method, str) or not method
+                            or type(args_count) is not int or args_count < 0 or args_count > 128
+                            or (receiver is not None and not isinstance(receiver, str))):
+                        return None
+                    # Owned envelopes retain argument counts, not argument
+                    # values. These overloads can be read-only for one type
+                    # and mutating for another, so a None placeholder cannot
+                    # certify the owned claim as a read.
+                    if ((command == "call" and method == "geom" and args_count == 1)
+                            or (command == "progress_log" and method == "showProgress")):
+                        return None
+                    try:
+                        return is_mutation_call(
+                            method, args=(None,) * args_count, command=command, receiver=receiver,
+                        )
+                    except Exception:
+                        return None
+
+                def _method_may_mutate(method: Any) -> bool:
+                    if not isinstance(method, str) or not method:
+                        return False
+                    try:
+                        return is_mutation_call(method, args=(), command="call")
+                    except Exception:
+                        return True
+
+                owned_mutation_proven = any(
+                    row.get("is_mutation") is True and _method_may_mutate(row.get("method"))
+                    for source in owned_candidates
+                    for row in (source.get("dispatches") if isinstance(source.get("dispatches"), list) else [])
+                    if isinstance(row, Mapping)
+                )
+
+                # Owned witness fields are callback claims too. Their structure
+                # and dispatches must support a clean classification. Worker
+                # uncertainty remains UNKNOWN even when the active scope has
+                # independently recorded a mutation.
+                for source in owned_candidates:
+                    mutation_claim = source.get("mutation_issued")
+                    if type(mutation_claim) is not bool:
+                        owned_provenance_ambiguous = True
+                    if mutation_claim is False:
+                        source_methods = source.get("methods")
+                        source_dispatches = source.get("dispatches")
+                        source_calls = source.get("engine_calls")
+                        if (not isinstance(source_methods, list)
+                                or not isinstance(source_dispatches, list)
+                                or type(source_calls) is not int or source_calls < 0):
+                            owned_provenance_ambiguous = True
+                        elif (any(not isinstance(method, str) or not method for method in source_methods)
+                              or any(not isinstance(row, Mapping)
+                                     or not isinstance(row.get("method"), str) or not row.get("method")
+                                     for row in source_dispatches)
+                              or set(source_methods) != {row["method"] for row in source_dispatches}):
+                            owned_provenance_ambiguous = True
+                    if "unknown_worker_replies" in source:
+                        replies = source["unknown_worker_replies"]
+                        if type(replies) is not int or replies < 0 or replies > 0:
+                            ambiguous_witness = True
+                    if "active_worker_requests" in source:
+                        requests = source["active_worker_requests"]
+                        if (not isinstance(requests, list)
+                                or any(not isinstance(item, str) or not item for item in requests)
+                                or bool(requests)):
+                            ambiguous_witness = True
+
+                    if "methods" in source:
+                        source_methods = source["methods"]
+                        if (not isinstance(source_methods, list)
+                                or any(not isinstance(method, str) or not method
+                                       for method in source_methods)):
+                            owned_provenance_ambiguous = True
+                        elif source.get("mutation_issued") is False:
+                            source_dispatches = source.get("dispatches")
+                            positive_methods = set()
+                            if isinstance(source_dispatches, list):
+                                positive_methods = {
+                                    row.get("method") for row in source_dispatches
+                                    if (isinstance(row, Mapping)
+                                        and row.get("is_mutation") is True
+                                        and _method_may_mutate(row.get("method")))
+                                }
+                            if any(_method_may_mutate(method) and method not in positive_methods
+                                   for method in source_methods):
+                                owned_provenance_ambiguous = True
+
+                # The active scope records the original arguments and has
+                # already classified its dispatches. Do not reconstruct those
+                # calls with placeholders; only carry through its actual
+                # unresolved Worker state.
+                if "unknown_worker_replies" in active_witness:
+                    replies = active_witness["unknown_worker_replies"]
+                    if type(replies) is not int or replies < 0 or replies > 0:
+                        ambiguous_witness = True
+                if "active_worker_requests" in active_witness:
+                    requests = active_witness["active_worker_requests"]
+                    if (not isinstance(requests, list)
+                            or any(not isinstance(item, str) or not item for item in requests)
+                            or bool(requests)):
+                        ambiguous_witness = True
+                if (owned_provenance_ambiguous and not active_mutation_proven
+                        and not owned_mutation_proven):
+                    ambiguous_witness = True
+
+                # Records from nested scopes may overlap. Keep their distinct
+                # dispatch groups, but do not sum the reported call counts.
+                calls = 0
+                methods: list[Any] = []
+                dispatches: list[Any] = []
+                dispatch_groups: list[list[Any]] = []
+                mutation_method = None
+                for source, owned_source in (
+                    *((item, True) for item in owned_candidates),
+                    (active_witness, False),
+                ):
+                    if "engine_calls" in source:
+                        value = source["engine_calls"]
+                        if type(value) is int and value >= 0:
+                            calls = max(calls, value)
+                        else:
+                            ambiguous_witness = True
+                    value = source.get("mutation_method")
+                    if value is not None:
+                        if isinstance(value, str) and value:
+                            mutation_method = mutation_method or value
+                            merged_witness["mutation_issued"] = True
+                        else:
+                            ambiguous_witness = True
+                    if "methods" in source:
+                        value = source["methods"]
+                        if isinstance(value, list):
+                            methods.extend(method for method in value if method not in methods)
+                        else:
+                            ambiguous_witness = True
+                    if "dispatches" in source:
+                        value = source["dispatches"]
+                        if not isinstance(value, list):
+                            ambiguous_witness = True
+                            continue
+                        if value and value not in dispatch_groups:
+                            dispatch_groups.append(value)
+                            dispatches.extend(value)
+                        for row in value:
+                            if (isinstance(row, Mapping) and isinstance(row.get("method"), str)
+                                    and row["method"] not in methods):
+                                methods.append(row["method"])
+                            if not isinstance(row, Mapping) or type(row.get("is_mutation")) is not bool:
+                                if owned_source:
+                                    owned_provenance_ambiguous = True
+                                continue
+                            method = row.get("method")
+                            semantics = _row_mutation_semantics(row) if owned_source else row["is_mutation"]
+                            positively_identified_mutation = (
+                                row["is_mutation"] is True and _method_may_mutate(method)
+                            )
+                            if semantics is None and not positively_identified_mutation:
+                                if owned_source:
+                                    owned_provenance_ambiguous = True
+                            elif semantics is not None and semantics is not row["is_mutation"]:
+                                if owned_source:
+                                    owned_provenance_ambiguous = True
+                            if row["is_mutation"]:
+                                merged_witness["mutation_issued"] = True
+                                if mutation_method is None and isinstance(method, str):
+                                    mutation_method = method
+                merged_witness.update(engine_calls=calls, mutation_method=mutation_method,
+                                      methods=methods, dispatches=dispatches)
+                if calls != len(dispatches):
+                    ambiguous_witness = True
+                if (owned_provenance_ambiguous and not active_mutation_proven
+                        and not owned_mutation_proven):
+                    ambiguous_witness = True
+                if ambiguous_witness or invalid_owned_data:
+                    envelope["execution_state_unknown"] = True
+
+                envelope["witness"] = merged_witness
+                if _envelope_witness({}, detail) is not None:
+                    envelope["data"] = {**detail, "witness": merged_witness}
+                if envelope.get("domain_state") == "failed":
+                    # A stale owned FAILED label cannot erase stronger evidence
+                    # already present in the callback body or merged witness.
+                    without_declared_state = dict(envelope)
+                    without_declared_state.pop("domain_state", None)
+                    prior_outcome = classify_envelope(without_declared_state)
+                    if prior_outcome.state in {"partial", "unknown"}:
+                        envelope["domain_state"] = prior_outcome.state
                 outcome = classify_envelope(envelope)
                 envelope.update(outcome.envelope_fields())
+                if outcome.state == "unknown":
+                    envelope["error"] = outcome.error_envelope()
                 envelope.setdefault("data", {})
                 envelope["operation"] = operation
                 envelope["effect"] = effect
@@ -4007,6 +4285,7 @@ class ManagedBackend:
         ``EXECUTION_STATE_UNKNOWN`` by the conservative legacy-callback path.
         """
         from ._g3_ops import DISPATCH, EFFECTS, REQUIRES_ISOLATION, execution_effect
+        from ._java_worker import PersistentJavaWorker, handle_lease
         if self.service is None or self.worker is None:
             raise ExecutionContractError("ENGINE_UNRESPONSIVE", "a connected persistent Worker is required")
         function = DISPATCH.get(operation)
@@ -4068,10 +4347,20 @@ class ManagedBackend:
         effect = _G3_EFFECT_MAP.get(resolved_catalog_effect)
         if effect is None:
             raise ExecutionContractError("PERMISSION_DENIED", f"unclassified G3 effect for operation {operation}")
-        self._require_external_execution_authority(
-            operation, body, model_tag=ref.model_tag if ref is not None else None,
-            project_id=execution.get("project_id"),
-        )
+        leased_result_operation = operation in {
+            "result.evaluate", "result.at_points", "result.numerical_manage",
+        }
+        if leased_result_operation and type(self.worker) is PersistentJavaWorker:
+            with handle_lease(self.worker):
+                self._require_external_execution_authority(
+                    operation, body, model_tag=ref.model_tag if ref is not None else None,
+                    project_id=execution.get("project_id"),
+                )
+        else:
+            self._require_external_execution_authority(
+                operation, body, model_tag=ref.model_tag if ref is not None else None,
+                project_id=execution.get("project_id"),
+            )
         isolation = (
             self._require_g2_isolation()
             if ((operation in REQUIRES_ISOLATION
@@ -4645,6 +4934,9 @@ class ManagedBackend:
             revision = self.service.ledger._state_for(ref).revision if ref else None
             with observation_context(self.store, ref.as_dict() if ref else None,
                                      revision, operation_id, project_id=execution.get("project_id")):
+                if leased_result_operation and type(self.worker) is PersistentJavaWorker:
+                    with handle_lease(self.worker):
+                        return self._dispatch_with_witness(operation, invoke_domain, effect=effect)
                 return self._dispatch_with_witness(operation, invoke_domain, effect=effect)
 
         supplied_rev = execution.get("expected_revision")

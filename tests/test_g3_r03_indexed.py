@@ -512,6 +512,35 @@ def test_entry_set_missing_key_index_is_rejected_before_write():
     assert not any(call[0] == "setEntry" for call in node.calls)
 
 
+def test_entry_prewrite_readback_does_not_demote_structured_unknown():
+    class UnknownReadback(AttributeError):
+        execution_state_unknown = True
+
+    class UnknownNode(_FakeEntryFeature):
+        def getEntryKeys(self, name):
+            raise UnknownReadback("readback outcome unknown")
+
+    from comsol_mcp._g2_engine import _worker_failure_unknown
+
+    node = UnknownNode(entries={"keys": {"alpha": 1.0}}, entry_types={"keys": "Double"})
+    with pytest.raises(ExecutionContractError) as exc:
+        property_entry_set(_Worker(node), "m", _EMPTY_PATH, "keys", "alpha", _scalar("float64", 5.0))
+    assert _worker_failure_unknown(exc.value)
+    assert not any(call[0] == "setEntry" for call in node.calls)
+
+
+def test_entry_prewrite_readback_preserves_other_engine_failures():
+    class BrokenNode(_FakeEntryFeature):
+        def getEntryKeys(self, name):
+            raise RuntimeError("engine read failed")
+
+    node = BrokenNode(entries={"keys": {"alpha": 1.0}}, entry_types={"keys": "Double"})
+    with pytest.raises(ExecutionContractError) as exc:
+        property_entry_set(_Worker(node), "m", _EMPTY_PATH, "keys", "alpha", _scalar("float64", 5.0))
+    assert exc.value.code == "ENGINE_CALL_FAILED"
+    assert not any(call[0] == "setEntry" for call in node.calls)
+
+
 # ---------------------------------------------------------------------------
 # managed envelope: isError/UNKNOWN consistency
 # ---------------------------------------------------------------------------
@@ -591,3 +620,45 @@ def test_managed_index_set_success_envelope_carries_readback(backend_context, mo
     assert result["error"] is None
     assert result["data"]["readback"]["data"] == [1.0, 4.0]
     assert node.values["mesh"] == [1.0, 4.0]
+
+
+def test_managed_entry_missing_readback_preserves_clean_revision(backend_context, monkeypatch):
+    backend, _node, ref = backend_context
+    node = _WriteOnlyEntry(entries={"keys": {"alpha": 1.0}}, entry_types={"keys": "Double"})
+    backend.worker.node = node
+    monkeypatch.setattr(backend, "_require_g2_isolation", lambda: {"verified": True})
+    result = backend._invoke_g2_model(
+        "node.property_entry_set",
+        {"path": _EMPTY_PATH, "name": "keys", "key": "alpha", "value": _scalar("float64", 5.0)},
+        {"session_id": "session", "model_ref": ref, "expected_revision": 0,
+         "request_id": "r03-entry-missing", "idempotency_key": "r03-entry-missing"},
+        "r03-entry-missing", lambda _event: None,
+    )
+    (state,) = backend.service.ledger._models.values()
+    assert result["success"] is False and result["error"]["code"] == "API_UNSUPPORTED"
+    assert state.dirty is False and state.revision == 0
+    assert not any(call[0] == "setEntry" for call in node.calls)
+
+
+def test_managed_entry_unknown_readback_stays_unknown(backend_context, monkeypatch):
+    class UnknownReadback(AttributeError):
+        execution_state_unknown = True
+
+    class UnknownNode(_FakeEntryFeature):
+        def getEntryKeys(self, name):
+            raise UnknownReadback("readback outcome unknown")
+
+    backend, _node, ref = backend_context
+    node = UnknownNode(entries={"keys": {"alpha": 1.0}}, entry_types={"keys": "Double"})
+    backend.worker.node = node
+    monkeypatch.setattr(backend, "_require_g2_isolation", lambda: {"verified": True})
+    with pytest.raises(ExecutionContractError) as error:
+        backend._invoke_g2_model(
+            "node.property_entry_set",
+            {"path": _EMPTY_PATH, "name": "keys", "key": "alpha", "value": _scalar("float64", 5.0)},
+            {"session_id": "session", "model_ref": ref, "expected_revision": 0,
+             "request_id": "r03-entry-unknown", "idempotency_key": "r03-entry-unknown"},
+            "r03-entry-unknown", lambda _event: None,
+        )
+    assert error.value.code == "EXECUTION_STATE_UNKNOWN" and error.value.safe_retry is False
+    assert not any(call[0] == "setEntry" for call in node.calls)

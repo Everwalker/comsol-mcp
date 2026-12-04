@@ -7,6 +7,7 @@ through the execution service's per-server queue.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -21,10 +22,11 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from pathlib import PurePosixPath
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ._platform_process import process_identity
 from ._lock_coordination import check_legacy_lock, lock_root, prepare_lock_root
@@ -44,6 +46,10 @@ _SOURCE_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _SOURCE_NAME_RE = re.compile(r"[^/\\\x00]+\.java\Z", re.IGNORECASE)
 _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_SOURCE_BASE64_CHARS = ((_MAX_SOURCE_BYTES + 2) // 3) * 4
+_MAX_RELEASE_HANDLES = 512
+_HANDLE_RELEASE_RPC_TIMEOUT_S = 30.0
+_WORKER_HANDLE_ID_RE = re.compile(r"h-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+_ROOT_REMOTE_JAVA_TYPES = frozenset({"com.comsol.model.Model"})
 _D2_READ_RECEIVERS = {
     "nodeGroup": ("com.comsol.model.Model", {(): "com.comsol.model.NodeGroupList",
                                                ("java.lang.String",): "com.comsol.model.NodeGroup"}),
@@ -58,6 +64,457 @@ _D2_READ_RECEIVERS = {
 _D2_SUCCESS_ENVELOPE_FIELDS = frozenset({
     "ok", "request_id", "type", "status", "queued_at_ms", "started_at_ms", "completed_at_ms", "result",
 })
+
+
+@dataclass(eq=False)
+class _HandleLeaseState:
+    worker: Any
+    generation: int
+    owner_thread: int
+    owner_task: Any
+    parent: "_HandleLeaseState | None" = None
+    handles: set[str] = field(default_factory=set)
+    request_ids: set[str] = field(default_factory=set)
+    fresh_request_ids: set[str] = field(default_factory=set)
+    quarantine_reasons: set[str] = field(default_factory=set)
+    quarantined: bool = False
+    releasing: bool = False
+    release_attempted: bool = False
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+
+_HANDLE_LEASE_CONTEXT: ContextVar[tuple[_HandleLeaseState, ...]] = ContextVar(
+    "comsol_java_worker_handle_lease", default=(),
+)
+_WORKER_LOCK_CREATION_GUARD = threading.Lock()
+
+
+def _worker_lock(worker: Any) -> Any:
+    """Return the Worker's shared lock, installing it safely for partial instances."""
+    lock = worker.__dict__.get("_lock")
+    if lock is not None:
+        return lock
+    with _WORKER_LOCK_CREATION_GUARD:
+        lock = worker.__dict__.get("_lock")
+        if lock is None:
+            lock = threading.RLock()
+            worker.__dict__["_lock"] = lock
+    return lock
+
+
+def _handle_lease_owner() -> tuple[int, Any]:
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return threading.get_ident(), task
+
+
+def _same_handle_lease_owner(state: _HandleLeaseState, owner: tuple[int, Any]) -> bool:
+    return state.owner_thread == owner[0] and state.owner_task is owner[1]
+
+
+def _active_handle_lease(worker: Any) -> _HandleLeaseState | None:
+    owner = _handle_lease_owner()
+    stack = _HANDLE_LEASE_CONTEXT.get()
+    for state in reversed(stack):
+        if state.worker is not worker:
+            continue
+        if _same_handle_lease_owner(state, owner):
+            return state
+    # ContextVars are copied into child tasks. A child must not mutate an
+    # inherited lease which its parent could finish concurrently.
+    for state in stack:
+        if state.worker is worker and not _same_handle_lease_owner(state, owner):
+            with state.lock:
+                state.quarantined = True
+                state.quarantine_reasons.add("cross_task_context")
+    return None
+
+
+def _quarantine_handle_lease(worker: Any, *, reason: str = "unexpected") -> None:
+    for state in _HANDLE_LEASE_CONTEXT.get():
+        if state.worker is worker:
+            with state.lock:
+                state.quarantined = True
+                state.quarantine_reasons.add(reason)
+
+
+def _record_handle_lease_request(worker: Any, request_id: str) -> None:
+    state = _active_handle_lease(worker)
+    if state is not None:
+        with state.lock:
+            state.request_ids.add(request_id)
+
+
+def _enter_worker_submission(worker: Any, kind: str, release_token: Any = None) -> None:
+    gate = worker.__dict__.setdefault(
+        "_handle_submission_gate", threading.Condition(threading.RLock()),
+    )
+    with gate:
+        current_thread = threading.get_ident()
+        release_owner = worker.__dict__.get("_handle_release_owner_thread")
+        while release_owner is not None and release_owner != current_thread:
+            gate.wait()
+            release_owner = worker.__dict__.get("_handle_release_owner_thread")
+        if release_owner is not None and not (
+                kind == "g2_release_handles"
+                and release_token is worker.__dict__.get("_handle_release_token")):
+            raise JavaWorkerError("Worker submission overlapped handle release", reply={
+                "status": "FAILED", "code": "HANDLE_RELEASE_IN_PROGRESS",
+                "source_operation_dispatched": False, "safe_retry": True,
+            })
+        if kind == "g2_release_handles" and release_owner is None:
+            raise JavaWorkerError("Handle release requests must use release_handles()", reply={
+                "status": "FAILED", "code": "HANDLE_RELEASE_REQUIRES_LEASE",
+                "source_operation_dispatched": False, "safe_retry": False,
+            })
+        worker.__dict__["_active_handle_submitters"] = (
+            worker.__dict__.get("_active_handle_submitters", 0) + 1
+        )
+
+
+def _leave_worker_submission(worker: Any) -> None:
+    gate = worker.__dict__.setdefault(
+        "_handle_submission_gate", threading.Condition(threading.RLock()),
+    )
+    with gate:
+        active = worker.__dict__.get("_active_handle_submitters", 0)
+        worker.__dict__["_active_handle_submitters"] = max(0, active - 1)
+        gate.notify_all()
+
+
+def _lease_contains(owner: _HandleLeaseState, current: _HandleLeaseState | None) -> bool:
+    while current is not None:
+        if current is owner:
+            return True
+        current = current.parent
+    return False
+
+
+def _request_worker_handles(value: Any) -> set[str]:
+    if not isinstance(value, Mapping):
+        return set()
+    found = set()
+    for key in ("handle", "left_handle", "right_handle", "collection_handle", "expected_handle"):
+        child = value.get(key)
+        if type(child) is str and _WORKER_HANDLE_ID_RE.fullmatch(child):
+            found.add(child)
+    return found
+
+
+def _begin_handle_lease_request(worker: Any, request_id: str,
+                                body: Mapping[str, Any]) -> None:
+    current = _active_handle_lease(worker)
+    handles = _request_worker_handles(body)
+    lock = _worker_lock(worker)
+    owners_to_quarantine: set[_HandleLeaseState] = set()
+    with lock:
+        active = worker.__dict__.setdefault("_active_handle_requests", {})
+        active[request_id] = {"handles": handles, "lease": current}
+        owners = worker.__dict__.setdefault("_leased_handle_owners", {})
+        for handle in handles:
+            owner = owners.get(handle)
+            if owner is not None and not _lease_contains(owner, current):
+                owners_to_quarantine.add(owner)
+    for owner in owners_to_quarantine:
+        with owner.lock:
+            owner.quarantined = True
+            owner.quarantine_reasons.add("handle_owned_by_other_lease")
+
+
+def _complete_handle_lease_request(worker: Any, request_id: str) -> None:
+    lock = _worker_lock(worker)
+    with lock:
+        getattr(worker, "_active_handle_requests", {}).pop(request_id, None)
+
+
+def _reply_has_decoded_handle(kind: str, value: Any) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    if "$worker_handle" in value:
+        return True
+    return (kind == "g2_nodegroup_read" and isinstance(value.get("value"), Mapping)
+            and "$worker_handle" in value["value"])
+
+
+def _mark_fresh_handle_reply(worker: Any, request_id: str) -> None:
+    state = _active_handle_lease(worker)
+    if state is not None:
+        with state.lock:
+            if request_id in state.request_ids:
+                state.fresh_request_ids.add(request_id)
+
+
+def _consume_fresh_handle_reply(worker: Any, reply: Mapping[str, Any]) -> bool:
+    request_id = reply.get("request_id")
+    if type(request_id) is not str:
+        return False
+    state = _active_handle_lease(worker)
+    if state is None:
+        return False
+    with state.lock:
+        if request_id not in state.fresh_request_ids:
+            return False
+        state.fresh_request_ids.remove(request_id)
+        return True
+
+
+def _revoke_fresh_handle_reply(worker: Any, request_id: str) -> None:
+    owner = _handle_lease_owner()
+    for state in _HANDLE_LEASE_CONTEXT.get():
+        if state.worker is worker and _same_handle_lease_owner(state, owner):
+            with state.lock:
+                state.fresh_request_ids.discard(request_id)
+
+
+def _track_fresh_remote_handle(worker: Any, handle: Any, generation: Any,
+                               java_type: Any, *, fresh_response: bool) -> None:
+    state = _active_handle_lease(worker)
+    if state is None or not fresh_response:
+        return
+    if (type(handle) is not str or not _WORKER_HANDLE_ID_RE.fullmatch(handle)
+            or type(generation) is not int or type(java_type) is not str or not java_type):
+        _quarantine_handle_lease(worker)
+        return
+    if generation != state.generation or generation != worker.generation:
+        _quarantine_handle_lease(worker)
+        return
+    # Model handles are operation roots. Their lifetime is owned by the
+    # caller, so a lease must never release them with its temporary children.
+    if java_type in _ROOT_REMOTE_JAVA_TYPES:
+        return
+    lock = _worker_lock(worker)
+    prior_owner = None
+    with lock:
+        owners = worker.__dict__.setdefault("_leased_handle_owners", {})
+        prior_owner = owners.get(handle)
+        if prior_owner is None:
+            with state.lock:
+                state.handles.add(handle)
+            owners[handle] = state
+    if prior_owner is not None:
+        _quarantine_handle_lease(worker)
+        with prior_owner.lock:
+            prior_owner.quarantined = True
+            prior_owner.quarantine_reasons.add("overlapping_handle_owner")
+
+
+def _promote_remote_root(value: "RemoteJava") -> None:
+    worker, handle = value._worker, value._handle
+    active = _active_handle_lease(worker)
+    lock = _worker_lock(worker)
+    with lock:
+        owner = getattr(worker, "_leased_handle_owners", {}).get(handle)
+        if owner is not None and _lease_contains(owner, active):
+            with owner.lock:
+                owner.handles.discard(handle)
+            worker._leased_handle_owners.pop(handle, None)
+        elif owner is not None:
+            with owner.lock:
+                owner.quarantined = True
+                owner.quarantine_reasons.add("cross_lease_root_promotion")
+
+
+def _handle_lease_uncertain(state: _HandleLeaseState, *, allow_quarantined: bool = False) -> bool:
+    with state.lock:
+        if state.quarantined and not allow_quarantined:
+            return True
+        request_ids = tuple(state.request_ids)
+        if state.fresh_request_ids:
+            return True
+    worker = state.worker
+    try:
+        if worker.generation != state.generation:
+            return True
+        if (getattr(worker, "_startup_unknown", None) is not None
+                or getattr(worker, "_retirement_unknown", None) is not None
+                or any(value is not None for value in getattr(worker, "_unknown_operations", {}).values())):
+            return True
+        operation_context = getattr(getattr(worker, "_operation_context", None), "value", None)
+        if operation_context and operation_context[2].get("first_unknown") is not None:
+            return True
+        with _worker_lock(worker):
+            if worker.__dict__.get("_conditional_remove_unknown") is not None:
+                return True
+            known = getattr(worker, "_known_requests", {})
+            for reply in known.values():
+                if (not isinstance(reply, Mapping)
+                        or reply.get("status") not in {"SUCCEEDED", "FAILED"}
+                        or _structured_worker_unknown(reply)):
+                    return True
+                if reply.get("type") == "g2_remove_if_same_entity":
+                    failure = reply.get("failure")
+                    failure_code = (failure.get("code")
+                                    if isinstance(failure, Mapping) else None)
+                    if (_worker_unknown_outcome_code(reply.get("code"))
+                            or _worker_unknown_outcome_code(failure_code)):
+                        # An unknown-family code contradicts any false
+                        # execution-state markers: the removal outcome is not
+                        # known, so no lease may release on this record.
+                        return True
+            active_requests = getattr(worker, "_active_handle_requests", {})
+            if active_requests:
+                return True
+            for request_id in request_ids:
+                if request_id not in known:
+                    return True
+        from ._domain_outcome import current_witness
+        witness = current_witness()
+        while witness is not None:
+            if (getattr(witness, "unknown_worker_replies", 0)
+                    or getattr(witness, "active_worker_requests", set())):
+                return True
+            witness = getattr(witness, "_parent_witness", None)
+    except BaseException:
+        # An uninspectable operation/request witness cannot authorize release.
+        return True
+    return False
+
+
+def _merge_handle_lease(child: _HandleLeaseState, parent: _HandleLeaseState) -> None:
+    with child.lock:
+        handles = set(child.handles)
+        request_ids = set(child.request_ids)
+        fresh_request_ids = set(child.fresh_request_ids)
+        quarantine_reasons = set(child.quarantine_reasons)
+        quarantined = child.quarantined
+        release_attempted = child.release_attempted
+    with parent.lock:
+        parent.handles.update(handles)
+        parent.request_ids.update(request_ids)
+        parent.fresh_request_ids.update(fresh_request_ids)
+        parent.quarantine_reasons.update(quarantine_reasons)
+        parent.release_attempted |= release_attempted
+        parent.quarantined |= quarantined or child.generation != parent.generation
+        if child.generation != parent.generation:
+            parent.quarantine_reasons.add("nested_generation_mismatch")
+    lock = _worker_lock(child.worker)
+    with lock:
+        owners = getattr(child.worker, "_leased_handle_owners", {})
+        for handle in handles:
+            if owners.get(handle) is child:
+                owners[handle] = parent
+
+
+@contextmanager
+def handle_lease(worker: "PersistentJavaWorker") -> Iterator[None]:
+    """Release only fresh, generation-matched non-root handles on clean exit.
+
+    Nesting for the same worker folds into the outer lease. An exception,
+    unresolved request, unknown operation witness, or inherited cross-task
+    context quarantines the handles instead of risking an invalid release.
+    The only exception to the exception rule is a Worker refusal that is
+    proven pre-dispatch: its correlated FAILED reply marks every leased
+    request resolved with a known execution state, so the lease still
+    releases normally when that refusal propagates out of the operation.
+    Callers must scope the complete operation that uses the proxies; this must
+    not be wrapped around an individual Worker request. A handle-bearing reply
+    with a caller-supplied request ID quarantines the lease: the current Worker
+    protocol exposes no replay/freshness receipt, so local ID absence cannot
+    prove that the remote reply created these handles. It is not implicitly
+    entered by ``operation_context``; callers must scope the full callback,
+    including any result readback and cleanup, before service finalization.
+    """
+    if type(worker) is not PersistentJavaWorker:
+        raise TypeError("handle_lease requires a PersistentJavaWorker")
+    generation = worker.generation
+    owner = _handle_lease_owner()
+    stack = _HANDLE_LEASE_CONTEXT.get()
+    for inherited in stack:
+        if inherited.worker is worker and not _same_handle_lease_owner(inherited, owner):
+            with inherited.lock:
+                inherited.quarantined = True
+    parent = next((state for state in reversed(stack)
+                   if state.worker is worker and _same_handle_lease_owner(state, owner)), None)
+    state = _HandleLeaseState(worker, generation, owner[0], owner[1], parent=parent)
+    token = _HANDLE_LEASE_CONTEXT.set((*stack, state))
+    active_error: BaseException | None = None
+    proven_pre_dispatch_refusal = False
+    try:
+        yield
+    except BaseException as exc:
+        active_error = exc
+        proven_pre_dispatch_refusal = _exception_proven_pre_dispatch_refusal(
+            exc, worker=worker, state=state)
+        with state.lock:
+            if not proven_pre_dispatch_refusal:
+                state.quarantined = True
+                state.quarantine_reasons.add("exception")
+        raise
+    finally:
+        if parent is not None:
+            _HANDLE_LEASE_CONTEXT.reset(token)
+            _merge_handle_lease(state, parent)
+        else:
+            try:
+                releasable = active_error is None or proven_pre_dispatch_refusal
+                if releasable and _handle_lease_uncertain(state, allow_quarantined=True):
+                    _quarantine_handle_lease(worker, reason="unresolved_worker_state")
+                with state.lock:
+                    handles = sorted(state.handles)
+                    quarantined = state.quarantined
+                if releasable and handles and not quarantined:
+                    try:
+                        with state.lock:
+                            state.releasing = True
+                            state.release_attempted = True
+                        worker.release_handles(handles, generation=generation)
+                    except BaseException as release_error:
+                        with state.lock:
+                            state.quarantined = True
+                            state.quarantine_reasons.add("release_failed")
+                        # A second refusal while releasing handles must not
+                        # replace the already-proven numerical cleanup error.
+                        # The lease remains quarantined because the release
+                        # itself was not confirmed.
+                        if not (isinstance(release_error, Exception)
+                                and active_error is not None
+                                and getattr(active_error, "code", None) == "PRE_DISPATCH_REFUSED"):
+                            raise
+                        from ._model_ops import NumericalCleanupError
+                        from ._state import ToolExecutionError
+                        if not isinstance(active_error, (NumericalCleanupError, ToolExecutionError)):
+                            raise
+                        details = getattr(active_error, "details", None)
+                        details = dict(details) if isinstance(details, Mapping) else {}
+                        reply = getattr(release_error, "reply", None)
+                        failure = reply.get("failure") if isinstance(reply, Mapping) else None
+                        code = failure.get("code") if isinstance(failure, Mapping) else None
+                        details["handle_release_failure"] = {
+                            "type": type(release_error).__name__,
+                            "code": code,
+                            "message": str(release_error)[:300],
+                            "release_status": "UNRESOLVED",
+                            "execution_state_unknown": not _pre_dispatch_refusal_markers(reply),
+                            "safe_retry": False,
+                        }
+                        active_error.details = details
+                        active_error.safe_retry = False
+                        if details["handle_release_failure"]["execution_state_unknown"]:
+                            active_error.execution_state_unknown = True
+                        if isinstance(active_error, ToolExecutionError):
+                            active_error.data["handle_release_failure"] = details["handle_release_failure"]
+                elif active_error is None and handles and quarantined:
+                    try:
+                        with state.lock:
+                            reasons = frozenset(state.quarantine_reasons)
+                            release_attempted = state.release_attempted
+                            request_ids = tuple(state.request_ids)
+                        if (parent is None and generation == worker.generation
+                                and reasons == frozenset({"terminal_worker_failure"})
+                                and not release_attempted
+                                and not _handle_lease_uncertain(state, allow_quarantined=True)):
+                            from ._ephemeral_result_ticket import _record_quarantined_handle_lease
+                            _record_quarantined_handle_lease(
+                                worker, generation, state, tuple(handles), request_ids,
+                            )
+                    except BaseException:
+                        # A missing or malformed ticket attestation keeps the
+                        # normal quarantine behavior and cannot authorize a release.
+                        pass
+            finally:
+                _HANDLE_LEASE_CONTEXT.reset(token)
 
 
 def _structured_worker_unknown(value: Any) -> bool:
@@ -86,6 +543,51 @@ def _protocol_worker_unknown(reply: Any, *, connect_result: bool = False) -> boo
     return _structured_worker_unknown(evidence)
 
 
+def _worker_unknown_outcome_code(code: Any) -> bool:
+    """Unknown-outcome Worker code family, matching _model_ops._unknown_worker_code.
+
+    Any code containing UNKNOWN, plus the unresponsive/timeout/serialization
+    family, denotes an unknown or unobserved outcome and is never a known
+    pre-dispatch refusal, even alongside false execution-state markers.
+    """
+    return (isinstance(code, str)
+            and ("UNKNOWN" in code
+                 or code in ("WORKER_UNRESPONSIVE", "ENGINE_UNRESPONSIVE",
+                             "RPC_TIMEOUT", "SERIALIZATION_FAILED")))
+
+
+def _pre_dispatch_refusal_markers(reply: Any) -> bool:
+    """Exact-boolean proof that a FAILED Worker reply was refused pre-dispatch.
+
+    The Java Worker publishes post_dispatch and execution_state_unknown inside
+    its nested failure mapping for admission refusals. Every marker present at
+    either level must be exactly False (identity-checked, so an explicit None,
+    0, or any other value fails closed), at least one level must assert each
+    marker, and any contradictory or structured UNKNOWN signal fails closed,
+    including a generic unknown-family outcome code at either level.
+    """
+    if (not isinstance(reply, Mapping) or reply.get("ok") is not False
+            or reply.get("status") != "FAILED"):
+        return False
+    failure = reply.get("failure")
+    if not isinstance(failure, Mapping):
+        return False
+    code = failure.get("code")
+    if not isinstance(code, str) or not code:
+        return False
+    for observed in (reply.get("code"), code):
+        if _worker_unknown_outcome_code(observed):
+            return False
+    for key in ("post_dispatch", "execution_state_unknown"):
+        if key in reply and reply[key] is not False:
+            return False
+        if key in failure and failure[key] is not False:
+            return False
+        if reply.get(key) is not False and failure.get(key) is not False:
+            return False
+    return not _structured_worker_unknown(reply)
+
+
 def _task_reply_unresolved(reply: Any, request_id: Any, kind: Any, *, allow_active: bool = False) -> bool:
     if not isinstance(reply, Mapping):
         return True
@@ -111,7 +613,7 @@ def _task_reply_unresolved(reply: Any, request_id: Any, kind: Any, *, allow_acti
             or (reply.get("execution_state_unknown") is not False
                 and failure.get("execution_state_unknown") is not False)))
         or _protocol_worker_unknown(reply, connect_result=kind == "connect")
-    )
+        or _incomplete_allowlist_refusal(reply))
 
 
 def _control_reply_unresolved(reply: Any, kind: str, request_id: Any, known_type: Any) -> bool:
@@ -141,7 +643,7 @@ def _control_reply_unresolved(reply: Any, kind: str, request_id: Any, known_type
         or (status == "SUCCEEDED" and reply.get("type") == "connect"
             and _task_reply_unresolved(reply, request_id, "connect"))
         or _protocol_worker_unknown(reply, connect_result=reply.get("type") == "connect")
-    )
+        or _incomplete_allowlist_refusal(reply))
 
 
 class JavaWorkerError(RuntimeError):
@@ -156,6 +658,97 @@ class JavaWorkerError(RuntimeError):
         failure = self.reply.get("failure")
         self.failure: dict[str, Any] = dict(failure) if isinstance(failure, Mapping) else {}
         self.execution_state_unknown = _structured_worker_unknown(self.reply)
+
+
+def _correlated_pre_dispatch_refusal(
+    error: BaseException, *, worker: "PersistentJavaWorker",
+    state: _HandleLeaseState,
+) -> bool:
+    """True only when the error carries this lease's recorded removal refusal.
+
+    The refusal must name the conditional-remove command, its request ID must
+    be one this lease recorded, and the Worker's verbatim per-request record
+    must contain the same proven FAILED refusal. A synthesized, stale, or
+    foreign JavaWorkerError therefore never clears a lease.
+    """
+    if (not isinstance(error, JavaWorkerError)
+            or error.execution_state_unknown is not False
+            or not _pre_dispatch_refusal_markers(error.reply)):
+        return False
+    reply = error.reply
+    if reply.get("type") != "g2_remove_if_same_entity":
+        return False
+    request_id = reply.get("request_id")
+    if type(request_id) is not str or not request_id:
+        return False
+    with state.lock:
+        leased_request = request_id in state.request_ids
+    if not leased_request or worker.generation != state.generation:
+        return False
+    with _worker_lock(worker):
+        recorded = getattr(worker, "_known_requests", {}).get(request_id)
+    if (not isinstance(recorded, Mapping)
+            or recorded.get("request_id") != request_id
+            or recorded.get("type") != "g2_remove_if_same_entity"
+            or recorded.get("status") != "FAILED"
+            or not _pre_dispatch_refusal_markers(recorded)
+            or reply.get("failure") != recorded.get("failure")):
+        return False
+    failure = recorded["failure"]
+    generation = failure.get("generation")
+    return generation is None or (
+        type(generation) is int and generation == state.generation
+    )
+
+
+def _classified_pre_dispatch_wrapper(error: BaseException) -> bool:
+    """True only for the explicit PRE_DISPATCH_REFUSED cleanup wrapper marks.
+
+    This is the _model_ops convention for a refusal its classifier already
+    handled with no prior evaluation failure. A mixed wrapper carrying
+    prior_evaluation_failure never clears the lease even if its cause is
+    itself a correlated refusal; any other exception between the lease and
+    the Worker error keeps the lease quarantined.
+    """
+    if getattr(error, "code", None) != "PRE_DISPATCH_REFUSED":
+        return False
+    safe_retry = getattr(error, "safe_retry", None)
+    if safe_retry is not None and safe_retry is not False:
+        return False
+    details = getattr(error, "details", None)
+    if details is None:
+        return True
+    if not isinstance(details, Mapping):
+        return False
+    if "prior_evaluation_failure" in details:
+        return False
+    for key in ("post_dispatch", "execution_state_unknown", "safe_retry"):
+        if key in details and details[key] is not False:
+            return False
+    return True
+
+
+def _exception_proven_pre_dispatch_refusal(
+    exc: BaseException | None, *, worker: "PersistentJavaWorker",
+    state: _HandleLeaseState,
+) -> bool:
+    """True only for this lease's real conditional-remove refusal.
+
+    The proven, lease-correlated Worker refusal must be the propagated error
+    itself or sit at the end of a chain made only of _model_ops
+    PRE_DISPATCH_REFUSED cleanup wrappers. Ambient context and unrelated
+    primary errors never clear the lease.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _correlated_pre_dispatch_refusal(current, worker=worker, state=state):
+            return True
+        if not _classified_pre_dispatch_wrapper(current):
+            return False
+        current = current.__cause__
+    return False
 
 
 def _raise_without_exception_context(error: BaseException) -> None:
@@ -1052,6 +1645,14 @@ class PersistentJavaWorker:
         self._classes_dir: Path | None = None
         self._lock = threading.RLock()
         self._known_requests: dict[str, dict[str, Any]] = {}
+        self._active_handle_requests: dict[str, dict[str, Any]] = {}
+        self._leased_handle_owners: dict[str, _HandleLeaseState] = {}
+        self._handle_submission_gate = threading.Condition(threading.RLock())
+        self._conditional_remove_gate = threading.RLock()
+        self._handle_release_serial = threading.Lock()
+        self._active_handle_submitters = 0
+        self._handle_release_owner_thread: int | None = None
+        self._handle_release_token: object | None = None
         self._next_generation = 1
         self._on_request_event = on_request_event
         self._operation_context = threading.local()
@@ -1539,12 +2140,18 @@ class PersistentJavaWorker:
                     try:
                         before_dispatch()
                     except Exception as exc:
+                        if isinstance(request_id, str):
+                            _complete_handle_lease_request(self, request_id)
                         public_error = _unknown_worker_transport_error(
                             data, stage=transport_stage, reason="before_dispatch_callback_failed",
                             cause_type=type(exc).__name__,
                         )
                         del exc
                         _raise_without_exception_context(public_error)
+                    except BaseException:
+                        if isinstance(request_id, str):
+                            _complete_handle_lease_request(self, request_id)
+                        raise
                 # Preserve the private callback contract: if it changes the
                 # payload, the final frame includes that change. If its later
                 # encoding fails, its callback may already have had effects,
@@ -1832,6 +2439,7 @@ class PersistentJavaWorker:
         finally: self._operation_context.value = previous
 
     def _latch_operation_unknown(self, error: BaseException) -> None:
+        _quarantine_handle_lease(self)
         context = getattr(getattr(self, "_operation_context", None), "value", None)
         if context and context[2]["first_unknown"] is None:
             context[2]["first_unknown"] = error
@@ -1862,6 +2470,28 @@ class PersistentJavaWorker:
         if error is not None:
             raise error
 
+    def _latch_conditional_remove_unknown(self, error: BaseException) -> None:
+        reply = getattr(error, "reply", None)
+        diagnostic = dict(reply) if isinstance(reply, Mapping) else {}
+        diagnostic.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+        with _worker_lock(self):
+            if self.__dict__.get("_conditional_remove_unknown") is None:
+                self.__dict__["_conditional_remove_unknown"] = diagnostic
+
+    def _raise_if_conditional_remove_unknown(self) -> None:
+        with _worker_lock(self):
+            stored = self.__dict__.get("_conditional_remove_unknown")
+            diagnostic = dict(stored) if isinstance(stored, Mapping) else None
+        if stored is not None:
+            _quarantine_handle_lease(self, reason="conditional_remove_unknown")
+            if diagnostic is None:
+                diagnostic = {"status": "UNKNOWN", "execution_state_unknown": True,
+                              "safe_retry": False}
+            raise JavaWorkerError(
+                "conditional entity removal is blocked by unresolved Worker state",
+                reply=diagnostic,
+            )
+
     def _emit_request_event(self, phase: str, *, request_id: str, kind: str, payload: Mapping[str, Any], **extra: Any) -> None:
         context = getattr(self._operation_context, "value", None)
         callback = context[1] if context and context[1] is not None else self._on_request_event
@@ -1873,9 +2503,25 @@ class PersistentJavaWorker:
 
     def submit(self, kind: str, payload: Mapping[str, Any], *, request_id: str | None = None,
                queue_timeout_s: float | None = None, rpc_timeout_s: float | None = None,
-               _predispatch_context: Any = None) -> dict[str, Any]:
+               _predispatch_context: Any = None,
+               _handle_release_token: Any = None) -> dict[str, Any]:
+        _enter_worker_submission(self, kind, _handle_release_token)
+        try:
+            return self._submit_under_handle_gate(
+                kind, payload, request_id=request_id,
+                queue_timeout_s=queue_timeout_s, rpc_timeout_s=rpc_timeout_s,
+                _predispatch_context=_predispatch_context,
+            )
+        finally:
+            _leave_worker_submission(self)
+
+    def _submit_under_handle_gate(self, kind: str, payload: Mapping[str, Any], *,
+                                  request_id: str | None = None,
+                                  queue_timeout_s: float | None = None,
+                                  rpc_timeout_s: float | None = None,
+                                  _predispatch_context: Any = None) -> dict[str, Any]:
         self._raise_if_operation_unknown()
-        if kind not in {"connect", "disconnect", "model", "modelutil", "progress_log", "license_checkout", "model_snapshot", "call", "children", "walk", "public_describe", "lock_selftest", "code_compile", "code_execute", "g2_entity_identity", "g2_nodegroup_read", "g2_nodegroup_ungroup"}:
+        if kind not in {"connect", "disconnect", "model", "modelutil", "progress_log", "license_checkout", "model_snapshot", "call", "children", "walk", "public_describe", "lock_selftest", "code_compile", "code_execute", "g2_entity_identity", "g2_nodegroup_read", "g2_nodegroup_ungroup", "g2_release_handles", "g2_remove_if_same_entity"}:
             raise JavaWorkerError("unknown private worker command")
         if kind in {"connect", "lock_selftest"}:
             host = "127.0.0.1" if kind == "lock_selftest" else payload.get("host")
@@ -1909,11 +2555,21 @@ class PersistentJavaWorker:
         if queue_timeout_s is not None:
             body["queue_timeout_ms"] = max(0, int(queue_timeout_s * 1000))
         identifier = str(body["request_id"])
+        generated_request_id = not bool(request_id)
+        with _worker_lock(self):
+            request_id_preexisted = (identifier in self._known_requests
+                                     or identifier in self.__dict__.get("_submitted_request_types", {}))
+        _record_handle_lease_request(self, identifier)
+        _begin_handle_lease_request(self, identifier, body)
         from ._ephemeral_result_ticket import before_submit, after_submit
         ephemeral_audit = None
         if not source_binding_required:
-            ephemeral_audit = before_submit(self, kind, body)
-            self._emit_request_event("submitted", request_id=identifier, kind=kind, payload=body)
+            try:
+                ephemeral_audit = before_submit(self, kind, body)
+                self._emit_request_event("submitted", request_id=identifier, kind=kind, payload=body)
+            except BaseException:
+                _complete_handle_lease_request(self, identifier)
+                raise
         def mark_dispatched() -> None:
             nonlocal ephemeral_audit
             ephemeral_audit = before_submit(self, kind, body)
@@ -1938,6 +2594,7 @@ class PersistentJavaWorker:
             )
             if trusted_local_refusal:
                 self._known_requests[identifier] = dict(exc.reply)
+                _complete_handle_lease_request(self, identifier)
                 self._emit_request_event("binding_refused", request_id=identifier, kind=kind,
                                          payload=body, status="FAILED", code=exc.reply.get("code"),
                                          transport_stage=exc.reply.get("transport_stage"))
@@ -1973,11 +2630,14 @@ class PersistentJavaWorker:
                                      payload=body, status="UNKNOWN", **event_fields)
             raise
         except BaseException:
-            self._latch_operation_unknown(JavaWorkerError(
+            unknown = JavaWorkerError(
                 "Worker request outcome is unknown", reply={
                     "status": "UNKNOWN", "execution_state_unknown": True,
                     "safe_retry": False, "request_id": identifier,
-                }))
+                })
+            if kind == "g2_remove_if_same_entity":
+                self._latch_conditional_remove_unknown(unknown)
+            self._latch_operation_unknown(unknown)
             raise
         unresolved_reply = _task_reply_unresolved(reply, identifier, kind, allow_active="queue_timeout_ms" in body)
         if unresolved_reply:
@@ -1999,6 +2659,17 @@ class PersistentJavaWorker:
         observed_reply = reply
         if unresolved_reply:
             observed_reply = dict(uncertain_reply)
+        elif reply.get("status") in {"SUCCEEDED", "FAILED"}:
+            _complete_handle_lease_request(self, identifier)
+            if (reply.get("status") == "SUCCEEDED" and reply.get("ok") is True
+                    and _reply_has_decoded_handle(kind, reply.get("result"))):
+                if generated_request_id and not request_id_preexisted:
+                    _mark_fresh_handle_reply(self, identifier)
+                else:
+                    # The Worker can replay an existing request_id from another
+                    # client without identifying that replay in its receipt.
+                    # Do not lease or release those handles based on local state.
+                    _quarantine_handle_lease(self, reason="replayed_handle_reply")
         self._emit_request_event("observed", request_id=identifier, kind=kind, payload=body,
                                  status="UNKNOWN" if unresolved_reply else reply.get("status", ""),
                                  reply=_redact(observed_reply))
@@ -2011,6 +2682,8 @@ class PersistentJavaWorker:
     def _control_request(self, kind: str, *, request_id: str | None = None,
                          timeout_s: float) -> dict[str, Any]:
         self._raise_if_operation_unknown()
+        if kind == "status" and request_id is not None:
+            _revoke_fresh_handle_reply(self, request_id)
         body = {"type": kind}
         if request_id is not None:
             body["request_id"] = request_id
@@ -2034,6 +2707,8 @@ class PersistentJavaWorker:
             error = JavaWorkerError("Worker control request returned an unresolved reply", reply=unresolved)
             self._latch_operation_unknown(error)
             raise error
+        if kind == "status" and request_id is not None and reply.get("status") in {"SUCCEEDED", "FAILED"}:
+            _complete_handle_lease_request(self, request_id)
         return reply
 
     def health(self, *, timeout_s: float = 1.0) -> dict[str, Any]:
@@ -2051,6 +2726,10 @@ class PersistentJavaWorker:
                 "pid": endpoint_data.get("pid"), "generation": health.get("generation"),
                 "instance_id": health.get("instance_id", endpoint_data.get("instance_id", "")),
                 "connected": health.get("connected", False), "server": health.get("server", "")}
+
+    def release_handles(self, handles: Sequence[str], *, generation: int) -> dict[str, Any]:
+        """Release this lease's exact generation-bound, non-root handle IDs."""
+        return _release_handles_for_lease(self, generation, handles)
 
     def status(self, request_id: str, *, timeout_s: float = 1.0) -> dict[str, Any]:
         reply = self._control_request("status", request_id=request_id, timeout_s=timeout_s)
@@ -2201,6 +2880,136 @@ class PersistentJavaWorker:
             raise JavaWorkerError("D2 identity reply has invalid field types or generation", reply=reply)
         return result["same_reference"]
 
+    def remove_if_same_entity(self, collection: "RemoteJava", tag: str,
+                              expected: "RemoteJava", *,
+                              request_id: str | None = None,
+                              rpc_timeout_s: float | None = None) -> dict[str, Any]:
+        """Remove one ModelEntityList tag only when it still resolves to this handle."""
+        with self._conditional_remove_gate:
+            return self._remove_if_same_entity_under_gate(
+                collection, tag, expected, request_id=request_id,
+                rpc_timeout_s=rpc_timeout_s,
+            )
+
+    def _remove_if_same_entity_under_gate(
+        self, collection: "RemoteJava", tag: str, expected: "RemoteJava", *,
+        request_id: str | None = None, rpc_timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        self._raise_if_conditional_remove_unknown()
+        self._raise_if_operation_unknown()
+        collection = _require_d2_remote(self, collection)
+        expected = _require_d2_remote(self, expected)
+        if type(tag) is not str or not tag:
+            raise JavaWorkerError("conditional entity removal requires a nonempty exact string tag")
+        generation = self.generation
+        if (type(generation) is not int or generation < 1
+                or collection._generation != generation or expected._generation != generation):
+            raise JavaWorkerError("STALE_WORKER_HANDLE")
+
+        lease_context = tuple(state for state in _HANDLE_LEASE_CONTEXT.get()
+                              if state.worker is self)
+        lease = _active_handle_lease(self)
+        if lease is None and lease_context:
+            raise JavaWorkerError("conditional entity removal cannot use an inherited or concurrent handle lease",
+                                  reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                         "safe_retry": False, "generation": generation})
+        if any(value is not None for value in self.__dict__.get("_unknown_operations", {}).values()):
+            _quarantine_handle_lease(self, reason="conditional_remove_unknown_operation")
+            raise JavaWorkerError("conditional entity removal is blocked by an unresolved Worker operation",
+                                  reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                         "safe_retry": False, "generation": generation})
+        if lease is not None:
+            ancestors: list[_HandleLeaseState] = []
+            current: _HandleLeaseState | None = lease
+            while current is not None:
+                ancestors.append(current)
+                current = current.parent
+            if any(_handle_lease_uncertain(state) for state in ancestors):
+                _quarantine_handle_lease(self, reason="conditional_remove_uncertain_lease")
+                raise JavaWorkerError("conditional entity removal is blocked by uncertain handle lease state",
+                                      reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                             "safe_retry": False, "generation": generation})
+            with lease.lock:
+                invalid_lease = (lease.generation != generation or lease.quarantined or lease.releasing)
+            if invalid_lease:
+                _quarantine_handle_lease(self, reason="conditional_remove_invalid_lease")
+                raise JavaWorkerError("conditional entity removal requires a clean current handle lease",
+                                      reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                             "safe_retry": False, "generation": generation})
+            with _worker_lock(self):
+                expected_owner = getattr(self, "_leased_handle_owners", {}).get(expected._handle)
+            if expected_owner is None or not _lease_contains(expected_owner, lease):
+                raise JavaWorkerError("expected entity handle is not owned by the active handle lease")
+
+        from ._domain_outcome import record_engine_method
+        record_engine_method("remove_if_same_entity", collection._handle, tag,
+                             expected._handle, generation,
+                             command="g2_remove_if_same_entity", receiver="private-worker")
+        try:
+            reply = self.submit("g2_remove_if_same_entity", {
+                "collection_handle": collection._handle,
+                "tag": tag,
+                "expected_handle": expected._handle,
+                "generation": generation,
+            }, request_id=request_id, rpc_timeout_s=rpc_timeout_s)
+        except BaseException as exc:
+            if (lease is not None
+                    and _correlated_pre_dispatch_refusal(
+                        exc, worker=self, state=lease)):
+                raise
+            _quarantine_handle_lease(self, reason="conditional_remove_unknown")
+            if (isinstance(exc, (JavaWorkerTimeout, TimeoutError))
+                    or (isinstance(exc, JavaWorkerError)
+                        and (exc.execution_state_unknown is True
+                             or _structured_worker_unknown(exc.reply)))):
+                self._latch_conditional_remove_unknown(exc)
+            raise
+
+        try:
+            result = _d2_success_result(reply, "g2_remove_if_same_entity")
+        except JavaWorkerError as exc:
+            if (not isinstance(reply, Mapping) or reply.get("status") != "FAILED"
+                    or _structured_worker_unknown(reply)):
+                unresolved = dict(reply) if isinstance(reply, Mapping) else {}
+                unresolved.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+                error = JavaWorkerError("conditional entity removal returned an unresolved result",
+                                        reply=unresolved)
+                _quarantine_handle_lease(self, reason="conditional_remove_unknown")
+                self._latch_conditional_remove_unknown(error)
+                self._latch_operation_unknown(error)
+                raise error from exc
+            if _pre_dispatch_refusal_markers(reply):
+                # The Java Worker marks admission refusals only inside the
+                # nested failure mapping. Mirror those explicit false markers
+                # onto the exception's copied reply so callers classify the
+                # refusal as proven pre-dispatch instead of UNKNOWN. The
+                # protocol record kept in _known_requests stays verbatim.
+                exc.reply["post_dispatch"] = False
+                exc.reply["execution_state_unknown"] = False
+            raise
+        if (set(result) != {"removed", "tag_absent_after_remove", "replaced", "generation",
+                            "exclusion_scope", "cross_client_cas"}
+                or type(result.get("removed")) is not bool
+                or type(result.get("tag_absent_after_remove")) is not bool
+                or type(result.get("generation")) is not int or result["generation"] != generation
+                or type(result.get("replaced")) is not bool
+                or type(result.get("exclusion_scope")) is not str
+                or result["exclusion_scope"] != "worker_request_admission_lock"
+                or type(result.get("cross_client_cas")) is not bool
+                or result["cross_client_cas"] is not False
+                or (result["removed"], result["tag_absent_after_remove"], result["replaced"]) not in {
+                    (True, True, False), (False, False, False), (False, False, True),
+                }):
+            unresolved = dict(reply) if isinstance(reply, Mapping) else {}
+            unresolved.update(status="UNKNOWN", execution_state_unknown=True, safe_retry=False)
+            error = JavaWorkerError("Worker did not confirm exact generation-fenced entity removal",
+                                    reply=unresolved)
+            _quarantine_handle_lease(self, reason="conditional_remove_malformed_receipt")
+            self._latch_conditional_remove_unknown(error)
+            self._latch_operation_unknown(error)
+            raise error
+        return dict(result)
+
     def read_nodegroup(self, node: "RemoteJava", method: str, *args: Any,
                        request_id: str | None = None, rpc_timeout_s: float | None = None) -> Any:
         """Use only the exact private COMSOL 6.4 NodeGroup evidence table."""
@@ -2214,6 +3023,7 @@ class PersistentJavaWorker:
         reply = self.submit("g2_nodegroup_read", {"handle": node._handle, "generation": node._generation,
                               "method": method, "args": list(args)},
                             request_id=request_id, rpc_timeout_s=rpc_timeout_s)
+        fresh_response = _consume_fresh_handle_reply(self, reply)
         result = _d2_success_result(reply, "g2_nodegroup_read")
         expected = {"generation", "receiver_interface", "method", "parameters", "return_type", "runtime_version", "value"}
         if set(result) != expected:
@@ -2226,7 +3036,8 @@ class PersistentJavaWorker:
                 or type(result["runtime_version"]) is not str
                 or not _d2_observed_version_matches(result["runtime_version"])):
             raise JavaWorkerError("D2 read reply signature, version, or generation differs from its exact contract", reply=reply)
-        value = _decode_d2_typed_value(result["value"], self, node._generation)
+        value = _decode_d2_typed_value(result["value"], self, node._generation,
+                                       fresh_response=fresh_response)
         if method == "tags":
             if type(value) is not list or any(type(item) is not str or not item for item in value):
                 raise JavaWorkerError("NodeGroupList.tags returned a malformed String[]", reply=reply)
@@ -2426,7 +3237,8 @@ def _d2_success_result(reply: Any, command: str) -> dict[str, Any]:
     return dict(reply["result"])
 
 
-def _decode_d2_typed_value(value: Any, worker: PersistentJavaWorker, generation: int) -> Any:
+def _decode_d2_typed_value(value: Any, worker: PersistentJavaWorker, generation: int, *,
+                           fresh_response: bool = False) -> Any:
     if isinstance(value, Mapping) and "$worker_handle" in value:
         if set(value) != {"$worker_handle", "generation", "java_type"}:
             raise JavaWorkerError("D2 typed Java handle has missing or unknown fields")
@@ -2435,7 +3247,10 @@ def _decode_d2_typed_value(value: Any, worker: PersistentJavaWorker, generation:
         java_type = value.get("java_type")
         if (type(handle) is not str or not handle or type(returned_generation) is not int
                 or returned_generation != generation or type(java_type) is not str or not java_type):
+            _quarantine_handle_lease(worker)
             raise JavaWorkerError("D2 typed Java handle has malformed fields or stale generation")
+        _track_fresh_remote_handle(worker, handle, generation, java_type,
+                                   fresh_response=fresh_response)
         return RemoteJava(worker, handle, generation, java_type)
     return value
 
@@ -2448,6 +3263,7 @@ class RemoteJava:
     def _call(self, method: str, *args: Any, request_id: str | None = None,
               queue_timeout_s: float | None = None, rpc_timeout_s: float | None = None) -> Any:
         if self._generation != self._worker.generation:
+            _quarantine_handle_lease(self._worker)
             raise JavaWorkerError("STALE_WORKER_HANDLE", reply={
                 "status": "FAILED", "code": "STALE_WORKER_HANDLE",
                 "failure": {"code": "STALE_WORKER_HANDLE"},
@@ -2584,9 +3400,214 @@ class RemoteClient:
         return _decode_reply(self._worker.submit("modelutil", {"method": "remove", "args": [tag]}, **kwargs), self._worker)
 
 
+def _release_handles_for_lease(worker: PersistentJavaWorker, generation: int,
+                               handles: Sequence[str]) -> dict[str, Any]:
+    """Release only IDs currently owned by this clean lease and generation.
+
+    The Java receipt is exactly ``{generation, released_count}``. A fresh
+    lease expects every requested handle to be present, so a short count or
+    any refusal or ambiguous receipt quarantines the lease. Each request
+    carries at most 512 IDs. This helper never retries a release request.
+    """
+    if type(worker) is not PersistentJavaWorker:
+        raise TypeError("release_handles requires a PersistentJavaWorker")
+    state = _active_handle_lease(worker)
+    if state is None:
+        raise JavaWorkerError("release_handles requires the active handle lease")
+    with state.lock:
+        state.release_attempted = True
+    if type(generation) is not int or generation < 1:
+        _quarantine_handle_lease(worker)
+        raise JavaWorkerError("handle release generation must be a positive exact integer")
+    if worker.generation != generation:
+        _quarantine_handle_lease(worker)
+        raise JavaWorkerError("handle release generation is stale", reply={
+            "status": "FAILED", "code": "STALE_WORKER_HANDLE",
+            "generation": generation, "safe_retry": False,
+        })
+    if not isinstance(handles, Sequence) or isinstance(handles, (str, bytes, bytearray)):
+        _quarantine_handle_lease(worker)
+        raise JavaWorkerError("handle release IDs must be a sequence")
+    values = list(handles)
+    if (any(type(handle) is not str or not _WORKER_HANDLE_ID_RE.fullmatch(handle)
+            for handle in values)
+            or len(set(values)) != len(values)):
+        _quarantine_handle_lease(worker)
+        raise JavaWorkerError("handle release IDs must be unique canonical Worker UUID handles")
+
+    with state.lock:
+        if (state.generation != generation or state.quarantined or not state.releasing
+                or not set(values).issubset(state.handles)):
+            state.quarantined = True
+            state.quarantine_reasons.add("release_rejected")
+            raise JavaWorkerError("handle release IDs are not wholly owned by this clean lease")
+    released_count = 0
+    gate = worker._handle_submission_gate
+    with worker._handle_release_serial:
+        release_token = object()
+        owner_thread = threading.get_ident()
+        with gate:
+            if (worker._handle_release_owner_thread is not None
+                    or worker._active_handle_submitters):
+                _quarantine_handle_lease(worker)
+                raise JavaWorkerError("Cannot release handles while another Worker request is submitting",
+                                      reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                             "safe_retry": False})
+            worker._handle_release_owner_thread = owner_thread
+            worker._handle_release_token = release_token
+        try:
+            if worker.generation != generation or _handle_lease_uncertain(state):
+                _quarantine_handle_lease(worker)
+                raise JavaWorkerError("Worker generation or request state changed before handle release",
+                                      reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                             "safe_retry": False, "generation": generation,
+                                             "released_count": released_count})
+            for offset in range(0, len(values), _MAX_RELEASE_HANDLES):
+                chunk = values[offset:offset + _MAX_RELEASE_HANDLES]
+                if (worker.generation != generation or _handle_lease_uncertain(state)):
+                    _quarantine_handle_lease(worker)
+                    raise JavaWorkerError("Worker generation or request state changed before handle release",
+                                          reply={"status": "UNKNOWN", "execution_state_unknown": True,
+                                                 "safe_retry": False, "generation": generation,
+                                                 "released_count": released_count})
+                try:
+                    reply = worker.submit("g2_release_handles", {
+                        "generation": generation, "handles": chunk,
+                    }, rpc_timeout_s=_HANDLE_RELEASE_RPC_TIMEOUT_S,
+                       _handle_release_token=release_token)
+                except JavaWorkerTimeout as exc:
+                    # A finite wait does not cancel the Worker command. Preserve
+                    # UNKNOWN and the confirmed count, quarantine, and never retry.
+                    _quarantine_handle_lease(worker)
+                    exc.reply.update(
+                        status="UNKNOWN", execution_state_unknown=True,
+                        safe_retry=False, generation=generation,
+                        released_count=released_count,
+                        release_count_unknown=True,
+                    )
+                    exc.execution_state_unknown = True
+                    raise
+                except BaseException:
+                    _quarantine_handle_lease(worker)
+                    raise
+                result = reply.get("result") if isinstance(reply, Mapping) else None
+                if (not isinstance(reply, Mapping) or reply.get("ok") is not True
+                        or reply.get("status") != "SUCCEEDED"
+                        or reply.get("type") != "g2_release_handles"
+                        or not isinstance(result, Mapping)
+                        or set(result) != {"generation", "released_count"}
+                        or type(result.get("generation")) is not int
+                        or result.get("generation") != generation
+                        or type(result.get("released_count")) is not int
+                        or result["released_count"] != len(chunk)):
+                    _quarantine_handle_lease(worker)
+                    failure = dict(reply) if isinstance(reply, Mapping) else {
+                        "status": "UNKNOWN", "execution_state_unknown": True,
+                    }
+                    failure.update(safe_retry=False)
+                    raise JavaWorkerError("Worker did not confirm the exact generation-fenced handle release",
+                                          reply=failure)
+                released_count += result["released_count"]
+                with _worker_lock(worker):
+                    with state.lock:
+                        state.handles.difference_update(chunk)
+                    for handle in chunk:
+                        if worker._leased_handle_owners.get(handle) is state:
+                            worker._leased_handle_owners.pop(handle, None)
+            return {"generation": generation, "released_count": released_count}
+        finally:
+            with gate:
+                if (worker._handle_release_owner_thread == owner_thread
+                        and worker._handle_release_token is release_token):
+                    worker._handle_release_owner_thread = None
+                    worker._handle_release_token = None
+                    gate.notify_all()
+
+
+#: Worker refusal codes the Java dispatcher raises from its own pre-invocation
+#: allow-list / receiver / arity gates, before any reflective lookup reaches
+#: ``Method.invoke(...)`` and before any typed COMSOL engine call.
+_PRE_INVOCATION_ALLOWLIST_CODES = frozenset({"METHOD_REJECTED", "MODEL_UTIL_METHOD_REJECTED"})
+
+
+def _pre_invocation_allowlist_refusal(reply: Any) -> bool:
+    """Exact proof that a FAILED reply was refused by a pre-invocation gate.
+
+    R44-1: a Worker gate refusal dispatched nothing, so the engine execution
+    state is observed and unchanged and the caller may keep using this Worker.
+    The Java Worker publishes ``execution_state_unknown=false``,
+    ``post_dispatch=false``, ``allowlist_rejected=true`` and
+    ``pre_invocation_refusal=true`` inside the nested failure mapping.
+
+    Every marker present at either level must be exactly ``False``
+    (identity-checked, so ``None``, ``0`` or any other value fails closed),
+    both markers must be asserted at least once, both positive pre-invocation
+    markers must be exactly ``True``, and any contradictory or structured
+    UNKNOWN signal fails closed.  R47-1: the positive markers may be nested
+    only, but an outer echo that is anything other than exactly ``True``
+    contradicts the nested proof, so it fails closed as well.  A plain
+    post-invocation ``SecurityException`` - even one whose message reads
+    ``METHOD_REJECTED`` - carries ``execution_state_unknown=true`` and is never
+    classified here.
+    """
+    if (not isinstance(reply, Mapping) or reply.get("ok") is not False
+            or reply.get("status") != "FAILED"):
+        return False
+    failure = reply.get("failure")
+    if not isinstance(failure, Mapping):
+        return False
+    code = failure.get("code")
+    if type(code) is not str or code not in _PRE_INVOCATION_ALLOWLIST_CODES:
+        return False
+    if reply.get("code") is not None and reply.get("code") != code:
+        return False
+    if _worker_unknown_outcome_code(code):
+        return False
+    for key in ("post_dispatch", "execution_state_unknown"):
+        if key in reply and reply[key] is not False:
+            return False
+        if key in failure and failure[key] is not False:
+            return False
+        if reply.get(key) is not False and failure.get(key) is not False:
+            return False
+    for key in ("allowlist_rejected", "pre_invocation_refusal"):
+        if (key in reply and reply[key] is not True) or failure.get(key) is not True:
+            return False
+    return not _structured_worker_unknown(reply)
+
+
+def _incomplete_allowlist_refusal(reply: Any) -> bool:
+    """True when a reply claims a pre-invocation allow-list gate without proof.
+
+    R46-1: a refusal that names an allow-list code, or that asserts a
+    pre-invocation marker, is only determinate when
+    ``_pre_invocation_allowlist_refusal`` accepts the whole envelope.  A reply
+    that claims such a refusal but omits ``post_dispatch``, omits or fails to
+    assert ``allowlist_rejected``/``pre_invocation_refusal``, or carries a
+    ``post_dispatch`` contradicting the refusal, never proves that nothing was
+    dispatched, so it must be published as unresolved instead of being accepted
+    as a determinate FAILED reply.  A reply that claims nothing is untouched.
+    """
+    if not isinstance(reply, Mapping) or reply.get("status") == "SUCCEEDED":
+        return False
+    failure = reply.get("failure")
+    failure = failure if isinstance(failure, Mapping) else {}
+    claimed = False
+    for observed in (reply.get("code"), failure.get("code")):
+        if type(observed) is str and observed in _PRE_INVOCATION_ALLOWLIST_CODES:
+            claimed = True
+    for key in ("allowlist_rejected", "pre_invocation_refusal"):
+        if reply.get(key) is True or failure.get(key) is True:
+            claimed = True
+    if not claimed:
+        return False
+    return not _pre_invocation_allowlist_refusal(reply)
+
+
 def _decode_reply(reply: Mapping[str, Any], worker: PersistentJavaWorker) -> Any:
     if (reply.get("execution_state_unknown") is True
-            or (reply.get("status") == "SUCCEEDED" and "result" not in reply)):
+            or (reply.get("status") == "SUCCEEDED" and "result" not in reply)
+            or _incomplete_allowlist_refusal(reply)):
         worker._raise_if_operation_unknown()
         unresolved = dict(reply)
         unresolved.update(execution_state_unknown=True, safe_retry=False)
@@ -2599,16 +3620,73 @@ def _decode_reply(reply: Mapping[str, Any], worker: PersistentJavaWorker) -> Any
         # Preserve the structured failure for the execution-state guard.  The
         # serialized message is intentionally unchanged for callers that only
         # consume ``str(exc)``.
+        failure = reply.get("failure")
+        if _pre_invocation_allowlist_refusal(reply):
+            # R44-1: nothing was dispatched, so neither the handle lease nor
+            # the operation state is uncertain.  Quarantining here would block
+            # every later Worker call for a determinate "this build has no such
+            # allow-list entry" answer; the refusal is raised as data instead.
+            refusal = JavaWorkerError(json.dumps(dict(reply), sort_keys=True), reply=reply)
+            refusal.code = str(failure.get("code"))
+            raise refusal
+        # R47-2: a raw failure reply can reach the decoder without ever having
+        # been correlated by submit()/status(), so the nested unknown signals
+        # submit would have latched must latch here too.  Otherwise a later
+        # request in the same operation reaches transport while the earlier
+        # outcome is still unobserved.
+        unresolved_failure = (
+            _incomplete_allowlist_refusal(reply)
+            or _structured_worker_unknown(reply)
+            or _protocol_worker_unknown(reply)
+            or (reply.get("status") == "FAILED" and (
+                reply.get("ok") is not False
+                or not isinstance(failure, Mapping)
+                or not isinstance(failure.get("code"), str)
+                or not failure.get("code")
+                or (reply.get("execution_state_unknown") is not False
+                    and failure.get("execution_state_unknown") is not False))))
+        if unresolved_failure:
+            worker._raise_if_operation_unknown()
+            unresolved = dict(reply)
+            unresolved.update(execution_state_unknown=True, safe_retry=False)
+            error = JavaWorkerError("Worker request returned an unresolved reply",
+                                    reply=unresolved)
+            worker._latch_operation_unknown(error)
+            raise error
+        correlated_terminal_failure = (
+            reply.get("ok") is False and reply.get("status") == "FAILED"
+            and type(reply.get("request_id")) is str and bool(reply.get("request_id"))
+            and type(reply.get("type")) is str and bool(reply.get("type"))
+            and isinstance(failure, Mapping) and type(failure.get("code")) is str
+            and bool(failure.get("code"))
+            and not _task_reply_unresolved(reply, reply["request_id"], reply["type"])
+        )
+        _quarantine_handle_lease(
+            worker,
+            reason="terminal_worker_failure" if correlated_terminal_failure else "unexpected_worker_failure",
+        )
         raise JavaWorkerError(json.dumps(dict(reply), sort_keys=True), reply=reply)
     result = reply.get("result")
     if isinstance(result, Mapping) and "$worker_handle" in result:
-        return RemoteJava(worker, str(result["$worker_handle"]), int(result["generation"]), str(result.get("java_type", "")))
+        fresh_response = _consume_fresh_handle_reply(worker, reply)
+        handle = result["$worker_handle"]
+        generation = result["generation"]
+        java_type = result.get("java_type", "")
+        _track_fresh_remote_handle(worker, handle, generation, java_type,
+                                   fresh_response=fresh_response)
+        try:
+            return RemoteJava(worker, str(handle), int(generation), str(java_type))
+        except (TypeError, ValueError):
+            _quarantine_handle_lease(worker)
+            raise
     return result
 
 
 def _as_model(value: Any) -> RemoteModel:
     if not isinstance(value, RemoteJava):
+        _quarantine_handle_lease(getattr(value, "_worker", None))
         raise JavaWorkerError("worker did not return a model handle")
+    _promote_remote_root(value)
     return RemoteModel(value._worker, value._handle, value._generation, value.java_type)
 
 

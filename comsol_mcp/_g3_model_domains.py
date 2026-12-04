@@ -461,8 +461,13 @@ def geometry_repair(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
             schemas[name] = schema
         for name, value in normalized.items():
             schema = schemas[name]
+            getter = schema.get("getter")
+            if type(getter) is not str:
+                raise RuntimeError(f"Repair property {name} has an unsupported scalar getter")
+            if getter not in {"getDouble", "getString"}:
+                raise RuntimeError(f"Repair property {name} has an unsupported scalar getter")
             _call(repair, "set", name, value)
-            read = _call(repair, schema["getter"], name)
+            read = _call(repair, getter, name)
             if name == "repairtol":
                 if isinstance(read, bool) or not isinstance(read, (int, float)) or not math.isclose(float(read), float(value), rel_tol=1e-12, abs_tol=0.0):
                     raise RuntimeError(f"Repair property {name} numeric readback differs")
@@ -576,7 +581,14 @@ def _typed_string(value: str) -> dict[str, Any]:
 
 def _read_property_value(node: Any, row: Mapping[str, Any], name: str) -> Any:
     getter = row.get("getter")
-    if not isinstance(getter, str) or not getter:
+    if type(getter) is not str:
+        raise PreWriteRefusal("API_UNSUPPORTED", f"property {name!r} has no authoritative getter")
+    if getter not in {
+        "getBoolean", "getBooleanArray", "getBooleanMatrix",
+        "getString", "getStringArray", "getStringMatrix",
+        "getInt", "getIntArray", "getIntMatrix",
+        "getDouble", "getDoubleArray", "getDoubleMatrix",
+    }:
         raise PreWriteRefusal("API_UNSUPPORTED", f"property {name!r} has no authoritative getter")
     return _call(node, getter, name)
 

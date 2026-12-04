@@ -33,6 +33,21 @@ def _stationary_cutpoint_tree():
     return tree, info, rejected_calls
 
 
+def _stationary_complete_pair_mapping_tree():
+    tree, info, _rejected_calls = _stationary_cutpoint_tree()
+    info.props["getOuterSolnum"] = [1]
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+
+    def empty_parameter_rows(method, pairs):
+        info._guard(method, (pairs,))
+        return [[] for _pair in pairs]
+
+    info.getPNames = lambda pairs: empty_parameter_rows("getPNames", pairs)
+    info.getPvals = lambda pairs: empty_parameter_rows("getPvals", pairs)
+    info.getUnits = lambda pairs: empty_parameter_rows("getUnits", pairs)
+    return tree
+
+
 def _long_derived_chain(tree):
     tree.datasets.items["mid1"] = fixtures.FNode(
         tag="mid1", type_id="CutPoint2D", props={"data": "dset1"},
@@ -649,6 +664,140 @@ def test_count_only_stationary_secondary_read_rechecks_before_getter(
     assert tree.numerical.items == {}
 
 
+@pytest.mark.parametrize(
+    "secondary_read",
+    ["axisymmetric_cross_section", "centered_variance_per_pair"],
+    ids=["axisymmetric-cross-section", "centered-variance-per-pair"],
+)
+@pytest.mark.parametrize(
+    "drift_phase",
+    ["secondary_run", "secondary_getter", "stable"],
+    ids=["after-secondary-run", "before-secondary-getter", "stable-binding"],
+)
+def test_complete_pair_mapping_secondary_reads_recheck_identity(
+        monkeypatch, secondary_read, drift_phase):
+    from comsol_mcp._execution_contract import ExecutionContractError
+    from tests.u06_stationary_measure_inert import InertRemoteWorker
+
+    tree = _stationary_complete_pair_mapping_tree()
+    tree.parameter_node = fixtures.FNode(tag="param", type_id="ModelParam")
+    tree.model.collections["param"] = tree.parameter_node
+    geometry = tree.model.collections["component"].items["comp1"].collections["geom"].items["geom1"]
+    geometry.isAxisymmetric = lambda *args: geometry._guard("isAxisymmetric", args) or (
+        secondary_read == "axisymmetric_cross_section"
+    )
+    solver2 = fixtures._stationary_count_tree(1).solver
+    solver2.tag_ = "sol2"
+    tree.model.collections["sol"].items["sol2"] = solver2
+
+    original_quotient_unit = InertRemoteWorker._quotient_unit
+
+    def quotient_unit(numerator, denominator):
+        if denominator == "m^2" and numerator in {"K*m^2", "K^2*m^2"}:
+            return numerator.removesuffix("*m^2")
+        return original_quotient_unit(numerator, denominator)
+
+    monkeypatch.setattr(InertRemoteWorker, "_quotient_unit", staticmethod(quotient_unit))
+    events = []
+    drifted = []
+
+    def feature_factory(tag, kind):
+        feature = fixtures._StationaryAggregateFeature(tag, kind)
+        feature.props.update({
+            "intsurface": "on",
+            "innerinput": "all",
+            "solrepresentation": "solutioninfo",
+            "solnum": 1,
+        })
+
+        def set_units(name):
+            feature._guard("getStringArray", (name,))
+            if name == "unit":
+                expressions = feature.props.get("expr") or []
+                if expressions == ["1"]:
+                    unit = "m^2"
+                elif any("^2" in expression for expression in expressions):
+                    unit = "K^2*m^2"
+                else:
+                    unit = "K"
+                return [unit for _expression in expressions]
+            return feature._read(name)
+
+        def is_secondary():
+            if secondary_read == "axisymmetric_cross_section":
+                return (tag.endswith("_meas")
+                        and feature.props.get("intsurface") == "off")
+            return any("^2" in expression for expression in feature.props.get("expr", []))
+
+        def is_complex(*args):
+            feature._guard("isComplex", args)
+            if drift_phase == "secondary_getter" and not drifted and is_secondary():
+                drifted.append("secondary_getter")
+                events.append(("drift", tag))
+                tree.datasets.items["dset1"].props["solution"] = "sol2"
+            return False
+
+        original_run = feature.run
+
+        def run():
+            original_run()
+            events.append(("run", tag, feature.props.get("expr"), feature.props.get("intsurface")))
+            if drift_phase == "secondary_run" and not drifted and is_secondary():
+                drifted.append("secondary_run")
+                events.append(("drift", tag))
+                tree.datasets.items["dset1"].props["solution"] = "sol2"
+
+        def get_real(*args):
+            feature._guard("getReal", args)
+            expressions = list(feature.props.get("expr", []))
+            events.append(("getReal", tag, expressions, feature.props.get("intsurface")))
+            if expressions == ["1"]:
+                value = 2.0
+            elif any("^2" in expression for expression in expressions):
+                value = 0.0
+            else:
+                value = 10.0
+            return [[value]]
+
+        feature.getStringArray = set_units
+        feature.isComplex = is_complex
+        feature.run = run
+        feature.getReal = get_real
+        return feature
+
+    tree.numerical.factory = feature_factory
+    body = fixtures._t07_stationary_aggregate_body()
+    body["spec"]["aggregate"] = (
+        "average" if secondary_read == "axisymmetric_cross_section" else "std"
+    )
+    worker = InertRemoteWorker(tree)
+
+    if drift_phase == "stable":
+        data = results.result_evaluate(worker, "Model", body)
+        assert data["status"]["ok"] is True, data["status"]
+        assert data["solution_axes"]["pair_mapping_complete"] is True
+        assert drifted == []
+        assert any(
+            event[0] == "getReal"
+            and (
+                event[3] == "off" if secondary_read == "axisymmetric_cross_section"
+                else any("^2" in expression for expression in event[2])
+            )
+            for event in events
+        )
+        return
+
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(worker, "Model", body)
+
+    assert raised.value.code == "NATIVE_RESULT_BINDING_DRIFT"
+    assert raised.value.details["publish_allowed"] is False
+    assert drifted == [drift_phase]
+    drift_index = next(i for i, event in enumerate(events) if event[0] == "drift")
+    assert not any(event[0] == "getReal" for event in events[drift_index + 1:])
+    assert tree.numerical.items == {}
+
+
 def test_stationary_at_points_count_drift_after_getdata_withholds_result(monkeypatch):
     from comsol_mcp._execution_contract import ExecutionContractError
 
@@ -811,9 +960,9 @@ def test_axisymmetric_restore_preserves_error_boundary(monkeypatch, failure):
     ("refusal_getter", "expected_calls", "code"),
     [
         ("getData", ["getData"], "SOLUTION_IDENTITY_DRIFT"),
-        ("getReal", ["getData", "getReal"], "API_UNSUPPORTED"),
+        ("getData", ["getData"], "API_UNSUPPORTED"),
         ("getImagData", ["getData", "getImagData"], "ENGINE_CALL_FAILED"),
-        ("getImag", ["getData", "getImagData", "getImag"], "SOLUTION_IDENTITY_DRIFT"),
+        ("getImagData", ["getData", "getImagData"], "SOLUTION_IDENTITY_DRIFT"),
     ],
 )
 def test_contract_refusal_from_numeric_getters_never_enters_fallback(refusal_getter, expected_calls, code):
@@ -832,8 +981,6 @@ def test_contract_refusal_from_numeric_getters_never_enters_fallback(refusal_get
             self.calls.append(name)
             if name == refusal_getter:
                 raise refusal from RuntimeError("synthetic prior cause")
-            if (name, refusal_getter) in {("getData", "getReal"), ("getImagData", "getImag")}:
-                raise RuntimeError("synthetic determinate API failure")
             return [[[1.0]]]
 
         def getData(self):
@@ -852,15 +999,22 @@ def test_contract_refusal_from_numeric_getters_never_enters_fallback(refusal_get
     with pytest.raises(ExecutionContractError) as raised:
         results._feature_components(feature, pre_getdata_check=lambda: None)
     assert raised.value is refusal
+    assert raised.value.code == code
     assert feature.calls == expected_calls
 
 
-def test_missing_getdata_uses_rechecked_getreal_fallback():
+def test_method_rejected_getdata_uses_rechecked_getreal_fallback():
+    from comsol_mcp._execution_contract import ExecutionContractError
+
     events = []
 
     class Feature:
         def isComplex(self):
             return False
+
+        def getData(self):
+            events.append("getData")
+            raise ExecutionContractError("METHOD_REJECTED", "synthetic method rejection")
 
         def getReal(self):
             events.append("getReal")
@@ -870,16 +1024,16 @@ def test_missing_getdata_uses_rechecked_getreal_fallback():
         Feature(), pre_getdata_check=lambda: events.append("recheck"),
     )
 
-    assert events == ["recheck", "recheck", "getReal"]
+    assert events == ["recheck", "getData", "recheck", "getReal"]
     assert (real, imag, complex_status, layout) == ([[3.0]], None, False, "expression,solnum")
 
 
 @pytest.mark.parametrize(
     ("getter_outcome", "expected_getter"),
-    [("success", "getImagData"), ("failure", "getReal")],
-    ids=["successful-getdata-before-imag", "failed-getdata-before-real-fallback"],
+    [("success", "getImagData"), ("method_rejected", "getReal")],
+    ids=["successful-getdata-before-imag", "method-rejected-getdata-before-real-fallback"],
 )
-def test_stationary_at_points_count_drift_after_getdata_stops_before_next_getter(
+def test_stationary_at_points_count_drift_after_getter_refusal_stops_before_next_getter(
         monkeypatch, getter_outcome, expected_getter):
     from comsol_mcp._execution_contract import ExecutionContractError
 
@@ -915,7 +1069,7 @@ def test_stationary_at_points_count_drift_after_getdata_stops_before_next_getter
             node._guard("getData", ())
             drift_count()
             observations.append(("getData-failed", tree.solver.props["getSizeMulti"]))
-            raise RuntimeError("synthetic determinate getter failure")
+            raise ExecutionContractError("METHOD_REJECTED", "synthetic method rejection")
 
         node.getData = getdata_then_fail_and_drift
 
@@ -1265,8 +1419,8 @@ def test_stationary_bounded_multisolution_aggregate_keeps_rows_without_axes(aggr
 
         feature.getStringArray = get_unit_readback
 
-        def get_data():
-            feature._guard("getData", ())
+        def get_real(*args):
+            feature._guard("getReal", args)
             expressions = list(feature.props.get("expr", []))
             expression = " ".join(expressions)
             if expressions == ["1"]:
@@ -1319,10 +1473,10 @@ def test_stationary_bounded_multisolution_aggregate_keeps_rows_without_axes(aggr
                 "selector_readbacks": selector_readbacks,
             })
             if innerinput == "manual":
-                return [[[returned_values[0]]]]
-            return [[[value] for value in ordered_values]]
+                return [[returned_values[0]]]
+            return [ordered_values]
 
-        feature.getData = get_data
+        feature.getReal = get_real
         created_features.append(feature)
         return feature
 
@@ -1458,7 +1612,7 @@ def test_stationary_bounded_multisolution_aggregate_keeps_rows_without_axes(aggr
                 ("getString", "solrepresentation"),
                 ("getInt", "solnum"),
             ))
-    assert created_features and all("getData" in feature.methods() for feature in created_features)
+    assert created_features and all("getReal" in feature.methods() for feature in created_features)
     assert data["cleanup"]["removed"] is True
     assert tree.numerical.items == {}
 
@@ -1500,21 +1654,21 @@ def test_stationary_multisolution_std_publishes_nothing_when_selector_readback_m
             ) else "K"
             return [unit for _expression in expressions]
 
-        def get_data():
-            feature._guard("getData", ())
+        def get_real(*args):
+            feature._guard("getReal", args)
             expressions = list(feature.props.get("expr", []))
             values = [1.0, 1.0] if expressions == ["1"] else [10.0, 20.0]
             innerinput = feature.props.get("innerinput", "all")
             solnum = feature.props.get("solnum")
             reads.append({"innerinput": innerinput, "solnum": solnum, "expressions": expressions})
             if innerinput == "manual":
-                return [[[values[solnum - 1]]]]
-            return [[[value] for value in values]]
+                return [[values[solnum - 1]]]
+            return [values]
 
         feature.set = set_property
         feature.getInt = get_int
         feature.getStringArray = get_string_array
-        feature.getData = get_data
+        feature.getReal = get_real
         return feature
 
     tree.numerical.factory = feature_factory
@@ -1554,7 +1708,7 @@ def test_stationary_count_only_aggregate_rejects_shape_not_equal_to_bounded_coun
 
     assert raised.value.code == "FIELD_ARRAY_SHAPE_MISMATCH"
     assert created_features
-    assert "getData" in created_features[0].methods()
+    assert "getReal" in created_features[0].methods()
     assert tree.numerical.items == {}
 
 
@@ -1644,8 +1798,8 @@ def _stationary_weighted_permutation_case(monkeypatch, aggregate, *, unknown_sel
                 unit = "K"
             return [unit for _expression in expressions]
 
-        def get_data():
-            feature._guard("getData", ())
+        def get_real(*args):
+            feature._guard("getReal", args)
             expressions = list(feature.props.get("expr", []))
             joined = " ".join(expressions)
             if expressions == ["rho"]:
@@ -1674,13 +1828,13 @@ def _stationary_weighted_permutation_case(monkeypatch, aggregate, *, unknown_sel
                 "selector_readback": dict(selector_readback),
                 "selector_trace": list(selector_trace),
             })
-            return [[[value] for value in returned]]
+            return [returned]
 
         feature.set = set_property
         feature.getString = get_string
         feature.getInt = get_int
         feature.getStringArray = get_units
-        feature.getData = get_data
+        feature.getReal = get_real
         return feature
 
     tree.numerical.factory = feature_factory
@@ -1972,8 +2126,8 @@ def _stationary_count_only_point_average_case(monkeypatch, *, unknown_selector=F
             unit = "m^2" if expressions == ["1"] else "K"
             return [unit for _expression in expressions]
 
-        def get_data():
-            feature._guard("getData", ())
+        def get_real(*args):
+            feature._guard("getReal", args)
             expressions = list(feature.props.get("expr", []))
             role = "measure" if expressions == ["1"] else "numerator"
             # Native EvalPoint layout: one row per selected point and one
@@ -2005,7 +2159,7 @@ def _stationary_count_only_point_average_case(monkeypatch, *, unknown_selector=F
         feature.getString = get_string
         feature.getInt = get_int
         feature.getStringArray = get_units
-        feature.getData = get_data
+        feature.getReal = get_real
         return feature
 
     tree.numerical.factory = feature_factory
@@ -2016,52 +2170,21 @@ def _stationary_count_only_point_average_case(monkeypatch, *, unknown_selector=F
     return tree, worker, body, reads, features, unknown_readbacks
 
 
-@pytest.mark.parametrize("unknown_selector", [False, True], ids=["paired-read", "unknown-readback"])
-def test_stationary_count_only_point_average_uses_strict_per_solution_reads(
-        monkeypatch, tmp_path, unknown_selector):
+def test_stationary_count_only_point_average_refuses_unverified_cross_read(monkeypatch):
     from comsol_mcp._execution_contract import ExecutionContractError
 
-    tree, worker, body, reads, features, unknown_readbacks = (
-        _stationary_count_only_point_average_case(
-            monkeypatch, unknown_selector=unknown_selector,
-        )
+    tree, worker, body, reads, features, _unknown_readbacks = (
+        _stationary_count_only_point_average_case(monkeypatch)
     )
-    if unknown_selector:
-        published = []
-        with pytest.raises(ExecutionContractError) as raised:
-            published.append(_run_stationary_result_through_public_service(
-                tmp_path, worker, body, request_id="selector-unknown-point-average",
-            ))
-        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
-        assert raised.value.stage == "post_dispatch"
-        assert raised.value.details["cause_type"] == "JavaWorkerError"
-        _assert_selector_unknown_stopped_worker_dispatch(worker, unknown_readbacks)
-        assert published == []
-        assert any(("getInt", "solnum", "UNKNOWN") in item["selector_trace"]
-                   for item in features)
-        assert not any(row["innerinput"] == "manual" for row in reads)
-        return
 
-    data = results.result_evaluate(worker, "Model", body)
+    with pytest.raises(ExecutionContractError) as raised:
+        results.result_evaluate(worker, "Model", body)
 
-    assert data["status"]["ok"] is True, data["status"]
-    assert data["values"] == [[[5.0], [6.0]]]
-    assert data["solution_axes"]["pair_mapping_complete"] is False
-    for role in ("numerator", "measure"):
-        selected = [row for row in reads
-                    if row["role"] == role and row["innerinput"] == "manual"]
-        assert {row["solnum"] for row in selected} == {1, 2}
-        for row in selected:
-            expected_selector = {
-                "innerinput": "manual",
-                "solrepresentation": "solnum",
-                "solnum": row["solnum"],
-            }
-            assert row["selector_writes"] == expected_selector
-            assert row["selector_readback"] == expected_selector
-            assert ("getString", "innerinput", "manual") in row["selector_trace"]
-            assert ("getString", "solrepresentation", "solnum") in row["selector_trace"]
-            assert ("getInt", "solnum", row["solnum"]) in row["selector_trace"]
+    assert raised.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert raised.value.details["publish_allowed"] is False
+    assert raised.value.details["mutation_issued"] is False
+    assert reads == []
+    assert features == []
     assert tree.numerical.items == {}
 
 
@@ -2292,7 +2415,8 @@ def test_stored_eigenvalue_singleton_witness_allows_evaluation_and_sampling_with
     assert axes["pair_mapping_complete"] is False
     assert axes["outer"] == axes["inner"] == []
     assert data.get("field_array") is None
-    assert created_features and "getData" in created_features[0].methods()
+    expected_numeric_getter = "getReal" if operation == "evaluate" else "getData"
+    assert created_features and expected_numeric_getter in created_features[0].methods()
     assert data["cleanup"]["removed"] is True
     assert tree.numerical.items == {}
 
@@ -2412,12 +2536,12 @@ def test_stationary_unweighted_multisolution_extrema_return_native_extreme_per_s
                 return ["K" for _expression in feature.props.get("expr", [])]
             return feature._read(name)
 
-        def get_data():
-            feature._guard("getData", ())
-            return [[list(row) for row in native_values]]
+        def get_real(*args):
+            feature._guard("getReal", args)
+            return [[row[0] for row in native_values]]
 
         feature.getStringArray = get_units
-        feature.getData = get_data
+        feature.getReal = get_real
         created_features.append(feature)
         return feature
 
@@ -2431,7 +2555,7 @@ def test_stationary_unweighted_multisolution_extrema_return_native_extreme_per_s
     assert data["values"] == expected_values
     assert data["solution_axes"]["numeric_count_observation"]["numeric_solution_count"] == 2
     assert created_features
-    assert all("getData" in feature.methods() for feature in created_features)
+    assert all("getReal" in feature.methods() for feature in created_features)
     assert tree.numerical.items == {}
 
 
@@ -2668,7 +2792,10 @@ def test_singleton_count_drift_during_feature_run_refuses_before_getdata(
     }
     assert count_drifted
     assert created_features and any("run" in feature.methods() for feature in created_features)
-    assert all("getData" not in feature.methods() for feature in created_features)
+    assert all(
+        not ({"getData", "getImagData", "getReal", "getImag"} & feature.methods())
+        for feature in created_features
+    )
 
 
 @pytest.mark.parametrize("dataset_tag", ["join1", "cut2"], ids=["direct-join", "derived-join"])
@@ -2742,3 +2869,186 @@ def test_incompatible_join_solution_indices_fail_managed_without_claiming_zero(
     # domain binding error (including its details) to survive inside it.
     assert contains_exact_mapping(response, expected_binding["error"]), response
     assert not claims_verified_zero(response), response
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["result_evaluate", "result_at_points"],
+    ids=["result-evaluate", "result-at-points"],
+)
+@pytest.mark.parametrize(
+    "phase",
+    ["before_read", "after_read"],
+    ids=["unknown-before-numeric-read", "unknown-after-numeric-read"],
+)
+@pytest.mark.parametrize(
+    "binding_complete",
+    [True, False],
+    ids=["complete-binding", "incomplete-binding"],
+)
+@pytest.mark.parametrize("unknown_source", ["error", "read_errors", "both"])
+def test_stationary_reresolved_structured_binding_unknown_blocks_numeric_read_or_publication(
+        monkeypatch, operation, phase, binding_complete, unknown_source):
+    """A same-identity binding recheck must preserve its structured UNKNOWN."""
+    from comsol_mcp._execution_contract import ExecutionContractError
+
+    state = {"active": False, "baseline": None, "injected": [],
+             "numeric_calls_at_unknown": None, "unknown_returned": False,
+             "calls_after_unknown": []}
+    numeric_getters = {"getData", "getImagData", "getReal", "getImag"}
+
+    original_guard = fixtures.Entity._guard
+
+    def track_sdk_call(receiver, name, args):
+        if state["unknown_returned"]:
+            state["calls_after_unknown"].append((type(receiver).__name__, name))
+        return original_guard(receiver, name, args)
+
+    monkeypatch.setattr(fixtures.Entity, "_guard", track_sdk_call)
+
+    def numeric_calls(feature):
+        return [method for method, _args in feature.calls if method in numeric_getters]
+
+    def mark_unknown(feature):
+        state["active"] = True
+        state["numeric_calls_at_unknown"] = len(numeric_calls(feature))
+
+    if operation == "result_evaluate":
+        # Reuse the EvalPoint fixture because it exposes the exact run/read
+        # boundaries used by the synthetic R33-3 probe.
+        from tests import test_fix14_evalpoint as evalpoint
+
+        tree = evalpoint._cutpoint_tree()
+        on_run = mark_unknown if phase == "before_read" else None
+        after_real = mark_unknown if phase == "after_read" else None
+        created = evalpoint._install_evalpoint(
+            tree, real=[[42.0]], units=("V",),
+            on_run=on_run, after_real=after_real,
+        )
+        body = evalpoint._evalpoint_body(["u"], ["V"])
+        call = lambda: results.result_evaluate(tree.worker, "Model", body)
+    else:
+        tree, _info, _rejected_calls = _stationary_cutpoint_tree()
+        node = fixtures.FInterp(
+            "interp13a", "Interp", complex_=False,
+            props={"data": None, "expr": [], "unit": ["K"], "coord": None},
+        )
+        node.values = [[[300.0]]]
+
+        def run(feature):
+            feature._guard("run", ())
+            if phase == "before_read":
+                mark_unknown(feature)
+
+        original_get_data = node.getData
+
+        def get_data():
+            value = original_get_data()
+            if phase == "after_read":
+                mark_unknown(node)
+            return value
+
+        node.run = lambda: run(node)
+        node.getData = get_data
+
+        def set_coordinates(feature, values):
+            feature._guard("setInterpolationCoordinates", (values,))
+            feature.coords = values
+
+        monkeypatch.setattr(
+            fixtures.FInterp, "setInterpolationCoordinates", set_coordinates, raising=False,
+        )
+        monkeypatch.setattr(
+            fixtures.FInterp, "getCoordinates", lambda feature: feature.coords, raising=False,
+        )
+        tree.numerical.factory = lambda _tag, _kind: node
+        created = [node]
+        body = {
+            "points": [[0.005, 0.0]],
+            "coordinate_unit": "m",
+            "spec": {
+                "expressions": ["T"],
+                "solution": {"dataset": "cut1", "solution": "sol1"},
+            },
+        }
+        call = lambda: results.result_at_points(tree.worker, "Model", body)
+
+    original_resolve = results._resolve_dataset_binding
+
+    def resolve_with_structured_unknown(*args, **kwargs):
+        binding = original_resolve(*args, **kwargs)
+        if state["baseline"] is None:
+            state["baseline"] = dict(binding)
+        if not state["active"]:
+            return binding
+
+        # Keep all resolved identity/provenance fields equal; attach only the
+        # unresolved read evidence and requested completeness.
+        unknown = {
+            "code": "EXECUTION_STATE_UNKNOWN",
+            "execution_state_unknown": True,
+        }
+        injected = dict(binding)
+        if unknown_source in {"read_errors", "both"}:
+            injected["read_errors"] = [
+                *(binding.get("read_errors") or []), dict(unknown),
+            ]
+        if unknown_source in {"error", "both"}:
+            injected["error"] = dict(unknown)
+        injected["binding_complete"] = binding_complete
+        state["injected"].append(injected)
+        state["unknown_returned"] = True
+        return injected
+
+    monkeypatch.setattr(results, "_resolve_dataset_binding", resolve_with_structured_unknown)
+
+    with pytest.raises(ExecutionContractError) as raised:
+        call()
+
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.stage == "post_dispatch"
+    assert raised.value.details["execution_state_unknown"] is True
+    assert raised.value.details["worker_error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert len(state["injected"]) == 1
+    assert state["baseline"]["binding_complete"] is True
+    baseline_identity = {
+        key: value for key, value in state["baseline"].items()
+        if key not in {"error", "read_errors", "binding_complete"}
+    }
+    for binding in state["injected"]:
+        observed_identity = {
+            key: value for key, value in binding.items()
+            if key not in {"error", "read_errors", "binding_complete"}
+        }
+        assert observed_identity == baseline_identity
+        assert binding["binding_complete"] is binding_complete
+        if unknown_source in {"read_errors", "both"}:
+            assert binding["read_errors"][-1]["execution_state_unknown"] is True
+        if unknown_source in {"error", "both"}:
+            assert binding["error"]["execution_state_unknown"] is True
+
+    # The pre-read case must stop before any result getter. Once the first
+    # getter itself has returned, UNKNOWN must prevent every later numeric
+    # getter, publication, and ephemeral-feature removal.
+    feature = created[0]
+    assert state["numeric_calls_at_unknown"] == (0 if phase == "before_read" else 1)
+    assert len(numeric_calls(feature)) == state["numeric_calls_at_unknown"]
+    assert state["calls_after_unknown"] == []
+    assert "remove" not in tree.numerical.methods()
+    assert tree.numerical.items
+
+
+@pytest.mark.parametrize("unknown_source", ["error", "read_errors", "both"])
+def test_count_only_identity_snapshot_preserves_structured_binding_unknown(unknown_source):
+    from comsol_mcp._execution_contract import ExecutionContractError
+
+    error = {"code": "EXECUTION_STATE_UNKNOWN", "execution_state_unknown": True}
+    binding = {"dataset": "dset1", "solution": "sol1", "binding_complete": True}
+    if unknown_source in {"error", "both"}:
+        binding["error"] = dict(error)
+    if unknown_source in {"read_errors", "both"}:
+        binding["read_errors"] = [dict(error)]
+
+    with pytest.raises(ExecutionContractError) as raised:
+        results._count_only_identity_snapshot(binding, {"numeric_solution_count": 1})
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"

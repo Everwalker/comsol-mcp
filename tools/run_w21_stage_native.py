@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime, timezone
+import errno
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -22,6 +23,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import sys
 import textwrap
 import time
@@ -74,11 +76,14 @@ INITIAL_STAGE_ACTION_COUNTERS = {
 }
 W21_FIELD_READBACK_MAX_NUMERIC_SCALARS = 65_536
 W21_FIELD_READBACK_MAX_JSON_BYTES = 8 * 1024 * 1024
+W21_DURABLE_STATE_MAX_JSON_BYTES = 32 * 1024 * 1024
 W21_FIELD_IDENTITY_PROBE_MAX_JSON_UTF8_BYTES = 65_536
+W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES = 1_024
 INITIAL_STAGE_OUTPUT_INTERNAL_READ_ACTIONS_MAX = 12
 INITIAL_STAGE_ARTIFACT_ID_LENGTH = 36
 WINDOWS_MAX_PATH_UNITS_WITH_NUL = 260
 INITIAL_STAGE_ACCEPTANCE_SCOPE = "INITIAL_OUTPUT_AND_SOURCE_ARTIFACT_ONLY"
+INITIAL_STAGE_NATIVE_EVIDENCE_REFERENCE = "initial_stage_acceptance.native_evidence"
 INITIAL_STAGE_ID = "thermal_initial"
 INITIAL_STAGE_PLAN_ID = "w21_initial_stage"
 INITIAL_STAGE_LOGICAL_OPERATIONS = (
@@ -134,6 +139,120 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _receipt_file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _open_windows_receipt_nofollow(path: Path) -> int:
+    """Open a Windows file handle without following a final reparse point."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class _FileAttributeTagInfo(ctypes.Structure):
+        _fields_ = (("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD))
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    )
+    create_file.restype = wintypes.HANDLE
+    get_info = kernel32.GetFileInformationByHandleEx
+    get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    get_info.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    handle = create_file(
+        str(path), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x00200000, None,
+    )
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        info = _FileAttributeTagInfo()
+        if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if info.FileAttributes & 0x400:
+            raise OSError("receipt is a Windows reparse point")
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        handle = None
+        return fd
+    finally:
+        if handle is not None:
+            close_handle(handle)
+
+
+def _read_json_receipt(path: Path, *, description: str,
+                       max_bytes: int = W21_FIELD_READBACK_MAX_JSON_BYTES) -> tuple[Any, str]:
+    """Read one stable, non-symlink JSON file within its frozen byte limit."""
+    limit_mib = max_bytes // (1024 * 1024)
+    limit_label = (f"{limit_mib} MiB" if max_bytes == limit_mib * 1024 * 1024
+                   else f"{max_bytes} bytes")
+    limit_error = f"{description} exceeds the frozen {limit_label} JSON byte limit"
+    try:
+        before = path.lstat()
+    except OSError:
+        raise RunnerError(f"{description} is missing or unreadable") from None
+    if not stat.S_ISREG(before.st_mode):
+        raise RunnerError(f"{description} must be a regular non-symlink file")
+
+    try:
+        if os.name == "nt":
+            fd = _open_windows_receipt_nofollow(path)
+        else:
+            nofollow = getattr(os, "O_NOFOLLOW", None)
+            if nofollow is None:
+                raise OSError("no safe no-follow open is available")
+            flags = (os.O_RDONLY | nofollow | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+            fd = os.open(path, flags)
+    except OSError:
+        raise RunnerError(f"{description} changed or could not be opened safely") from None
+    try:
+        try:
+            opened = os.fstat(fd)
+            if (not stat.S_ISREG(opened.st_mode)
+                    or _receipt_file_signature(opened) != _receipt_file_signature(before)):
+                raise RunnerError(f"{description} changed or is aliased while opening")
+            if opened.st_size > max_bytes:
+                raise RunnerError(limit_error)
+            if opened.st_size < 0:
+                raise RunnerError(f"{description} has an invalid file size")
+
+            raw = bytearray()
+            while len(raw) <= max_bytes:
+                remaining = max_bytes + 1 - len(raw)
+                block = os.read(fd, min(1024 * 1024, remaining))
+                if not block:
+                    break
+                raw.extend(block)
+            if len(raw) > max_bytes:
+                raise RunnerError(limit_error)
+
+            after = os.fstat(fd)
+            current = path.lstat()
+            signature = _receipt_file_signature(opened)
+            if (len(raw) != opened.st_size
+                    or _receipt_file_signature(after) != signature
+                    or not stat.S_ISREG(current.st_mode)
+                    or _receipt_file_signature(current) != signature):
+                raise RunnerError(f"{description} changed during its bounded read")
+        except OSError:
+            raise RunnerError(f"{description} changed or could not be read safely") from None
+    finally:
+        os.close(fd)
+
+    try:
+        value = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RunnerError(f"{description} is not valid UTF-8 JSON") from None
+    return value, hashlib.sha256(raw).hexdigest()
+
+
 def sha256_value(value: Any) -> str:
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
@@ -143,21 +262,264 @@ def _json_document_bytes(value: Mapping[str, Any]) -> bytes:
                        allow_nan=False).encode("utf-8") + b"\n")
 
 
-def write_json_atomic(path: Path, value: Mapping[str, Any], *, compact: bool = False) -> str:
-    """Write one durable receipt without replacing a pre-existing file."""
+def _is_destination_exists_error(exc: OSError) -> bool:
+    return (isinstance(exc, FileExistsError)
+            or exc.errno == errno.EEXIST
+            or getattr(exc, "winerror", None) in (80, 183))
+
+
+def _is_windows_hardlink_unavailable(exc: OSError) -> bool:
+    if os.name != "nt":
+        return False
+    unsupported = {
+        getattr(errno, name) for name in (
+            "EACCES", "EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM",
+        ) if hasattr(errno, name)
+    }
+    return (exc.errno in unsupported
+            or getattr(exc, "winerror", None) in (1, 5, 50, 87, 120))
+
+
+def _sync_receipt_parent(path: Path, *, description: str) -> None:
+    """Sync the containing directory on platforms/filesystems that support it."""
+    # Use the actual runtime platform, not platform.system(): several offline
+    # tests patch that function to exercise Windows-specific branches on POSIX.
+    if os.name == "nt" or not hasattr(os, "fsync"):
+        return
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    try:
+        fd = os.open(path.parent, flags)
+    except OSError as exc:
+        unsupported = {
+            getattr(errno, name) for name in (
+                "EBADF", "EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP",
+            ) if hasattr(errno, name)
+        }
+        if exc.errno in unsupported:
+            return
+        raise RunnerError(
+            f"complete {description} was published, but its parent directory could not be opened for sync"
+        ) from exc
+    try:
+        try:
+            parent_stat = os.fstat(fd)
+        except OSError as exc:
+            raise RunnerError(
+                f"complete {description} was published, but its parent directory could not be inspected"
+            ) from exc
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise RunnerError(
+                f"complete {description} was published, but its parent is not a directory"
+            )
+        try:
+            os.fsync(fd)
+        except OSError as exc:
+            unsupported = {
+                getattr(errno, name) for name in (
+                    "EBADF", "EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP",
+                ) if hasattr(errno, name)
+            }
+            if exc.errno not in unsupported:
+                raise RunnerError(
+                    f"complete {description} was published, but its parent directory could not be synced"
+                ) from exc
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _publish_receipt_bytes_no_replace(path: Path, raw: bytes, *, description: str,
+                                      max_bytes: int,
+                                      destination_refusal: str | None = None) -> str:
+    """Stage bounded bytes privately, then publish them atomically without replacement."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise RunnerError(f"invalid frozen JSON byte limit for {description}")
+    if len(raw) > max_bytes:
+        limit_mib = max_bytes // (1024 * 1024)
+        limit_label = (f"{limit_mib} MiB" if max_bytes == limit_mib * 1024 * 1024
+                       else f"{max_bytes} bytes")
+        raise RunnerError(f"{description} exceeds its frozen {limit_label} JSON byte limit")
+
+    temporary_path: Path | None = None
+    fd: int | None = None
+    primary_error: BaseException | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise RunnerError(
+                f"cannot safely inspect the {description} destination before publication: {path.name}"
+            ) from exc
+        else:
+            raise RunnerError(
+                destination_refusal.format(path=path.name)
+                if destination_refusal is not None
+                else f"refusing to replace pre-existing {description}: {path.name}"
+            )
+
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+        for _ in range(16):
+            candidate = path.parent / f".w21-receipt-{uuid4().hex}.tmp"
+            try:
+                fd = os.open(candidate, flags, 0o600)
+            except OSError as exc:
+                if _is_destination_exists_error(exc):
+                    continue
+                raise RunnerError(
+                    f"could not create a private temporary sibling for {description} before publication"
+                ) from exc
+            temporary_path = candidate
+            break
+        if fd is None or temporary_path is None:
+            raise RunnerError(
+                f"could not allocate a unique private temporary sibling for {description} before publication"
+            )
+
+        try:
+            if os.name != "nt" and hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RunnerError(
+                    f"private temporary sibling for {description} is not a regular file; "
+                    "final destination was not published"
+                )
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                view = memoryview(raw)
+                offset = 0
+                while offset < len(view):
+                    count = stream.write(view[offset:])
+                    if type(count) is not int or count <= 0 or count > len(view) - offset:
+                        raise OSError("receipt stream.write made invalid or no progress")
+                    offset += count
+                stream.flush()
+                actual = os.fstat(fd)
+                if (not stat.S_ISREG(actual.st_mode) or actual.st_size != len(raw)
+                        or actual.st_size > max_bytes):
+                    raise OSError("temporary receipt size differs from the bounded payload")
+                os.fsync(fd)
+        finally:
+            close_fd, fd = fd, None
+            if close_fd is not None:
+                os.close(close_fd)
+
+        try:
+            os.link(temporary_path, path)
+        except (AttributeError, NotImplementedError) as exc:
+            if os.name != "nt":
+                raise RunnerError(
+                    f"atomic no-replace publication is unavailable for {description}; "
+                    "final destination was not published"
+                ) from exc
+            try:
+                # On Windows os.rename fails if the destination already exists.
+                os.rename(temporary_path, path)
+            except OSError as rename_exc:
+                if _is_destination_exists_error(rename_exc):
+                    raise RunnerError(
+                        destination_refusal.format(path=path.name)
+                        if destination_refusal is not None
+                        else f"refusing to replace a destination that appeared during {description} publication: {path.name}"
+                    ) from None
+                raise RunnerError(
+                    f"Windows no-replace publication failed before completion for {description}; "
+                    "no partial final receipt was published"
+                ) from rename_exc
+        except OSError as exc:
+            if _is_destination_exists_error(exc):
+                raise RunnerError(
+                    destination_refusal.format(path=path.name)
+                    if destination_refusal is not None
+                    else f"refusing to replace a destination that appeared during {description} publication: {path.name}"
+                ) from None
+            if not _is_windows_hardlink_unavailable(exc):
+                raise RunnerError(
+                    f"atomic no-replace publication failed before completion for {description}; "
+                    "no partial final receipt was published"
+                ) from exc
+            try:
+                # This fallback is deliberately Windows-only. Windows rename
+                # has no replace-existing mode, so the destination race fails closed.
+                os.rename(temporary_path, path)
+            except OSError as rename_exc:
+                if _is_destination_exists_error(rename_exc):
+                    raise RunnerError(
+                        destination_refusal.format(path=path.name)
+                        if destination_refusal is not None
+                        else f"refusing to replace a destination that appeared during {description} publication: {path.name}"
+                    ) from None
+                raise RunnerError(
+                    f"Windows no-replace publication failed before completion for {description}; "
+                    "no partial final receipt was published"
+                ) from rename_exc
+
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass  # The Windows rename fallback already moved it.
+        except OSError as exc:
+            raise RunnerError(
+                f"complete {description} was published, but its private temporary sibling could not be removed"
+            ) from exc
+        temporary_path = None
+        _sync_receipt_parent(path, description=description)
+        return hashlib.sha256(raw).hexdigest()
+    except RunnerError as exc:
+        primary_error = exc
+        raise
+    except OSError as exc:
+        wrapped = RunnerError(
+            f"could not stage {description}; no partial final receipt was published"
+        )
+        primary_error = wrapped
+        raise wrapped from exc
+    except BaseException as exc:
+        primary_error = exc
+        raise
+    finally:
+        if fd is not None:
+            close_fd, fd = fd, None
+            try:
+                os.close(close_fd)
+            except OSError as exc:
+                if primary_error is None:
+                    raise RunnerError(
+                        f"could not close the private temporary sibling for {description} before publication; "
+                        "final destination was not published"
+                    ) from exc
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                if primary_error is None:
+                    raise RunnerError(
+                        f"could not remove the private temporary sibling for {description} before publication; "
+                        "final destination was not published"
+                    ) from exc
+                add_note = getattr(primary_error, "add_note", None)
+                if callable(add_note):
+                    add_note(f"Private temporary sibling cleanup also failed: {type(exc).__name__}")
+
+
+def write_json_atomic(path: Path, value: Mapping[str, Any], *, compact: bool = False,
+                      max_bytes: int = W21_FIELD_READBACK_MAX_JSON_BYTES) -> str:
+    """Write bounded JSON through a private sibling without replacing evidence."""
     if path.exists() or path.is_symlink():
         raise RunnerError(f"refusing to replace evidence: {path.name}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     raw = canonical_bytes(value) + b"\n" if compact else _json_document_bytes(value)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb", closefd=False) as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-    finally:
-        os.close(fd)
-    return hashlib.sha256(raw).hexdigest()
+    return _publish_receipt_bytes_no_replace(
+        path, raw, description="JSON receipt", max_bytes=max_bytes,
+        destination_refusal="refusing to replace evidence: {path}",
+    )
 
 
 def _source_files(root: Path) -> list[Path]:
@@ -766,11 +1128,11 @@ def _resolve_remote_comsol_identity(
 def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
                       field_readback_profile: str | None = None,
                       expected_source_manifest_sha256: str | None = None) -> dict[str, Any]:
-    if path.is_symlink() or not path.is_file():
-        label = ("solve-readback" if mode == SOLVE_READBACK_MODE else
-                 "initial-stage" if mode == INITIAL_STAGE_MODE else "metadata-only probe")
-        raise RunnerError(f"6.3 preparation requires a real 6.4 {label} receipt")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    label = ("solve-readback" if mode == SOLVE_READBACK_MODE else
+             "initial-stage" if mode == INITIAL_STAGE_MODE else "metadata-only probe")
+    value, receipt_hash = _read_json_receipt(
+        path, description=f"6.4 {label} receipt",
+    )
     if not isinstance(value, Mapping):
         label = ("solve-readback" if mode == SOLVE_READBACK_MODE else
                  "initial-stage" if mode == INITIAL_STAGE_MODE else "metadata-only probe")
@@ -785,7 +1147,7 @@ def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
                 or not isinstance(cleanup, Mapping)
                 or cleanup.get("status") != "CLEANUP_COMPLETE"):
             raise RunnerError("6.3 preparation requires a cleaned-up 6.4 metadata-only probe receipt")
-        return {"path": str(path.resolve()), "sha256": sha256_file(path)}
+        return {"path": str(path.resolve()), "sha256": receipt_hash}
     if mode == INITIAL_STAGE_MODE:
         selected_comsol = value.get("selected_comsol")
         acceptance = value.get("initial_stage_acceptance")
@@ -808,11 +1170,11 @@ def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
                 or cleanup.get("worker_retired") is not True
                 or cleanup.get("owned_server_stopped") is not True):
             raise RunnerError("6.3 initial-stage requires a successful same-profile 6.4 source-bound receipt")
-        receipt_hash = sha256_file(path)
         state_path = path.parent / "state.json"
-        if state_path.is_symlink() or not state_path.is_file():
-            raise RunnerError("6.4 initial-stage receipt lacks its durable matching state")
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state, _ = _read_json_receipt(
+            state_path, description="6.4 initial-stage durable state receipt",
+            max_bytes=W21_DURABLE_STATE_MAX_JSON_BYTES,
+        )
         if (not isinstance(state, Mapping)
                 or state.get("schema") != INITIAL_STAGE_SCHEMA
                 or state.get("status") != value.get("status")
@@ -853,9 +1215,9 @@ def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
                 or value.get("scientific_validation") != "NOT_RUN"):
             raise RunnerError("6.4 initial-stage receipt claims an unsupported scientific or transfer scope")
         isolation_path = path.parent / "owned_server_isolation.json"
-        if isolation_path.is_symlink() or not isolation_path.is_file():
-            raise RunnerError("6.4 initial-stage receipt lacks the owned-server cleanup record")
-        isolation = json.loads(isolation_path.read_text(encoding="utf-8"))
+        isolation = _read_stopped_isolation_receipt(
+            isolation_path, description="6.4 initial-stage owned-server cleanup receipt",
+        )
         if not isinstance(isolation, Mapping) or isolation.get("status") != "STOPPED":
             raise RunnerError("6.4 initial-stage owned-server record is not safely stopped")
         return {"path": str(path.resolve()), "sha256": receipt_hash,
@@ -894,11 +1256,11 @@ def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
             or cleanup.get("worker_retired") is not True
             or cleanup.get("owned_server_stopped") is not True):
         raise RunnerError("6.3 preparation requires a complete actual 6.4 solve-readback receipt")
-    receipt_hash = sha256_file(path)
     state_path = path.parent / "state.json"
-    if state_path.is_symlink() or not state_path.is_file():
-        raise RunnerError("6.4 solve-readback receipt lacks its durable matching state")
-    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state, _ = _read_json_receipt(
+        state_path, description="6.4 solve-readback durable state receipt",
+        max_bytes=W21_DURABLE_STATE_MAX_JSON_BYTES,
+    )
     if not isinstance(state, Mapping):
         raise RunnerError("6.4 solve-readback receipt does not match its durable completion state")
     if (state.get("schema") != SOLVE_READBACK_SCHEMA
@@ -957,9 +1319,9 @@ def _check_64_receipt(path: Path, *, mode: str = METADATA_MODE,
                 or field_progress.get("unit_controls_sha256") != sha256_value(controls)):
             raise RunnerError("6.4 durable state lacks matching auto-unit-controls evidence")
     isolation_path = path.parent / "owned_server_isolation.json"
-    if isolation_path.is_symlink() or not isolation_path.is_file():
-        raise RunnerError("6.4 solve-readback receipt lacks the owned-server cleanup record")
-    isolation = json.loads(isolation_path.read_text(encoding="utf-8"))
+    isolation = _read_stopped_isolation_receipt(
+        isolation_path, description="6.4 solve-readback owned-server cleanup receipt",
+    )
     if not isinstance(isolation, Mapping) or isolation.get("status") != "STOPPED":
         raise RunnerError("6.4 solve-readback owned-server record is not safely stopped")
     return {"path": str(path.resolve()), "sha256": receipt_hash,
@@ -1267,7 +1629,10 @@ def prepare(*, version: str, comsol_root: Path, jdk_home: Path,
         "underlying_solve_dispatch_status": "NOT_DISPATCHED",
         "job_ids": [], "unknown_action": None,
     }
-    write_json_atomic(run_root / "state.json", state)
+    write_json_atomic(
+        run_root / "state.json", state,
+        max_bytes=W21_DURABLE_STATE_MAX_JSON_BYTES,
+    )
     (run_root / "scratch").mkdir(mode=0o700)
     return {"run_root": str(run_root), "freeze_sha256": plan["freeze_sha256"],
             "status": "PREPARED_ONLY", "plan": plan}
@@ -1768,20 +2133,65 @@ def _public_payload(result: Any) -> dict[str, Any]:
     raise RunnerError("stdio MCP returned no structured business envelope")
 
 
-def _response_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _response_summary_text(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RunnerError(f"response summary {field} is not text; outcome is not safely recordable")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RunnerError(f"response summary {field} is not UTF-8; outcome is not safely recordable") from None
+    if (len(encoded) > W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES
+            or any(ord(char) < 0x20 for char in value)):
+        raise RunnerError(f"response summary {field} exceeds its validated text bound")
+    return value
+
+
+def _response_summary(payload: Mapping[str, Any], *, bounded: bool = False) -> dict[str, Any]:
     data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
     execution = payload.get("execution") if isinstance(payload.get("execution"), Mapping) else {}
     error = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
+    success = payload.get("success")
+    if bounded and success is not None and type(success) is not bool:
+        raise RunnerError("response summary success flag is not boolean; outcome is not safely recordable")
+    summarize_text = _response_summary_text if bounded else lambda value, _field: value
     # Keep just identity/status fields needed for audit and recovery; never log
     # full process command lines, environment, tokens, source text, or stderr.
     return {
-        "success": payload.get("success"), "error_code": error.get("code"),
+        "success": success, "error_code": summarize_text(error.get("code"), "error_code"),
         "execution_state_unknown": _is_unknown(payload),
-        "project_id": data.get("project_id") or execution.get("project_id"),
-        "session_id": data.get("session_id") or execution.get("session_id"),
-        "job_id": data.get("job_id") or execution.get("job_id") or payload.get("job_id"),
-        "status": data.get("status") or data.get("state"),
+        "project_id": summarize_text(
+            data.get("project_id") or execution.get("project_id"), "project_id"),
+        "session_id": summarize_text(
+            data.get("session_id") or execution.get("session_id"), "session_id"),
+        "job_id": summarize_text(
+            data.get("job_id") or execution.get("job_id") or payload.get("job_id"), "job_id"),
+        "status": summarize_text(data.get("status") or data.get("state"), "status"),
     }
+
+
+def _response_summary_capacity_template(index: int = 0) -> dict[str, Any]:
+    if not 0 <= index < W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES:
+        raise RunnerError("response summary capacity-template index is outside its fixed bound")
+    # Quotes and backslashes are the largest JSON escapes among accepted
+    # response-summary characters. The template uses the exact per-field
+    # UTF-8 cap while accounting for their doubled serialized width.
+    text = "\\" * index + '"' * (W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES - index)
+    return {
+        "success": False, "error_code": text, "execution_state_unknown": False,
+        "project_id": text, "session_id": text, "job_id": text, "status": text,
+    }
+
+
+def _bounded_exception_type(exc: BaseException) -> str:
+    name = type(exc).__name__
+    if (len(name.encode("utf-8", errors="replace")) <= W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES
+            and re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None):
+        return name
+    return "OVERSIZED_EXCEPTION_TYPE_SHA256:" + hashlib.sha256(
+        name.encode("utf-8", errors="replace"),
+    ).hexdigest()
 
 
 def _initial_stage_job_identity(job: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -2109,12 +2519,19 @@ class _RunState:
         self.path = path
         self.value = state
 
+    @staticmethod
+    def _serialized_bytes(value: Mapping[str, Any]) -> bytes:
+        raw = json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False,
+                         allow_nan=False).encode("utf-8") + b"\n"
+        if len(raw) > W21_DURABLE_STATE_MAX_JSON_BYTES:
+            raise RunnerError("durable state exceeds the frozen 32 MiB JSON byte limit")
+        return raw
+
     def save(self) -> None:
         temporary = self.path.with_name(self.path.name + ".pending")
         if temporary.exists() or temporary.is_symlink():
             raise RunnerError("unfinished state write exists; refusing to resume or replace")
-        raw = json.dumps(self.value, sort_keys=True, indent=2, ensure_ascii=False,
-                         allow_nan=False).encode("utf-8") + b"\n"
+        raw = self._serialized_bytes(self.value)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb", closefd=False) as stream:
@@ -2737,17 +3154,45 @@ def _initial_stage_terminal_evidence_reference(
     return copied_response
 
 
+def _initial_stage_terminal_acceptance_evidence_reference(
+        response: Mapping[str, Any], *, evidence: Mapping[str, Any],
+        restore: bool) -> dict[str, Any]:
+    """Replace/restore terminal acceptance evidence from the receipt-level copy."""
+    data = response.get("data")
+    acceptance = data.get("initial_output_acceptance") if isinstance(data, Mapping) else None
+    native = acceptance.get("native_evidence") if isinstance(acceptance, Mapping) else None
+    if not isinstance(acceptance, Mapping) or not isinstance(native, Mapping):
+        raise RunnerError("initial-stage receipt lacks terminal acceptance native evidence")
+    if restore:
+        if (set(native) != {"reference", "sha256"}
+                or native.get("reference") != INITIAL_STAGE_NATIVE_EVIDENCE_REFERENCE
+                or not _valid_sha256(native.get("sha256"))
+                or native.get("sha256") != sha256_value(evidence)):
+            raise RunnerError("6.4 compact native evidence reference or digest differs")
+        replacement = dict(evidence)
+    else:
+        if dict(native) != dict(evidence):
+            raise RunnerError("terminal native evidence differs from receipt-level acceptance evidence")
+        replacement = _initial_stage_reference(
+            INITIAL_STAGE_NATIVE_EVIDENCE_REFERENCE, evidence,
+        )
+    copied_acceptance = dict(acceptance)
+    copied_acceptance["native_evidence"] = replacement
+    copied_data = dict(data)
+    copied_data["initial_output_acceptance"] = copied_acceptance
+    copied_response = dict(response)
+    copied_response["data"] = copied_data
+    return copied_response
+
+
 def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
                                       state: Mapping[str, Any], *,
                                       expected_source_manifest_sha256: str) -> dict[str, Any]:
     """Rebuild 6.4 initial acceptance from its frozen plan and terminal evidence."""
     freeze_path = path.parent / "freeze.json"
-    if freeze_path.is_symlink() or not freeze_path.is_file():
-        raise RunnerError("6.4 initial-stage receipt lacks its original frozen plan")
-    try:
-        frozen_raw = json.loads(freeze_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RunnerError("6.4 initial-stage frozen plan is unreadable") from exc
+    frozen_raw, _ = _read_json_receipt(
+        freeze_path, description="6.4 initial-stage frozen plan receipt",
+    )
     if not isinstance(frozen_raw, Mapping):
         raise RunnerError("6.4 initial-stage frozen plan is not an object")
     frozen = dict(frozen_raw)
@@ -2850,8 +3295,23 @@ def _revalidate_initial_stage_receipt(path: Path, value: Mapping[str, Any],
         raise RunnerError("6.4 receipt omits the original terminal stage_run response")
     terminal_hash = stage_run.get("terminal_response_sha256")
     compact = terminal_hash is not None
-    terminal_response = (_initial_stage_terminal_evidence_reference(stored_terminal, restore=True)
-                         if compact else dict(stored_terminal))
+    terminal_for_restore = dict(stored_terminal)
+    stored_data = terminal_for_restore.get("data")
+    stored_acceptance = (stored_data.get("initial_output_acceptance")
+                         if isinstance(stored_data, Mapping) else None)
+    stored_native = (stored_acceptance.get("native_evidence")
+                     if isinstance(stored_acceptance, Mapping) else None)
+    if compact and isinstance(stored_native, Mapping) and "reference" in stored_native:
+        recorded_acceptance = value.get("initial_stage_acceptance")
+        recorded_native = (recorded_acceptance.get("native_evidence")
+                           if isinstance(recorded_acceptance, Mapping) else None)
+        if not isinstance(recorded_native, Mapping):
+            raise RunnerError("6.4 receipt-level acceptance omits native evidence for its compact reference")
+        terminal_for_restore = _initial_stage_terminal_acceptance_evidence_reference(
+            terminal_for_restore, evidence=recorded_native, restore=True,
+        )
+    terminal_response = (_initial_stage_terminal_evidence_reference(terminal_for_restore, restore=True)
+                         if compact else terminal_for_restore)
     if compact and (not _valid_sha256(terminal_hash)
                     or sha256_value(terminal_response) != terminal_hash):
         raise RunnerError("6.4 reconstructed terminal stage_run response digest differs")
@@ -3020,10 +3480,288 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 state.value[counter] = 1
             state.value[f"{counter}_status"] = status
 
+    def durable_exception_type(exc: BaseException) -> str:
+        return (_bounded_exception_type(exc) if mode == INITIAL_STAGE_MODE
+                else type(exc).__name__)
+
+    def lifecycle_cleanup_params(*, stop: bool, failure: bool) -> dict[str, Any]:
+        operation = "session.stop" if stop else "session.disconnect"
+        request_name = ("failure_" if failure else "") + (
+            "session_stop" if stop else "session_disconnect")
+        request_id = request_ids[request_name]
+        idempotency_key = keys[request_name]
+        cleanup_project_id = (project_id if isinstance(project_id, str)
+                              else _response_summary_capacity_template(1022)["project_id"])
+        cleanup_session_id = (session_id if isinstance(session_id, str)
+                              else _response_summary_capacity_template(1023)["session_id"])
+        if stop:
+            arguments = {
+                "project_id": cleanup_project_id, "session_id": cleanup_session_id,
+                "authorization_ref": f"Task-scoped W21 {plan.get('mode', METADATA_MODE)} cleanup {plan['run_id']}",
+                "idempotency_key": idempotency_key, "request_id": request_id,
+            }
+        else:
+            arguments = {
+                "project_id": cleanup_project_id, "session_id": cleanup_session_id,
+                "retire_worker": True, "idempotency_key": idempotency_key,
+                "request_id": request_id,
+            }
+        execution = {
+            "project_id": cleanup_project_id, "session_id": cleanup_session_id,
+            "idempotency_key": idempotency_key, "request_id": request_id,
+            "rpc_timeout_s": RPC_WAIT_S,
+        }
+        return _operation_params(operation, arguments, execution)
+
+    def cleanup_intent_identity() -> dict[str, Any]:
+        cleanup_project_id = (project_id if isinstance(project_id, str)
+                              else _response_summary_capacity_template(1022)["project_id"])
+        cleanup_session_id = (session_id if isinstance(session_id, str)
+                              else _response_summary_capacity_template(1023)["session_id"])
+        return {
+            "run_id": plan["run_id"], "project_id": cleanup_project_id,
+            "session_id": cleanup_session_id,
+            "disconnect_request_id": request_ids["failure_session_disconnect"],
+            "disconnect_idempotency_key": keys["failure_session_disconnect"],
+            "stop_request_id": request_ids["failure_session_stop"],
+            "stop_idempotency_key": keys["failure_session_stop"],
+        }
+
+    def initial_stage_cleanup_capacity_candidate(
+            base: Mapping[str, Any], *, failure: bool) -> dict[str, Any]:
+        candidate = dict(base)
+        actions = candidate.get("actions")
+        job_ids = candidate.get("job_ids")
+        if not isinstance(actions, Mapping) or not isinstance(job_ids, list):
+            raise RunnerError("initial-stage durable action or job identity state is malformed")
+        actions = dict(actions)
+        job_ids = list(job_ids)
+        candidate["actions"] = actions
+        if not isinstance(candidate.get("project_id"), str):
+            candidate["project_id"] = _response_summary_capacity_template(1022)["project_id"]
+        if not isinstance(candidate.get("session_id"), str):
+            candidate["session_id"] = _response_summary_capacity_template(1023)["session_id"]
+        candidate["job_ids"] = job_ids
+        bounded_type = _response_summary_capacity_template(0)["error_code"]
+        candidate["failure"] = {"kind": "UNEXPECTED_LOCAL_ERROR", "error_type": bounded_type}
+        if failure:
+            candidate["status"] = "FAILED"
+            candidate["failure_cleanup"] = {
+                "status": "UNKNOWN_NO_FURTHER_ACTION", "worker_retired": True,
+                "server_stopped": True, "error_type": bounded_type,
+                **cleanup_intent_identity(),
+            }
+            action_names = ("failure_cleanup.session_disconnect", "failure_cleanup.session_stop")
+        else:
+            candidate.update({
+                "status": "INITIAL_STAGE_OUTPUT_ACCEPTED_WITHIN_SCOPE",
+                "receipt_path": str(Path(plan["run_root"]) / "initial_stage_receipt.json"),
+                "receipt_sha256": "f" * 64,
+                "failure_cleanup": {
+                    "status": "NOT_RETRIED_EXISTING_CLEANUP_INTENT",
+                    "worker_retired": True, "server_stopped": True,
+                    "error_type": bounded_type, **cleanup_intent_identity(),
+                },
+            })
+            action_names = ("session.disconnect", "session.stop")
+
+        for index, (action_name, stop) in enumerate(zip(action_names, (False, True))):
+            params = lifecycle_cleanup_params(stop=stop, failure=failure)
+            request_name = (("failure_" if failure else "")
+                            + ("session_stop" if stop else "session_disconnect"))
+            job_index = index
+            while job_index < W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES:
+                job_id = _response_summary_capacity_template(job_index)["job_id"]
+                if job_id not in job_ids:
+                    break
+                job_index += 1
+            if job_index >= W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES:
+                raise RunnerError("initial-stage cleanup capacity exhausted its bounded job identity templates")
+            summary = _response_summary_capacity_template(job_index)
+            if action_name not in actions:
+                actions[action_name] = {
+                    "status": "RESPONSE_RECORDED", "tool": "operation_call",
+                    "params_sha256": sha256_value(params),
+                    "request_id": request_ids[request_name],
+                    "idempotency_key": keys.get(request_name),
+                    "project_id": params["arguments"]["project_id"],
+                    "session_id": params["arguments"]["session_id"],
+                    "plan_run_id": plan["run_id"], "response": summary,
+                }
+                if summary["job_id"] is not None:
+                    job_ids.append(summary["job_id"])
+        return candidate
+
+    def require_initial_stage_cleanup_capacity(base: Mapping[str, Any], *,
+                                               include_failure: bool = True,
+                                               include_success: bool = False) -> None:
+        candidates = []
+        if include_failure:
+            candidates.append(initial_stage_cleanup_capacity_candidate(base, failure=True))
+        if include_success:
+            candidates.append(initial_stage_cleanup_capacity_candidate(base, failure=False))
+        for candidate in candidates:
+            _RunState._serialized_bytes(candidate)
+
+    def require_initial_stage_cleanup_dispatch_capacity(base: Mapping[str, Any]) -> None:
+        """Prove each possible cleanup dispatch and its UNKNOWN record fit."""
+        for failure in (False, True):
+            dispatch_base = dict(base)
+            if failure:
+                dispatch_base.update({
+                    "status": "FAILED",
+                    "failure": {
+                        "kind": "UNEXPECTED_LOCAL_ERROR",
+                        "error_type": _response_summary_capacity_template(0)["error_code"],
+                    },
+                    "failure_cleanup": {
+                        "status": "DISCONNECT_INTENT", **cleanup_intent_identity(),
+                    },
+                })
+            action_names = (
+                ("failure_cleanup.session_disconnect", "failure_cleanup.session_stop")
+                if failure else ("session.disconnect", "session.stop")
+            )
+            for index, name in enumerate(action_names):
+                stop = name in {"session.stop", "failure_cleanup.session_stop"}
+                request_name = ("failure_" if failure else "") + (
+                    "session_stop" if stop else "session_disconnect"
+                )
+                params = lifecycle_cleanup_params(stop=stop, failure=failure)
+                intent = {
+                    "tool": "operation_call", "params_sha256": sha256_value(params),
+                    "request_id": request_ids[request_name],
+                    "idempotency_key": keys.get(request_name),
+                    "project_id": params["arguments"]["project_id"],
+                    "session_id": params["arguments"]["session_id"],
+                    "plan_run_id": plan["run_id"],
+                }
+                dispatch_base = preflight_initial_stage_dispatch_capacity(
+                    name, intent, base=dispatch_base,
+                )
+                if failure and index == 0:
+                    cleanup = dict(dispatch_base["failure_cleanup"])
+                    cleanup.update({"status": "STOP_INTENT", "worker_retired": True})
+                    dispatch_base["failure_cleanup"] = cleanup
+
+    def preflight_initial_stage_dispatch_capacity(name: str,
+                                                  intent: Mapping[str, Any], *,
+                                                  base: Mapping[str, Any] | None = None
+                                                  ) -> dict[str, Any]:
+        candidate = dict(state.value if base is None else base)
+        actions = candidate.get("actions")
+        if not isinstance(actions, Mapping):
+            raise RunnerError("initial-stage dispatch action state is malformed")
+        actions = dict(actions)
+        candidate["actions"] = actions
+        if not isinstance(candidate.get("project_id"), str):
+            candidate["project_id"] = _response_summary_capacity_template(1022)["project_id"]
+        if not isinstance(candidate.get("session_id"), str):
+            candidate["session_id"] = _response_summary_capacity_template(1023)["session_id"]
+        job_ids = candidate.get("job_ids")
+        if not isinstance(job_ids, list):
+            raise RunnerError("initial-stage dispatch job identity state is malformed")
+        job_ids = list(job_ids)
+        candidate["job_ids"] = job_ids
+        job_index = 4
+        while job_index < W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES:
+            summary = _response_summary_capacity_template(job_index)
+            if summary["job_id"] not in job_ids:
+                break
+            job_index += 1
+        if job_index >= W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES:
+            raise RunnerError("initial-stage dispatch exhausted its bounded job identity templates")
+        summary = _response_summary_capacity_template(job_index)
+        actions[name] = {"status": "RESPONSE_RECORDED", **dict(intent), "response": summary}
+        job_ids.append(summary["job_id"])
+        counters = INITIAL_STAGE_ACTION_COUNTERS.get(name, ())
+        for counter in counters:
+            candidate.setdefault(counter, 0)
+            candidate.setdefault(f"{counter}_possible", 0)
+            candidate[f"{counter}_possible"] = 1
+            candidate[f"{counter}_status"] = "RESPONSE_RECEIVED"
+        if name.startswith("failure_cleanup."):
+            require_initial_stage_cleanup_capacity(candidate)
+        elif name in {"session.disconnect", "session.stop"}:
+            require_initial_stage_cleanup_capacity(
+                candidate, include_failure=False, include_success=True,
+            )
+        else:
+            require_initial_stage_cleanup_capacity(candidate)
+
+        # UNKNOWN bookkeeping duplicates the durable job identity list into
+        # recovery before the read-only query. Prove that copy, its bounded
+        # query-intent record, and the largest bounded query summary also fit
+        # before an operation can dispatch.
+        unknown_candidate = dict(candidate)
+        unknown_actions = dict(actions)
+        unknown_action = dict(unknown_actions[name])
+        unknown_action.update({
+            "status": "UNKNOWN",
+            "exception_type": "X" * W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES,
+            "response_summary_status": "RESPONSE_SUMMARY_EXCEEDS_VALIDATED_BOUND",
+        })
+        unknown_actions[name] = unknown_action
+        unknown_candidate.update({
+            "actions": unknown_actions,
+            "status": "UNKNOWN",
+            "unknown_action": name,
+            "recovery": {
+                "request_id": intent.get("request_id"),
+                "idempotency_key": intent.get("idempotency_key"),
+                "job_ids": list(job_ids),
+                "replay_permitted": False,
+                "cleanup_permitted": False,
+            },
+        })
+        if name.startswith("failure_cleanup."):
+            cleanup_record = unknown_candidate.get("failure_cleanup")
+            cleanup_record = dict(cleanup_record) if isinstance(cleanup_record, Mapping) else {}
+            cleanup_record.update({
+                "status": "UNKNOWN_NO_FURTHER_ACTION",
+                "error_type": "X" * W21_RESPONSE_SUMMARY_TEXT_MAX_UTF8_BYTES,
+            })
+            unknown_candidate["failure_cleanup"] = cleanup_record
+        recovery = dict(unknown_candidate["recovery"])
+        query_text = _response_summary_capacity_template(0)["job_id"]
+        project_text = _response_summary_capacity_template(1022)["project_id"]
+        session_text = _response_summary_capacity_template(1023)["session_id"]
+        recovery["read_only_query"] = {
+            "status": "READ_ONLY_QUERY_INTENT",
+            "operation": "job.status",
+            "action": name,
+            "params_sha256": "f" * 64,
+            "request_id": request_ids.get("unknown_query"),
+            "original_request_id": max(
+                (value for value in request_ids.values() if isinstance(value, str)),
+                key=len, default=None,
+            ),
+            "original_idempotency_key": max(
+                (value for value in keys.values() if isinstance(value, str)),
+                key=len, default=None,
+            ),
+            "original_operation": ("experiment.stage_run"
+                                   if name in {"stage_run", "stage_run_wait"} else name),
+            "original_project_id": project_text,
+            "job_id": query_text,
+            "query_job_id": query_text,
+            "exact_job_identity_confirmed": False,
+            "query_complete": False,
+            "matching_job_rows": [],
+            "match_resolution": "NOT_QUERIED",
+            "response": {
+                **_response_summary_capacity_template(0),
+                "project_id": project_text,
+                "session_id": session_text,
+            },
+        }
+        unknown_candidate["recovery"] = recovery
+        _RunState._serialized_bytes(unknown_candidate)
+        return candidate
     async def query_unknown_once(name: str, request_id: str | None,
                                  response: Mapping[str, Any] | None) -> None:
         """Make one scoped read-only status query; never resubmit the action."""
-        summary = _response_summary(response or {})
+        summary = _response_summary(response or {}, bounded=mode == INITIAL_STAGE_MODE)
         reported_job_id = summary.get("job_id")
         reported_project_id = summary.get("project_id")
         query_target_request_id = request_id
@@ -3192,7 +3930,20 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 query_record["query_complete"] = False
                 query_record["matching_job_rows"] = []
                 query_record["match_resolution"] = "NOT_QUERIED"
-        state.value["recovery"]["read_only_query"] = query_record
+        prior_recovery = state.value.get("recovery")
+        recovery_with_query = dict(prior_recovery) if isinstance(prior_recovery, Mapping) else {}
+        recovery_with_query["read_only_query"] = query_record
+        state.value["recovery"] = recovery_with_query
+        try:
+            _RunState._serialized_bytes(state.value)
+        except (RunnerError, TypeError, ValueError, OverflowError, UnicodeEncodeError):
+            # The already-saved UNKNOWN record is authoritative. Skip this
+            # optional read-only query when its durable intent cannot fit.
+            if prior_recovery is not None:
+                state.value["recovery"] = prior_recovery
+            else:
+                state.value.pop("recovery", None)
+            return
         state.save()
         query_timeout = float(plan.get("budgets", {}).get("ordinary_rpc_wait_seconds", RPC_WAIT_S))
         if deadline is not None:
@@ -3201,14 +3952,35 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             query_record.update({"status": "NOT_RUN_BUDGET_RESERVE", "exception_type": None})
             state.save()
             return
+        query_prior_job_ids = list(state.value.get("job_ids", []))
         try:
             query_response = await client.call("operation_call", params, timeout_s=query_timeout)
         except BaseException as exc:
-            query_record.update({"status": "QUERY_UNKNOWN", "exception_type": type(exc).__name__})
+            query_record.update({"status": "QUERY_UNKNOWN",
+                                 "exception_type": durable_exception_type(exc)})
             state.save()
             return
 
-        query_record["response"] = _response_summary(query_response)
+        try:
+            query_record["response"] = _response_summary(
+                query_response, bounded=mode == INITIAL_STAGE_MODE,
+            )
+        except RunnerError:
+            query_record["status"] = "QUERY_RESPONSE_SUMMARY_REFUSED"
+            query_record["response_summary_status"] = "UNREPRESENTABLE"
+            state.value["recovery"]["job_ids"] = list(state.value.get("job_ids", []))
+            state.save()
+            return
+        if mode == INITIAL_STAGE_MODE:
+            try:
+                query_response_bytes = len(canonical_bytes(query_response))
+            except (TypeError, ValueError, OverflowError, UnicodeEncodeError):
+                query_response_bytes = W21_FIELD_READBACK_MAX_JSON_BYTES + 1
+            if query_response_bytes > W21_FIELD_READBACK_MAX_JSON_BYTES:
+                query_record["status"] = "QUERY_RESPONSE_DETAIL_OMITTED_8_MIB"
+                state.value["recovery"]["job_ids"] = list(state.value.get("job_ids", []))
+                state.save()
+                return
         query_record["status"] = "QUERY_RESPONSE_RECORDED"
         query_data = query_response.get("data")
         if operation == "job.status":
@@ -3456,6 +4228,34 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 if isinstance(job_id, str) and job_id and job_id not in state.value.setdefault("job_ids", []):
                     state.value["job_ids"].append(job_id)
         state.value["recovery"]["job_ids"] = list(state.value.get("job_ids", []))
+        if mode == INITIAL_STAGE_MODE:
+            try:
+                _RunState._serialized_bytes(state.value)
+            except (RunnerError, TypeError, ValueError, OverflowError, UnicodeEncodeError):
+                state.value["job_ids"] = query_prior_job_ids
+                recovery = dict(state.value.get("recovery", {}))
+                compact_record = {
+                    key: query_record[key] for key in (
+                        "operation", "action", "params_sha256", "request_id",
+                        "original_request_id", "original_idempotency_key",
+                        "original_operation", "original_project_id",
+                    ) if key in query_record
+                }
+                if isinstance(query_record.get("response"), Mapping):
+                    compact_record["response"] = query_record["response"]
+                compact_record.update({
+                    "status": "QUERY_RESPONSE_DETAIL_OMITTED_DURABLE_LIMIT",
+                    "response_summary_status": "RECORDED" if "response" in compact_record else "UNAVAILABLE",
+                })
+                recovery["job_ids"] = list(query_prior_job_ids)
+                recovery["read_only_query"] = compact_record
+                state.value["recovery"] = recovery
+                # If even this bounded UNKNOWN record cannot be saved, leave
+                # the earlier durable UNKNOWN/query intent untouched and do not retry.
+                try:
+                    _RunState._serialized_bytes(state.value)
+                except (RunnerError, TypeError, ValueError, OverflowError, UnicodeEncodeError):
+                    return
         state.save()
 
     async def dispatch(name: str, tool: str, params: Mapping[str, Any], *,
@@ -3483,6 +4283,19 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                     idempotency_key = fields["idempotency_key"]
         intent = {"tool": tool, "params_sha256": sha256_value(params),
                   "request_id": request_id, "idempotency_key": idempotency_key}
+        if mode == INITIAL_STAGE_MODE and cleanup_action:
+            cleanup_project_id = (operation_arguments.get("project_id")
+                                  if isinstance(operation_arguments, Mapping) else None)
+            cleanup_session_id = (operation_arguments.get("session_id")
+                                  if isinstance(operation_arguments, Mapping) else None)
+            if (not isinstance(cleanup_project_id, str) or not cleanup_project_id
+                    or not isinstance(cleanup_session_id, str) or not cleanup_session_id
+                    or cleanup_project_id != project_id or cleanup_session_id != session_id):
+                raise RunnerError("initial-stage cleanup parameters lost the exact project/session identity")
+            intent.update({
+                "project_id": cleanup_project_id, "session_id": cleanup_session_id,
+                "plan_run_id": plan["run_id"],
+            })
         if name == "stage_run_wait":
             intent["target_job_id"] = (
                 operation_arguments.get("job_id")
@@ -3552,6 +4365,11 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 record_stage_dispatch(name, "NOT_DISPATCHED_BUDGET")
                 state.save()
                 raise RunnerError(f"{name} server queue+execution budget exceeds the remaining work window")
+        if mode == INITIAL_STAGE_MODE:
+            # Prove that the exact dispatch identity, largest bounded response,
+            # failure cleanup, and UNKNOWN recovery envelopes all fit before
+            # this operation can consume more durable-state capacity.
+            preflight_initial_stage_dispatch_capacity(name, intent)
         state.value["actions"][name] = {"status": "DISPATCH_INTENT", **intent}
         if stage_action:
             record_stage_dispatch(name, "DISPATCH_INTENT", possible=True)
@@ -3579,7 +4397,10 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         try:
             response = await client.call(tool, params, timeout_s=rpc_timeout)
         except BaseException as exc:
-            state.value["actions"][name].update({"status": "UNKNOWN", "exception_type": type(exc).__name__})
+            any_unknown = True
+            state.value["actions"][name].update({
+                "status": "UNKNOWN", "exception_type": durable_exception_type(exc),
+            })
             record_stage_dispatch(name, "UNKNOWN")
             state.value["status"] = "UNKNOWN"
             state.value["unknown_action"] = name
@@ -3587,10 +4408,31 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                                         "idempotency_key": idempotency_key, "job_ids": list(state.value.get("job_ids", [])),
                                         "replay_permitted": False, "cleanup_permitted": False}
             state.save()
-            any_unknown = True
             await query_unknown_once(name, request_id, None)
             raise RunnerError(f"{name} transport outcome is UNKNOWN; original IDs preserved") from None
-        summary = _response_summary(response)
+        unsafe_response_reason = None
+        try:
+            summary = _response_summary(response, bounded=mode == INITIAL_STAGE_MODE)
+        except RunnerError:
+            summary = None
+            unsafe_response_reason = unsafe_response_reason or "RESPONSE_SUMMARY_EXCEEDS_VALIDATED_BOUND"
+        if unsafe_response_reason is not None:
+            any_unknown = True
+            state.value["actions"][name].update({
+                "status": "UNKNOWN", "response_summary_status": unsafe_response_reason,
+            })
+            record_stage_dispatch(name, "UNKNOWN")
+            state.value["status"] = "UNKNOWN"
+            state.value["unknown_action"] = name
+            state.value["recovery"] = {
+                "request_id": request_id, "idempotency_key": idempotency_key,
+                "job_ids": list(state.value.get("job_ids", [])),
+                "replay_permitted": False, "cleanup_permitted": False,
+            }
+            state.save()
+            raise RunnerError(
+                f"{name} response is UNKNOWN because its bounded identity could not be persisted",
+            ) from None
         state.value["actions"][name]["response"] = summary
         job_id = summary.get("job_id")
         unknown_response = (_is_unknown(response)
@@ -3611,8 +4453,8 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             state.value["recovery"] = {"request_id": request_id,
                                         "idempotency_key": idempotency_key, "job_ids": list(state.value["job_ids"]),
                                         "replay_permitted": False, "cleanup_permitted": False}
-            state.save()
             any_unknown = True
+            state.save()
             await query_unknown_once(name, request_id, response)
             raise RunnerError(f"{name} returned UNKNOWN; no later mutation is allowed")
         state.value["actions"][name]["status"] = "RESPONSE_RECORDED"
@@ -3629,7 +4471,10 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         if any(name in existing for name in (
                 "session.disconnect", "session.stop",
                 "failure_cleanup.session_disconnect", "failure_cleanup.session_stop")):
-            state.value["failure_cleanup"] = {"status": "NOT_RETRIED_EXISTING_CLEANUP_INTENT"}
+            state.value["failure_cleanup"] = {
+                "status": "NOT_RETRIED_EXISTING_CLEANUP_INTENT",
+                **(cleanup_intent_identity() if mode == INITIAL_STAGE_MODE else {}),
+            }
             state.save()
             return
         if (not owned_session_verified or not isinstance(project_id, str)
@@ -3638,19 +4483,15 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             state.save()
             return
 
-        cleanup = {"status": "DISCONNECT_INTENT"}
+        cleanup = {
+            "status": "DISCONNECT_INTENT",
+            **(cleanup_intent_identity() if mode == INITIAL_STAGE_MODE else {}),
+        }
         state.value["failure_cleanup"] = cleanup
         state.save()
         try:
             disconnected_response = await dispatch("failure_cleanup.session_disconnect", "operation_call",
-                _operation_params("session.disconnect", {
-                    "project_id": project_id, "session_id": session_id, "retire_worker": True,
-                    "idempotency_key": keys["failure_session_disconnect"],
-                    "request_id": request_ids["failure_session_disconnect"],
-                }, {"project_id": project_id, "session_id": session_id,
-                    "idempotency_key": keys["failure_session_disconnect"],
-                    "request_id": request_ids["failure_session_disconnect"],
-                    "rpc_timeout_s": RPC_WAIT_S}))
+                lifecycle_cleanup_params(stop=False, failure=True))
             disconnected = _assert_success(disconnected_response, "failure cleanup session.disconnect")
             if (disconnected.get("project_id") != project_id
                     or disconnected.get("session_id") != session_id
@@ -3659,15 +4500,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             cleanup.update({"status": "STOP_INTENT", "worker_retired": True})
             state.save()
             stopped_response = await dispatch("failure_cleanup.session_stop", "operation_call",
-                _operation_params("session.stop", {
-                    "project_id": project_id, "session_id": session_id,
-                    "authorization_ref": f"Task-scoped W21 {plan.get('mode', METADATA_MODE)} cleanup {plan['run_id']}",
-                    "idempotency_key": keys["failure_session_stop"],
-                    "request_id": request_ids["failure_session_stop"],
-                }, {"project_id": project_id, "session_id": session_id,
-                    "idempotency_key": keys["failure_session_stop"],
-                    "request_id": request_ids["failure_session_stop"],
-                    "rpc_timeout_s": RPC_WAIT_S}))
+                lifecycle_cleanup_params(stop=True, failure=True))
             stopped = _assert_success(stopped_response, "failure cleanup session.stop")
             if (stopped.get("project_id") != project_id
                     or stopped.get("session_id") != session_id
@@ -3682,7 +4515,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         except Exception as cleanup_error:
             cleanup["status"] = ("UNKNOWN_NO_FURTHER_ACTION" if any_unknown
                                   else "INCOMPLETE_NO_RETRY")
-            cleanup["error_type"] = type(cleanup_error).__name__
+            cleanup["error_type"] = durable_exception_type(cleanup_error)
             state.save()
 
     state.value["status"] = "RUNNING"
@@ -3715,11 +4548,16 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
             create_response, request_id=request_ids["project_create"],
             idempotency_key=keys["project_create"], wait_for_job=wait_for_project_create)
         project_id = project_record.get("project_id")
+        if mode == INITIAL_STAGE_MODE:
+            project_id = _response_summary_text(project_id, "project_id")
         if not isinstance(project_id, str) or not project_id:
             raise RunnerError("project.create omitted its minted project_id")
         if (project_record.get("workspace") != str(project_workspace.resolve())
                 or not project_workspace.is_dir() or project_workspace.is_symlink()):
             raise RunnerError("project.create did not create the exact task-owned workspace")
+        if mode == INITIAL_STAGE_MODE:
+            state.value["project_id"] = project_id
+            state.save()
 
         start_args = {"project_id": project_id, "runtime_id": plan["selected_comsol"]["runtime_id"],
                       "options": {}, "resources": {}, "idempotency_key": keys["session_start"],
@@ -3731,6 +4569,8 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                                "rpc_timeout_s": RPC_WAIT_S}), counted_server_birth=True)
         started = _assert_success(start_response, "session.start")
         session_id = started.get("session_id")
+        if mode == INITIAL_STAGE_MODE:
+            session_id = _response_summary_text(session_id, "session_id")
         endpoint = started.get("endpoint")
         server_identity = started.get("server_process_identity")
         if (started.get("project_id") != project_id or started.get("runtime_id") != plan["selected_comsol"]["runtime_id"]
@@ -3740,6 +4580,10 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 or type(endpoint.get("port")) is not int or not isinstance(server_identity, Mapping)):
             raise RunnerError("session.start did not return an exact owned loopback Server/session identity")
         owned_session_verified = True
+        if mode == INITIAL_STAGE_MODE:
+            state.value["project_id"] = project_id
+            state.value["session_id"] = session_id
+            state.save()
 
         connect_args = {"project_id": project_id, "session_id": session_id,
                         "runtime_id": plan["selected_comsol"]["runtime_id"], "endpoint": dict(endpoint),
@@ -4130,13 +4974,6 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 "cleanup": dict(cleanup),
             })
             status = "SOLVE_READBACK_CAPTURED_ONLY_NOT_ADMISSION"
-            state.value["solve_readback_capture"] = {
-                "status": "CAPTURED", "field_sha256": solve_readback["full_dataset_field_sha256"],
-                "selected_tuple_field_sha256": solve_readback["field_values_sha256"],
-                "tuple": solve_readback["tuple"], "request_id": result_request,
-                "operation_id": result_ticket["operation_id"],
-            }
-            state.save()
         elif mode == INITIAL_STAGE_MODE:
             budgets = plan["budgets"]
             if (budgets.get("study_dispatch") != 1 or budgets.get("solver_dispatch") != 1
@@ -4297,7 +5134,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 "wait_request_id": request_ids["stage_run_wait"] if wait_call_count else None,
                 "wait_response_sha256": sha256_value(wait_response) if wait_response is not None else None,
             }
-            state.value.update({
+            stage_state_update = {
                 "status": "RUNNING",
                 "source_manifest_sha256": plan["source_manifest_sha256"],
                 "stage_run_progress": {
@@ -4316,10 +5153,23 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
                 "stage_run_wait_binding": stage_run_wait_binding,
                 "initial_stage_acceptance": acceptance,
                 "initial_stage_acceptance_sha256": sha256_value(acceptance),
-            })
+            }
+            accepted_state = dict(state.value)
+            accepted_state.update(stage_state_update)
+            # Reserve the accepted state, both actual-identity cleanup paths,
+            # and their UNKNOWN recovery envelopes before committing acceptance.
+            # If they do not fit, leave acceptance uncommitted so deterministic
+            # failure cleanup can proceed from the smaller state.
+            state._serialized_bytes(accepted_state)
+            require_initial_stage_cleanup_capacity(accepted_state, include_success=True)
+            require_initial_stage_cleanup_dispatch_capacity(accepted_state)
+            state.value.update(stage_state_update)
             state.save()
             status = "INITIAL_STAGE_OUTPUT_ACCEPTED_WITHIN_SCOPE"
             compact_terminal = _initial_stage_terminal_evidence_reference(terminal_response, restore=False)
+            compact_terminal = _initial_stage_terminal_acceptance_evidence_reference(
+                compact_terminal, evidence=acceptance["native_evidence"], restore=False,
+            )
             compact_wait = None
             if wait_response is not None:
                 wait_data = dict(wait_response["data"])
@@ -4416,29 +5266,15 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         # Do not issue lifecycle cleanup after any ambiguous operation. The
         # exact public lifecycle routes own quiescence and process retirement.
         check_budget_cleanup()
-        disconnect_args = {"project_id": project_id, "session_id": session_id, "retire_worker": True,
-                           "idempotency_key": keys["session_disconnect"],
-                           "request_id": request_ids["session_disconnect"]}
         disconnect = await dispatch("session.disconnect", "operation_call",
-            _operation_params("session.disconnect", disconnect_args,
-                              {"project_id": project_id, "session_id": session_id,
-                               "idempotency_key": keys["session_disconnect"],
-                               "request_id": request_ids["session_disconnect"],
-                               "rpc_timeout_s": RPC_WAIT_S}))
+            lifecycle_cleanup_params(stop=False, failure=False))
         disconnected = _assert_success(disconnect, "session.disconnect(retire_worker=true)")
         if (disconnected.get("project_id") != project_id or disconnected.get("session_id") != session_id
                 or disconnected.get("worker_handle_preserved") is not False):
             raise RunnerError("session.disconnect did not prove exact Worker retirement")
 
-        stop_ref = f"Task-scoped W21 {mode} cleanup {plan['run_id']}"
-        stop_args = {"project_id": project_id, "session_id": session_id,
-                     "authorization_ref": stop_ref, "idempotency_key": keys["session_stop"],
-                     "request_id": request_ids["session_stop"]}
-        stopped = await dispatch("session.stop", "operation_call", _operation_params(
-            "session.stop", stop_args,
-            {"project_id": project_id, "session_id": session_id,
-             "idempotency_key": keys["session_stop"], "request_id": request_ids["session_stop"],
-             "rpc_timeout_s": RPC_WAIT_S}))
+        stopped = await dispatch("session.stop", "operation_call",
+            lifecycle_cleanup_params(stop=True, failure=False))
         stopped_data = _assert_success(stopped, "session.stop")
         if (stopped_data.get("project_id") != project_id or stopped_data.get("session_id") != session_id
                 or stopped_data.get("state") != "STOPPED" or stopped_data.get("server_stopped") is not True):
@@ -4453,11 +5289,34 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         )
         if mode == INITIAL_STAGE_MODE and len(canonical_bytes(report)) + 1 > W21_FIELD_READBACK_MAX_JSON_BYTES:
             raise RunnerError("initial-stage receipt exceeds its frozen JSON byte limit")
+        solve_capture = None
+        if mode == SOLVE_READBACK_MODE:
+            receipt_bytes = _json_document_bytes(report)
+            if len(receipt_bytes) > W21_FIELD_READBACK_MAX_JSON_BYTES:
+                raise RunnerError("solve-readback receipt exceeds its frozen JSON byte limit")
+            solve_capture = {
+                "status": "CAPTURED", "field_sha256": solve_readback["full_dataset_field_sha256"],
+                "selected_tuple_field_sha256": solve_readback["field_values_sha256"],
+                "tuple": solve_readback["tuple"], "request_id": result_request,
+                "operation_id": result_ticket["operation_id"],
+            }
+            successful_state = dict(state.value)
+            successful_state.update({
+                "status": report["status"],
+                "receipt_path": str(report_path),
+                "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+                "solve_readback_capture": solve_capture,
+            })
+            state._serialized_bytes(successful_state)
         # run_root is derived from the frozen evidence paths, not a caller path.
-        write_json_atomic(report_path, report, compact=mode == INITIAL_STAGE_MODE)
+        receipt_hash = write_json_atomic(
+            report_path, report, compact=mode == INITIAL_STAGE_MODE,
+        )
         state.value["status"] = report["status"]
         state.value["receipt_path"] = str(report_path)
-        state.value["receipt_sha256"] = sha256_file(report_path)
+        state.value["receipt_sha256"] = receipt_hash
+        if solve_capture is not None:
+            state.value["solve_readback_capture"] = solve_capture
         state.save()
         return report
     except RunnerError:
@@ -4471,7 +5330,7 @@ async def run_metadata_protocol(client: _MCPCalls, plan: Mapping[str, Any],
         if not any_unknown:
             state.value["status"] = "FAILED"
             state.value["failure"] = {"kind": "UNEXPECTED_LOCAL_ERROR",
-                                      "error_type": type(exc).__name__}
+                                      "error_type": durable_exception_type(exc)}
             state.save()
             await cleanup_after_deterministic_failure()
         raise RunnerError(f"runner local failure: {type(exc).__name__}; state receipt preserved") from None
@@ -4517,30 +5376,178 @@ def _write_isolation_receipt(path: Path, server_identity: Mapping[str, Any],
     }, "proof_scope": "daemon session.start identity + live Windows PID/birth/loopback listener"})
 
 
+def _read_isolation_receipt_snapshot(path: Path, *, description: str
+                                     ) -> tuple[Any, str, tuple[int, int, int, int, int]]:
+    """Read one bounded isolation receipt and retain its filesystem identity."""
+    try:
+        before = path.lstat()
+    except OSError:
+        raise RunnerError(f"{description} is missing or unreadable") from None
+    if not stat.S_ISREG(before.st_mode):
+        raise RunnerError(f"{description} must be a regular non-symlink file")
+    value, digest = _read_json_receipt(
+        path, description=description, max_bytes=W21_FIELD_READBACK_MAX_JSON_BYTES,
+    )
+    try:
+        after = path.lstat()
+    except OSError:
+        raise RunnerError(f"{description} changed during its bounded read") from None
+    if (not stat.S_ISREG(after.st_mode)
+            or _receipt_file_signature(before) != _receipt_file_signature(after)):
+        raise RunnerError(f"{description} changed during its bounded read")
+    return value, digest, _receipt_file_signature(after)
+
+
+def _isolation_receipt_path_signature(path: Path, *, description: str,
+                                     missing_ok: bool = False
+                                     ) -> tuple[int, int, int, int, int] | None:
+    """Inspect a receipt directory entry without following a final symlink."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise RunnerError(f"{description} is missing") from None
+    except OSError:
+        raise RunnerError(f"{description} is unreadable") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise RunnerError(f"{description} must be a regular non-symlink file")
+    return _receipt_file_signature(info)
+
+
+def _read_stopped_isolation_receipt(path: Path, *, description: str) -> Any:
+    """Read a STOPPED sidecar bound to the original receipt, with legacy support."""
+    source, source_sha256, source_signature = _read_isolation_receipt_snapshot(
+        path, description=description,
+    )
+    if not isinstance(source, dict) or source.get("status") not in ("RUNNING", "STOPPED"):
+        raise RunnerError(f"{description} has an unsupported status or is not an object")
+
+    stopped_path = path.with_name(path.name + ".stopped")
+    observed_stopped_signature = _isolation_receipt_path_signature(
+        stopped_path, description=f"stopped {description}", missing_ok=True,
+    )
+    if observed_stopped_signature is None:
+        # Older runners promoted STOPPED into the original path. Accept that
+        # form only when the sidecar is absent both before and after re-reading.
+        source_again, source_sha256_again, source_signature_again = (
+            _read_isolation_receipt_snapshot(path, description=description)
+        )
+        stopped_signature_again = _isolation_receipt_path_signature(
+            stopped_path, description=f"stopped {description}", missing_ok=True,
+        )
+        if (source_sha256_again != source_sha256
+                or source_signature_again != source_signature
+                or stopped_signature_again is not None):
+            raise RunnerError(f"{description} changed while checking its STOPPED status")
+        if source_again.get("status") != "STOPPED":
+            raise RunnerError(f"{description} is not safely stopped")
+        return source_again
+
+    stopped, stopped_sha256, stopped_signature = _read_isolation_receipt_snapshot(
+        stopped_path, description=f"stopped {description}",
+    )
+    if stopped_signature != observed_stopped_signature:
+        raise RunnerError(f"stopped {description} changed while opening")
+    expected = dict(source)
+    expected["status"] = "STOPPED"
+    expected["source_sha256"] = source_sha256
+    if stopped != expected:
+        raise RunnerError(f"stopped {description} is invalid or bound to different source bytes")
+
+    source_again, source_sha256_again, source_signature_again = (
+        _read_isolation_receipt_snapshot(path, description=description)
+    )
+    stopped_signature_again = _isolation_receipt_path_signature(
+        stopped_path, description=f"stopped {description}",
+    )
+    if (source_sha256_again != source_sha256
+            or source_signature_again != source_signature
+            or source_again != source
+            or stopped_sha256 != hashlib.sha256(_json_document_bytes(expected)).hexdigest()
+            or stopped_signature_again != stopped_signature):
+        raise RunnerError(f"{description} or its STOPPED sidecar changed during validation")
+    return stopped
+
+
 def _mark_isolation_receipt_stopped(path: Path) -> None:
-    if path.is_symlink() or not path.is_file():
-        raise RunnerError("owned Server isolation receipt disappeared before cleanup completion")
-    value = json.loads(path.read_text(encoding="utf-8"))
-    value["status"] = "STOPPED"
-    write_path = path.with_name(path.name + ".stopped")
-    if write_path.exists() or write_path.is_symlink():
+    source, original_sha256, original_signature = _read_isolation_receipt_snapshot(
+        path, description="owned Server isolation receipt",
+    )
+    if (not isinstance(source, dict)
+            or source.get("status") not in ("RUNNING", "STOPPED")):
+        raise RunnerError("owned Server isolation receipt has an unsupported status or is not an object")
+
+    stopped_path = path.with_name(path.name + ".stopped")
+    try:
+        stopped_path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise RunnerError("stopped isolation receipt destination cannot be inspected safely") from None
+    else:
         raise RunnerError("stopped isolation receipt destination already exists")
-    write_path.write_bytes(json.dumps(value, sort_keys=True, indent=2).encode("utf-8") + b"\n")
-    os.replace(write_path, path)
+
+    stopped = dict(source)
+    stopped["status"] = "STOPPED"
+    stopped["source_sha256"] = original_sha256
+    stopped_raw = _json_document_bytes(stopped)
+
+    # Detect source replacement or mutation before publication; the atomic
+    # no-replace publisher then protects an existing sidecar from clobbering.
+    current, current_sha256, current_signature = _read_isolation_receipt_snapshot(
+        path, description="owned Server isolation receipt",
+    )
+    if (current_sha256 != original_sha256
+            or current_signature != original_signature
+            or current != source):
+        raise RunnerError("owned Server isolation receipt changed before STOPPED publication")
+
+    published_sha256 = _publish_receipt_bytes_no_replace(
+        stopped_path, stopped_raw, description="stopped isolation receipt",
+        max_bytes=W21_FIELD_READBACK_MAX_JSON_BYTES,
+        destination_refusal="stopped isolation receipt destination already exists",
+    )
+
+    # Validate the published entry and recheck the source after publication.
+    # No uncoordinated filesystem primitive can atomically compare both paths;
+    # readers therefore repeat this source-hash binding and fail closed if stale.
+    staged, staged_sha256, staged_signature = _read_isolation_receipt_snapshot(
+        stopped_path, description="staged stopped isolation receipt",
+    )
+    source_after, source_after_sha256, source_after_signature = (
+        _read_isolation_receipt_snapshot(path, description="owned Server isolation receipt")
+    )
+    final_stopped_signature = _isolation_receipt_path_signature(
+        stopped_path, description="staged stopped isolation receipt",
+    )
+    expected_sha256 = hashlib.sha256(stopped_raw).hexdigest()
+    if (published_sha256 != expected_sha256
+            or staged_sha256 != expected_sha256
+            or staged != stopped
+            or source_after_sha256 != original_sha256
+            or source_after_signature != original_signature
+            or source_after != source
+            or final_stopped_signature != staged_signature):
+        raise RunnerError(
+            "STOPPED isolation sidecar failed post-publication source binding; "
+            "the original and published sidecar were preserved"
+        )
 
 
 def _load_plan(path: Path, expected: str) -> tuple[dict[str, Any], _RunState]:
-    if path.is_symlink() or not path.is_file():
-        raise RunnerError("freeze plan must be a regular file")
-    plan = json.loads(path.read_text(encoding="utf-8"))
+    plan, _ = _read_json_receipt(path, description="freeze plan receipt")
     if (not isinstance(plan, dict)
             or plan.get("schema") != _mode_schema(plan.get("mode", METADATA_MODE))):
         raise RunnerError("unsupported freeze plan")
     verify_plan(plan, expected_sha256=expected, source_root=Path(plan["source_root"]))
     state_path = path.parent / "state.json"
-    if state_path.is_symlink() or not state_path.is_file():
-        raise RunnerError("prepared state receipt is missing or aliased")
-    state_value = json.loads(state_path.read_text(encoding="utf-8"))
+    state_value, _ = _read_json_receipt(
+        state_path, description="prepared state receipt",
+        max_bytes=W21_DURABLE_STATE_MAX_JSON_BYTES,
+    )
+    if not isinstance(state_value, Mapping):
+        raise RunnerError("prepared state receipt is not an object")
     if state_value.get("freeze_sha256") != expected:
         raise RunnerError("state receipt belongs to a different frozen plan")
     if state_value.get("status") != "PREPARED" or state_value.get("action_history"):
@@ -4576,7 +5583,8 @@ def _process_preflight() -> list[dict[str, Any]]:
     return output
 
 
-async def _execute_stdio(plan: dict[str, Any], state: _RunState) -> dict[str, Any]:
+async def _execute_stdio(plan: dict[str, Any], state: _RunState,
+                         *, plan_path: Path | None = None) -> dict[str, Any]:
     if platform.system() != "Windows":
         raise RunnerError("execute refuses non-Windows hosts before any MCP process is started")
     if os.environ.get("COMSOL_MCP_HOST_CONTROL", "").casefold() not in {"1", "true", "yes"}:
@@ -4610,24 +5618,142 @@ async def _execute_stdio(plan: dict[str, Any], state: _RunState) -> dict[str, An
         "COMSOL_MCP_TRUSTED_CODE": os.environ["COMSOL_MCP_TRUSTED_CODE"],
         "PYTHONPATH": str(source_root), "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
     })
+    freeze_plan_path = Path(os.path.abspath(str(
+        plan_path if plan_path is not None else run_root / "freeze.json"
+    )))
     # The subprocess rehashes the whole frozen source closure before and after
     # imports, then proves that the public stdio server came from this checkout.
-    bootstrap = textwrap.dedent(f"""\
-        import hashlib, json, sys
+    bootstrap = textwrap.dedent("""\
+        import ctypes, hashlib, json, msvcrt, os, stat, sys
+        from ctypes import wintypes
         from pathlib import Path
-        root = Path({str(source_root)!r})
-        plan_path = Path({str(Path(plan['run_root']) / 'freeze.json')!r})
-        plan = json.loads(plan_path.read_text(encoding='utf-8'))
-        def hash_file(relative):
-            digest = hashlib.sha256()
-            with (root / relative).open('rb') as stream:
-                for block in iter(lambda: stream.read(1048576), b''):
+
+        _MAX_PLAN_BYTES = 8 * 1024 * 1024
+
+        def _file_signature(info):
+            return (info.st_dev, info.st_ino, info.st_size,
+                    info.st_mtime_ns, info.st_ctime_ns)
+
+        def _open_no_follow(path):
+            class FileAttributeTagInfo(ctypes.Structure):
+                _fields_ = (("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD))
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            create_file = kernel32.CreateFileW
+            create_file.argtypes = (
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            )
+            create_file.restype = wintypes.HANDLE
+            get_info = kernel32.GetFileInformationByHandleEx
+            get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+            get_info.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = (wintypes.HANDLE,)
+            close_handle.restype = wintypes.BOOL
+
+            handle = create_file(
+                str(path), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x00200000, None,
+            )
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                info = FileAttributeTagInfo()
+                if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if info.FileAttributes & 0x400:
+                    raise OSError("input is a Windows reparse point")
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+                handle = None
+                return fd
+            finally:
+                if handle is not None:
+                    close_handle(handle)
+
+        def _read_plan(path):
+            fd = _open_no_follow(path)
+            try:
+                before = os.fstat(fd)
+                if (not stat.S_ISREG(before.st_mode) or before.st_size < 0
+                        or before.st_size > _MAX_PLAN_BYTES):
+                    raise SystemExit("freeze plan is not a bounded regular file")
+                raw = bytearray()
+                while len(raw) <= _MAX_PLAN_BYTES:
+                    block = os.read(fd, min(1048576, _MAX_PLAN_BYTES + 1 - len(raw)))
+                    if not block:
+                        break
+                    raw.extend(block)
+                after = os.fstat(fd)
+                if (len(raw) > _MAX_PLAN_BYTES or len(raw) != before.st_size
+                        or _file_signature(after) != _file_signature(before)):
+                    raise SystemExit("freeze plan changed during its bounded read")
+                return json.loads(bytes(raw).decode("utf-8"))
+            finally:
+                os.close(fd)
+
+        if len(sys.argv) != 3:
+            raise SystemExit("freeze plan path and expected hash are required")
+        plan = _read_plan(Path(sys.argv[1]))
+        expected_freeze_sha256 = sys.argv[2]
+        if not isinstance(plan, dict):
+            raise SystemExit("freeze plan is not an object")
+        unsigned_plan = dict(plan)
+        observed_freeze_sha256 = unsigned_plan.pop("freeze_sha256", None)
+        encoded_plan = json.dumps(
+            unsigned_plan, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+        if (observed_freeze_sha256 != expected_freeze_sha256
+                or hashlib.sha256(encoded_plan).hexdigest() != expected_freeze_sha256):
+            raise SystemExit("freeze plan hash mismatch")
+
+        root = Path(plan["source_root"])
+        source_manifest = plan["source_manifest"]
+        source_manifest_sha256 = plan["source_manifest_sha256"]
+        if not isinstance(source_manifest, dict):
+            raise SystemExit("frozen source manifest is invalid")
+        encoded_manifest = json.dumps(
+            source_manifest, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+        if hashlib.sha256(encoded_manifest).hexdigest() != source_manifest_sha256:
+            raise SystemExit("frozen source manifest hash mismatch")
+        for name, expected_hash in source_manifest.items():
+            if (not isinstance(name, str) or not name or name.startswith("/")
+                    or chr(92) in name or chr(0) in name
+                    or any(part in ("", ".", "..") or ":" in part for part in name.split("/"))
+                    or not isinstance(expected_hash, str) or len(expected_hash) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_hash)):
+                raise SystemExit("frozen source manifest contains an unsafe entry")
+
+        def _hash_file(relative):
+            path = root.joinpath(*relative.split("/"))
+            fd = _open_no_follow(path)
+            try:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode):
+                    raise SystemExit("frozen source entry is not a regular file")
+                digest = hashlib.sha256()
+                while True:
+                    block = os.read(fd, 1048576)
+                    if not block:
+                        break
                     digest.update(block)
-            return digest.hexdigest()
+                after = os.fstat(fd)
+                if _file_signature(after) != _file_signature(before):
+                    raise SystemExit("frozen source entry changed during hashing")
+                return digest.hexdigest()
+            finally:
+                os.close(fd)
+
+        def hash_file(relative):
+            return _hash_file(relative)
+
         def check_manifest():
-            observed = {{name: hash_file(name) for name in plan['source_manifest']}}
+            observed = {name: hash_file(name) for name in source_manifest}
             encoded = json.dumps(observed, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
-            return observed == plan['source_manifest'] and hashlib.sha256(encoded).hexdigest() == plan['source_manifest_sha256']
+            return observed == source_manifest and hashlib.sha256(encoded).hexdigest() == source_manifest_sha256
+
         if not check_manifest():
             raise SystemExit('frozen source closure changed before stdio import')
         sys.path.insert(0, str(root))
@@ -4640,7 +5766,9 @@ async def _execute_stdio(plan: dict[str, Any], state: _RunState) -> dict[str, An
         server.main()
     """)
     server = StdioServerParameters(
-        command=sys.executable, args=["-B", "-c", bootstrap], env=child_env,
+        command=sys.executable,
+        args=["-B", "-c", bootstrap, str(freeze_plan_path), str(plan["freeze_sha256"])],
+        env=child_env,
         cwd=str(source_root),
     )
     async with stdio_client(server) as (read, write):
@@ -4692,8 +5820,9 @@ def main(argv: list[str] | None = None) -> int:
                              probe_table_id=args.probe_table_id,
                              field_readback_profile=args.field_readback_profile)
         else:
-            plan, state = _load_plan(args.plan, args.freeze_sha256)
-            result = asyncio.run(_execute_stdio(plan, state))
+            plan_path = args.plan.absolute()
+            plan, state = _load_plan(plan_path, args.freeze_sha256)
+            result = asyncio.run(_execute_stdio(plan, state, plan_path=plan_path))
         print(json.dumps({key: value for key, value in result.items()
                           if key not in {"plan", "probe_readback", "fixture_readback", "solve_readback"}},
                          ensure_ascii=False, sort_keys=True, allow_nan=False))

@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from tests.w21_initial_stage_fixture import build_initial_stage_fixture
-from comsol_mcp._execution_contract import model_ref_from_mapping
+from comsol_mcp import _w21_execution as execution
+from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal, model_ref_from_mapping
 from comsol_mcp._w21_stage_backend import validate_initial_output_acceptance
 
 
@@ -352,11 +353,16 @@ def test_initial_acceptance_rejects_tampered_model_label_auxiliary_evidence(tmp_
         value["daemon"].close()
 
 
+# The identity checks add Worker events to the real transcript. Keep the
+# padded snapshot above that transcript and below two pages' 2000-event bound.
+_PAGINATED_EVENT_TOTAL = 1801
+
+
 def test_initial_stage_snapshot_page_limit_blocks_acceptance(tmp_path, monkeypatch):
     import comsol_mcp._operation_store as operation_store
 
     monkeypatch.setattr(operation_store, "JOB_EVENT_SNAPSHOT_MAX_PAGES", 1)
-    value = build_initial_stage_fixture(tmp_path, runner_profile=True, event_padding_total=1101)
+    value = build_initial_stage_fixture(tmp_path, runner_profile=True, event_padding_total=_PAGINATED_EVENT_TOTAL)
     try:
         result = value["result"]
         assert result is not None and result["success"] is False
@@ -367,7 +373,7 @@ def test_initial_stage_snapshot_page_limit_blocks_acceptance(tmp_path, monkeypat
         collection = output["worker_event_collection"]
         assert collection["status"] == "INCOMPLETE"
         assert collection["complete"] is False
-        assert collection["expected_event_count"] == 1101
+        assert collection["expected_event_count"] == _PAGINATED_EVENT_TOTAL
         assert collection["expected_page_count"] == 2
         assert collection["max_page_count"] == 1
         assert collection["fetched_event_count"] == 0
@@ -396,7 +402,7 @@ def test_initial_acceptance_collects_complete_job_snapshot_above_1000(tmp_path, 
         return original_validator(evidence, **kwargs)
 
     monkeypatch.setattr(stage_backend, "validate_initial_output_acceptance", capture_validation)
-    value = build_initial_stage_fixture(tmp_path, runner_profile=True, event_padding_total=1101)
+    value = build_initial_stage_fixture(tmp_path, runner_profile=True, event_padding_total=_PAGINATED_EVENT_TOTAL)
     try:
         assert value["event_padding_receipt"] is not None, {
             "event_padding_reads": value.get("event_padding_reads"),
@@ -406,7 +412,7 @@ def test_initial_acceptance_collects_complete_job_snapshot_above_1000(tmp_path, 
         }
         padding = value["event_padding_receipt"]
         assert padding["original_event_count"] < padding["final_event_count"]
-        assert padding["final_event_count"] == 1101
+        assert padding["final_event_count"] == _PAGINATED_EVENT_TOTAL
         assert padding["all_original_worker_events_precede_padding"] is True
         # Controller validation and the store's transactional finalization
         # independently validate the same frozen evidence payload.
@@ -433,9 +439,9 @@ def test_initial_acceptance_collects_complete_job_snapshot_above_1000(tmp_path, 
         }
         proof = value["result"]["data"]["initial_output_acceptance"]["native_evidence"]
         assert proof["worker_event_collection"]["complete"] is True
-        assert proof["worker_event_collection"]["expected_event_count"] == 1101
-        assert proof["worker_event_collection"]["fetched_event_count"] == 1101
-        assert len(proof["job_event_rows"]) == 1101
+        assert proof["worker_event_collection"]["expected_event_count"] == _PAGINATED_EVENT_TOTAL
+        assert proof["worker_event_collection"]["fetched_event_count"] == _PAGINATED_EVENT_TOTAL
+        assert len(proof["job_event_rows"]) == _PAGINATED_EVENT_TOTAL
         assert len(proof["worker_event_rows"]) == padding["original_worker_request_event_count"]
 
         def invoke(candidate):
@@ -993,3 +999,23 @@ def test_initial_artifact_bytes_changed_after_first_hash_remain_unknown(tmp_path
         assert sum(row.get("method") == "save" for row in calls) == 1
     finally:
         value["daemon"].close()
+
+
+@pytest.mark.parametrize("arguments", [
+    {"unexpected_key": 1},
+    "not-a-mapping",
+    {"source": {}, "target": {}, "mapping": {}},
+])
+def test_experiment_state_map_normalization_refusal_is_typed_without_name_error(arguments):
+    # op_experiment_state_map catches the normalization contract error in an
+    # `except ExecutionContractError` clause; an unresolved name there would
+    # surface as NameError instead of the typed pre-write refusal.
+    with pytest.raises(PreWriteRefusal) as caught:
+        execution.op_experiment_state_map(object(), "model-a", arguments)
+    error = caught.value
+    assert type(error) is PreWriteRefusal
+    assert error.code == "INVALID_REQUEST"
+    assert error.safe_retry is True
+    assert error.stage == "validation"
+    assert isinstance(error.__cause__, ExecutionContractError)
+    assert error.__cause__.code == "INVALID_REQUEST"

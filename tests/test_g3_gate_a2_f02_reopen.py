@@ -62,6 +62,27 @@ class FakeDatasetList:
         return self.get(tag)
 
 
+class FakeSolutionFeature:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+
+class FakeSolutionList:
+    def __init__(self, solutions: dict[str, FakeSolutionFeature]) -> None:
+        self.solutions = solutions
+
+    def tags(self) -> list[str]:
+        return list(self.solutions.keys())
+
+    def get(self, tag: str) -> FakeSolutionFeature:
+        if tag not in self.solutions:
+            raise KeyError(f"Solution {tag} not found")
+        return self.solutions[tag]
+
+    def __call__(self, tag: str | None = None) -> Any:
+        return self if tag is None else self.get(tag)
+
+
 class FakeNumericalFeature:
     def __init__(self, owner: FakeNumericalList, tag: str, ftype: str) -> None:
         self.owner = owner
@@ -73,6 +94,16 @@ class FakeNumericalFeature:
     def set(self, key: str, value: Any) -> None:
         self.props[key] = value
 
+    def getString(self, prop: str) -> Any:
+        if prop == "data":
+            mode = self.owner.model.data_readback_mode
+            if mode == "missing":
+                return None
+            if mode == "mismatch":
+                return "dset_other"
+        value = self.props.get(prop, "")
+        return value if isinstance(value, str) else ""
+
     def run(self) -> None:
         self.ran = True
 
@@ -80,6 +111,9 @@ class FakeNumericalFeature:
         return False
 
     def getReal(self) -> Any:
+        self.owner.model.real_reads += 1
+        if self.owner.model.evaluation_error is not None:
+            raise self.owner.model.evaluation_error
         expr = self.props.get("expr", [""])[0]
         # Look up stored solution table in the model
         model = self.owner.model
@@ -99,6 +133,11 @@ class FakeNumericalList:
     def tags(self) -> list[str]:
         return list(self.features.keys())
 
+    def get(self, tag: str) -> FakeNumericalFeature:
+        if tag not in self.features:
+            raise KeyError(f"Numerical feature {tag} not found")
+        return self.features[tag]
+
     def create(self, tag: str, ftype: str) -> FakeNumericalFeature:
         feat = FakeNumericalFeature(self, tag, ftype)
         self.features[tag] = feat
@@ -106,6 +145,24 @@ class FakeNumericalList:
 
     def remove(self, tag: str) -> None:
         self.features.pop(tag, None)
+
+    def remove_if_same_entity(self, tag: str, expected: FakeNumericalFeature) -> dict[str, Any]:
+        # This collection is an isolated, single-actor test double. Its
+        # identity comparison and deletion model the server-authoritative CAS
+        # receipt; they are not evidence of native COMSOL behavior.
+        current = self.features.get(tag)
+        status = "missing" if current is None else (
+            "removed" if current is expected else "identity_mismatch"
+        )
+        if status == "removed":
+            del self.features[tag]
+        removed = status == "removed"
+        return {
+            "tag": tag, "status": status, "authoritative": True, "atomic": True,
+            "matched_expected": removed, "verified_removed": removed,
+            "actor_scope": "all_competing_server_actors",
+            "authority_id": "isolated-reopen-test-collection", "fence_token": tag,
+        }
 
     def __call__(self, tag: str | None = None) -> Any:
         if tag is None:
@@ -124,8 +181,8 @@ class FakeResults:
             return self._numerical
         return self._numerical(tag)
 
-    def dataset(self) -> FakeDatasetList:
-        return self._datasets
+    def dataset(self, tag: str | None = None) -> Any:
+        return self._datasets if tag is None else self._datasets.get(tag)
 
 
 class FakeReopenModel:
@@ -139,23 +196,26 @@ class FakeReopenModel:
         datasets: dict[str, FakeDatasetFeature] | None = None,
         derived_values: list[str] | None = None,
         solver_settings: dict[str, Any] | None = None,
+        data_readback_mode: str = "persist",
+        evaluation_error: BaseException | None = None,
     ) -> None:
         self.sha256 = sha256
         self.stored_solutions = stored_solutions
         self.dataset_dict = datasets or {"dset1": FakeDatasetFeature("dset1", "Solution", "sol1")}
         self.derived_values = derived_values if derived_values is not None else ["tbl1", "eval1"]
         self.solver_settings = solver_settings or {"maxiter": 50, "rtol": 1e-6}
+        self.data_readback_mode = data_readback_mode
+        self.evaluation_error = evaluation_error
+        self.real_reads = 0
+        self._solutions = FakeSolutionList({"sol1": FakeSolutionFeature("sol1")})
         self.java = self
         self._results = FakeResults(self)
 
     def result(self) -> FakeResults:
         return self._results
 
-    def sol(self) -> Any:
-        class FakeSolCollection:
-            def tags(self_inner) -> list[str]:
-                return ["sol1"]
-        return FakeSolCollection()
+    def sol(self, tag: str | None = None) -> Any:
+        return self._solutions if tag is None else self._solutions.get(tag)
 
     def param(self) -> Any:
         class FakeParam:
@@ -177,6 +237,12 @@ class FakeReopenModel:
 
 
 from comsol_mcp._gate_a_reopen import verify_reopen, ReopenVerificationError
+from comsol_mcp._model_ops import (
+    EvaluationBindingError,
+    EvaluationFeatureIdentityError,
+    EvaluationStateUnknownError,
+    NumericalCleanupError,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +430,310 @@ def test_negative_control_wrong_dataset_detected():
     with pytest.raises(ReopenVerificationError) as exc_info:
         verify_reopen(model, receipt)
     assert exc_info.value.code == "DATASET_NOT_FOUND"
+
+
+@pytest.mark.parametrize("readback_mode", ["missing", "mismatch", "method_missing"])
+def test_reopen_evaluation_rejects_unverified_dataset_readback(readback_mode: str, monkeypatch):
+    """The real reopen evaluator must retain the dataset binding guard."""
+    if readback_mode == "method_missing":
+        monkeypatch.setattr(FakeNumericalFeature, "getString", None)
+    model = FakeReopenModel(
+        sha256="binding_sha",
+        stored_solutions={"T_x025": [[308.15]]},
+        data_readback_mode=readback_mode,
+    )
+    receipt = {
+        "model_sha256": "binding_sha",
+        "dataset": "dset1",
+        "solution": "sol1",
+        "expectations": {"T_x025": {"expected": 308.15, "tolerance": 1e-3}},
+    }
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt)
+
+    assert exc_info.value.code == "DATASET_BINDING_INCOMPLETE"
+    assert isinstance(exc_info.value.__cause__, EvaluationBindingError)
+    assert exc_info.value.as_dict()["status"] == "FAIL"
+    assert model.real_reads == 0
+
+
+def test_reopen_evaluator_preserves_unknown_through_numerical_cleanup_wrapper():
+    """A Worker UNKNOWN wrapped by temporary-node cleanup stays non-retryable UNKNOWN."""
+    model = FakeReopenModel(
+        sha256="unknown_sha",
+        stored_solutions={"T_x025": [[308.15]]},
+        evaluation_error=EvaluationStateUnknownError("Worker reply was unresolved"),
+    )
+    receipt = {
+        "model_sha256": "unknown_sha",
+        "dataset": "dset1",
+        "solution": "sol1",
+        "expectations": {"T_x025": {"expected": 308.15, "tolerance": 1e-3}},
+    }
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt)
+
+    assert exc_info.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+    assert isinstance(exc_info.value.__cause__.__cause__, EvaluationStateUnknownError)
+    error_payload = exc_info.value.as_dict()
+    assert error_payload["status"] == "UNKNOWN"
+    assert error_payload["execution_state_unknown"] is True
+    assert error_payload["safe_retry"] is False
+
+
+def test_reopen_maps_ambiguous_dispatched_cleanup_to_execution_state_unknown(monkeypatch):
+    """A CAS that mutates but loses its receipt must not become an ordinary cleanup failure."""
+    model = FakeReopenModel(
+        sha256="ambiguous_cleanup_sha",
+        stored_solutions={"T": [[1.0]]},
+    )
+    original_remove = FakeNumericalList.remove_if_same_entity
+    dispatches = []
+
+    def mutate_then_drop_receipt(collection, tag, expected):
+        dispatches.append(tag)
+        original_remove(collection, tag, expected)
+        return None
+
+    monkeypatch.setattr(FakeNumericalList, "remove_if_same_entity", mutate_then_drop_receipt)
+    receipt = {
+        "model_sha256": "ambiguous_cleanup_sha",
+        "dataset": "dset1",
+        "solution": "sol1",
+        "expectations": {"T": {"expected": 1.0, "tolerance": 0.1}},
+    }
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt)
+
+    assert exc_info.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert isinstance(exc_info.value.__cause__, EvaluationStateUnknownError)
+    error_payload = exc_info.value.as_dict()
+    assert error_payload["status"] == "UNKNOWN"
+    assert error_payload["execution_state_unknown"] is True
+    assert error_payload["safe_retry"] is False
+    assert len(dispatches) == 1
+    assert dispatches[0] not in model._results._numerical.features
+    assert model.real_reads == 1
+
+
+def test_reopen_classifies_temporary_feature_identity_drift_as_identity_failure(monkeypatch):
+    """A same-tag numerical feature replacement is not a dataset binding failure."""
+    model = FakeReopenModel(sha256="identity_sha", stored_solutions={"T": [[1.0]]})
+    original_get_real = FakeNumericalFeature.getReal
+
+    def get_real_then_replace(feature: FakeNumericalFeature) -> Any:
+        value = original_get_real(feature)
+        feature.owner.features[feature.tag] = FakeNumericalFeature(
+            feature.owner, feature.tag, feature.ftype
+        )
+        return value
+
+    monkeypatch.setattr(FakeNumericalFeature, "getReal", get_real_then_replace)
+    receipt = {
+        "model_sha256": "identity_sha",
+        "dataset": "dset1",
+        "solution": "sol1",
+        "expectations": {"T": {"expected": 1.0, "tolerance": 0.1}},
+    }
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt)
+
+    assert exc_info.value.code == "TEMPORARY_FEATURE_IDENTITY_FAILED"
+    assert exc_info.value.as_dict()["status"] == "FAIL"
+    assert exc_info.value.details["cleanup_error_type"] == "NumericalCleanupError"
+    assert exc_info.value.details["feature_identity_error_type"] == "EvaluationFeatureIdentityError"
+    assert exc_info.value.details["binding_error_type"] == "EvaluationFeatureIdentityError"
+    assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+    assert isinstance(exc_info.value.__cause__.__cause__, EvaluationFeatureIdentityError)
+
+
+def test_reopen_classifies_transient_feature_drift_even_when_cleanup_succeeds(monkeypatch):
+    model = FakeReopenModel(sha256="restored", stored_solutions={"T": [[1.0]]})
+    old_get_real = FakeNumericalFeature.getReal
+    old_numerical = FakeResults.numerical
+    replaced: dict[str, Any] = {}
+
+    def get_real_then_swap(feature: FakeNumericalFeature) -> Any:
+        value = old_get_real(feature)
+        other = FakeNumericalFeature(feature.owner, feature.tag, feature.ftype)
+        replaced.update(original=feature, replacement=other)
+        feature.owner.features[feature.tag] = other
+        return value
+
+    def observe_then_restore(results: FakeResults, tag: str | None = None) -> Any:
+        current = old_numerical(results, tag)
+        if tag is not None and current is replaced.get("replacement") and current is not None:
+            results._numerical.features[tag] = replaced["original"]
+        return current
+
+    monkeypatch.setattr(FakeNumericalFeature, "getReal", get_real_then_swap)
+    monkeypatch.setattr(FakeResults, "numerical", observe_then_restore)
+    receipt = {"model_sha256": "restored", "dataset": "dset1", "solution": "sol1",
+               "expectations": {"T": {"expected": 1.0, "tolerance": 0.1}}}
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt)
+    assert replaced
+    assert exc_info.value.code == "TEMPORARY_FEATURE_IDENTITY_FAILED"
+    assert exc_info.value.details["cleanup_error_type"] is None
+    assert exc_info.value.details["feature_identity_error_type"] == "EvaluationFeatureIdentityError"
+    assert not model._results._numerical.features
+
+
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_code"),
+    [
+        ("binding", "DATASET_BINDING_INCOMPLETE"),
+        ("cleanup", "TEMPORARY_FEATURE_CLEANUP_FAILED"),
+        ("feature", "TEMPORARY_FEATURE_IDENTITY_FAILED"),
+        ("feature_wrapped", "TEMPORARY_FEATURE_IDENTITY_FAILED"),
+        ("unrelated", "EVALUATION_FAILED"),
+    ],
+)
+def test_reopen_evaluation_exception_keeps_binding_and_cleanup_categories(
+    failure_kind: str, expected_code: str
+):
+    model = FakeReopenModel(sha256="sha", stored_solutions={"T": [[1.0]]})
+    receipt = {"expectations": {"T": {"expected": 1.0, "tolerance": 0.1}}}
+
+    def evaluator(_model: Any, _expr: str) -> Any:
+        if failure_kind == "binding":
+            raise EvaluationBindingError("binding readback failed")
+        if failure_kind == "feature":
+            raise EvaluationFeatureIdentityError("temporary feature identity changed")
+        if failure_kind == "feature_wrapped":
+            try:
+                raise EvaluationBindingError("binding readback failed")
+            except EvaluationBindingError as binding_exc:
+                try:
+                    raise EvaluationFeatureIdentityError(
+                        "temporary feature identity changed"
+                    ) from binding_exc
+                except EvaluationFeatureIdentityError as feature_exc:
+                    raise NumericalCleanupError("cleanup failed") from feature_exc
+        if failure_kind == "cleanup":
+            try:
+                raise EvaluationBindingError("binding readback failed")
+            except EvaluationBindingError as exc:
+                raise NumericalCleanupError("cleanup failed") from exc
+        raise RuntimeError("evaluation failed for an unrelated reason")
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt, evaluator=evaluator)
+    assert exc_info.value.code == expected_code
+    assert exc_info.value.as_dict()["status"] == "FAIL"
+    if failure_kind == "cleanup":
+        assert exc_info.value.details["cleanup_error_type"] == "NumericalCleanupError"
+        assert exc_info.value.details["binding_error_type"] == "EvaluationBindingError"
+        assert exc_info.value.details["feature_identity_error_type"] is None
+        assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+    elif failure_kind == "feature":
+        assert exc_info.value.details["cleanup_error_type"] is None
+        assert exc_info.value.details["feature_identity_error_type"] == "EvaluationFeatureIdentityError"
+        assert exc_info.value.details["binding_error_type"] == "EvaluationFeatureIdentityError"
+        assert isinstance(exc_info.value.__cause__, EvaluationFeatureIdentityError)
+    elif failure_kind == "feature_wrapped":
+        assert exc_info.value.details["cleanup_error_type"] == "NumericalCleanupError"
+        assert exc_info.value.details["feature_identity_error_type"] == "EvaluationFeatureIdentityError"
+        assert exc_info.value.details["binding_error_type"] == "EvaluationFeatureIdentityError"
+        assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+        assert isinstance(exc_info.value.__cause__.__cause__, EvaluationFeatureIdentityError)
+        assert isinstance(exc_info.value.__cause__.__cause__.__cause__, EvaluationBindingError)
+    elif failure_kind == "binding":
+        assert exc_info.value.details["cause_type"] == "EvaluationBindingError"
+        assert isinstance(exc_info.value.__cause__, EvaluationBindingError)
+    else:
+        assert exc_info.value.details["error"] == "evaluation failed for an unrelated reason"
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+
+
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_code"),
+    [
+        ("identity", "TEMPORARY_FEATURE_IDENTITY_FAILED"),
+        ("cleanup", "TEMPORARY_FEATURE_CLEANUP_FAILED"),
+        ("unknown", "EXECUTION_STATE_UNKNOWN"),
+    ],
+)
+def test_reopen_maps_identity_cleanup_and_unknown_priority(failure_kind: str, expected_code: str):
+    model = FakeReopenModel(sha256="mapping_sha", stored_solutions={"T": [[1.0]]})
+    receipt = {"expectations": {"T": {"expected": 1.0, "tolerance": 0.1}}}
+
+    def evaluator(_model: Any, _expr: str) -> Any:
+        if failure_kind == "identity":
+            identity = EvaluationFeatureIdentityError("same-tag feature identity changed")
+            raise NumericalCleanupError("replacement cleanup failed") from identity
+        if failure_kind == "cleanup":
+            binding = EvaluationBindingError("ordinary result binding failed")
+            raise NumericalCleanupError("ordinary cleanup failed") from binding
+        unknown = EvaluationStateUnknownError("Worker execution outcome is unknown")
+        binding = EvaluationBindingError("binding could not be confirmed")
+        identity = EvaluationFeatureIdentityError("same-tag feature identity changed")
+        identity.__cause__ = binding
+        binding.__cause__ = unknown
+        raise NumericalCleanupError("cleanup failed with unresolved execution") from identity
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt, evaluator=evaluator)
+
+    assert exc_info.value.code == expected_code
+    if failure_kind == "identity":
+        assert exc_info.value.as_dict()["status"] == "FAIL"
+        assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+        assert isinstance(exc_info.value.__cause__.__cause__, EvaluationFeatureIdentityError)
+    elif failure_kind == "cleanup":
+        assert exc_info.value.as_dict()["status"] == "FAIL"
+        assert exc_info.value.details["feature_identity_error_type"] is None
+        assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+        assert isinstance(exc_info.value.__cause__.__cause__, EvaluationBindingError)
+    else:
+        payload = exc_info.value.as_dict()
+        assert payload["status"] == "UNKNOWN"
+        assert payload["execution_state_unknown"] is True
+        assert payload["safe_retry"] is False
+        assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+        assert isinstance(exc_info.value.__cause__.__cause__, EvaluationFeatureIdentityError)
+
+
+def test_reopen_unknown_state_has_priority_over_identity_cleanup_and_binding_errors():
+    """Unknown execution state remains non-retryable through every classifier layer."""
+    model = FakeReopenModel(sha256="unknown_priority_sha", stored_solutions={"T": [[1.0]]})
+    receipt = {"expectations": {"T": {"expected": 1.0, "tolerance": 0.1}}}
+
+    def evaluator(_model: Any, _expr: str) -> Any:
+        try:
+            raise EvaluationStateUnknownError("Worker reply was unresolved")
+        except EvaluationStateUnknownError as unknown_exc:
+            try:
+                raise EvaluationBindingError("binding could not be confirmed") from unknown_exc
+            except EvaluationBindingError as binding_exc:
+                try:
+                    raise EvaluationFeatureIdentityError(
+                        "temporary feature identity changed"
+                    ) from binding_exc
+                except EvaluationFeatureIdentityError as feature_exc:
+                    raise NumericalCleanupError("temporary feature cleanup failed") from feature_exc
+
+    with pytest.raises(ReopenVerificationError) as exc_info:
+        verify_reopen(model, receipt, evaluator=evaluator)
+
+    assert exc_info.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert isinstance(exc_info.value.__cause__, NumericalCleanupError)
+    assert isinstance(exc_info.value.__cause__.__cause__, EvaluationFeatureIdentityError)
+    assert isinstance(
+        exc_info.value.__cause__.__cause__.__cause__, EvaluationBindingError
+    )
+    assert isinstance(
+        exc_info.value.__cause__.__cause__.__cause__.__cause__, EvaluationStateUnknownError
+    )
+    error_payload = exc_info.value.as_dict()
+    assert error_payload["status"] == "UNKNOWN"
+    assert error_payload["execution_state_unknown"] is True
+    assert error_payload["safe_retry"] is False
 
 
 

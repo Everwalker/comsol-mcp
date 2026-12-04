@@ -26,12 +26,16 @@ class ReopenVerificationError(Exception):
         self.details = details or {}
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "status": "FAIL",
+        payload = {
+            "status": "UNKNOWN" if self.code == "EXECUTION_STATE_UNKNOWN" else "FAIL",
             "error_code": self.code,
             "message": self.message,
             "details": self.details,
         }
+        if self.code == "EXECUTION_STATE_UNKNOWN":
+            payload["execution_state_unknown"] = True
+            payload["safe_retry"] = False
+        return payload
 
 
 def _sha256(path: Path) -> str:
@@ -253,8 +257,86 @@ def verify_reopen(
         try:
             raw_res = eval_fn(model, expr)
         except Exception as exc:
+            from comsol_mcp._model_ops import (
+                EvaluationBindingError,
+                EvaluationFeatureIdentityError,
+                NumericalCleanupError,
+                _worker_failure_is_unknown,
+            )
+
+            if _worker_failure_is_unknown(exc):
+                raise ReopenVerificationError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    f"Evaluation of stored solution expression {expr!r} ended in an unknown execution state: {exc}",
+                    {
+                        "expression": expr,
+                        "error": str(exc),
+                        "cause_type": type(exc).__name__,
+                        "execution_state_unknown": True,
+                        "safe_retry": False,
+                    },
+                ) from exc
+            # A cleanup failure can wrap a binding refusal, for example when a
+            # temporary numerical feature is replaced during the read. Preserve
+            # that higher-level identity/cleanup diagnosis before considering
+            # the nested binding error.
+            cause: BaseException | None = exc
+            seen: set[int] = set()
+            cleanup_failure: NumericalCleanupError | None = None
+            feature_failure: EvaluationFeatureIdentityError | None = None
+            binding_failure: EvaluationBindingError | None = None
+            while cause is not None and id(cause) not in seen:
+                seen.add(id(cause))
+                if cleanup_failure is None and isinstance(cause, NumericalCleanupError):
+                    cleanup_failure = cause
+                if feature_failure is None and isinstance(cause, EvaluationFeatureIdentityError):
+                    feature_failure = cause
+                if binding_failure is None and isinstance(cause, EvaluationBindingError):
+                    binding_failure = cause
+                cause = cause.__cause__
+            if cleanup_failure is not None or feature_failure is not None:
+                if feature_failure is not None:
+                    failure_code = "TEMPORARY_FEATURE_IDENTITY_FAILED"
+                    failure_message = (
+                        f"Could not establish temporary numerical feature identity "
+                        f"for expression {expr!r}: {exc}"
+                    )
+                else:
+                    failure_code = "TEMPORARY_FEATURE_CLEANUP_FAILED"
+                    failure_message = (
+                        f"Could not clean up the temporary numerical feature "
+                        f"for expression {expr!r}: {exc}"
+                    )
+                raise ReopenVerificationError(
+                    failure_code,
+                    failure_message,
+                    {
+                        "expression": expr,
+                        "error": str(exc),
+                        "cause_type": type(exc).__name__,
+                        "cleanup_error_type": (
+                            type(cleanup_failure).__name__ if cleanup_failure is not None else None
+                        ),
+                        "feature_identity_error_type": (
+                            type(feature_failure).__name__ if feature_failure is not None else None
+                        ),
+                        "binding_error_type": (
+                            type(binding_failure).__name__ if binding_failure is not None else None
+                        ),
+                    },
+                ) from exc
+            if binding_failure is not None:
+                raise ReopenVerificationError(
+                    "DATASET_BINDING_INCOMPLETE",
+                    f"Could not verify the stored solution binding for expression {expr!r}: {exc}",
+                    {
+                        "expression": expr,
+                        "error": str(exc),
+                        "cause_type": type(exc).__name__,
+                    },
+                ) from exc
             raise ReopenVerificationError(
-                "SOLUTION_CLEARED_OR_EMPTY",
+                "EVALUATION_FAILED",
                 f"Failed to evaluate stored solution expression {expr!r}: {exc}",
                 {"expression": expr, "error": str(exc)},
             ) from exc

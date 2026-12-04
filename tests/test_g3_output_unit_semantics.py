@@ -17,6 +17,11 @@ from tests.test_g3_w17 import FList, FWiredTree
 
 
 EXPRESSION = "unfamiliar_output_field"
+_API_ONLY_NUMERICAL_TYPES = {"Eval", "Global", "Interp"}
+
+
+def _is_api_only_numerical_feature(node: Any) -> bool:
+    return getattr(node, "type_id", None) in _API_ONLY_NUMERICAL_TYPES
 
 
 def _tree(tmp_path: Path, *, real=None, imag=None):
@@ -31,7 +36,9 @@ def _tree(tmp_path: Path, *, real=None, imag=None):
         node = original(tag, *args)
         if tag.endswith(("_meas", "_selmeasure")):
             # Inert native integral-of-1/weight leaf, distinct from the field.
-            node.real_data, node.imag_data, node.is_complex_flag = 2.0, None, False
+            getter = tree.solution_info.getSolnum
+            count = len(getter(1, True)) if callable(getter) else 1
+            node.real_data, node.imag_data, node.is_complex_flag = [[2.0] * count], None, False
         created.append(node)
         return node
 
@@ -61,7 +68,7 @@ def _assert_unmapped_solution_refusal(action, tree, created):
 
 def _assert_native_unit_readbacks(result, created, expected_native, *, role="primary"):
     """Check the final observation and binding snapshots around both components."""
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 5
+    assert created[0].calls.count(("getStringArray", ("unit",))) == 6
     assert result["native_expression_units"] == expected_native
 
     observation = result["expression_unit_observation"]
@@ -76,7 +83,8 @@ def _assert_native_unit_readbacks(result, created, expected_native, *, role="pri
     )
     reads = [row for row in evidence["readbacks"] if row["role"] == role]
     assert [row["stage"] for row in reads] == [
-        "before_run", "before_payload_read", "before_secondary_payload_read", "after_payload_read",
+        "before_run", "before_payload_read", "before_primary_payload_read",
+        "before_secondary_payload_read", "after_payload_read",
     ]
     assert all(row["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING" for row in reads)
     assert all(row["same_native_feature_pre_post"] is True for row in reads[1:])
@@ -319,7 +327,7 @@ def test_count_only_single_value_without_fieldarray_keeps_budget_and_output_unit
             rows = list(csv.DictReader(handle))
         assert len(rows) == 1 and rows[0]["unit"] == "rad"
         assert float(rows[0]["real"]) == pytest.approx(math.atan2(4, 3))
-        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 5
+        assert nodes[0].calls.count(("getStringArray", ("unit",))) == 6
     else:
         evaluation = dispatch("result.evaluate", worker, "Model", {"spec": _spec(storage=storage)})
         assert evaluation["field_array"] is None
@@ -447,12 +455,10 @@ def _post_phase_tree(tmp_path, branch, *, measure=2.0, binding=True, points=2):
     def factory(tag, *args):
         node = original(tag, *args)
         is_measure = tag.endswith("_meas")
-        if is_measure:
-            node.real_data = measure
         if branch == "point":
+            # EvalPoint rows are points; each row carries solution columns.
             real = [[measure / points if is_measure else -1.0] * 3 for _ in range(points)]
             imag = None if is_measure else [[0.0] * 3 for _ in range(points)]
-
             def real_read(method, args):
                 node._guard(method, args)
                 return real
@@ -461,10 +467,15 @@ def _post_phase_tree(tmp_path, branch, *, measure=2.0, binding=True, points=2):
                 node._guard(method, args)
                 return imag
 
-            node.getData = lambda: real_read("getData", ())
             node.getReal = lambda *a: real_read("getReal", a)
-            node.getImagData = lambda: imag_read("getImagData", ())
             node.getImag = lambda *a: imag_read("getImag", a)
+            if _is_api_only_numerical_feature(node):
+                node.getData = lambda: real_read("getData", ())
+                node.getImagData = lambda: imag_read("getImagData", ())
+        elif is_measure:
+            # Standard aggregate output is expression rows by solution columns.
+            node.real_data = [[measure] * 3]
+            node.imag_data = None
         return node
 
     tree.numerical_list.factory = factory
@@ -481,29 +492,27 @@ def _post_phase_tree(tmp_path, branch, *, measure=2.0, binding=True, points=2):
     return tree, worker, created, spec, expected
 
 
-@pytest.mark.parametrize("branch", ["weighted", "point"])
-def test_post_phase_measure_division_unit_counter(tmp_path, branch):
-    tree, worker, created, spec, expected = _post_phase_tree(tmp_path, branch)
+def test_post_phase_measure_division_unit_counter(tmp_path):
+    tree, worker, created, spec, expected = _post_phase_tree(tmp_path, "weighted")
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     assert all(math.isclose(v, expected) for v in _numbers(result["values"]))
     assert result["native_expression_units"] == {EXPRESSION: "K"}
     _assert_native_unit_readbacks(result, created, {EXPRESSION: "K"})
     assert not tree.numerical_list.items
-    print(json.dumps({"branch": branch, "values": result["values"],
+    print(json.dumps({"branch": "weighted", "values": result["values"],
                       "denominator": result["denominator_measure"],
                       "output_units": result["expression_units"],
                       "native_units": result["native_expression_units"]}))
     assert result["expression_units"] == {EXPRESSION: "rad"}
-    _assert_derivation(result, predivide=True, pre_point_sum=branch == "point")
+    _assert_derivation(result, predivide=True, pre_point_sum=False)
 
 
-@pytest.mark.parametrize("branch", ["weighted", "point"])
 @pytest.mark.parametrize("binding", [True, False])
 @pytest.mark.parametrize("measure", [1.0, 2.0])
 @pytest.mark.parametrize("surface", ["response", "auto_json", "export_json", "export_csv"])
-def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, branch, binding, measure, surface):
+def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, binding, measure, surface):
     tree, worker, created, spec, expected = _post_phase_tree(
-        tmp_path, branch, measure=measure, binding=binding,
+        tmp_path, "weighted", measure=measure, binding=binding,
     )
     if not binding:
         if surface.startswith("export_"):
@@ -536,7 +545,7 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
             assert all(float(row["real"]) == pytest.approx(expected) for row in rows)
             # Division precedes Python atan2; final radians are derived from
             # that scalar operation, never from native K or a guessed rad/M.
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 5
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 6
             assert not tree.numerical_list.items
             return
         saved = json.loads(path.read_text())
@@ -554,7 +563,7 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
     assert all(math.isclose(v, expected) for v in _numbers(values))
     assert result["expression_units"] == {EXPRESSION: "rad"}
     assert result["native_expression_units"] == {EXPRESSION: "K"}
-    _assert_derivation(result, predivide=True, pre_point_sum=branch == "point")
+    _assert_derivation(result, predivide=True, pre_point_sum=False)
     field = result.get("field_array")
     if binding:
         assert field["units"]["expression"] == {EXPRESSION: "rad"}
@@ -570,10 +579,9 @@ def test_post_phase_division_unknown_units_propagate_all_surfaces(tmp_path, bran
     assert not tree.numerical_list.items
 
 
-@pytest.mark.parametrize("branch", ["weighted", "point"])
 @pytest.mark.parametrize("raw,native", [(["K"], "K"), ([None], None), ([""], None), (["1"], "1")])
-def test_native_tokens_and_measure_one_do_not_certify_post_division_unit(tmp_path, branch, raw, native):
-    tree, worker, _created, spec, expected = _post_phase_tree(tmp_path, branch, measure=1.0)
+def test_native_tokens_and_measure_one_do_not_certify_post_division_unit(tmp_path, raw, native):
+    tree, worker, _created, spec, expected = _post_phase_tree(tmp_path, "weighted", measure=1.0)
     _unit_leaf(tree, raw)
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     assert all(math.isclose(v, expected) for v in _numbers(result["values"]))
@@ -582,20 +590,51 @@ def test_native_tokens_and_measure_one_do_not_certify_post_division_unit(tmp_pat
     assert result["expression_unit_observation"]["raw_property"]["items"] == [
         {"kind": "null"} if raw == [None] else {"kind": "string", "value": raw[0]}
     ]
-    _assert_derivation(result, predivide=True, pre_point_sum=branch == "point")
+    _assert_derivation(result, predivide=True, pre_point_sum=False)
 
 
 @pytest.mark.parametrize("weighted", [False, True])
-def test_existing_point_sum_can_exceed_scalar_atan2_range_without_rewrapping(tmp_path, weighted):
-    tree, worker, _created, spec, _expected = _post_phase_tree(tmp_path, "point", points=3)
+def test_evalpoint_point_sum_refuses_without_ordered_identity(tmp_path, weighted):
+    tree, worker, created, spec, _expected = _post_phase_tree(tmp_path, "point", points=3)
     spec["aggregate"] = "integral"
     if weighted:
         spec["weight_expression"] = "another_weight_spelling"
-    result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
-    assert set(_numbers(result["values"])) == {math.pi}
-    assert result["expression_units"] == {EXPRESSION: "rad"}
-    assert result["field_array"]["units"]["expression"] == {EXPRESSION: "rad"}
-    _assert_derivation(result, pre_point_sum=True)
+
+    with pytest.raises(ExecutionContractError) as raised:
+        dispatch("result.evaluate", worker, "Model", {"spec": spec})
+
+    assert raised.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert raised.value.details["publish_allowed"] is False
+    assert not tree.numerical_list.items
+    if weighted:
+        assert created == []
+    else:
+        assert created
+
+
+@pytest.mark.parametrize("surface", ["response", "auto_json", "export_json", "export_csv"])
+def test_evalpoint_average_refuses_without_publication_on_all_surfaces(tmp_path, surface):
+    tree, worker, created, spec, _expected = _post_phase_tree(tmp_path, "point")
+    target = None
+    if surface.startswith("export_"):
+        fmt = surface.removeprefix("export_")
+        target = tmp_path / f"evalpoint-refusal.{fmt}"
+        action = lambda: dispatch("result.field_export", worker, "Model", {
+            "spec": spec, "format": fmt, "destination": str(target),
+        })
+    else:
+        spec["storage"] = "artifact" if surface == "auto_json" else "inline"
+        action = lambda: dispatch("result.evaluate", worker, "Model", {"spec": spec})
+
+    with pytest.raises(ExecutionContractError) as raised:
+        action()
+
+    assert raised.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert raised.value.details["publish_allowed"] is False
+    assert created == []
+    assert not tree.numerical_list.items
+    if target is not None:
+        assert not target.exists()
 
 
 def test_post_division_cleanup_failure_stays_unknown_and_no_auto_artifact(tmp_path):
@@ -624,10 +663,11 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
                 node._guard(method, args)
                 return value
             real, imag = [[3.0] * 3, [0.0] * 3], [[4.0] * 3, [2.0] * 3]
-            node.getData = lambda: read("getData", (), real)
             node.getReal = lambda *a: read("getReal", a, real)
-            node.getImagData = lambda: read("getImagData", (), imag)
             node.getImag = lambda *a: read("getImag", a, imag)
+            if _is_api_only_numerical_feature(node):
+                node.getData = lambda: read("getData", (), real)
+                node.getImagData = lambda: read("getImagData", (), imag)
         return node
 
     tree.numerical_list.factory = factory
@@ -663,7 +703,7 @@ def test_each_expression_remains_unknown_after_measure_division(tmp_path, bindin
             assert {row["unit"] for row in rows} == {"rad"}
             for row in rows:
                 assert float(row["real"]) == pytest.approx(expected[row["expr"]])
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 5
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 6
             return
         saved = json.loads(path.read_text())
         values, result = saved["values"], saved["metadata"]

@@ -571,8 +571,13 @@ def test_sample_run_failure_does_not_retry_coordinate_setter_or_read_data() -> N
     class _RunFailsFeature(FNumericalFeature):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
-            self.get_data_calls = 0
+            self.numeric_getter_calls: list[str] = []
             self.interpolation_calls = 0
+
+        def _reject_numeric_read(self, name: str, args: tuple[Any, ...] = ()) -> None:
+            self._guard(name, args)
+            self.numeric_getter_calls.append(name)
+            raise AssertionError(f"{name} must not run after a failed feature.run")
 
         def setIndex(self, name: str, value: Any, index: int) -> None:
             self._guard("setIndex", (name, value, index))
@@ -592,8 +597,16 @@ def test_sample_run_failure_does_not_retry_coordinate_setter_or_read_data() -> N
             raise FakeEngineError("run refused", code="ENGINE_CALL_FAILED")
 
         def getData(self) -> Any:
-            self.get_data_calls += 1
-            raise AssertionError("getData must not run after a failed feature.run")
+            self._reject_numeric_read("getData")
+
+        def getImagData(self) -> Any:
+            self._reject_numeric_read("getImagData")
+
+        def getReal(self, *args: Any) -> Any:
+            self._reject_numeric_read("getReal", args)
+
+        def getImag(self, *args: Any) -> Any:
+            self._reject_numeric_read("getImag", args)
 
     def factory(tag: str, *args: Any) -> Any:
         base = original(tag, *args)
@@ -617,7 +630,7 @@ def test_sample_run_failure_does_not_retry_coordinate_setter_or_read_data() -> N
     assert tree.numerical_list.tags() == []
     assert len(created_features) == 1
     assert created_features[0].interpolation_calls == 0
-    assert created_features[0].get_data_calls == 0
+    assert created_features[0].numeric_getter_calls == []
     assert result["status"]["not_executed"] == ["result.numerical.getData"]
 
 

@@ -219,6 +219,7 @@ def test_count_only_result_identity_drift_is_refused_around_numeric_read(
         assert initial_binding["dataset_chain"] == ["dset1", "mid1", "cut1"]
 
     nodes = []
+    numeric_getter = "getReal" if api == "evaluate" else "getData"
 
     def factory(tag, *args):
         if api == "evaluate":
@@ -242,15 +243,15 @@ def test_count_only_result_identity_drift_is_refused_around_numeric_read(
 
             node.run = run_then_drift
 
-        original_getdata = node.getData
+        original_numeric_getter = getattr(node, numeric_getter)
 
-        def getdata_then_maybe_drift():
-            values = original_getdata()
+        def numeric_read_then_maybe_drift(*args):
+            values = original_numeric_getter(*args)
             if timing == "after_getdata":
                 inject_drift()
             return values
 
-        node.getData = getdata_then_maybe_drift
+        setattr(node, numeric_getter, numeric_read_then_maybe_drift)
         nodes.append(node)
         return node
 
@@ -288,16 +289,16 @@ def test_count_only_result_identity_drift_is_refused_around_numeric_read(
 
     assert raised.value.code == "SOLUTION_COUNT_DRIFT"
     assert nodes
-    getdata_calls = sum(
-        sum(method == "getData" for method, _args in node.calls)
+    numeric_getter_calls = sum(
+        sum(method == numeric_getter for method, _args in node.calls)
         for node in nodes
     )
     assert raised.value.details["publish_allowed"] is False
     if timing == "before_getdata":
-        assert getdata_calls == 0
+        assert numeric_getter_calls == 0
         assert raised.value.details.get("native_read_completed") is False
     else:
-        assert getdata_calls > 0
+        assert numeric_getter_calls > 0
         assert raised.value.details["stage"] == "after_native_read"
         assert raised.value.details["native_read_completed"] is True
 

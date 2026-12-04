@@ -23,6 +23,7 @@ from ._execution_contract import (
 from ._domain_outcome import (
     classify_envelope,
     final_state,
+    witness_scope,
 )
 
 
@@ -599,8 +600,10 @@ class ExecutionService:
             fingerprint=snapshot["fingerprint"],
         )
         if permission == "inspect":
+            read_witness = None
             try:
-                data = self._decode_callback(callback(args))
+                with witness_scope() as read_witness:
+                    data = self._decode_callback(callback(args))
             except Exception as exc:
                 if isinstance(exc, ExecutionContractError):
                     if not (exc.code == "EXECUTION_STATE_UNKNOWN" or
@@ -632,11 +635,86 @@ class ExecutionService:
             # operation that reports an unresolved engine state, an unverified
             # cleanup or an unclean failure must not be published as a success
             # just because its catalogue effect is a read.
-            outcome = final_state(data)
-            if outcome[0] != "succeeded":
-                self._freeze_after_unknown_read(model_ref, data)
-            return {"success": outcome[0] == "succeeded", "data": data.get("data", data),
-                    "error": data.get("error") or _outcome_error(data), **self._metadata(model_ref)}
+            outcome_record = classify_envelope(data, _trusted_witness=read_witness)
+            if outcome_record.state != "succeeded":
+                self._freeze_after_unknown_read(model_ref, data, outcome=outcome_record)
+            if outcome_record.state == "unknown":
+                # R42-2 (Fix 14.10B): a live-witness or envelope-classified
+                # UNKNOWN supersedes the callback's own stale claims.  A
+                # superficially pre-dispatch ENGINE_BUSY refusal carrying
+                # safe_retry=true must not be published while the live witness
+                # still shows an active or unresolved Worker request: the
+                # shared ledger is already dirty, and ControlDaemon._execute
+                # decides the durable job status from these returned flags and
+                # the error code, so the old shape persisted FAILED and kept
+                # the job out of the unresolved-job gate.  The response then
+                # states the decision on every published axis: top-level
+                # status/execution_state_unknown/safe_retry, the same
+                # structured EXECUTION_STATE_UNKNOWN error record (with the
+                # stale claim retained as details.cause) in the envelope and
+                # in the data copy, and pinned status/error_code/safe_retry
+                # inside that data copy.  A legacy tool's string error (the
+                # actual get_parameters shape) is retained as the cause
+                # message.  The error record itself carries
+                # execution_state_unknown=true next to its code and
+                # safe_retry=false, and the published error_code axis is
+                # pinned to the canonical code so a callback-provided
+                # error_code can never contradict the decision.  Every pin
+                # replaces a copy; callback-owned mappings are never mutated.
+                raw_detail = data.get("data")
+                projected = dict(raw_detail) if isinstance(raw_detail, Mapping) else dict(data)
+                final_error = {**outcome_record.error_envelope(),
+                               "execution_state_unknown": True, "safe_retry": False}
+                # A legacy tool publishes its human-readable failure as a
+                # plain string at the envelope level (the actual
+                # get_parameters shape).  The classifier has no record to
+                # carry, so keep that claim as cause evidence beneath the
+                # structured UNKNOWN instead of dropping the only message.
+                # A carried ``details`` value is not guaranteed to be a
+                # mapping: the classifier forwards a callback error record's
+                # ``details`` verbatim, so merge onto a fresh mapping and
+                # keep a non-mapping diagnostic under classifier_details.
+                # Both the carried diagnostic and the outer claim survive as
+                # evidence, and no callback-owned mapping is mutated.
+                carried_details = final_error.get("details")
+                merged_details: dict[str, Any] = (
+                    dict(carried_details) if isinstance(carried_details, Mapping) else {}
+                )
+                if carried_details is not None and not isinstance(carried_details, Mapping):
+                    merged_details["classifier_details"] = carried_details
+                stale_claim = data.get("error")
+                if isinstance(stale_claim, str) and stale_claim:
+                    merged_details["cause_message"] = stale_claim
+                if merged_details:
+                    final_error["details"] = merged_details
+                projected["execution_state_unknown"] = True
+                projected["verified_outcome"] = "unknown"
+                projected["verification_status"] = outcome_record.verification_status
+                projected["status"] = "UNKNOWN"
+                projected["safe_retry"] = False
+                # Pinned on the copy whether the callback declared an
+                # error_code at the detail level or (when the envelope has no
+                # "data" key) at its own top level.
+                projected["error_code"] = "EXECUTION_STATE_UNKNOWN"
+                projected["error"] = dict(final_error)
+                for record_key in ("refusal", "engine_error"):
+                    record = projected.get(record_key)
+                    if isinstance(record, Mapping):
+                        projected[record_key] = {**record, "safe_retry": False} if record else {}
+                reported_partial = (data.get("partial_change") is True
+                                    or (isinstance(raw_detail, Mapping)
+                                        and raw_detail.get("partial_change") is True))
+                if reported_partial:
+                    projected["partial_change"] = True
+                escalated = {"success": False, "status": "UNKNOWN",
+                             "execution_state_unknown": True, "safe_retry": False,
+                             "data": projected, "error": final_error,
+                             **self._metadata(model_ref)}
+                if reported_partial:
+                    escalated["partial_change"] = True
+                return escalated
+            return {"success": outcome_record.state == "succeeded", "data": data.get("data", data),
+                    "error": data.get("error") or _outcome_error(data, outcome_record), **self._metadata(model_ref)}
 
         ticket = self.ledger.begin_write(
             tool_name, args, model_ref, expected_revision,
@@ -648,10 +726,12 @@ class ExecutionService:
             self.ledger.finish(ticket, outcome="failed", changed=False)
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "state persistence failed before engine dispatch") from exc
         ephemeral_scope = None
+        active_witness = None
         try:
             from ._ephemeral_result_ticket import ticket_scope
-            with ticket_scope(_ephemeral_binding, ticket, self, callback, args) as ephemeral_scope:
-                data = self._decode_callback(callback(args))
+            with witness_scope() as active_witness:
+                with ticket_scope(_ephemeral_binding, ticket, self, callback, args) as ephemeral_scope:
+                    data = self._decode_callback(callback(args))
         except Exception as exc:
             # A legacy callback cannot prove it made no engine-side mutation.
             # Keep the fail-closed unknown state, but never swallow the original
@@ -703,7 +783,7 @@ class ExecutionService:
         # explicit EXECUTION_STATE_UNKNOWN/UNKNOWN code on a declared immediate
         # error/refusal/engine_error record is a local bound-path stop signal.
         # This changes no classifier, fallback, cursor, exception or read path.
-        returned_outcome = classify_envelope(data)
+        returned_outcome = classify_envelope(data, _trusted_witness=active_witness)
         returned_state_unknown = returned_outcome.state == "unknown"
         if not returned_state_unknown:
             for declared in (data, data.get("data")):
@@ -884,7 +964,9 @@ class ExecutionService:
         # pre/post fingerprints is itself evidence of a change.
         changed_engine = (after["fingerprint"] != snapshot["fingerprint"]
                           or after["external_event_counter"] != snapshot["external_event_counter"])
-        outcome, changed = final_state(data, engine_changed=changed_engine)
+        outcome, changed = final_state(
+            data, engine_changed=changed_engine, _trusted_witness=active_witness,
+        )
         # plot.render persists the target plot group's dataset binding, while
         # the Worker model snapshot does not fingerprint plot groups.  Its
         # managed caller therefore conservatively advances revision on success.
@@ -904,7 +986,9 @@ class ExecutionService:
                         "error": {"code": "EXECUTION_STATE_UNKNOWN", "message": "branch source proof not verified", "safe_retry": False}}
         result = self.ledger.finish(ticket, outcome=outcome, changed=changed, fingerprint=after["fingerprint"])
         self._emit("finished", model_ref, operation_id=ticket.operation_id)
-        outcome_record = classify_envelope(data, engine_changed=changed_engine)
+        outcome_record = classify_envelope(
+            data, engine_changed=changed_engine, _trusted_witness=active_witness,
+        )
         if result["outcome"] != "succeeded":
             data = {**data, "success": False, "partial_change": result["partial_change"],
                     "execution_state_unknown": result["execution_state_unknown"],
@@ -947,7 +1031,9 @@ class ExecutionService:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "legacy callback returned no boolean success envelope")
         return dict(value)
 
-    def _freeze_after_unknown_read(self, model_ref: ModelRef, data: Mapping[str, Any]) -> None:
+    def _freeze_after_unknown_read(
+        self, model_ref: ModelRef, data: Mapping[str, Any], *, outcome: Any = None,
+    ) -> None:
         """Freeze dependent writes after a read-effect operation with a bad outcome.
 
         A read-effect operation carries no write ticket, but its outcome can
@@ -955,7 +1041,7 @@ class ExecutionService:
         remove, an engine answer it could not interpret).  Recording the dirty
         state is what stops a later write from building on an unverified model.
         """
-        record = classify_envelope(data)
+        record = outcome if outcome is not None else classify_envelope(data)
         if record.state == "succeeded":
             return
         if record.state not in {"unknown", "partial"}:
@@ -967,7 +1053,25 @@ class ExecutionService:
         except ExecutionContractError:
             # The caller already holds a non-success result; a bookkeeping
             # failure must not replace it with a second error.
-            pass
+            return
+        # R42-3 (Fix 14.10B): the frozen dirty state must itself reach the
+        # durable runtime-state snapshot.  Without this emit, a process
+        # restart restores a clean ledger and the next dependent write is
+        # dispatched against an unverified model.  A persistence failure is
+        # reported conservatively as UNKNOWN with safe_retry=false: the
+        # in-memory freeze stays in place, but no caller may treat the state
+        # as durably fenced.  Like the raised-exception read path, no bound
+        # execution evidence is attached when durability is unconfirmed.
+        try:
+            self._emit("unknown" if record.state == "unknown" else "partial", model_ref)
+        except Exception as persist_exc:
+            failure = ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "frozen model state could not be persisted",
+                stage="post_dispatch", safe_retry=False,
+                details={"classifier_state": record.state,
+                         "persistence_error_type": type(persist_exc).__name__},
+            )
+            raise failure from persist_exc
 
     def _snapshot(self, model_tag: str) -> dict[str, Any]:
         raw = dict(self.adapter.model_snapshot(model_tag))

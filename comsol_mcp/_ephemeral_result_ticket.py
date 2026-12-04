@@ -6,11 +6,32 @@ inactivity, scientific acceptance, or engine-internal cache immutability.
 from contextvars import ContextVar
 from contextlib import contextmanager
 from collections.abc import Mapping
-import hashlib,json,math
+from dataclasses import dataclass
+import hashlib,json,math,re
 from ._execution_contract import ExecutionContractError
 
 _SEAL=object();_ACTIVE=ContextVar('ephemeral_result_ticket',default=None)
-_READS=frozenset('tags get result numerical dataset sol study feature component geom getType type getString getStringArray getDouble getDoubleArray getDoubleMatrix getInt getIntArray getBoolean getBooleanArray getSize getSizeMulti getSolutioninfo getLevelNames getLevels getOuterSolnum getMaxInner getSolnum getSolnums getPVals getPValsImag getPNames getPNamesOuter getPUnitsOuter getPUnits getPvals getUnits getUnit getSolverSequence getParamNames getParamVals getN isEmpty isInitialized isComplex isAxisymmetric getSDim getSpaceDimension getCoordinates lengthUnit properties modelNode getSequenceType isAttached getParameterUnit param tag getComsolVersion getData getImagData getReal getImag'.split())
+_HANDLE_ID_RE=re.compile(r'h-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z')
+_READS=frozenset('tags get result numerical dataset sol study feature component geom getType type getString getStringArray getDouble getDoubleArray getDoubleMatrix getInt getIntArray getBoolean getBooleanArray getSize getSizeMulti getLastComputationDate getLastComputationVersion getSolutioninfo getLevelNames getLevels getOuterSolnum getMaxInner getSolnum getSolnums getPVals getPValsImag getPNames getPNamesOuter getPUnitsOuter getPUnits getPvals getUnits getUnit getSolverSequence getParamNames getParamVals getN isEmpty isInitialized isComplex isAxisymmetric getSDim getSpaceDimension getCoordinates lengthUnit properties modelNode getSequenceType isAttached getParameterUnit param tag getComsolVersion getData getImagData getReal getImag'.split())
+_SUPPLEMENTAL_FAILURE_METHODS=frozenset({'getOuterSolnum','getLevelNames','getSolnums','getSolnum','getPNames','getPvals','getUnits'})
+
+@dataclass(frozen=True,slots=True,init=False)
+class _LeaseQuarantineDisposition:
+    _seal: object
+    scope: object
+    ticket: object
+    worker: object
+    generation: int
+    lease: object
+    handles: tuple[str,...]
+    request_ids: tuple[str,...]
+
+    def __init__(self,scope,ticket,worker,generation,lease,handles,request_ids,*,seal):
+        if seal is not _SEAL:raise TypeError('private lease quarantine proof required')
+        for name,value in (('_seal',seal),('scope',scope),('ticket',ticket),('worker',worker),
+                           ('generation',generation),('lease',lease),('handles',tuple(handles)),
+                           ('request_ids',tuple(request_ids))):
+            object.__setattr__(self,name,value)
 
 def _hash(value):
     digest=hashlib.sha256();size=0
@@ -45,6 +66,7 @@ class _Scope:
         if seal is not _SEAL:raise TypeError('private original ticket required')
         self._seal=seal;self.binding=binding;self.ticket=ticket;self.service=service;self.callback=callback
         self.request_hash=ticket.request_hash;self.ticket_state=tuple(getattr(ticket,k) for k in ("operation_id","request_id","request_hash","operation","model_ref","expected_revision","external_event_counter","fingerprint"));self.args_hash=_hash(args);self.rows=[];self.pending=set();self.invalid=False;self.known_handles=set();self.supplemental=None
+        self._handled_failure_ordinals=set();self._quarantine_disposition=None;self._quarantine_disposition_used=False
         self.selection_request=json.loads(json.dumps(args.get("spec", {}).get("selection"))) if isinstance(args,Mapping) else None;self.selection_handle=None;self.selection_expected=None;self.selection_records={};self.selection_java_type=None
         self.entered=False;self.finished=False;self.consumed=False;self.container=None;self.feature=None;self.tag=None;self.before=None;self.after=None;self.data_hash=None
     def before_submit(self,worker,kind,body):
@@ -55,6 +77,11 @@ class _Scope:
             row={'ordinal':len(self.rows),'kind':kind,'method':method,'receiver':body.get('handle'),'args_hash':_hash(args),
                  'args':json.loads(json.dumps(args)) if method not in {'setInterpolationCoordinates'} else None,
                  'request_id':body.get('request_id'),'tag':body.get('tag'),'generation':body.get('generation'),'done':False,'supplemental':self.supplemental is not None,'handled_failure':False}
+            if kind=='g2_release_handles':
+                handles=body.get('handles')
+                row['release_generation']=body.get('generation')
+                row['release_handles_are_list']=type(handles) is list
+                row['release_handles']=json.loads(json.dumps(handles)) if type(handles) is list else None
             self.rows.append(row);self.pending.add(id(row));return row
         except Exception:self.invalid=True;return None
     def after_submit(self,row,worker,reply):
@@ -77,6 +104,8 @@ class _Scope:
             value=reply.get('result');row['result_hash']=_hash(value);row['return_handle']=_handle(value)
             row['return_generation']=value.get('generation') if isinstance(value,Mapping) else None
             row['return_java_type']=value.get('java_type') if isinstance(value,Mapping) else None
+            if row['kind']=='g2_release_handles':
+                row['release_receipt']=json.loads(json.dumps(value)) if isinstance(value,Mapping) else None
             if row['return_handle'] and row['ok'] is True and row['status']=='SUCCEEDED':self.known_handles.add(row['return_handle'])
             if row['method'] in {'tags','getType','tag','geom','dim','named','entities','isInheriting'}:row['value']=value
             row['done']=True;self.pending.remove(id(row))
@@ -118,6 +147,8 @@ class _Scope:
                     and isinstance(row.get('failure'),Mapping)
                     and (any(e.get('method')==method for e in errors if isinstance(e,Mapping)) or fallback)):
                     row['handled_failure']=True
+                    row['supplemental_info_handle']=info._handle
+                    self._handled_failure_ordinals.add(row['ordinal'])
                 else:self.invalid=True
         finally:self.supplemental=None
 
@@ -232,6 +263,137 @@ class _Scope:
             self.data_hash=_hash({k:v for k,v in data.items() if k!='observation_ref'})
             self.finished=True
         except Exception:self.invalid=True
+    def _release_rows_valid(self):
+        epoch=self.binding.identity.get('connection_epoch')
+        rows=[(index,row) for index,row in enumerate(self.rows) if row.get('kind')=='g2_release_handles']
+        if type(epoch) is not int or epoch<1 or not rows:return False
+        first=rows[0][0]
+        if any(row.get('kind')!='g2_release_handles' for row in self.rows[first:]):return False
+        root_ids={row.get('return_handle') for row in self.rows
+            if row.get('return_handle') and (row.get('kind')=='model'
+                or row.get('return_java_type')=='com.comsol.model.Model')}
+        released=set();release_request_ids=set()
+        for index,row in rows:
+            handles=row.get('release_handles')
+            receipt=row.get('release_receipt')
+            request_id=row.get('request_id')
+            prior_request_ids={candidate.get('request_id') for candidate in self.rows[:index]}
+            if (row.get('done') is not True or row.get('ok') is not True or row.get('status')!='SUCCEEDED'
+                or type(request_id) is not str or not request_id
+                or request_id in prior_request_ids or request_id in release_request_ids
+                or type(row.get('generation')) is not int or row.get('generation')!=epoch
+                or type(row.get('release_generation')) is not int or row.get('release_generation')!=epoch
+                or row.get('release_handles_are_list') is not True or type(handles) is not list
+                or not handles or len(handles)>512
+                or any(type(handle) is not str or not _HANDLE_ID_RE.fullmatch(handle) for handle in handles)
+                or len(set(handles))!=len(handles)
+                or not isinstance(receipt,Mapping) or set(receipt)!={'generation','released_count'}
+                or type(receipt.get('generation')) is not int or receipt.get('generation')!=epoch
+                or type(receipt.get('released_count')) is not int or receipt.get('released_count')!=len(handles)):
+                return False
+            prior_returns={candidate.get('return_handle') for candidate in self.rows[:index]
+                if candidate.get('done') is True and candidate.get('ok') is True
+                and candidate.get('status')=='SUCCEEDED' and candidate.get('return_handle')
+                and type(candidate.get('return_generation')) is int
+                and candidate.get('return_generation')==epoch}
+            if (not set(handles).issubset(prior_returns) or set(handles).intersection(root_ids)
+                or released.intersection(handles)):
+                return False
+            released.update(handles)
+            release_request_ids.add(request_id)
+        return bool(released)
+    def _quarantine_rows_valid(self,worker,generation,lease,handles,request_ids):
+        try:
+            from ._java_worker import (_HandleLeaseState,_handle_lease_uncertain,
+                _handle_lease_owner,_structured_worker_unknown,_task_reply_unresolved,_worker_lock)
+            epoch=self.binding.identity.get('connection_epoch')
+            if (worker is not self.binding.worker or type(generation) is not int or generation!=epoch
+                or worker.generation!=generation or not self.binding.intact()
+                or type(lease) is not _HandleLeaseState or lease.worker is not worker
+                or lease.generation!=generation or lease.parent is not None or not self.entered or not self.finished
+                or self.supplemental is not None or self.pending or self.invalid):return False
+            owner=_handle_lease_owner()
+            if lease.owner_thread!=owner[0] or lease.owner_task is not owner[1]:return False
+            with lease.lock:
+                lease_handles=tuple(sorted(lease.handles))
+                lease_request_ids=tuple(lease.request_ids)
+                reasons=frozenset(lease.quarantine_reasons)
+                quarantined=lease.quarantined
+                release_attempted=lease.release_attempted
+                releasing=lease.releasing
+                fresh_request_ids=set(lease.fresh_request_ids)
+            if (not quarantined or reasons!=frozenset({'terminal_worker_failure'}) or release_attempted
+                or releasing or fresh_request_ids or tuple(handles)!=lease_handles
+                or not handles or len(set(handles))!=len(handles)
+                or tuple(sorted(set(request_ids)))!=tuple(sorted(set(lease_request_ids)))):return False
+            if _handle_lease_uncertain(lease,allow_quarantined=True):return False
+            if any(row.get('kind')=='g2_release_handles' for row in self.rows):return False
+            rows=self.rows
+            row_ids=[row.get('request_id') for row in rows]
+            if (any(row.get('done') is not True for row in rows) or any(type(item) is not str or not item for item in row_ids)
+                or len(row_ids)!=len(set(row_ids)) or set(row_ids)!=set(lease_request_ids)
+                or set(request_ids)!=set(lease_request_ids)):return False
+            failed_rows=[row for row in rows if row.get('status')=='FAILED' or row.get('ok') is False]
+            if (not failed_rows or any(row.get('ok') is not False or row.get('status')!='FAILED'
+                    or row.get('handled_failure') is not True or row.get('supplemental') is not True
+                    or row.get('kind')!='call' or row.get('method') not in _SUPPLEMENTAL_FAILURE_METHODS
+                    or row.get('supplemental_info_handle')!=row.get('receiver')
+                    or row.get('dangerous_reply') is not False or not isinstance(row.get('failure'),Mapping)
+                    or type(row.get('failure',{}).get('code')) is not str or not row['failure']['code']
+                    or row.get('generation')!=generation for row in failed_rows)
+                or self._handled_failure_ordinals!={row['ordinal'] for row in failed_rows}):return False
+            for row in rows:
+                if (row.get('ok') is True and row.get('status')!='SUCCEEDED'
+                    or row.get('ok') is not True and row not in failed_rows):return False
+            with _worker_lock(worker):
+                known=getattr(worker,'_known_requests',{})
+                owners=getattr(worker,'_leased_handle_owners',{})
+                if any(owners.get(handle) is not lease for handle in handles):return False
+                replies={request_id:known.get(request_id) for request_id in row_ids}
+            root_ids={row.get('return_handle') for row in rows if row.get('return_handle')
+                and (row.get('kind')=='model' or row.get('return_java_type')=='com.comsol.model.Model')}
+            returned={row.get('return_handle') for row in rows if row.get('done') is True
+                and row.get('ok') is True and row.get('status')=='SUCCEEDED'
+                and row.get('return_generation')==generation and row.get('return_handle')}
+            if not set(handles).issubset(returned) or set(handles).intersection(root_ids):return False
+            for row in rows:
+                request_id=row['request_id'];reply=replies.get(request_id)
+                if (not isinstance(reply,Mapping) or reply.get('request_id')!=request_id
+                    or reply.get('type')!=row.get('kind') or reply.get('ok')!=row.get('ok')
+                    or reply.get('status')!=row.get('status')
+                    or _task_reply_unresolved(reply,request_id,row.get('kind'))
+                    or _structured_worker_unknown(reply)):
+                    return False
+                if row in failed_rows:
+                    failure=reply.get('failure')
+                    if (not isinstance(failure,Mapping) or _hash(failure)!=row.get('failure_hash')
+                        or row.get('method') not in _SUPPLEMENTAL_FAILURE_METHODS):return False
+                    method,args=row.get('method'),row.get('args')
+                    allowed=(method in {'getOuterSolnum','getLevelNames'} and args==[]
+                        or method=='getSolnums' and args==[[]]
+                        or method=='getSolnum' and isinstance(args,list) and len(args)==2
+                            and type(args[0]) is int and args[0]>0 and type(args[1]) is bool
+                        or method in {'getPNames','getPvals','getUnits'} and isinstance(args,list)
+                            and len(args)==1 and isinstance(args[0],list))
+                    if not allowed:return False
+            return True
+        except Exception:return False
+    def _quarantine_disposition_valid(self,*,consume=False):
+        try:
+            if self._quarantine_disposition_used:return False
+            disposition=self._quarantine_disposition
+            if (type(disposition) is not _LeaseQuarantineDisposition or disposition._seal is not _SEAL
+                or disposition.scope is not self or disposition.ticket is not self.ticket
+                or disposition.worker is not self.binding.worker
+                or disposition.generation!=self.binding.identity.get('connection_epoch')
+                or disposition.handles!=tuple(sorted(disposition.lease.handles))):return False
+            if not self._quarantine_rows_valid(disposition.worker,disposition.generation,
+                    disposition.lease,disposition.handles,disposition.request_ids):return False
+            if consume:self._quarantine_disposition_used=True
+            return True
+        except Exception:return False
+    def _release_proof_valid(self,*,consume_quarantine=False):
+        return self._release_rows_valid() or self._quarantine_disposition_valid(consume=consume_quarantine)
     def consume(self,data,outcome,changed_engine,callback):
         if self.consumed:return False
         self.consumed=True
@@ -251,6 +413,7 @@ class _Scope:
             b.used=True
             detail=data.get('data');domain=data.get('domain_outcome')
             if not isinstance(detail,Mapping) or not isinstance(domain,Mapping) or domain.get('operation')!='result.at_points':return False
+            if not self._release_rows_valid() and not self._quarantine_disposition_valid(consume=True):return False
             if _hash({k:v for k,v in detail.items() if k!='observation_ref'})!=self.data_hash:return False
             if detail.get('coordinate_readback',{}).get('status')!='VERIFIED' or detail.get('result_budget',{}).get('publish_allowed') is not True:return False
             units=detail.get('feature_readback',{}).get('requested_unit_application',{})
@@ -316,6 +479,8 @@ class _Scope:
                         if method=='setIndex' and (len(args)!=3 or args[0]!='unit' or type(args[2]) is not int or args[2]<0):return False
                         if method=='run' and args:return False
                         if method=='setInterpolationCoordinates':coords.append(row)
+                    elif method in {'getLastComputationDate','getLastComputationVersion'}:
+                        if args or is_mutation_call(method,args=args,command='call',receiver=receiver):return False
                     elif method not in _READS or (is_mutation_call(method,args=args or (),command='call',receiver=receiver) and not (method in {'getSequenceType','isAttached','modelNode','properties','getSize','getSizeMulti','getLevels'} and args==[] or method=='getParameterUnit' and len(args)==1 and type(args[0]) is str or method=='getPValsImag' and len(args)==1 and type(args[0]) is int and args[0]>0)):return False
                     if method in {'getData','getImagData','getReal','getImag'} and receiver!=self.feature:return False
                     if method=='tags' and receiver==self.container:reads.append(row)
@@ -323,6 +488,8 @@ class _Scope:
                     if method not in {'tags','getComsolVersion'} or args:return False
                 elif kind=='model_snapshot':
                     if row['tag']!=b.ref.model_tag:return False
+                elif kind=='g2_release_handles':
+                    continue
                 else:return False
             if self.selection_request is not None:
                 req=self.selection_request
@@ -365,6 +532,24 @@ def ticket_scope(binding,ticket,service,callback,args):
     token=_ACTIVE.set(scope)
     try:yield scope
     finally:_ACTIVE.reset(token)
+
+def _record_quarantined_handle_lease(worker,generation,lease,handles,request_ids):
+    from ._java_worker import _HandleLeaseState,_HANDLE_LEASE_CONTEXT,_active_handle_lease
+    scope=current_scope()
+    if (type(scope) is not _Scope or scope._seal is not _SEAL
+        or type(lease) is not _HandleLeaseState or _active_handle_lease(worker) is not lease
+        or not any(active is lease for active in _HANDLE_LEASE_CONTEXT.get())):return False
+    if scope._quarantine_disposition is not None:
+        scope.invalid=True
+        return False
+    if not scope._quarantine_rows_valid(worker,generation,lease,handles,request_ids):return False
+    try:
+        scope._quarantine_disposition=_LeaseQuarantineDisposition(
+            scope,scope.ticket,worker,generation,lease,handles,request_ids,seal=_SEAL)
+        return True
+    except Exception:
+        scope.invalid=True
+        return False
 
 def before_submit(worker,kind,body):
     scope=_ACTIVE.get()

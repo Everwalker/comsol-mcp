@@ -1,9 +1,9 @@
 """Injected product-framework protocol tests only; no macOS APIs are invoked."""
 from types import SimpleNamespace
 import pytest
-from comsol_mcp._desktop_macos import MacOSFrameworkGateway, MacOSAccessibilityObserver
+from comsol_mcp._desktop_macos import MacOSFrameworkGateway, MacOSAccessibilityObserver, MacOSDesktopAdapter
 from comsol_mcp._desktop_platforms import create_native_metadata_adapter
-from comsol_mcp._desktop_service import DesktopOperationError, WindowIdentity, WindowObservation, UNSUPPORTED_CONTROL
+from comsol_mcp._desktop_service import DesktopOperationError, WindowIdentity, WindowObservation, UNSUPPORTED_CONTROL, MODEL_BINDING_UNKNOWN
 
 ID = WindowIdentity('macos', 'CGWindow:7', 123, 'birth:123', 'uid:test', 'session:test', '6.4.0.293')
 
@@ -260,3 +260,66 @@ def test_missing_nonprompt_framework_api_reports_unknown_not_available():
     result=MacOSAccessibilityObserver(gateway=gateway).status()
     assert result['permission_status']=='UNKNOWN' and result['metadata_status']=='UNAVAILABLE'
     assert result['control_status']==UNSUPPORTED_CONTROL
+
+
+_SAVE_COMPLETE_STATES={'idle':'Ready','busy':'Saving','complete':'Saved'}
+
+
+def _save_copy_completion_adapter(states,observed):
+    """Injected gateway/profile only; no macOS framework is ever loaded."""
+    class Gateway:
+        def read_selector(self,_identity,selector):
+            assert selector['selector_id']=='save_complete'
+            return observed
+    adapter=MacOSDesktopAdapter(gateway=Gateway())
+    adapter._profile=lambda _identity:{
+        'selectors':{'save_complete':{'selector_id':'save_complete','pattern':'read',
+                                      'readback':'value','states':states}},
+        'profile_sha256':'c'*64,
+    }
+    return adapter
+
+
+def test_save_copy_completion_state_returns_the_exact_observed_state():
+    adapter=_save_copy_completion_adapter(_SAVE_COMPLETE_STATES,'Saving')
+    assert adapter.save_copy_completion_state(ID,side_effect_started=True)=='busy'
+
+
+@pytest.mark.parametrize('side_effect_started,expected_category,expected_safe_retry',[
+    (True,MODEL_BINDING_UNKNOWN,False),
+    (False,UNSUPPORTED_CONTROL,True),
+])
+def test_save_copy_completion_unknown_state_is_typed_without_name_error(
+        side_effect_started,expected_category,expected_safe_retry):
+    # The side_effect_started=True case evaluates MODEL_BINDING_UNKNOWN at the
+    # raise site; an unresolved name there would surface as NameError instead
+    # of a typed DesktopOperationError.
+    adapter=_save_copy_completion_adapter(_SAVE_COMPLETE_STATES,'Unrecognized')
+    with pytest.raises(DesktopOperationError) as caught:
+        adapter.save_copy_completion_state(ID,side_effect_started=side_effect_started)
+    error=caught.value
+    assert type(error) is DesktopOperationError
+    assert error.code=='SAVE_COPY_COMPLETION_UNKNOWN'
+    assert error.category==expected_category
+    assert error.side_effect_started is side_effect_started
+    assert error.safe_retry is expected_safe_retry
+
+
+@pytest.mark.parametrize('states',[
+    None,
+    'Ready',
+    {'idle':'Ready','busy':'Saving'},
+    {'idle':'Ready','busy':'Saving','complete':'Saved','extra':'Other'},
+])
+def test_save_copy_completion_unavailable_profile_is_typed_without_name_error(states):
+    # The unavailable branch re-categorizes the caught error to
+    # MODEL_BINDING_UNKNOWN in the except handler when a side effect started.
+    adapter=_save_copy_completion_adapter(states,'Saved')
+    with pytest.raises(DesktopOperationError) as caught:
+        adapter.save_copy_completion_state(ID,side_effect_started=True)
+    error=caught.value
+    assert type(error) is DesktopOperationError
+    assert error.code=='SAVE_COPY_COMPLETION_UNAVAILABLE'
+    assert error.category==MODEL_BINDING_UNKNOWN
+    assert error.side_effect_started is True
+    assert error.safe_retry is False

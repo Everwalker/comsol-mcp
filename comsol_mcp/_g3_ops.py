@@ -245,7 +245,14 @@ def dispatch(operation_id: str, worker: Any, model_tag: str, arguments: Mapping[
 
     if not is_implemented(operation_id):
         raise ExecutionContractError("UNSUPPORTED_OPERATION", f"no G3 implementation for {operation_id!r}")
-    return DISPATCH[operation_id](worker, model_tag, dict(arguments or {}))
+    function = DISPATCH[operation_id]
+    payload = dict(arguments or {})
+    if operation_id in {"result.evaluate", "result.at_points", "result.numerical_manage"}:
+        from ._java_worker import PersistentJavaWorker, handle_lease
+        if type(worker) is PersistentJavaWorker:
+            with handle_lease(worker):
+                return function(worker, model_tag, payload)
+    return function(worker, model_tag, payload)
 
 
 def describe() -> dict[str, Any]:

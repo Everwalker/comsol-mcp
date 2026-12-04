@@ -336,11 +336,13 @@ class NodePath:
                 raise _error("INVALID_NODE_PATH", "NodePath segment must be an object")
             if set(raw) == {"accessor"}:
                 accessor = raw["accessor"]
-                if not isinstance(accessor, str) or accessor not in ACCESSOR_METHODS:
+                if type(accessor) is not str or accessor not in ACCESSOR_METHODS:
                     raise _error("INVALID_NODE_PATH", f"unsupported path accessor: {accessor!r}")
                 segments.append(NodeSegment(accessor=accessor))
             elif set(raw) == {"collection", "tag"}:
                 collection, tag = raw["collection"], raw["tag"]
+                if type(collection) is not str:
+                    raise _error("INVALID_NODE_PATH", "collection must be an exact string")
                 if not all(isinstance(item, str) and item for item in (collection, tag)):
                     raise _error("INVALID_NODE_PATH", "collection and tag must be non-empty strings")
                 if collection not in ACCESSOR_METHODS:
@@ -362,7 +364,9 @@ def resolve_node_path(model: Any, path: Mapping[str, Any] | NodePath) -> Any:
 def _resolve_node_path_with_tags(model: Any, path: Mapping[str, Any] | NodePath) -> tuple[Any, dict[str, Any]]:
     """Resolve a NodePath and return the canonical path that was actually used."""
     from ._g2_engine import _worker_failure_unknown
-    parsed = path if isinstance(path, NodePath) else NodePath.from_wire(path)
+    # Even locally constructed NodePath objects must pass the same closed
+    # accessor checks as wire data before their methods reach a receiver.
+    parsed = NodePath.from_wire(path.as_dict() if isinstance(path, NodePath) else path)
     current = model
     used: list[dict[str, Any]] = []
     for segment in parsed.segments:

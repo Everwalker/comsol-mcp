@@ -712,6 +712,16 @@ def _read_properties(node: Any, names: Sequence[str], *, limit: int = 200) -> di
     """Bounded property readback driven by the engine's own value metadata."""
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+
+    def unsupported(row: dict[str, Any], name: str) -> None:
+        row["value"] = None
+        row["error"] = {
+            "code": "API_UNSUPPORTED",
+            "message": f"authoritative value metadata is unavailable for {name!r} on this COMSOL build",
+        }
+        errors.append({"name": name, "error": row["error"]})
+        rows.append(row)
+
     for name in list(dict.fromkeys(names))[:limit]:
         schema = property_schema_from_engine(node, name)
         row: dict[str, Any] = {
@@ -723,22 +733,27 @@ def _read_properties(node: Any, names: Sequence[str], *, limit: int = 200) -> di
             "getter": schema.get("getter"),
         }
         getter = schema.get("getter")
-        if schema.get("metadata_status") != "KNOWN" or not isinstance(getter, str):
-            row["value"] = None
-            row["error"] = {
-                "code": "API_UNSUPPORTED",
-                "message": f"authoritative value metadata is unavailable for {name!r} on this COMSOL build",
-            }
-            errors.append({"name": name, "error": row["error"]})
+        if schema.get("metadata_status") != "KNOWN":
+            getter = None
+        if type(getter) is not str:
+            unsupported(row, name)
+            continue
+        if getter not in {
+            "getBoolean", "getBooleanArray", "getBooleanMatrix",
+            "getString", "getStringArray", "getStringMatrix",
+            "getInt", "getIntArray", "getIntMatrix",
+            "getDouble", "getDoubleArray", "getDoubleMatrix",
+        }:
+            unsupported(row, name)
+            continue
+        probe = call_probe(node, getter, name)
+        if probe["ok"]:
+            row["value"] = probe["value"]
+            row["error"] = None
         else:
-            probe = call_probe(node, getter, name)
-            if probe["ok"]:
-                row["value"] = probe["value"]
-                row["error"] = None
-            else:
-                row["value"] = None
-                row["error"] = probe["error"]
-                errors.append({"name": name, "error": probe["error"]})
+            row["value"] = None
+            row["error"] = probe["error"]
+            errors.append({"name": name, "error": probe["error"]})
         rows.append(row)
     return {"properties": rows, "errors": errors}
 
@@ -2554,6 +2569,12 @@ def _component_physics_facts(worker: Any, model_tag: str, component: str | None)
 def _feature_tree(node: Any, container_method: str, *, depth: int, remaining: list[int],
                   include_properties: bool, include_selection: bool) -> dict[str, Any]:
     """Recursive feature tree for a physics interface or a feature node."""
+    if type(container_method) is not str:
+        return {"children": [], "child_error": {"code": "API_UNSUPPORTED",
+                                                "message": "unsupported physics child collection"}}
+    if container_method not in {"feature", "field", "prop"}:
+        return {"children": [], "child_error": {"code": "API_UNSUPPORTED",
+                                                "message": "unsupported physics child collection"}}
     probe = call_probe(node, container_method)
     if not probe["ok"] or probe["value"] is None:
         return {"children": [], "child_error": probe["error"]}

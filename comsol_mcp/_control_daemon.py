@@ -61,7 +61,7 @@ from ._operation_store import (
 )
 from ._platform_process import process_identity, terminate_process_tree
 from ._desktop_platforms import create_native_metadata_adapter
-from ._desktop_service import BLOCKED_PERMISSION, DesktopCoordinator, DesktopOperationError
+from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError
 from ._project_authority import ProjectAuthority, PROJECT_OPERATIONS
 from ._session_context import (
     CanonicalSocket,
@@ -5420,13 +5420,21 @@ class ControlDaemon:
             with self.desktop._operation_lock:
                 same_parent = context.operation_id in self.desktop._active_operations
         if state.dirty or (state.active_operation_id is not None and not same_parent):
-            raise DesktopOperationError("EXECUTION_STATE_UNKNOWN", "managed model requires reconciliation or has an active operation", safe_retry=False)
+            refusal = DesktopOperationError("EXECUTION_STATE_UNKNOWN", "managed model requires reconciliation or has an active operation", safe_retry=False)
+            # This guard runs before any engine/Worker dispatch, so the refusal
+            # is determinate even though it advertises an unsafe retry.
+            refusal.stage = "validation"
+            raise refusal
         if operation in {"desktop.binding.label_get", "desktop.binding.label_set"}:
             expected_revision = arguments.get("expected_revision")
             if type(expected_revision) is not int or expected_revision != state.revision:
                 raise DesktopOperationError("REVISION_CONFLICT", "active-model label challenge requires the exact current ModelRef revision", safe_retry=True)
             if service.ledger.model_ownership.get(model_ref.model_tag) != "mcp_owned":
-                raise DesktopOperationError("MODEL_OWNERSHIP_UNVERIFIED", "active-model label challenge is limited to an MCP-owned reversible copy", safe_retry=True)
+                refusal = DesktopOperationError("MODEL_OWNERSHIP_UNVERIFIED", "active-model label challenge is limited to an MCP-owned reversible copy", safe_retry=False)
+                # This guard runs before any engine/Worker dispatch, so the refusal
+                # is determinate even though it advertises an unsafe retry.
+                refusal.stage = "validation"
+                raise refusal
             if operation == "desktop.binding.label_set":
                 label = arguments.get("label")
                 if (set(arguments) != {"project_id", "expected_revision", "label"}
@@ -5465,6 +5473,50 @@ class ControlDaemon:
                     effect="host_control" if set_label else "inspect",
                 )
             if reply.get("success") is not True:
+                # A classified non-success envelope can carry the service's own
+                # structured UNKNOWN decision: an active or unresolved Worker
+                # request, an unobserved post-dispatch state, or an explicitly
+                # unsafe retry. That evidence has to reach the caller unchanged.
+                # Folding it into the generic binding failure below would
+                # advertise a safe retry for engine work whose outcome is not
+                # known, and would discard the original code and message.
+                reply_exec = reply.get("execution") if isinstance(reply.get("execution"), Mapping) else {}
+                reply_data = reply.get("data") if isinstance(reply.get("data"), Mapping) else {}
+                reply_error = reply.get("error") if isinstance(reply.get("error"), Mapping) else {}
+                # An explicit FAILED envelope that also proves nothing was
+                # dispatched is a determinate refusal, not an unresolved state:
+                # the service rejected the label operation before any Worker
+                # call, so an unsafe retry stays unsafe without fencing the
+                # parent job as UNKNOWN.
+                reply_determinate_pre_dispatch = (
+                    reply_exec.get("status") == "FAILED"
+                    and (reply_error.get("stage") == "validation"
+                         or reply_data.get("engine_dispatched") is False)
+                    and reply_data.get("execution_state_unknown") is not True
+                    and reply_error.get("execution_state_unknown") is not True
+                    and reply_error.get("code") != "EXECUTION_STATE_UNKNOWN")
+                if (reply_exec.get("status") == "UNKNOWN"
+                        or reply_data.get("execution_state_unknown") is True
+                        or reply_error.get("execution_state_unknown") is True
+                        or reply_error.get("code") == "EXECUTION_STATE_UNKNOWN"
+                        or (reply_error.get("safe_retry") is False
+                            and not reply_determinate_pre_dispatch)):
+                    unknown_code = reply_error.get("code")
+                    if not isinstance(unknown_code, str) or not unknown_code:
+                        unknown_code = "EXECUTION_STATE_UNKNOWN"
+                    unknown_message = reply_error.get("message")
+                    if not isinstance(unknown_message, str) or not unknown_message:
+                        unknown_message = "Worker active-model label operation left an unresolved engine state"
+                    raise DesktopOperationError(
+                        unknown_code, unknown_message,
+                        category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False)
+                if reply_determinate_pre_dispatch and reply_error.get("safe_retry") is False:
+                    refusal = DesktopOperationError(
+                        str(reply_error.get("code") or "MODEL_BINDING_UNKNOWN"),
+                        str(reply_error.get("message") or "Worker active-model label operation was refused before dispatch"),
+                        category=MODEL_BINDING_UNKNOWN, side_effect_started=False, safe_retry=False)
+                    refusal.stage = "validation"
+                    raise refusal
                 raise DesktopOperationError("MODEL_BINDING_UNKNOWN", "Worker did not complete the exact active-model label operation", category=MODEL_BINDING_UNKNOWN, side_effect_started=set_label, safe_retry=not set_label)
             response_data = reply.get("data") if isinstance(reply.get("data"), Mapping) else {}
             returned_label = response_data.get("active_model_label")

@@ -1282,3 +1282,131 @@ def test_native_factory_is_not_a_fixture_and_keeps_control_capability_unsupporte
         adapter.show_model(_window().identity, MODEL)
     with pytest.raises(DesktopOperationError):
         adapter.capture(_window().identity, "window")
+
+
+def _label_challenge_engine(harness: Harness, label_get):
+    """Route desktop.bind through the native label challenge with an exact revision."""
+    original = harness.engine
+
+    def engine(operation, arguments, model_ref, context):
+        if operation == "desktop.binding.label_get":
+            original.calls.append((operation, dict(arguments), model_ref, context))
+            return label_get(dict(arguments))
+        result = original(operation, arguments, model_ref, context)
+        if operation in {"desktop.binding.resolve", "desktop.binding.inspect"}:
+            return {**result, "data": {**result["data"], "revision": 7}}
+        return result
+
+    harness.coordinator.engine_queue = engine
+    harness.adapter.models["WINDOW:1"] = DesktopModelObservation(
+        "UNVERIFIED", server_endpoint=ENDPOINT, active_model_label="owned-copy",
+    )
+    return engine
+
+
+def test_unresolved_raised_label_read_keeps_unknown_and_fences_the_parent_job(tmp_path):
+    from comsol_mcp._execution_contract import ExecutionContractError
+
+    harness = Harness(tmp_path)
+    try:
+        token = harness.windows()[0]
+        label_reads = []
+
+        def label_get(arguments):
+            label_reads.append(arguments)
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "legacy callback raised after read dispatch",
+                stage="post_dispatch", details={"cause_type": "JavaWorkerError"},
+            )
+
+        _label_challenge_engine(harness, label_get)
+        result = harness.coordinator.dispatch("desktop.bind", {
+            "project_id": "proj-1", "idempotency_key": "raised-unknown-label-read",
+            "window_ref": token, "model_ref": "model-a-id",
+        })
+        assert label_reads == [{"project_id": "proj-1", "expected_revision": 7}]
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"]["safe_retry"] is False
+        assert result["execution"]["status"] == "UNKNOWN"
+        operation_id = result["execution"]["operation_id"]
+        assert harness.store.get_operation(operation_id)["status"] == "UNKNOWN"
+        job = harness.store.operation_job(operation_id)
+        assert job["status"] == "UNKNOWN"
+        assert job["job_id"] in {row["job_id"] for row in harness.store.unresolved_jobs()}
+        assert harness.adapter.callback_counts == {}
+    finally:
+        harness.close()
+
+
+def test_unresolved_returned_label_read_keeps_unknown_and_fences_the_parent_job(tmp_path):
+    harness = Harness(tmp_path)
+    try:
+        token = harness.windows()[0]
+
+        def label_get(arguments):
+            return {"success": False, "data": {"execution_state_unknown": True}, "error": {
+                "code": "EXECUTION_STATE_UNKNOWN", "message": "worker reported an unresolved read",
+                "safe_retry": False,
+            }, "execution": {"status": "UNKNOWN"}}
+
+        _label_challenge_engine(harness, label_get)
+        result = harness.coordinator.dispatch("desktop.bind", {
+            "project_id": "proj-1", "idempotency_key": "returned-unknown-label-read",
+            "window_ref": token, "model_ref": "model-a-id",
+        })
+        assert result["success"] is False
+        assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert result["error"]["safe_retry"] is False
+        assert result["execution"]["status"] == "UNKNOWN"
+        operation_id = result["execution"]["operation_id"]
+        assert harness.store.get_operation(operation_id)["status"] == "UNKNOWN"
+        job = harness.store.operation_job(operation_id)
+        assert job["status"] == "UNKNOWN"
+        assert job["job_id"] in {row["job_id"] for row in harness.store.unresolved_jobs()}
+        assert harness.adapter.callback_counts == {}
+    finally:
+        harness.close()
+
+
+def test_engine_call_preserves_unresolved_state_and_never_advertises_a_retry(tmp_path):
+    from comsol_mcp._execution_contract import ExecutionContractError, pre_dispatch_failure
+
+    harness = Harness(tmp_path)
+    try:
+        context = DesktopDispatchContext(
+            "desktop.bind", "request-1", "operation-1", "job-1", "key-1", "b" * 64, "proj-1",
+        )
+        worker_unknown = ExecutionContractError("EXECUTION_STATE_UNKNOWN", "worker state unknown",
+                                                stage="post_dispatch")
+        harness.coordinator.engine_queue = lambda *_args: (_ for _ in ()).throw(worker_unknown)
+        with pytest.raises(DesktopOperationError) as raised:
+            harness.coordinator._engine_call("desktop.binding.label_get", {}, MODEL.model_ref, context, mutating=False)
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.safe_retry is False
+        assert raised.value.unknown_state is True
+
+        harness.coordinator.engine_queue = lambda *_args: (_ for _ in ()).throw(RuntimeError("queue died"))
+        with pytest.raises(DesktopOperationError) as generic:
+            harness.coordinator._engine_call("desktop.binding.label_get", {}, MODEL.model_ref, context, mutating=False)
+        assert generic.value.code == "ENGINE_QUEUE_STATE_UNKNOWN"
+        assert generic.value.safe_retry is False
+        assert generic.value.unknown_state is True
+
+        proven = pre_dispatch_failure("ENGINE_UNRESPONSIVE", "never dispatched", RuntimeError("x"), safe_retry=True)
+        harness.coordinator.engine_queue = lambda *_args: (_ for _ in ()).throw(proven)
+        with pytest.raises(DesktopOperationError) as refusal:
+            harness.coordinator._engine_call("desktop.binding.label_get", {}, MODEL.model_ref, context, mutating=False)
+        assert refusal.value.safe_retry is True
+        assert refusal.value.unknown_state is False
+
+        harness.coordinator.engine_queue = lambda *_args: {"success": False, "data": {"engine_dispatched": False}, "error": {
+            "code": "UNSUPPORTED_CONTROL", "message": "route unavailable", "stage": "validation", "safe_retry": True,
+        }}
+        with pytest.raises(DesktopOperationError) as rejected:
+            harness.coordinator._engine_call("desktop.binding.inspect", {}, MODEL.model_ref, context, mutating=True)
+        assert rejected.value.code == "UNSUPPORTED_CONTROL"
+        assert rejected.value.safe_retry is True
+        assert rejected.value.unknown_state is False
+    finally:
+        harness.close()

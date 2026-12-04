@@ -594,13 +594,21 @@ def test_field_array_spatial_coordinates_are_point_major() -> None:
     assert metadata["point_coordinate_source"] == "request"
 
 
-def test_evalpoint_rows_are_grouped_by_expression_before_point_reduction() -> None:
-    # Native EvalPoint returns [expr*point][inner], not [expr][inner][point].
+def test_evalpoint_one_expression_rows_preserve_axes_and_mixed_layout_fails_closed() -> None:
+    # COMSOL documents one point per row and solution numbers in columns.
     real, imag, point_count = _normalise_evalpoint_components(
-        [[2.0], [4.0], [1.0], [3.0]],
+        [[2.0, 4.0], [1.0, 3.0]],
         None,
-        num_expressions=2,
+        num_expressions=1,
     )
     assert point_count == 2
-    assert real == [[[2.0, 4.0]], [[1.0, 3.0]]]
-    assert _point_reduce(real, "sum") == [[[6.0]], [[4.0]]]
+    assert real == [[[2.0, 1.0], [4.0, 3.0]]]
+    assert _point_reduce(real, "sum") == [[[3.0], [7.0]]]
+
+    with pytest.raises(ExecutionContractError) as ambiguous:
+        _normalise_evalpoint_components(
+            [[2.0], [4.0], [1.0], [3.0]],
+            None,
+            num_expressions=2,
+        )
+    assert ambiguous.value.code == "API_UNSUPPORTED"

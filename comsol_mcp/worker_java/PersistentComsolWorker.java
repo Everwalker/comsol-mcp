@@ -81,6 +81,10 @@ public final class PersistentComsolWorker {
   private static final long SOURCE_BINDING_PROTOCOL = 2L;
   private static final String SOURCE_BINDING_WORKER_BUILD_ID = "persistent-comsol-worker/source-snapshot-v2";
   private static final java.util.regex.Pattern SOURCE_SHA256 = java.util.regex.Pattern.compile("[0-9a-f]{64}");
+  private static final java.util.regex.Pattern WORKER_HANDLE_ID = java.util.regex.Pattern.compile(
+      "h-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+  private static final int MAX_RELEASE_HANDLES = 512;
+  private static final int MAX_G2_COLLECTION_TAGS = 65_536;
   private static final int MAX_SOURCE_BYTES = 2 * 1024 * 1024;
   private static final int MAX_SOURCE_BASE64_CHARS = ((MAX_SOURCE_BYTES + 2) / 3) * 4;
   private static final java.util.regex.Pattern SOURCE_NAME = java.util.regex.Pattern.compile("[^/\\\\]+\\.java", java.util.regex.Pattern.CASE_INSENSITIVE);
@@ -275,7 +279,12 @@ public final class PersistentComsolWorker {
     Thread t = new Thread(r, "comsol-worker-control"); t.setDaemon(true); return t;
   });
   private final Map<String, Object> handles = new ConcurrentHashMap<>();
+  // Intern only Model roots by Java object identity. Tags can be removed and
+  // reused for a different Model, so a tag-keyed cache would return stale roots.
+  private final IdentityHashMap<Model, String> modelRootHandles = new IdentityHashMap<>();
   private final Map<String, RequestState> requests = new ConcurrentHashMap<>();
+  // Serializes request admission with handle release, and protects handle-table writes.
+  private final Object requestAdmissionLock = new Object();
   private final AtomicLong generation;
   private final AtomicLong changedCount = new AtomicLong();
   private final Set<String> changedTags = ConcurrentHashMap.newKeySet();
@@ -406,19 +415,97 @@ public final class PersistentComsolWorker {
     if ("reflection_selftest".equals(type)) return map("ok", true, "result", reflectionSelftest());
     if ("marshalling_selftest".equals(type)) return map("ok", true, "result", marshallingSelftest());
     if ("shutdown".equals(type)) return error("PERMISSION_DENIED", "worker shutdown is controlled by its owner process");
-    if (!"connect".equals(type) && !"call".equals(type) && !"model".equals(type) && !"modelutil".equals(type) && !"progress_log".equals(type) && !"license_checkout".equals(type) && !"model_snapshot".equals(type) && !"disconnect".equals(type) && !"lock_selftest".equals(type) && !"code_compile".equals(type) && !"code_execute".equals(type) && !"children".equals(type) && !"walk".equals(type) && !"public_describe".equals(type) && !"g2_entity_identity".equals(type) && !"g2_nodegroup_read".equals(type) && !"g2_nodegroup_ungroup".equals(type))
+    if (!"connect".equals(type) && !"call".equals(type) && !"model".equals(type) && !"modelutil".equals(type) && !"progress_log".equals(type) && !"license_checkout".equals(type) && !"model_snapshot".equals(type) && !"disconnect".equals(type) && !"lock_selftest".equals(type) && !"code_compile".equals(type) && !"code_execute".equals(type) && !"children".equals(type) && !"walk".equals(type) && !"public_describe".equals(type) && !"g2_entity_identity".equals(type) && !"g2_nodegroup_read".equals(type) && !"g2_nodegroup_ungroup".equals(type) && !"g2_release_handles".equals(type) && !"g2_remove_if_same_entity".equals(type))
       return error("UNKNOWN_COMMAND", "unsupported internal worker command");
     if ("code_compile".equals(type) || "code_execute".equals(type)) {
       Map<String,Object> refusal = sourceBindingRefusal(request);
       if (refusal != null) return refusal;
     }
     String id = requiredId(request);
-    RequestState old = requests.get(id);
     String requestHash = hashRequest(request);
-    if (old != null) return old.requestHash.equals(requestHash) ? old.snapshot() : error("IDEMPOTENCY_KEY_CONFLICT", "request_id was previously used for different request content");
-    RequestState state = new RequestState(id, type, requestHash);
-    if (requests.putIfAbsent(id, state) != null) { old = requests.get(id); return old.requestHash.equals(requestHash) ? old.snapshot() : error("IDEMPOTENCY_KEY_CONFLICT", "request_id was previously used for different request content"); }
-    engine.submit(() -> execute(state, request));
+    final RequestState state;
+    synchronized (requestAdmissionLock) {
+      RequestState old = requests.get(id);
+      if (old != null) return old.requestHash.equals(requestHash) ? old.snapshot() : error("IDEMPOTENCY_KEY_CONFLICT", "request_id was previously used for different request content");
+      state = new RequestState(id, type, requestHash);
+      old = requests.putIfAbsent(id, state);
+      if (old != null) return old.requestHash.equals(requestHash) ? old.snapshot() : error("IDEMPOTENCY_KEY_CONFLICT", "request_id was previously used for different request content");
+      if ("g2_release_handles".equals(type)) {
+        // Keep this admission check atomic with request registration. The
+        // stored FAILED state also makes a busy refusal stable on replay.
+        try {
+          requireD2RequestFields(request,
+              new HashSet<>(Arrays.asList("generation", "handles")), Collections.emptySet());
+          long claimed = requireD2Generation(request);
+          if (claimed != generation.get())
+            throw new WorkerFailure("STALE_WORKER_HANDLE", "handle release generation is stale",
+                map("generation", claimed, "released_count", 0));
+        } catch (WorkerFailure invalid) {
+          Map<String, Object> failure = map("code", invalid.code, "message", invalid.getMessage());
+          if (invalid.details != null) failure.putAll(invalid.details);
+          state.fail(failure);
+          return state.snapshot();
+        }
+        long unsettled = 0;
+        for (RequestState candidate : requests.values())
+          if (candidate != state && candidate.active()) unsettled++;
+        if (unsettled != 0) {
+          state.fail(map("code", "ENGINE_BUSY",
+              "message", "other worker requests are queued or running; no handles were released",
+              "released_count", 0, "unsettled_request_count", unsettled,
+              "post_dispatch", false, "execution_state_unknown", false));
+          return state.snapshot();
+        }
+      } else if ("g2_remove_if_same_entity".equals(type)) {
+        // This private mutation is admitted only against a clean generation
+        // with no other active or unresolved Worker request. The engine queue
+        // then keeps this command indivisible with respect to this Worker;
+        // it cannot fence independent COMSOL clients.
+        try {
+          requireD2RequestFields(request,
+              new HashSet<>(Arrays.asList("collection_handle", "tag", "expected_handle", "generation")),
+              Collections.emptySet());
+          long claimed = requireD2Generation(request);
+          if (claimed != generation.get())
+            throw new WorkerFailure("STALE_WORKER_HANDLE", "conditional entity removal generation is stale",
+                map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+                    "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+          requireD2String(request, "collection_handle");
+          requireD2String(request, "tag");
+          requireD2String(request, "expected_handle");
+        } catch (WorkerFailure invalid) {
+          Map<String, Object> failure = map("code", invalid.code, "message", invalid.getMessage(),
+              "generation", generation.get(), "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false);
+          if (invalid.details != null) failure.putAll(invalid.details);
+          state.fail(failure);
+          return state.snapshot();
+        }
+        long unsettled = 0, unknown = 0;
+        for (RequestState candidate : requests.values()) {
+          if (candidate == state) continue;
+          if (candidate.active()) unsettled++;
+          else if (candidate.executionStateUnknown()) unknown++;
+        }
+        if (unknown != 0) {
+          state.fail(map("code", "EXECUTION_STATE_UNKNOWN",
+              "message", "another Worker request has an unresolved outcome; conditional entity removal is blocked",
+              "generation", generation.get(), "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "unresolved_request_count", unknown,
+              "post_dispatch", false, "execution_state_unknown", true, "safe_retry", false));
+          return state.snapshot();
+        }
+        if (unsettled != 0) {
+          state.fail(map("code", "ENGINE_BUSY",
+              "message", "other Worker requests are queued or running; no entity removal was attempted",
+              "generation", generation.get(), "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "unsettled_request_count", unsettled,
+              "post_dispatch", false, "execution_state_unknown", false, "safe_retry", true));
+          return state.snapshot();
+        }
+      }
+      engine.submit(() -> execute(state, request));
+    }
     boolean boundedWait = request.containsKey("queue_timeout_ms");
     long queueMillis = number(request.get("queue_timeout_ms"), 0);
     if (!boundedWait) {
@@ -449,6 +536,8 @@ public final class PersistentComsolWorker {
       else if ("g2_entity_identity".equals(type)) result = g2EntityIdentity(request);
       else if ("g2_nodegroup_read".equals(type)) result = g2NodeGroupRead(request);
       else if ("g2_nodegroup_ungroup".equals(type)) result = g2NodeGroupUngroup(request);
+      else if ("g2_release_handles".equals(type)) result = g2ReleaseHandles(request, state);
+      else if ("g2_remove_if_same_entity".equals(type)) result = g2RemoveIfSameEntity(request);
       else result = call(request);
       state.succeed(encode(result));
     } catch (WorkerFailure t) {
@@ -474,6 +563,13 @@ public final class PersistentComsolWorker {
       }
       state.fail(failure);
     }
+    // R44-1: a pre-invocation Worker gate refusal dispatched nothing, so the
+    // engine execution state is observed and unchanged. This catch is placed
+    // before the generic handler and matches ONLY the Worker's own private
+    // gate type; a SecurityException raised from inside Method.invoke(...) or
+    // from a typed COMSOL call is a plain throwable and still falls through to
+    // the conservative UNKNOWN boundary below.
+    catch (WorkerGateRejection gate) { state.fail(gateRefusal(gate)); }
     catch (Throwable t) { state.fail(failure("ENGINE_CALL_FAILED", t, true)); }
   }
 
@@ -492,7 +588,8 @@ public final class PersistentComsolWorker {
       else ModelUtil.connect(host, port, encrypted, user, pass);
     } catch (RuntimeException exc) { releaseServerLock(); throw exc; }
     ModelUtil.setModelChangedHandler(new ChangeHandler());
-    connected = true; serverIdentity = host + ":" + port; generation.incrementAndGet(); handles.clear();
+    connected = true; serverIdentity = host + ":" + port; generation.incrementAndGet();
+    synchronized (requestAdmissionLock) { handles.clear(); modelRootHandles.clear(); }
     return map("connected", true, "server", serverIdentity, "generation", generation.get(), "instance_id", instanceId, "engine_version", ModelUtil.getComsolVersion());
   }
   private Object disconnect() {
@@ -501,7 +598,9 @@ public final class PersistentComsolWorker {
           "COMSOL progress capture is still active or unresolved; disconnect is blocked",
           map("execution_state_unknown", true, "post_dispatch", true, "safe_retry", false));
     try { if (connected) ModelUtil.disconnect(); }
-    finally { connected = false; serverIdentity = ""; generation.incrementAndGet(); handles.clear(); releaseServerLock(); }
+    finally { connected = false; serverIdentity = ""; generation.incrementAndGet();
+      synchronized (requestAdmissionLock) { handles.clear(); modelRootHandles.clear(); }
+      releaseServerLock(); }
     return map("connected", false, "generation", generation.get(), "instance_id", instanceId);
   }
   private Object lockSelftest(Map<String, Object> request) {
@@ -872,7 +971,7 @@ public final class PersistentComsolWorker {
   }
   @SuppressWarnings("unchecked")
   private Object modelUtil(Map<String, Object> request) throws Exception {
-    String method = string(request.get("method")); if (!MODEL_UTIL.contains(method)) throw new SecurityException("MODEL_UTIL_METHOD_REJECTED");
+    String method = string(request.get("method")); if (!MODEL_UTIL.contains(method)) throw new WorkerGateRejection("MODEL_UTIL_METHOD_REJECTED");
     List<Object> args = list(request.get("args"));
     if (("create".equals(method) || "load".equals(method)) && !connected) throw new IllegalStateException("not connected");
     // C05: a licence query such as ``hasProduct(String...)`` is a varargs call,
@@ -1069,7 +1168,7 @@ public final class PersistentComsolWorker {
     // to the typed getter's raw array shape.  Keep this exact String overload
     // outside METHODS so no unrelated receiver's size overload is exposed.
     if ("size".equals(method)) return readMaterialModelSize(target, args);
-    if (!METHODS.contains(method)) throw new SecurityException("METHOD_REJECTED");
+    if (!METHODS.contains(method)) throw new WorkerGateRejection("METHOD_REJECTED");
     if ("identifier".equals(method)) {
       // COMSOL 6.4.0.293 Physics.identifier() is deprecated in favor of
       // ModelEntity.tag(). Keep only the exact Physics zero-argument getter;
@@ -1077,19 +1176,19 @@ public final class PersistentComsolWorker {
       // remain outside the Worker reflection surface. Official API reference:
       // local KB doc 7757, chunk 23152, Physics.html SHA-256
       // d0de70997a9ea928edd8f1d207f926ce82c3849e5846c20189d28d67cd9273fc.
-      if (!(target instanceof Physics) || !args.isEmpty()) throw new SecurityException("METHOD_REJECTED");
+      if (!(target instanceof Physics) || !args.isEmpty()) throw new WorkerGateRejection("METHOD_REJECTED");
     }
     if ("objectNames".equals(method)) {
-      if (!(target instanceof GeomSequence) || !args.isEmpty()) throw new SecurityException("METHOD_REJECTED");
+      if (!(target instanceof GeomSequence) || !args.isEmpty()) throw new WorkerGateRejection("METHOD_REJECTED");
     }
     if ("exportFinal".equals(method)) {
       if (!(target instanceof GeomSequence) || args.size() != 1 || !(args.get(0) instanceof String)
-          || ((String) args.get(0)).isEmpty()) throw new SecurityException("METHOD_REJECTED");
+          || ((String) args.get(0)).isEmpty()) throw new WorkerGateRejection("METHOD_REJECTED");
     }
     if ("insert".equals(method)) {
       if (!(target instanceof MaterialList) || args.size() != 2 || !(args.get(0) instanceof String)
           || ((String) args.get(0)).isEmpty() || !(args.get(1) instanceof List<?>))
-        throw new SecurityException("METHOD_REJECTED");
+        throw new WorkerGateRejection("METHOD_REJECTED");
       for (Object materialTag : (List<?>) args.get(1)) {
         if (!(materialTag instanceof String) || ((String) materialTag).isEmpty())
           throw new IllegalArgumentException("MaterialList.insert tags must be nonempty strings");
@@ -1125,13 +1224,13 @@ public final class PersistentComsolWorker {
       return saveModelPackage(target, args);
     }
     if (isMeshBlockGetter(method)) {
-      if (!(target instanceof MeshSequence)) throw new SecurityException("METHOD_REJECTED");
+      if (!(target instanceof MeshSequence)) throw new WorkerGateRejection("METHOD_REJECTED");
       validateMeshBlockArguments(method, args);
     }
     if ("init".equals(method)) {
       // This narrowly enables the exact W14 API call. Do not expose another
       // object's unrelated init overload through the name-based dispatcher.
-      if (!(target instanceof GeomObjectSelection)) throw new SecurityException("METHOD_REJECTED");
+      if (!(target instanceof GeomObjectSelection)) throw new WorkerGateRejection("METHOD_REJECTED");
       if (args.size() != 1) {
         throw new IllegalArgumentException("GeomObjectSelection.init requires one integer dimension");
       }
@@ -1197,8 +1296,8 @@ public final class PersistentComsolWorker {
   static void validatePairSideGetterArguments(Object target, String method, List<?> args) {
     if (!"source".equals(method) && !"destination".equals(method))
       throw new IllegalArgumentException("validatePairSideGetterArguments only guards source/destination");
-    if (!(target instanceof Pair)) throw new SecurityException("METHOD_REJECTED");
-    if (args == null || !args.isEmpty()) throw new SecurityException("METHOD_REJECTED");
+    if (!(target instanceof Pair)) throw new WorkerGateRejection("METHOD_REJECTED");
+    if (args == null || !args.isEmpty()) throw new WorkerGateRejection("METHOD_REJECTED");
   }
 
   // Selection.inputDimension() is the documented zero-argument input-dimension
@@ -1207,8 +1306,8 @@ public final class PersistentComsolWorker {
   // receiver; it does not expose an inputDimension-named method on any other
   // receiver, and it dispatches nothing with arguments.
   static void validateInputDimensionArguments(Object target, List<?> args) {
-    if (!(target instanceof Selection)) throw new SecurityException("METHOD_REJECTED");
-    if (args == null || !args.isEmpty()) throw new SecurityException("METHOD_REJECTED");
+    if (!(target instanceof Selection)) throw new WorkerGateRejection("METHOD_REJECTED");
+    if (args == null || !args.isEmpty()) throw new WorkerGateRejection("METHOD_REJECTED");
   }
 
   private Object evaluateModelParameterComplex(ModelParam target, String expression,
@@ -1963,6 +2062,160 @@ public final class PersistentComsolWorker {
         "identity_scope", "java_reference_identity");
   }
 
+  private Object g2RemoveIfSameEntity(Map<String, Object> request) {
+    synchronized (requestAdmissionLock) {
+      return g2RemoveIfSameEntityLocked(request);
+    }
+  }
+
+  private Object g2RemoveIfSameEntityLocked(Map<String, Object> request) {
+    if (!connected)
+      throw new WorkerFailure("ENGINE_NOT_CONNECTED", "conditional entity removal requires a connected Worker",
+          map("generation", generation.get(), "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    requireD2RequestFields(request,
+        new HashSet<>(Arrays.asList("collection_handle", "tag", "expected_handle", "generation")),
+        Collections.emptySet());
+    long claimed = requireD2Generation(request);
+    if (claimed != generation.get())
+      throw new WorkerFailure("STALE_WORKER_HANDLE", "conditional entity removal generation is stale",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    RequestState ownState = requests.get(requiredId(request));
+    if (ownState == null)
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "conditional removal request state is unavailable",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", true,
+              "safe_retry", false));
+    long unsettled = 0, unknown = 0;
+    for (RequestState candidate : requests.values()) {
+      if (candidate == ownState) continue;
+      if (candidate.active()) unsettled++;
+      else if (candidate.executionStateUnknown()) unknown++;
+    }
+    if (unknown != 0)
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN",
+          "another Worker request has an unresolved outcome; conditional entity removal is blocked",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "unresolved_request_count", unknown,
+              "post_dispatch", false, "execution_state_unknown", true, "safe_retry", false));
+    if (unsettled != 0)
+      throw new WorkerFailure("ENGINE_BUSY",
+          "other Worker requests are queued or running; no entity removal was attempted",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "unsettled_request_count", unsettled,
+              "post_dispatch", false, "execution_state_unknown", false, "safe_retry", true));
+    String collectionId = requireD2String(request, "collection_handle");
+    String tag = requireD2String(request, "tag");
+    String expectedId = requireD2String(request, "expected_handle");
+    Object rawCollection = handles.get(collectionId);
+    Object expected = handles.get(expectedId);
+    if (rawCollection == null)
+      throw new WorkerFailure("UNKNOWN_WORKER_HANDLE", "collection handle is absent or stale",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    if (!(rawCollection instanceof ModelEntityList<?>))
+      throw new WorkerFailure("API_UNSUPPORTED", "conditional removal requires a ModelEntityList receiver",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    if (expected == null)
+      throw new WorkerFailure("UNKNOWN_WORKER_HANDLE", "expected entity handle is absent or stale",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    if (!(expected instanceof ModelEntity))
+      throw new WorkerFailure("API_UNSUPPORTED", "expected handle is not a ModelEntity",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+
+    try {
+      requireD2Signature(ModelEntityList.class, "get", ModelEntity.class, String.class);
+      requireD2Signature(ModelEntityList.class, "remove", void.class, String.class);
+      requireD2Signature(ModelEntityList.class, "tags", String[].class);
+    } catch (WorkerFailure unsupported) {
+      throw new WorkerFailure(unsupported.code, unsupported.getMessage(),
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false), unsupported);
+    }
+    ModelEntityList<?> collection = (ModelEntityList<?>) rawCollection;
+    Object actual;
+    try {
+      actual = collection.get(tag);
+    } catch (Throwable failure) {
+      throw new WorkerFailure("ENTITY_LOOKUP_FAILED", "ModelEntityList.get failed before removal; absence cannot be inferred",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", true, "execution_state_unknown", false,
+              "safe_retry", false), failure);
+    }
+    if (actual == null)
+      return map("removed", false, "tag_absent_after_remove", false, "replaced", false,
+          "generation", claimed, "exclusion_scope", "worker_request_admission_lock",
+          "cross_client_cas", false);
+    if (!(actual instanceof ModelEntity))
+      throw new WorkerFailure("API_UNSUPPORTED", "ModelEntityList.get returned a non-ModelEntity value",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "post_dispatch", false, "execution_state_unknown", false));
+    if (actual != expected)
+      return map("removed", false, "tag_absent_after_remove", false, "replaced", true,
+          "generation", claimed, "exclusion_scope", "worker_request_admission_lock",
+          "cross_client_cas", false);
+
+    try {
+      collection.remove(tag);
+    } catch (Throwable failure) {
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "ModelEntityList.remove was attempted but its outcome is unknown",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "remove_attempted", true, "post_dispatch", true,
+              "execution_state_unknown", true, "safe_retry", false), failure);
+    }
+
+    final String[] remainingTags;
+    try {
+      remainingTags = collection.tags();
+      if (remainingTags == null || remainingTags.length > MAX_G2_COLLECTION_TAGS)
+        throw new IllegalStateException("ModelEntityList.tags exceeded its verification bound");
+    } catch (Throwable failure) {
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "entity removal was attempted but tag absence could not be verified",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "remove_attempted", true, "post_dispatch", true,
+              "execution_state_unknown", true, "safe_retry", false), failure);
+    }
+    boolean tagPresent = false;
+    for (String remainingTag : remainingTags) {
+      if (remainingTag == null || remainingTag.isEmpty())
+        throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "ModelEntityList.tags returned an invalid tag during verification",
+            map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+                "replaced", false, "remove_attempted", true, "post_dispatch", true,
+                "execution_state_unknown", true, "safe_retry", false));
+      if (tag.equals(remainingTag)) { tagPresent = true; break; }
+    }
+    final Object remaining;
+    try {
+      remaining = collection.get(tag);
+    } catch (Throwable failure) {
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "entity removal was attempted but ModelEntityList.get readback failed",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "remove_attempted", true, "post_dispatch", true,
+              "execution_state_unknown", true, "safe_retry", false), failure);
+    }
+    if (tagPresent || remaining != null) {
+      boolean replaced = remaining != null && remaining != expected;
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN",
+          tagPresent ? "tag remains after removal; expected-entity removal could not be confirmed"
+              : "ModelEntityList.tags reported absence but get readback found an entity",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", replaced, "remove_attempted", true, "post_dispatch", true,
+              "execution_state_unknown", true, "safe_retry", false));
+    }
+    if (claimed != generation.get())
+      throw new WorkerFailure("EXECUTION_STATE_UNKNOWN", "worker generation changed during entity removal verification",
+          map("generation", claimed, "removed", false, "tag_absent_after_remove", false,
+              "replaced", false, "remove_attempted", true, "post_dispatch", true,
+              "execution_state_unknown", true, "safe_retry", false));
+    return map("removed", true, "tag_absent_after_remove", true, "replaced", false,
+        "generation", claimed, "exclusion_scope", "worker_request_admission_lock",
+        "cross_client_cas", false);
+  }
+
   private Object g2NodeGroupRead(Map<String, Object> request) throws Exception {
     ensureConnected();
     requireD2RequestFields(request, new HashSet<>(Arrays.asList("handle", "generation", "method", "args")), Collections.emptySet());
@@ -2051,6 +2304,53 @@ public final class PersistentComsolWorker {
     return map("generation", claimed, "receiver_interface", receiver, "method", method,
         "parameters", parameterTypes, "return_type", returnType, "runtime_version", version,
         "value", encode(value));
+  }
+
+  private Object g2ReleaseHandles(Map<String, Object> request, RequestState ownState) {
+    requireD2RequestFields(request, new HashSet<>(Arrays.asList("generation", "handles")), Collections.emptySet());
+    long claimed = requireD2Generation(request);
+    if (claimed != generation.get())
+      throw new WorkerFailure("STALE_WORKER_HANDLE", "handle release generation is stale",
+          map("generation", claimed, "released_count", 0));
+    Object rawHandles = request.get("handles");
+    if (!(rawHandles instanceof List<?>))
+      throw new WorkerFailure("INVALID_REQUEST", "handles must be a JSON array", map("released_count", 0));
+    List<?> supplied = (List<?>) rawHandles;
+    if (supplied.size() > MAX_RELEASE_HANDLES)
+      throw new WorkerFailure("INVALID_REQUEST", "handles exceeds the 512-item release limit", map("released_count", 0));
+    Set<String> ids = new LinkedHashSet<>();
+    for (Object item : supplied) {
+      if (!(item instanceof String) || !WORKER_HANDLE_ID.matcher((String) item).matches())
+        throw new WorkerFailure("INVALID_REQUEST", "handles must contain canonical h-prefixed UUID worker handles", map("released_count", 0));
+      ids.add((String) item);
+    }
+    synchronized (requestAdmissionLock) {
+      long unsettled = 0;
+      for (RequestState candidate : requests.values())
+        if (candidate != ownState && candidate.active()) unsettled++;
+      if (unsettled != 0)
+        throw new WorkerFailure("ENGINE_BUSY",
+            "other worker requests are queued or running; no handles were released",
+            map("generation", claimed, "released_count", 0, "unsettled_request_count", unsettled,
+                "post_dispatch", false, "execution_state_unknown", false));
+      Set<Object> modelRoots = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+      for (Object value : handles.values()) if (value instanceof Model) modelRoots.add(value);
+      Map<String, Object> releasable = new LinkedHashMap<>();
+      for (String id : ids) {
+        Object value = handles.get(id);
+        if (value == null) continue; // Already released or unknown IDs are idempotent no-ops.
+        if (value instanceof Model || modelRoots.contains(value))
+          throw new WorkerFailure("PROTECTED_MODEL_HANDLE",
+              "Model root handles and their aliases cannot be released",
+              map("generation", claimed, "released_count", 0, "protected_handle_count", 1,
+                  "post_dispatch", false, "execution_state_unknown", false));
+        releasable.put(id, value);
+      }
+      int released = 0;
+      for (Map.Entry<String, Object> entry : releasable.entrySet())
+        if (handles.remove(entry.getKey(), entry.getValue())) released++;
+      return map("generation", claimed, "released_count", released);
+    }
   }
 
   private Object g2NodeGroupUngroup(Map<String, Object> request) throws Exception {
@@ -2236,10 +2536,10 @@ public final class PersistentComsolWorker {
     try {
       Method method = ModelEntityList.class.getMethod("index", String.class);
       if (!modelEntityListIndexCapability(target, method, args))
-        throw new SecurityException("METHOD_REJECTED");
+        throw new WorkerGateRejection("METHOD_REJECTED");
       return Integer.valueOf(((ModelEntityList<?>) target).index((String) args.get(0)));
     } catch (NoSuchMethodException unavailable) {
-      throw new SecurityException("METHOD_REJECTED");
+      throw new WorkerGateRejection("METHOD_REJECTED");
     }
   }
   private static boolean materialModelSizeCapability(Object target, Method method, List<?> args) {
@@ -2257,7 +2557,7 @@ public final class PersistentComsolWorker {
   private static Object readMaterialModelSize(Object target, List<?> args) throws Exception {
     try {
       Method method = MaterialModel.class.getMethod("size", String.class);
-      if (!materialModelSizeCapability(target, method, args)) throw new SecurityException("METHOD_REJECTED");
+      if (!materialModelSizeCapability(target, method, args)) throw new WorkerGateRejection("METHOD_REJECTED");
       int[] dimensions = ((MaterialModel) target).size((String) args.get(0));
       if (dimensions == null || dimensions.length != 2
           || dimensions[0] <= 0 || dimensions[1] <= 0) {
@@ -2533,7 +2833,21 @@ public final class PersistentComsolWorker {
         "structured_failure_verified", structuredFailure);
   }
   private Map<String, Object> handle(Object value) {
-    String id = "h-" + UUID.randomUUID(); handles.put(id, value);
+    String id;
+    synchronized (requestAdmissionLock) {
+      if (value instanceof Model) {
+        Model model = (Model) value;
+        id = modelRootHandles.get(model);
+        if (id == null || handles.get(id) != value) {
+          id = "h-" + UUID.randomUUID();
+          handles.put(id, value);
+          modelRootHandles.put(model, id);
+        }
+      } else {
+        id = "h-" + UUID.randomUUID();
+        handles.put(id, value);
+      }
+    }
     return map("$worker_handle", id, "generation", generation.get(), "java_type", value.getClass().getInterfaces().length > 0 ? value.getClass().getInterfaces()[0].getName() : value.getClass().getName());
   }
   private Map<String, Object> health() { return map("ok", true, "status", "HEALTHY", "generation", generation.get(), "instance_id", instanceId, "worker_build_id", SOURCE_BINDING_WORKER_BUILD_ID, "source_binding_protocol", SOURCE_BINDING_PROTOCOL, "connected", connected, "server", serverIdentity, "changed_count", changedCount.get(), "queued_or_running", requests.values().stream().filter(RequestState::active).count()); }
@@ -2660,6 +2974,7 @@ public final class PersistentComsolWorker {
     void succeed(Object value){result=value;status="SUCCEEDED";completedAt=Long.toString(System.currentTimeMillis());done.complete(null);}
     void fail(Map<String,Object> value){failure=value;status="FAILED";completedAt=Long.toString(System.currentTimeMillis());done.complete(null);}
     boolean active(){return "QUEUED".equals(status)||"RUNNING".equals(status);}
+    boolean executionStateUnknown(){return failure != null && !Boolean.FALSE.equals(failure.get("execution_state_unknown"));}
     Map<String,Object> snapshot(){Map<String,Object> out=map("ok",!"FAILED".equals(status),"request_id",id,"type",type,"status",status,"queued_at_ms",queuedAt,"started_at_ms",startedAt,"completed_at_ms",completedAt);if("SUCCEEDED".equals(status)||result!=null)out.put("result",result);if(failure!=null)out.put("failure",failure);return out;}
   }
   static final class WorkerFailure extends RuntimeException {
@@ -2667,6 +2982,43 @@ public final class PersistentComsolWorker {
     WorkerFailure(String code,String message){this(code,message,null);}
     WorkerFailure(String code,String message,Map<String,Object> details){super(message);this.code=code;this.details=details;}
     WorkerFailure(String code,String message,Map<String,Object> details,Throwable cause){super(message,cause);this.code=code;this.details=details;}
+  }
+  /**
+   * Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05).
+   *
+   * <p>Only this Worker's own dispatcher gates construct this type, and every
+   * construction site runs strictly before any reflective lookup reaches
+   * {@code Method.invoke(...)} and before any typed COMSOL engine call. The
+   * generic request handler may therefore report it as a determinate refusal:
+   * nothing was dispatched, so the engine execution state is fully observed
+   * and unchanged. That is the whole point of the type - the caller must be
+   * able to tell "this Worker refused the name/receiver/arity before touching
+   * COMSOL" from "COMSOL or reflection raised while the call was in flight".</p>
+   *
+   * <p>It deliberately extends {@link SecurityException} so the wire message
+   * keeps the historical {@code SecurityException: METHOD_REJECTED} shape the
+   * Python refusal classifiers inspect, and so the existing Java contract
+   * harnesses that catch {@code SecurityException} and compare
+   * {@code getMessage()} keep passing.</p>
+   *
+   * <p>SECURITY INVARIANT: this class is private to this Worker and cannot be
+   * named by engine code. A {@code SecurityException} raised from inside
+   * {@code Method.invoke(...)}, from a typed COMSOL call, or from any other
+   * runtime path is a plain JDK/engine throwable, is never an instance of this
+   * type, and therefore keeps the conservative
+   * {@code execution_state_unknown=true} boundary - even when its message
+   * happens to read {@code "METHOD_REJECTED"}.</p>
+   */
+  private static final class WorkerGateRejection extends SecurityException {
+    final String code;
+    WorkerGateRejection(String code) { super(code); this.code = code; }
+  }
+  /** Deterministic failure envelope for a {@link WorkerGateRejection}. */
+  private static Map<String,Object> gateRefusal(WorkerGateRejection gate) {
+    return map("ok", false, "code", gate.code, "message", "SecurityException: " + gate.code,
+        "execution_state_unknown", false, "post_dispatch", false, "safe_retry", false,
+        "allowlist_rejected", true, "pre_invocation_refusal", true,
+        "cause_chain", throwableChain(gate, ""));
   }
   private static final class SourceSpec {
     final String sourceName, text, sha256, entrypoint;
