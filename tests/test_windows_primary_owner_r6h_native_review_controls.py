@@ -12,8 +12,8 @@ import types
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[2]
-R6G_PACKAGE = ROOT / "repository/_state/windows-primary-owner-r6g-source-prep-r2-20261015/package"
+ROOT = Path(__file__).resolve().parents[1]
+R6G_PACKAGE = ROOT / "_state/windows-primary-owner-r6g-source-prep-r2-20261015/package"
 HELPER_PATH = R6G_PACKAGE / "windows_primary_token_owner_probe_r6g.py"
 GATE_PATH = R6G_PACKAGE / "windows_primary_token_owner_outer_gate_r6g.py"
 HELPER_SHA256 = "6f8f9847af052c4b5f37af313b0c1e5540bccd996718b5152b63cb1191d88f8c"

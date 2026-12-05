@@ -94,18 +94,20 @@ def test_raw_fingerprint_audit_validates_both_observations_before_projection():
     assert '"raw_source_path_proofs_sha256"' in source
 
 
-@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
-def test_r5j_gate_installs_at_its_hard_coded_absolute_target():
+def test_r5j_gate_payload_installs_at_hard_coded_target_path():
     source = rendered_payload().decode("utf-8")
     assert 'GATE_PATH = HELPER_DIR + r"\\windows_primary_token_owner_outer_gate.py"' in source
     assert "windows_primary_token_owner_outer_gate_r5j.py" not in source
+
+
+@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
+def test_r5j_gate_installs_at_its_hard_coded_absolute_target():
     plan = json.loads(PLAN_PATH.read_text(encoding="utf-8"))
     targets = plan["remote_prep_contract"]["remote_write_targets"]
     assert targets.count(BUILDER.REMOTE["helper_directory"] + r"\windows_primary_token_owner_outer_gate.py") == 1
     assert not any(path.endswith("windows_primary_token_owner_outer_gate_r5j.py") for path in targets)
 
 
-@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
 def test_payload_creates_all_five_entry_names_before_directory_measurement_and_binding_finalize():
     source = rendered_payload().decode("utf-8")
     create_entries = source.index('open(path, "x+b", buffering=0)')
@@ -319,7 +321,6 @@ def test_r6_lease_state_machine_and_generated_manifest_integrity():
     assert "test_windows_primary_token_owner_r5k_local_package.py" in manifest["files"]
 
 
-@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
 def test_strict_ssh_wrapper_is_fixed_shell_false_single_popen_and_never_cancels():
     tree = ast.parse(SSH_WRAPPER_PATH.read_text(encoding="utf-8"))
     popen_calls = [node for node in ast.walk(tree)
@@ -348,6 +349,10 @@ def test_strict_ssh_wrapper_is_fixed_shell_false_single_popen_and_never_cancels(
     assert "EXPECTED_PAYLOAD_SHA256 = \"bb8d490ac965c830e60599f2865894a6bd0289d5dab59b92b7d1a227ac35676a\"" in source
     assert "raise SystemExit(cli_entrypoint())" in source
     assert "raise SystemExit(main())" not in source
+
+
+@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
+def test_plan_remote_invocation_argv_matches_the_strict_ssh_wrapper():
     plan = json.loads(PLAN_PATH.read_text(encoding="utf-8"))
     assert plan["remote_prep_contract"]["remote_invocation"]["argv"] == [
         "/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
