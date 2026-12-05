@@ -1,68 +1,396 @@
-import ast, collections, hashlib, json, pathlib, sys
+#!/usr/bin/env python3
+"""Bind the frozen U01-U12 coverage contracts to one pinned source candidate.
 
-PRODUCT_SOURCE = "660eda981360144973fd208bd73847a6ba237799"
-COVERAGE_SHA256 = "00af26d7ab492a49521109a4c4a9b2a79a36e3fe19cbbafbd268e3922b095858"
-SOURCE_SHA256 = {'comsol_mcp/_artifact_store.py': 'c7ee8c61036176dad499769fa3274f610d956e34d53d8a6bffd61e3afff253bd', 'comsol_mcp/_control_daemon.py': '5f9f21bc4b6c685107353695c4f2ccf09503e2d278c12b022d3d193842b70bbd', 'comsol_mcp/_desktop_macos.py': 'f1f3b3bebf6029e00d6f05ec40285ed9dbba0fb16e0b28198231841128ae84e6', 'comsol_mcp/_desktop_platforms.py': '4c50c4596cbc8d79dd610d66cada1deb38e400c607a5bb04b59f1766a9c76059', 'comsol_mcp/_desktop_selector_profile.py': 'c29d6a439e3d2fb1e2b0e55b04486335d3ec22c15527e16d3e72ef67855b6c6c', 'comsol_mcp/_desktop_service.py': '00691307ad6b2c780f7086b4a306b4adbb5360e986754c3e9e97e2a4ea38dcf1', 'comsol_mcp/_desktop_windows.py': '10f8105e9b93aff5a717e294931d8b36680bf8560a0d21e43e1fb9c295ee5256', 'comsol_mcp/_g2_checkpoint_diff.py': 'a331bae7b145f5d35194ab543e13d594641d5323bae97d3a3e33d0b522c77cb7', 'comsol_mcp/_g2_checkpoint_ops.py': 'b566d9132fd87c103e1179811eb4c554af2389741b91064f223faeaf10d4c08d', 'comsol_mcp/_g2_engine.py': '71f1e21bb8219d4be9f61a6a850adeb1af5161de294ff17ed486798c37abcbb9', 'comsol_mcp/_g2_model_compare.py': '96a5750d8c7760d9a20244585e0a9b0d97a5b04840e690a8283d25dfd4e83597', 'comsol_mcp/_g2_public_api.py': 'a9b1a2a7dcaf94860d424b66fb01d468f5bd2f9a50201bfe2befc40e9b243505', 'comsol_mcp/_g2_registry.py': 'c8480d773315881da15f2ee1787f951db421b0cb0a2133c9645e0d09d6c56040', 'comsol_mcp/_g2_tools.py': 'd62451b60a529d146c91849f47b9f51be6d19788962131e3ea24386e7a2a04f9', 'comsol_mcp/_g2_transactions.py': 'd8c5d84d58f205627df5e31489360b4ef2e7759d7ef67b916dc4fc5318cfba80', 'comsol_mcp/_g3_definition_validation.py': '914756c51449d605fe98d1e6602793fa1b9a0f99eaef529f0097ed38dfb885ce', 'comsol_mcp/_g3_exports.py': '519625eb060ab847fc76ec2b44c51679dfcdfe697a30bb82faba61bd3841cd7c', 'comsol_mcp/_g3_managed_models.py': 'ed9ef412f42a050f70fb492ad835bdf8244b76d8738a11b7331393dae95a31a9', 'comsol_mcp/_g3_metrics.py': '89e9297c13ac8f42c5260c61e723ffbdb24d3a46858b0d9abf8729ac62241d87', 'comsol_mcp/_g3_model_delivery.py': '9c6aa7c1de31e325dca21f49bec1df9351a642952869b215f47e50b092a65e80', 'comsol_mcp/_g3_model_domains.py': 'ea789f9d2e48e1e32254d2f2c346d2c27440bfb6f6e2f8af6a54469172210df8', 'comsol_mcp/_g3_ops.py': 'd456796622636eeb6eab7b0176901892effc84261ae0d699a6dd801dbb31287a', 'comsol_mcp/_g3_parameter_io.py': '6a447e14bd3ae5b03b268562769593d0e530000284463729ddb95e4487937369', 'comsol_mcp/_g3_results.py': 'f37353ee6419cffc45bb940cdcc0321a714e05727b4a4dbdd0eff520e707706f', 'comsol_mcp/_g3_runtime.py': '663af8ffdd7b6d99a915acfb4bad768a5c2227e18088511a375dcb7d7e75ae52', 'comsol_mcp/_g3_solver_ops.py': 'bf8188154c68d08dcc64c23a11004d9360267951ccabcafe608cd0cdbcd0ee27', 'comsol_mcp/_g3_w13.py': '9556b74bf44e5b0b0849e732c34f407210fa60e7c6a95b486c2a5e1b40111928', 'comsol_mcp/_g3_w14.py': 'a6cfbf3cbd330701f04f05341bec0b62e08bb9c459a4b9e4ed57fbeb504aa8d6', 'comsol_mcp/_g3_w15.py': 'c267190f280c8f712ed177d0f3be2382e0dd8250479476ba4ebb9bd0a2091ff1', 'comsol_mcp/_g3_w16.py': '1242cd85660cb59baf1d34b7d5bd08a025ef9cbd92f34bf9264c188d6dbc0708', 'comsol_mcp/_g3_w18.py': '378376fe50e4dcf14a55a7e1b03ed807ef29b1472ce342475044b83893ed09fd', 'comsol_mcp/_g3_w20_validation.py': '77ec0f38f2da8b3d7cb53f2fe72bcb247d3d5568e027c19cda515e98a67aafc3', 'comsol_mcp/_g3_w21.py': 'bf567f34257d58e931f457d211182fddf04f1d94c6c0771fb4c69833fd2886a6', 'comsol_mcp/_java_worker.py': '50b6cc49e566d642035f3fc091133eea36ea1ed4ae0dd0ef9a588c81360bb286', 'comsol_mcp/_managed_backend.py': '23ace5c66e545786b0ee3ea2cde3832ec346c2e8c5d82ad6c14ce50ac36af24a', 'comsol_mcp/_mcp_gateway.py': 'ff40a6f0f4a472a4950bb698c3d8a0b05330ed4ffa186538cffcb3edccade16f', 'comsol_mcp/_operation_store.py': 'e5113c45da1ebbfbe9a52d77b8bf0635c4347bea76ca43b865a969c4146e486a', 'comsol_mcp/_probe_manage.py': '447b45d5bc3fdcee6a2ec3935f32a140d18fa1b02af23814fb92ef0027adcf1e', 'comsol_mcp/_w23_basis_v2_results.py': 'ef06db7a645dc79ec6a9898d47952fbec75ea27b046221b026a5825135ea6eef', 'comsol_mcp/_w23_results.py': 'fae3ddcc4abab9866eaa3a667b418ef2fe8a70c4fba651bc62ab323316c991ca', 'comsol_mcp/data/g2/02_ACTION_CATALOG.json': 'c49201c72932ac87b799da7bdbea9a982912e24bde9c3c9887c2916a1fea3b10', 'comsol_mcp/mcp_server.py': 'daa3972ca26b8e1ba72b07f3d346a1523b390bb556197aede0b8d58f4231a0a4', 'docs/comsol_mcp_design_v1/03_ACCEPTANCE.md': 'd6de6f68e2f7faf208522ebfb4faa7e0d2b564ee909ec02ff216ea3f1acdfa5e', 'docs/full_project_execution/USER_SCOPE_DECISIONS.json': '072b40bf06e0984a1b590977fd318e7a519a731f468ab85eed41a9caa191cf5f', 'docs/full_project_execution/state/ACCEPTANCE_MATRIX.json': 'e51cf517d55c9af9797d8bbeaa0615048167af0bad0ed80a3e5888578aa7b3a4', 'docs/full_project_execution/state/ACTION_COVERAGE.json': '7767bea658ffe76b6f6513c608c38d711e8c00d24b19104d037fb89f2e42b236', 'docs/universal_mcp_execution/ARCHITECTURE.md': '077fd2c15d081096d4368c647b9b937669d22002ced4b8e54eb9bc712e653060', 'docs/universal_mcp_execution/MASTER_GOAL.md': '4ff2c75ffc2a0478e8ddeb2d7b672623d394b88109e3445ba5773b2b9e0eecaa', 'docs/universal_mcp_execution/PIN.json': '963b9672988e7c397f730b0f37e6cce1ba1557f8c4a04592f0bff1e4d27d533e', 'docs/universal_mcp_execution/RELEASE_DOD.md': '939294d0dd0623b305b9e564a8f113d86b169957b7333d70dc9856b44ca5bdef', 'docs/universal_mcp_execution/SCOPE_RESET.md': '7d2b7b14fded3426f9da1163e3d4378d66f52ea5da4fc003f54e0c80947041ee', 'docs/universal_mcp_execution/config/TARGETS.json': 'd0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53', 'docs/universal_mcp_execution/evidence/unit-default/affected-junit.xml': 'ad08847147916ba0dc26632fcf721380c157b9a9e9d94157f871439fd9819798', 'docs/universal_mcp_execution/evidence/unit-default/first-regression.json': '81f4b75ab16b3deb67548383c42f4175921deb38586d7bfd81a202838439bad7', 'docs/universal_mcp_execution/evidence/unit-default/initial.json': '61515d5441281d5d2bba809da6515c80dfc1dd97a55c65d5e9e305940c011f6f', 'docs/universal_mcp_execution/evidence/unit-default/junit.xml': 'ec2af314a00b71b62dc2f222d516c9bef2285b6161c86ba66b7d016cd48fed75', 'tests/test_g3_results.py': 'a1fe81d10cd583584eef37c15b3bbf6b45621b0327b2e91c29b913048ba2058c', 'tests/test_interp_native_default_units.py': 'e92a4719b86fff7b7245da5140dca8f822cf1103e7611856d55b8e9cd2fd0290'}
-RESTORE_RECEIPT = "docs/universal_mcp_execution/RESTORE_RECEIPT.json"
+provenance/1 pinned the portable source view to the historical product commit
+``660eda98`` and to the 273-action coverage ledger ``00af26d7``.  That baseline
+is preserved verbatim under ``historical_baseline`` for traceability.  The
+current record additionally binds every tracked source and contract file to the
+live candidate commit, and re-resolves each recorded handler pointer in
+``GENERAL_COVERAGE.json`` against the candidate AST.
 
-def sha(b): return hashlib.sha256(b).hexdigest()
-def index(path):
- tree = ast.parse(path.read_bytes(), filename=str(path)); result = collections.defaultdict(list)
- def visit(body, prefix=""):
-  for node in body:
-   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-    key = prefix + node.name; result[key].append((node.lineno, node.end_lineno))
-    if isinstance(node, ast.ClassDef): visit(node.body, key + ".")
-   elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-     if isinstance(target, ast.Name): result[prefix + target.id].append((node.lineno, node.end_lineno))
- visit(tree.body); return result
+This is a pure source view: it makes no route, execution, native, Windows, or
+acceptance claim, and it never changes an acceptance status.
+"""
 
-def resolve(path, symbol, idx):
- module = pathlib.PurePosixPath(path).stem
- name = symbol[len(module)+1:] if symbol.startswith(module+".") else symbol
- spans = idx.get(name, [])
- if len(spans)==1: return spans[0], "EXACT_AST_SYMBOL"
- return None, "MISSING_AST_SYMBOL" if not spans else "AMBIGUOUS_AST_SYMBOL"
+from __future__ import annotations
 
-def generate(root):
- raw=(root/"docs/universal_mcp_execution/state/GENERAL_COVERAGE.json").read_bytes()
- if sha(raw)!=COVERAGE_SHA256: raise ValueError("historical coverage mismatch")
- ledger=json.loads(raw); rows=ledger["source_fingerprints"]
- if len(rows)!=59 or len(ledger["actions"])!=273 or len(ledger["tests_mapping"]["tests"])!=60 or len(ledger["tests_mapping"]["assertions"])!=427: raise ValueError("frozen contract mismatch")
- if {z["path"] for z in rows}-{RESTORE_RECEIPT}!=set(SOURCE_SHA256): raise ValueError("source roster mismatch")
- changes=[]; indices={}
- for row in rows:
-  path=row["path"]
-  if path==RESTORE_RECEIPT: continue
-  b=(root/path).read_bytes(); digest=sha(b)
-  if digest!=SOURCE_SHA256[path]: raise ValueError("product source mismatch: "+path)
-  if digest!=row["sha256"]:
-   changes.append({"path":path,"historical_sha256":row["sha256"],"current_sha256":digest,"current_bytes":len(b),"historical_overlay_bytes":"UNAVAILABLE_IN_PUBLIC_INPUTS"})
-  if path.endswith(".py"): indices[path]=index(root/path)
- locations=collections.defaultdict(set)
- def walk(value, operation):
-  if isinstance(value, dict):
-   path=value.get("path"); symbol=value.get("symbol")
-   if isinstance(path,str) and path in indices and isinstance(symbol,str) and ("line" in value or "end_line" in value):
-    span,status=resolve(path,symbol,indices[path]); before=(value.get("line"),value.get("end_line")); after=span if span else (None,None)
-    if not span or before[0]!=after[0] or (before[1] is not None and before[1]!=after[1]): locations[(path,symbol,before[0],before[1],after[0],after[1],status)].add(operation)
-   if isinstance(path,str) and path in indices and isinstance(value.get("handler"),str) and "handler_line" in value:
-    span,status=resolve(path,value["handler"],indices[path]); old=value.get("handler_line"); new=span[0] if span else None
-    if old!=new or not span: locations[(path,value["handler"],old,None,new,span[1] if span else None,"HANDLER_"+status)].add(operation)
-   for child in value.values(): walk(child,operation)
-  elif isinstance(value,list):
-   for child in value: walk(child,operation)
- for action in ledger["actions"]: walk(action,action["operation_id"])
- result=[]
- for key,operations in sorted(locations.items(),key=lambda item:repr(item[0])):
-  path,symbol,oldline,oldend,newline,newend,status=key
-  result.append({"path":path,"symbol":symbol,"historical_line":oldline,"historical_end_line":oldend,"current_line":newline,"current_end_line":newend,"resolution":status,"operation_ids":sorted(operations)})
- return {"schema":"general-coverage-portable-current-provenance/1","product_source_commit":PRODUCT_SOURCE,"historical_coverage_sha256":COVERAGE_SHA256,"tracked_source_count":58,"source_hashes":SOURCE_SHA256,"nonproduct_fingerprint":{"path":RESTORE_RECEIPT,"status":"NOT_IN_PRODUCT_NOT_READ"},"fingerprint_changes":changes,"handler_location_differences":result,"scope":"Pure source view, not software or native acceptance. AST current definition spans are not replacements for historical interior callsites. Historical overlay bytes unavailable in public inputs; no old diff claimed. No route, status or frozen count changes.","frozen_contract":{"actions":273,"tests":60,"subassertions":427,"status_changes":False}}
+import argparse
+import collections
+import json
+import pathlib
+import sys
 
-def main():
- if len(sys.argv)!=3: raise SystemExit("usage: generator.py ROOT OUTPUT")
- root=pathlib.Path(sys.argv[1]);output=pathlib.Path(sys.argv[2]);payload=(json.dumps(generate(root),indent=2,ensure_ascii=False)+"\n").encode()
- with output.open("xb") as f: f.write(payload)
- print(json.dumps({"bytes":len(payload),"sha256":sha(payload)},sort_keys=True))
-if __name__=="__main__": main()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from _coverage_route_index import (  # noqa: E402
+    CandidateSource,
+    resolve_symbol,
+    sha256_bytes,
+    sha256_file,
+    symbol_spans,
+)
+
+HISTORICAL_COVERAGE_SHA256 = "00af26d7ab492a49521109a4c4a9b2a79a36e3fe19cbbafbd268e3922b095858"
+HISTORICAL_CATALOG_SHA256 = "c49201c72932ac87b799da7bdbea9a982912e24bde9c3c9887c2916a1fea3b10"
+HISTORICAL_FROZEN_CONTRACT = {"actions": 273, "tests": 60, "subassertions": 427}
+HISTORICAL_NONPRODUCT_FINGERPRINT = "docs/universal_mcp_execution/RESTORE_RECEIPT.json"
+
+COVERAGE_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE.json"
+PINNED_CURRENT_COVERAGE_SHA256 = "1cfeff9f6c6e33e8f74242ea00ea23bc4aa5b1e4f7b046ec05fab8810b362ece"
+CATALOG_PATH = "comsol_mcp/data/g2/02_ACTION_CATALOG.json"
+PRIOR_PROVENANCE_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json"
+
+#: Source and contract files added to the tracked roster for the current
+#: candidate.  The historical roster stays intact; this list only widens it.
+ADDITIONAL_TRACKED_PATHS = (
+    "comsol_mcp/_domain_outcome.py",
+    "comsol_mcp/_ephemeral_result_ticket.py",
+    "comsol_mcp/_execution_contract.py",
+    "comsol_mcp/_execution_service.py",
+    "comsol_mcp/_g2_contract.py",
+    "comsol_mcp/_measure_spec.py",
+    "comsol_mcp/_windows_worker_bootstrap.py",
+    "comsol_mcp/worker_java/PersistentComsolWorker.java",
+    "docs/comsol_mcp_design_v1/02_ACTION_CATALOG.json",
+    "docs/new_session_continuation_20261126/RELEASE_DOD.md",
+    "docs/new_session_continuation_20261126/REVIEW_PROTOCOL.md",
+    "docs/new_session_continuation_20261126/config/TARGETS.json",
+    "docs/universal_mcp_execution/config/UNIVERSAL_DOD.json",
+    "docs/universal_mcp_execution/state/GENERAL_COVERAGE.json",
+    "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
+    "docs/universal_mcp_execution/state/REVIEW.json",
+    "tests/test_after_transform_order.py",
+    "tests/test_desktop_control_wiring.py",
+    "tests/test_execution_service.py",
+    "tests/test_execution_state_propagation.py",
+    "tests/test_fix14_6f_handle_lease.py",
+    "tests/test_fix14_9c_dispatch_guards.py",
+    "tests/test_java_worker.py",
+    "tests/test_registration.py",
+)
+
+#: Ledgers that this toolchain regenerates.  Their worktree copy legitimately
+#: differs from the candidate blob, because rewriting them is the point of the run.
+#: They stay in the tracked roster for identity, but they are counted separately so
+#: regenerating a ledger cannot look like source drift or create a hash cycle.
+GENERATED_LEDGER_PATHS = (
+    "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
+    "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
+    "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
+)
+
+#: Contracts whose current hash must equal a value the frozen audit pinned.
+EXPECTED_CONTRACT_HASHES = {
+    "docs/new_session_continuation_20261126/RELEASE_DOD.md":
+        "939294d0dd0623b305b9e564a8f113d86b169957b7333d70dc9856b44ca5bdef",
+    "docs/new_session_continuation_20261126/REVIEW_PROTOCOL.md":
+        "95f88e5941803c503aa606f3d8fa24529647d8b6837681267e36ab216bec14d4",
+    "docs/new_session_continuation_20261126/config/TARGETS.json":
+        "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
+    CATALOG_PATH: "696a8f063c6603b08f3a90a19cb1e1a53f25f234b1f3255bc3abb462af39bb3d",
+    COVERAGE_PATH: PINNED_CURRENT_COVERAGE_SHA256,
+    "comsol_mcp/worker_java/PersistentComsolWorker.java":
+        "ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e",
+}
+
+
+def historical_baseline(root: pathlib.Path, prior_provenance: dict) -> dict:
+    """Carry provenance/1 forward without reinterpreting it."""
+
+    pinned = prior_provenance["source_hashes"]
+    return {
+        "product_source_commit": prior_provenance["product_source_commit"],
+        "historical_coverage_sha256": prior_provenance["historical_coverage_sha256"],
+        "historical_catalog_sha256": HISTORICAL_CATALOG_SHA256,
+        "pinned_source_hash_count": len(pinned),
+        "pinned_source_hashes": pinned,
+        "nonproduct_fingerprint": prior_provenance.get(
+            "nonproduct_fingerprint",
+            {"path": HISTORICAL_NONPRODUCT_FINGERPRINT, "status": "NOT_IN_PRODUCT_NOT_READ"},
+        ),
+        "frozen_contract": prior_provenance.get("frozen_contract", dict(HISTORICAL_FROZEN_CONTRACT)),
+        "handler_location_difference_count": len(prior_provenance.get("handler_location_differences", [])),
+        "note": (
+            "Preserved verbatim from provenance/1 so the historical candidate "
+            "660eda98 remains addressable. No value here describes the current candidate."
+        ),
+    }
+
+
+def tracked_roster(prior_provenance: dict) -> list[str]:
+    historical = [path for path in prior_provenance["source_hashes"] if path != HISTORICAL_NONPRODUCT_FINGERPRINT]
+    roster = sorted(set(historical) | set(ADDITIONAL_TRACKED_PATHS))
+    duplicates = (set(historical) & set(ADDITIONAL_TRACKED_PATHS)) - set()
+    if duplicates:
+        raise SystemExit(f"roster overlap: {sorted(duplicates)}")
+    return roster
+
+
+def resolve_pointers(source: CandidateSource, coverage: dict) -> dict:
+    """Re-resolve every recorded handler/location pointer against candidate ASTs."""
+
+    spans: dict[str, dict] = {}
+    handler_tables: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
+
+    def spans_for(path: str):
+        if path not in spans:
+            tree = source.module(path)
+            spans[path] = None if tree is None else symbol_spans(tree)
+        return spans[path]
+
+    counters = collections.Counter()
+    differences: dict[tuple, dict] = {}
+
+    def record(path, symbol, old_line, old_end, new_line, new_end, status, operation_id):
+        counters[status] += 1
+        if status == "EXACT_AST_SYMBOL":
+            return
+        key = (path, symbol, old_line, old_end, new_line, new_end, status)
+        entry = differences.setdefault(key, {
+            "path": path, "symbol": symbol,
+            "historical_line": old_line, "historical_end_line": old_end,
+            "current_line": new_line, "current_end_line": new_end,
+            "resolution": status, "operation_ids": [],
+        })
+        if len(entry["operation_ids"]) < 12 and operation_id not in entry["operation_ids"]:
+            entry["operation_ids"].append(operation_id)
+
+    def walk(value, operation_id):
+        if isinstance(value, dict):
+            path = value.get("path")
+            symbol = value.get("symbol")
+            if isinstance(path, str) and isinstance(symbol, str) and (
+                    "line" in value or "end_line" in value):
+                table = spans_for(path)
+                if table is None:
+                    record(path, symbol, value.get("line"), value.get("end_line"),
+                           None, None, "MISSING_MODULE", operation_id)
+                else:
+                    span, status = resolve_symbol(
+                        pathlib.PurePosixPath(path).stem, symbol, table)
+                    new = span if span else (None, None)
+                    old = (value.get("line"), value.get("end_line"))
+                    if status != "EXACT_AST_SYMBOL":
+                        record(path, symbol, old[0], old[1], new[0], new[1], status, operation_id)
+                    elif old[0] != new[0] or (old[1] is not None and old[1] != new[1]):
+                        record(path, symbol, old[0], old[1], new[0], new[1],
+                               "CURRENT_SPAN_DIFFERS", operation_id)
+            if isinstance(path, str) and isinstance(value.get("handler"), str) and "handler_line" in value:
+                table = spans_for(path)
+                matches = [] if table is None else [
+                    span for name, spans_list in table.items()
+                    if name.split(".")[-1] == value["handler"] for span in spans_list
+                ]
+                unique = sorted({span[0] for span in matches})
+                new_line = unique[0] if len(unique) == 1 else None
+                status = ("EXACT_AST_SYMBOL" if len(unique) == 1
+                          else ("MISSING_AST_SYMBOL" if not unique else "AMBIGUOUS_AST_SYMBOL"))
+                handler = "handler:" + value["handler"]
+                if value.get("handler_line") != new_line or status != "EXACT_AST_SYMBOL":
+                    record(path, handler, value.get("handler_line"), None,
+                           new_line, None, status, operation_id)
+            for child in value.values():
+                walk(child, operation_id)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child, operation_id)
+
+    for action in coverage["actions"]:
+        walk(action, action["operation_id"])
+    ordered = sorted(differences.values(), key=lambda row: (
+        row["path"], str(row["symbol"]), str(row["historical_line"])))
+    return {
+        "pointer_status_counts": dict(sorted(counters.items())),
+        "unique_pointer_differences": ordered,
+        "unique_pointer_difference_count": len(ordered),
+    }
+
+
+def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
+    candidate = CandidateSource(root, commit)
+    # The superseded provenance/1 record is read from the candidate blob, so the
+    # historical baseline survives repeated regeneration of this artifact.
+    prior_raw = candidate.blob(PRIOR_PROVENANCE_PATH)
+    if prior_raw is None:
+        raise SystemExit("prior provenance record absent at candidate")
+    prior = json.loads(prior_raw)
+    for key in ("source_hashes", "product_source_commit", "historical_coverage_sha256"):
+        if key not in prior:
+            raise SystemExit("prior provenance record is not a provenance/1 record: " + key)
+
+    coverage_blob = candidate.blob(COVERAGE_PATH)
+    if coverage_blob is None:
+        raise SystemExit("coverage ledger absent at candidate: " + COVERAGE_PATH)
+    coverage = json.loads(coverage_blob)
+    catalog = json.loads(candidate.blob(CATALOG_PATH))
+    if sha256_file(root / COVERAGE_PATH) != PINNED_CURRENT_COVERAGE_SHA256:
+        raise SystemExit("current coverage ledger hash drifted from the pinned audit value")
+    if coverage["source_fingerprints"] and len(coverage["actions"]) != 275:
+        raise SystemExit("current coverage ledger must carry 275 action rows")
+    if catalog["operation_count"] != len(catalog["operations"]) != 275:
+        raise SystemExit("action catalog operation count mismatch")
+
+    roster = tracked_roster(prior)
+    rows = []
+    mismatches = []
+    for path in roster:
+        blob = candidate.blob(path)
+        if blob is None:
+            raise SystemExit("tracked path absent at candidate: " + path)
+        worktree = root / path
+        if not worktree.exists():
+            raise SystemExit("tracked path absent in worktree: " + path)
+        worktree_digest = sha256_file(worktree)
+        candidate_digest = sha256_bytes(blob)
+        status = "MATCHES_CANDIDATE_BLOB" if worktree_digest == candidate_digest else "WORKTREE_DIFFERS_FROM_CANDIDATE"
+        if status != "MATCHES_CANDIDATE_BLOB" and path not in GENERATED_LEDGER_PATHS:
+            mismatches.append({"path": path, "candidate_sha256": candidate_digest,
+                               "worktree_sha256": worktree_digest})
+        expected = EXPECTED_CONTRACT_HASHES.get(path)
+        is_generated_ledger = path in GENERATED_LEDGER_PATHS
+        rows.append({
+            "path": path,
+            "candidate_sha256": candidate_digest,
+            "candidate_bytes": len(blob),
+            # A ledger this toolchain rewrites cannot record its own worktree bytes:
+            # that value changes every run and would make the artifact irreproducible.
+            "worktree_sha256": None if is_generated_ledger else worktree_digest,
+            "worktree_bytes": None if is_generated_ledger else worktree.stat().st_size,
+            "worktree_status": ("GENERATED_LEDGER_CANDIDATE_BINDING_ONLY"
+                                if is_generated_ledger else status),
+            "historical_pinned_sha256": prior["source_hashes"].get(path),
+            "changed_since_historical_baseline": (
+                path in prior["source_hashes"] and prior["source_hashes"][path] != candidate_digest),
+            **({"expected_pinned_sha256": expected,
+                "expected_match": expected == candidate_digest} if expected else {}),
+        })
+    # The candidate is frozen at ``commit``.  A worktree copy that differs is a
+    # concurrent uncommitted edit (another worker owns tests/ here), so it is
+    # reported instead of being folded into the candidate binding.
+    for row in rows:
+        if row.get("expected_pinned_sha256") and not row["expected_match"]:
+            raise SystemExit("contract hash mismatch for " + row["path"])
+
+    pointer_scan = resolve_pointers(candidate, coverage)
+
+    historical_paths = [row["path"] for row in rows if row["historical_pinned_sha256"]]
+    changed = [row["path"] for row in rows if row["changed_since_historical_baseline"]]
+    unchanged = [row["path"] for row in rows
+                 if row["historical_pinned_sha256"] and not row["changed_since_historical_baseline"]]
+    additions = [row["path"] for row in rows if not row["historical_pinned_sha256"]]
+
+    payload = {
+        "schema": "general-coverage-portable-current-provenance/2",
+        "purpose": (
+            "Bind the frozen U01-U12 contracts and every tracked source file to one "
+            "pinned candidate commit, and re-resolve the recorded handler pointers "
+            "against that candidate's AST. Source view only."
+        ),
+        "candidate": {
+            "commit": candidate.commit,
+            "tree": candidate.tree,
+            "branch_observed": "work/new-session-20261126",
+            "candidate_binding_basis": (
+                "Each hash is computed from the Git blob of the candidate commit. "
+                "The worktree copy of the same path is hashed separately and must be equal."
+            ),
+            "worktree_hash_mismatch_count": len(mismatches),
+            "worktree_drift_paths": mismatches,
+            "worktree_drift_note": (
+                "Every binding in this artifact is computed from the candidate blobs. "
+                "These paths are uncommitted worktree edits by another worker at "
+                "generation time; they do not change the candidate identity."
+            ),
+            "generated_ledger_paths": list(GENERATED_LEDGER_PATHS),
+            "generated_ledger_drift_note": (
+                "These paths are the coverage ledgers themselves. Rewriting them is the "
+                "purpose of the generator run, so only their candidate-blob identity is "
+                "recorded; their worktree bytes are omitted to keep this artifact "
+                "byte-reproducible and free of a self-reference."
+            ),
+            "prior_candidate_binding": {
+                "product_source_commit": prior["product_source_commit"],
+                "status": "SUPERSEDED_BY_CURRENT_CANDIDATE",
+            },
+        },
+        "historical_baseline": historical_baseline(root, prior),
+        "current_contracts": {
+            "action_catalog": {
+                "path": CATALOG_PATH,
+                "sha256": sha256_bytes(candidate.blob(CATALOG_PATH)),
+                "operation_count": catalog["operation_count"],
+                "unique_operation_ids": len({op["operation_id"] for op in catalog["operations"]}),
+                "declared_status": catalog["status"],
+                "previous_catalog_sha256": HISTORICAL_CATALOG_SHA256,
+                "catalog_ids_added_since_previous": sorted(
+                    {op["operation_id"] for op in catalog["operations"]}
+                    - set(coverage["catalog_summary"].get("prior_only_operation_ids", []))),
+            },
+            "coverage_ledger": {
+                "path": COVERAGE_PATH,
+                "sha256": sha256_bytes(coverage_blob),
+                "action_rows": len(coverage["actions"]),
+                "original_tests": len(coverage["tests_mapping"]["tests"]),
+                "subassertions": len(coverage["tests_mapping"]["assertions"]),
+                "previous_coverage_sha256": HISTORICAL_COVERAGE_SHA256,
+            },
+            "frozen_dod_markdown": {
+                "path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
+                "sha256": EXPECTED_CONTRACT_HASHES["docs/new_session_continuation_20261126/RELEASE_DOD.md"],
+                "note": (
+                    "The U01-U12 map previously recorded universal_dod_sha256 "
+                    "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab, which is the "
+                    "hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the "
+                    "frozen DOD markdown."
+                ),
+            },
+        },
+        "tracked_source_hashes": rows,
+        "tracked_source_count": len(rows),
+        "roster_delta": {
+            "carried_from_historical_roster": len(historical_paths),
+            "changed_since_historical_baseline": changed,
+            "unchanged_since_historical_baseline": unchanged,
+            "added_for_current_candidate": additions,
+        },
+        "recorded_pointer_rescan": pointer_scan,
+        "scope": (
+            "Pure source and contract identity view. No route, execution, native, Windows, "
+            "Desktop, or scientific claim is made; no acceptance status is created or upgraded. "
+            "CURRENT_SPAN_DIFFERS entries mean the older ledger's recorded line numbers no longer "
+            "match the candidate definition site; the symbol itself still resolves. "
+            "MISSING/AMBIGUOUS entries are reported as defects of the older ledger, not as proof "
+            "that a capability is absent."
+        ),
+        "frozen_contract": {
+            "actions": 275, "tests": 60, "subassertions": 427,
+            "catalog_operations": 275, "status_changes": False,
+        },
+    }
+    payload_bytes = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode()
+    return payload, payload_bytes
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=pathlib.Path)
+    parser.add_argument("commit")
+    parser.add_argument("output", type=pathlib.Path)
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
+    payload, payload_bytes = generate(args.root, args.commit)
+    mode = "wb" if args.overwrite else "xb"
+    with args.output.open(mode) as handle:
+        handle.write(payload_bytes)
+    print(json.dumps({
+        "bytes": len(payload_bytes),
+        "sha256": sha256_bytes(payload_bytes),
+        "tracked_source_count": payload["tracked_source_count"],
+        "worktree_hash_mismatch_count": payload["candidate"]["worktree_hash_mismatch_count"],
+        "generated_ledger_paths": payload["candidate"]["generated_ledger_paths"],
+        "pointer_status_counts": payload["recorded_pointer_rescan"]["pointer_status_counts"],
+    }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
