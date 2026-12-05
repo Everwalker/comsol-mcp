@@ -86,6 +86,16 @@ class PublicEntity:
         return "model-root/feature-a"
 
 
+class SolverList:
+    """Answers the no-argument sol() form the node-path preflight uses."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def tags(self):
+        return ["sol1"] if self.model.solver is not None else []
+
+
 class RootModel:
     def __init__(self):
         self.display_label = "COMSOL"
@@ -108,6 +118,8 @@ class RootModel:
         return self.entity
 
     def sol(self, tag=None):
+        if tag is None:
+            return SolverList(self)
         assert tag == "sol1"
         return self.solver
 

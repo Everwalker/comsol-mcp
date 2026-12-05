@@ -39,12 +39,17 @@ class Transport:
             if self.phase=='authentication_rejected':return b'{"ok":false,"error":"software-auth-rejected"}\n'
             if self.phase=='malformed_auth':return b'not-valid-json\n'
             if self.phase=='malformed_auth_type':return b'[]\n'
-            return b'{"ok":true}\n'
+            # The Worker authentication acknowledgement is pinned to the exact
+            # closed shape {ok, type, generation} with a positive generation.
+            if self.phase=='invalid_generation':return b'{"ok":true,"type":"authenticated","generation":0}\n'
+            return b'{"ok":true,"type":"authenticated","generation":2}\n'
         if self.phase=='malformed_reply':return b'not-valid-json\n'
         if self.phase=='malformed_reply_type':return b'[]\n'
         if self.phase=='reply_read':raise OSError(errno.ECONNRESET,'software reply read failed')
         if self.phase=='timeout':raise TimeoutError(errno.ETIMEDOUT,'software reply timeout')
-        return json.dumps({'ok':False,'status':'FAILED','type':'call','request_id':self.body['request_id'],'generation':(0 if self.phase=='invalid_generation' else 2),'error':'software typed SDK read error'}).encode()+b'\n'
+        # A FAILED protocol reply is only trusted when it carries the structured
+        # failure envelope with a code and an explicit execution-state marker.
+        return json.dumps({'ok':False,'status':'FAILED','type':'call','request_id':self.body['request_id'],'generation':(0 if self.phase=='invalid_generation' else 2),'failure':{'code':'SOFTWARE_TYPED_SDK_READ_ERROR','message':'software typed SDK read error','execution_state_unknown':False},'execution_state_unknown':False}).encode()+b'\n'
 
 
 def real_transport_worker():

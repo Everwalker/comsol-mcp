@@ -440,11 +440,19 @@ def test_copy_keeps_same_model_scope_and_reports_dependency_incomplete(backend,m
     b,w,ref,tickets=install_a_copy_fixture(backend,monkeypatch);out=b.invoke('node.copy',arguments(),execution(ref),'copy',None)
     assert out['data']['complete'] is False;assert out['data']['dependency_check']['complete'] is False;assert out['data']['source_identity']['model_ref']==ref;assert out['data']['readback']['target']['type_id']=='Rectangle';assert w.collection.calls==[('copy','copy','a')]
 
-def _absent_accessor(*args):
-    # Mirrors how a real receiver declines an unexposed accessor: AttributeError
-    # is what _call turns into API_UNSUPPORTED, which the child scan treats as
-    # "this node has no such collection" rather than as a probe failure.
-    raise AttributeError('accessor not exposed')
+
+class _MethodNotApplicable(Exception):
+    # Mirrors the Worker failure reply a real receiver returns for an accessor it
+    # does not carry; _g2_engine._unsupported_collection reads this code as
+    # genuine absence rather than as a probe failure.
+    def __init__(self, method):
+        super().__init__(f"{method}() is not applicable to this node")
+        self.failure = {'code': 'METHOD_NOT_APPLICABLE'}
+
+def _unexposed_collection(method):
+    def accessor(*args):
+        raise _MethodNotApplicable(method)
+    return accessor
 
 def _scan_leaf_target(backend,monkeypatch):
     # An ordinary entity whose child surface is a provably empty leaf for the
@@ -453,7 +461,17 @@ def _scan_leaf_target(backend,monkeypatch):
     # removal refusal is scope-based, not a side effect of the scan finding
     # children.
     b,w,ref,tickets=backend;node=w.model_node.list.items['a']
-    monkeypatch.setattr(node,'selection',_absent_accessor,raising=False)
+    # Entity carries only the selection and feature collection accessors. Each one
+    # has to decline with the Worker's structured method-not-applicable code, which
+    # is the absence signal the child scan accepts; a bare AttributeError would be
+    # recorded as an ENGINE_CALL_FAILED probe error instead. Every other candidate
+    # accessor is simply absent from the fake, which _call reports as
+    # API_UNSUPPORTED.
+    from comsol_mcp._g2_engine import COLLECTION_CANDIDATES
+    assert sorted(row['method'] for row in COLLECTION_CANDIDATES
+                   if hasattr(node, row['method'])) == ['feature', 'selection']
+    for method in ('feature', 'selection'):
+        monkeypatch.setattr(node, method, _unexposed_collection(method), raising=False)
     from comsol_mcp._g2_engine import COLLECTION_CANDIDATES,_collect_children
     rows,errors,rpc_calls=_collect_children(w,node)
     assert rows==[] and errors==[] and rpc_calls==len(COLLECTION_CANDIDATES)
@@ -697,9 +715,12 @@ def test_model_entity_list_index_is_typed_receiver_only_and_dispatches_primitive
 def test_actual_python_submit_descriptor_route_and_unknown_command_preflight(monkeypatch):
     from comsol_mcp._java_worker import PersistentJavaWorker,RemoteJava,JavaWorkerError
     worker=object.__new__(PersistentJavaWorker);worker._generation=3;requests=[];events=[]
+    worker._known_requests={}
     monkeypatch.setattr(worker,'_emit_request_event',lambda *a,**kw:events.append((a,kw)))
     descriptor={'runtime_version':api.VERSION,'interfaces':[api.MODEL_ENTITY],'methods':[method(api.MODEL_ENTITY,'comments',(),'java.lang.String')]}
-    monkeypatch.setattr(worker,'_request',lambda body,**kw:requests.append(dict(body)) or {'ok':True,'result':descriptor,'status':'succeeded'})
+    # _request stands in for the socket only; the reply still has to carry the
+    # correlated task envelope that submit validates.
+    monkeypatch.setattr(worker,'_request',lambda body,**kw:requests.append(dict(body)) or {'ok':True,'request_id':body['request_id'],'type':body['type'],'status':'SUCCEEDED','result':descriptor})
     out=worker.describe_public(RemoteJava(worker,'owned',3));assert out==descriptor
     assert requests[0]['type']=='public_describe' and requests[0]['handle']=='owned' and requests[0]['generation']==3
     assert [event[0][0] for event in events]==['submitted','observed']

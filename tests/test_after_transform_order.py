@@ -34,7 +34,11 @@ def _tree(tmp_path, *, point_values=None):
     def factory(tag, *args):
         node = original(tag, *args)
         if tag.endswith("_meas"):
-            node.real_data, node.imag_data, node.is_complex_flag = 2.0, None, False
+            # The measure leaf answers once per inner solution number, the same
+            # shape the engine returns for the field itself.
+            solnums = tree.solution_info.getSolnum
+            count = len(solnums(1, True)) if callable(solnums) else 1
+            node.real_data, node.imag_data, node.is_complex_flag = [[2.0] * count], None, False
         if point_values is not None:
             # Existing native EvalPoint leaf layout: [expression*point][inner].
             real = [[z.real] * 3 for z in point_values]
@@ -63,9 +67,13 @@ def _evaluate(worker, **options):
 
 
 def _assert_native_unit_readbacks(result, created, expressions, *, native_unit="K"):
-    """Check the final unit source and the three binding snapshots around it."""
+    """Check the final unit source and every binding snapshot around it.
+
+    The payload guards now snapshot the unit before each numeric payload read,
+    so the secondary snapshot appears exactly when the primary feature reads an
+    imaginary component.
+    """
     expected_native = dict.fromkeys(expressions, native_unit)
-    assert created[0].calls.count(("getStringArray", ("unit",))) == 4
     assert result["native_expression_units"] == expected_native
 
     observation = result["expression_unit_observation"]
@@ -84,14 +92,17 @@ def _assert_native_unit_readbacks(result, created, expressions, *, native_unit="
         "unchanged; binding readback does not establish outer/inner tuple axes"
     )
     primary = [row for row in evidence["readbacks"] if row["role"] == "primary"]
-    assert [row["stage"] for row in primary] == [
-        "before_run", "before_payload_read", "after_payload_read",
-    ]
+    expected_stages = ["before_run", "before_payload_read", "before_primary_payload_read"]
+    if created[0].is_complex_flag:
+        expected_stages.append("before_secondary_payload_read")
+    expected_stages.append("after_payload_read")
+    assert [row["stage"] for row in primary] == expected_stages
     assert all(row["status"] == "VERIFIED_ACTUAL_NATIVE_BINDING" for row in primary)
-    assert primary[1]["same_native_feature_pre_post"] is True
-    assert primary[2]["same_native_feature_pre_post"] is True
+    assert all(row["same_native_feature_pre_post"] is True for row in primary[1:])
     assert all(row["unit_observation"]["chosen_getter"] == "getStringArray" for row in primary)
     assert all(row["unit_observation"]["raw_property"] == raw_property for row in primary)
+    # One unit readback per binding snapshot, plus the final observation read.
+    assert created[0].calls.count(("getStringArray", ("unit",))) == len(expected_stages) + 1
 
 
 def _observe(case, result, tree, created, expected_current, reference, inputs):
@@ -121,24 +132,27 @@ def test_weighted_average_after_phase(tmp_path):
              {"native_numerator": {"real": 3.0, "imag": 4.0}, "native_measure": measure})
 
 
-def test_point_integral_after_phase(tmp_path):
+# A zero-dimension EvalPoint read of a complex field has to pair an independent
+# real and imaginary read. No ordered point-identity witness exists for that
+# pairing, so the request is refused fail-closed before any value is published.
+def _assert_complex_evalpoint_refusal(tmp_path, mode):
     points = (1.0 + 1.0j, -1.0 + 1.0j)
     tree, worker, created = _tree(tmp_path, point_values=points)
-    result = _evaluate(worker, aggregate="integral", complex_mode="phase", entity_dim=0)
-    _observe("point_integral_explicit_after_phase", result, tree, created,
-             math.pi, cmath.phase(sum(points)),
-             {"points": [{"real": z.real, "imag": z.imag} for z in points],
-              "measure": "existing discrete point sum, no continuum physical claim"})
+    with pytest.raises(ExecutionContractError) as error:
+        _evaluate(worker, aggregate="integral", complex_mode=mode, entity_dim=0)
+    assert error.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert error.value.details["point_identity_witness"] == "UNAVAILABLE"
+    assert error.value.details["cross_read_path"] == "complex_real_imag"
+    assert error.value.details["publish_allowed"] is False
+    assert not tree.numerical_list.items
+
+
+def test_point_integral_after_phase(tmp_path):
+    _assert_complex_evalpoint_refusal(tmp_path, "phase")
 
 
 def test_point_integral_after_abs(tmp_path):
-    points = (1.0 + 1.0j, -1.0 + 1.0j)
-    tree, worker, created = _tree(tmp_path, point_values=points)
-    result = _evaluate(worker, aggregate="integral", complex_mode="abs", entity_dim=0)
-    _observe("point_integral_explicit_after_abs", result, tree, created,
-             2.0 * math.sqrt(2.0), abs(sum(points)),
-             {"points": [{"real": z.real, "imag": z.imag} for z in points],
-              "measure": "existing discrete point sum, no continuum physical claim"})
+    _assert_complex_evalpoint_refusal(tmp_path, "abs")
 
 
 # The following fixtures emulate only native getter leaves. All request
@@ -157,6 +171,20 @@ BRANCHES = (
     ("native_integral", "integral", False, False),
     ("native_weighted_integral", "integral", False, True),
 )
+
+# The positive-dimension and native-aggregate branches stay value controls. The
+# zero-dimension EvalPoint branches combine independent reads, so they are now
+# refusal controls; POINT_CROSS_READ_PATHS names the combining read pair that
+# production refuses when no ordered point-identity witness is available.
+NATIVE_BRANCHES = tuple(branch for branch in BRANCHES if not branch[2])
+POINT_BRANCHES = tuple(branch for branch in BRANCHES if branch[2])
+POINT_CROSS_READ_PATHS = {
+    "point_average": "point_sum_measure_denominator",
+    "weighted_point_average": "weighted_numerator_denominator",
+    "weighted_point_integral": "weighted_numerator_denominator",
+    "point_integral": "complex_real_imag",
+}
+WEIGHTED_AGGREGATE_ONLY_BRANCHES = ("weighted_point_none", "weighted_point_global")
 
 
 def _reference_transform(z, mode):
@@ -288,7 +316,7 @@ def _assert_nested(actual, expected):
         assert actual == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("branch", BRANCHES, ids=[b[0] for b in BRANCHES])
+@pytest.mark.parametrize("branch", NATIVE_BRANCHES, ids=[b[0] for b in NATIVE_BRANCHES])
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("order", ["after", "before"])
 def test_normal_aggregate_all_modes_and_orders(tmp_path, branch, mode, order):
@@ -332,7 +360,36 @@ def test_normal_aggregate_all_modes_and_orders(tmp_path, branch, mode, order):
         assert result["evaluated_expressions"] == [f"{function}(({e}))" for e in spec["expressions"]]
 
 
-@pytest.mark.parametrize("branch", BRANCHES[:7], ids=[b[0] for b in BRANCHES[:7]])
+@pytest.mark.parametrize("branch", POINT_BRANCHES, ids=[b[0] for b in POINT_BRANCHES])
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("order", ["after", "before"])
+def test_zero_dimension_evalpoint_cross_reads_refuse_fail_closed(tmp_path, branch, mode, order):
+    tree, worker, created, spec, expected = _dynamic_fixture(tmp_path, branch, mode, order=order)
+    if branch[0] in WEIGHTED_AGGREGATE_ONLY_BRANCHES:
+        # A weight needs a native measure denominator, so the request is refused
+        # as unsupported before any numerical feature is created.
+        with pytest.raises(ExecutionContractError) as error:
+            dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        assert error.value.code == "API_UNSUPPORTED"
+        assert error.value.details["mutation_issued"] is False
+        assert not created and not tree.numerical_list.items
+        return
+    if branch[0] == "point_integral" and order == "before" and mode != "preserve":
+        # A projected EvalPoint integral issues one real read, so no second
+        # independent read is combined and the value contract still applies.
+        result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
+        _assert_nested(result["values"], expected)
+        assert result["status"]["ok"] and not tree.numerical_list.items
+        return
+    with pytest.raises(ExecutionContractError) as error:
+        dispatch("result.evaluate", worker, "Model", {"spec": spec})
+    assert error.value.code == "POINT_IDENTITY_UNVERIFIED"
+    assert error.value.details["point_identity_witness"] == "UNAVAILABLE"
+    assert error.value.details["cross_read_path"] == POINT_CROSS_READ_PATHS[branch[0]]
+    assert not tree.numerical_list.items
+
+
+@pytest.mark.parametrize("branch", NATIVE_BRANCHES, ids=[b[0] for b in NATIVE_BRANCHES])
 @pytest.mark.parametrize("mode", ["phase", "abs", "preserve"])
 def test_multi_expression_outer_inner_then_selector(tmp_path, branch, mode):
     tree, worker, created, spec, expected = _dynamic_fixture(tmp_path, branch, mode, cube=_cube(2, 2, 3))
@@ -359,7 +416,7 @@ def test_final_scalar_axes_zero_and_cancellation(tmp_path, mode):
     pairs = [(0j, 0j), (1+0j, -2+0j), (-1+0j, -2+0j), (1j, 1j),
              (-1j, -1j), (1+1j, -1-1j), (1+0j, -1+0j)]
     tree, worker, _created, spec, expected = _dynamic_fixture(
-        tmp_path, BRANCHES[3], mode, cube=[[[list(pair) for pair in pairs]]])
+        tmp_path, BRANCHES[8], mode, cube=[[[list(pair) for pair in pairs]]])
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     _assert_nested(result["values"], expected)
     if mode == "phase":
@@ -370,7 +427,7 @@ def test_final_scalar_axes_zero_and_cancellation(tmp_path, mode):
 
 @pytest.mark.parametrize("binding", [True, False])
 @pytest.mark.parametrize("surface", ["inline", "artifact", "json", "csv"])
-@pytest.mark.parametrize("branch", [BRANCHES[0], BRANCHES[2]], ids=[BRANCHES[0][0], BRANCHES[2][0]])
+@pytest.mark.parametrize("branch", [BRANCHES[0], BRANCHES[9]], ids=[BRANCHES[0][0], BRANCHES[9][0]])
 def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, surface, branch):
     import csv
     from pathlib import Path
@@ -400,9 +457,9 @@ def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, su
                 rows = list(csv.DictReader(stream))
             assert [float(row["real"]) for row in rows] == pytest.approx(list(_numbers(expected)))
             assert {row["unit"] for row in rows} == {"rad"}
-            # Export evaluates through the same four unit reads; JSON and
-            # inline surfaces below retain the detailed binding transcript.
-            assert created[0].calls.count(("getStringArray", ("unit",))) == 4
+            # Export evaluates through the same unit reads as the inline
+            # surface; JSON and inline surfaces below retain the transcript.
+            assert created[0].calls.count(("getStringArray", ("unit",))) == 6
             assert not tree.numerical_list.items
             return
         saved = json.loads(target.read_text())
@@ -421,7 +478,9 @@ def test_after_final_values_units_and_metadata_all_exports(tmp_path, binding, su
     assert list(_numbers(values)) == pytest.approx(list(_numbers(expected)))
     assert result["expression_units"] == dict.fromkeys(spec["expressions"], "rad")
     assert result["native_expression_units"] == dict.fromkeys(spec["expressions"], "K")
-    assert result["value_unit_derivation"]["preprocessing"]["measure_division_applied"] is True
+    assert result["value_unit_derivation"]["preprocessing"]["measure_division_applied"] is (
+        branch[1] == "average" and (branch[2] or branch[3])
+    )
     assert result["value_unit_derivation"]["native_unit_conversion"] == "UNVERIFIED"
     assert (result.get("field_array") is not None) is binding
     _assert_native_unit_readbacks(evidence_result, created, spec["expressions"])
@@ -438,14 +497,14 @@ def test_requested_scalar_transform_called_once_per_final_tuple(tmp_path, monkey
         return original(real, imag, mode)
 
     monkeypatch.setattr(service, "transform_complex_value", recorded)
-    tree, worker, _created, spec, expected = _dynamic_fixture(tmp_path, BRANCHES[2], "phase", cube=_cube(2, 2, 3))
+    tree, worker, _created, spec, expected = _dynamic_fixture(tmp_path, BRANCHES[0], "phase", cube=_cube(2, 2, 3))
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     _assert_nested(result["values"], expected)
     assert len([c for c in calls if c[2] == "phase"]) == 2 * 2 * 3
     assert {c[2] for c in calls} == {"preserve", "phase"}
 
 
-@pytest.mark.parametrize("branch", [BRANCHES[0], BRANCHES[3]], ids=[BRANCHES[0][0], BRANCHES[3][0]])
+@pytest.mark.parametrize("branch", [BRANCHES[0], BRANCHES[8]], ids=[BRANCHES[0][0], BRANCHES[8][0]])
 def test_missing_imaginary_still_refused_before_reduction(tmp_path, branch):
     from comsol_mcp._execution_contract import ExecutionContractError
     tree, worker, _created, spec, _expected = _dynamic_fixture(tmp_path, branch, "phase")
@@ -487,7 +546,7 @@ def test_confirmed_real_native_status_is_distinct_from_internal_complex_maps(tmp
 
     monkeypatch.setattr(FieldArray, "__init__", recorded_init)
     cube = [[[[complex(-1.0), complex(2.0)], [complex(-3.0), complex(-1.0)]]]]
-    tree, worker, created, spec, expected = _dynamic_fixture(tmp_path, BRANCHES[2], mode, cube=cube)
+    tree, worker, created, spec, expected = _dynamic_fixture(tmp_path, BRANCHES[9], mode, cube=cube)
     original = tree.numerical_list.factory
 
     def factory(tag, *args):
@@ -499,7 +558,13 @@ def test_confirmed_real_native_status_is_distinct_from_internal_complex_maps(tmp
     result = dispatch("result.evaluate", worker, "Model", {"spec": spec})
     _assert_nested(result["values"], expected)
     assert result["is_complex"] is False and result["field_array"]["is_complex"] is False
-    assert True in internal_flags and internal_flags[-1] is False
+    assert internal_flags and internal_flags[-1] is False
+    if mode == "preserve":
+        # Only the preserved path still carries complex internal maps while the
+        # native isComplex() read says the field is real.
+        assert True in internal_flags
+    else:
+        assert not any(internal_flags)
     assert not any(call[0] in {"getImag", "getImagData"} for node in created for call in node.calls)
     assert not tree.numerical_list.items
 
@@ -535,7 +600,11 @@ def test_strict_weighted_after_phase_preserves_native_evidence_and_uncertainty(t
         if node.type_id.startswith("Min"):
             node.is_complex_flag, node.imag_data = False, None
         elif tag.endswith("_meas"):
-            node.real_data, node.imag_data, node.is_complex_flag = 2.0, None, False
+            # The measure leaf answers once per inner solution number, the same
+            # shape the engine returns for the field itself.
+            solnums = tree.solution_info.getSolnum
+            count = len(solnums(1, True)) if callable(solnums) else 1
+            node.real_data, node.imag_data, node.is_complex_flag = [[2.0] * count], None, False
         return node
 
     tree.numerical_list.factory = factory

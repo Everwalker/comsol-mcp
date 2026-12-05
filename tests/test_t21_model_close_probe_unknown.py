@@ -89,11 +89,11 @@ def make_refusal_envelope(tree: ast.AST):
 
 
 def make_worker_error_class(tree: ast.AST):
-    helper = copy.deepcopy(named_node(tree, "_structured_true"))
+    helper = copy.deepcopy(named_node(tree, "_structured_worker_unknown"))
     error_class = copy.deepcopy(named_node(tree, "JavaWorkerError", ast.ClassDef))
     module = ast.fix_missing_locations(ast.Module(body=[helper, error_class], type_ignores=[]))
     from collections.abc import Mapping
-    namespace = {"Mapping": Mapping, "Any": object, "_structured_true": None}
+    namespace = {"Mapping": Mapping, "Any": object, "_structured_worker_unknown": None}
     exec(compile(module, "<extracted-worker-error>", "exec"), namespace)
     return namespace["JavaWorkerError"]
 

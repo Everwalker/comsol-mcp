@@ -647,6 +647,14 @@ def _actual_execute_prebirth_fixture(monkeypatch, *, filesystem_case=False):
     import copy,json,os,shutil,sys,uuid
     from pathlib import Path
     from tools import run_native_w23_saved_mph_diagnostic as runner
+    # This fixture consumes the frozen offline compiler output and its signed
+    # receipt. Those bytes exist only when the native W23 pipeline publishes them
+    # as the W23_OFFLINE_CLASS_TEST_* inputs that tools/run_bounded_tests.py
+    # declares as test inputs, so the fixture states that premise up front.
+    if not os.environ.get("W23_OFFLINE_CLASS_TEST_SEED") or not os.environ.get("W23_OFFLINE_CLASS_TEST_RECEIPT"):
+        pytest.skip("W23_OFFLINE_CLASS_TEST_SEED and W23_OFFLINE_CLASS_TEST_RECEIPT"
+                    " are unset; they are published by"
+                    " tools/run_native_w23_saved_mph_diagnostic.py")
     # Genuine production input validators consume real source manifests and the
     # preserved MPH bytes. Only the native-effect handoff is a sentinel.
     # Bind the software fixture to its actual interpreter before constructing

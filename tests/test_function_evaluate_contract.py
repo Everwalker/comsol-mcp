@@ -711,7 +711,7 @@ def test_unsupported_derivative_is_a_real_remote_validation_refusal(tmp_path, mo
     assert witness["mutation_issued"] is False
     assert [row["method"] for row in worker.dispatches] == [
         "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
-        "func", "getType", "functionNames", "hasProperty", "getValueType", "getStringArray",
+        "func", "tags", "func", "getType", "functionNames", "hasProperty", "getValueType", "getStringArray",
     ]
     assert all(row["is_mutation"] is False for row in witness["dispatches"])
     backend.close()
@@ -748,7 +748,7 @@ def test_full_remote_java_handle_sample_is_observed_without_revision_change(tmp_
     assert witness["mutation_issued"] is False
     assert [row["method"] for row in worker.dispatches] == [
         "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
-        "func", "getType", "functionNames", "hasProperty", "getValueType",
+        "func", "tags", "func", "getType", "functionNames", "hasProperty", "getValueType",
         "getStringArray", "param", "evaluateComplex", "evaluateUnit",
     ]
     assert all(row["is_mutation"] is False for row in witness["dispatches"])
@@ -960,7 +960,7 @@ def test_multiname_refusal_is_read_only_through_managed_java_route(tmp_path, mon
     assert result["data"]["witness"]["mutation_issued"] is False
     assert [row["method"] for row in worker.dispatches] == [
         "func", "component", "tags", "component", "func", "tags", "func", "getType", "tags",
-        "func", "getType", "functionNames",
+        "func", "tags", "func", "getType", "functionNames",
     ]
     assert ledger_state(service, model_ref) == before
     backend.close()

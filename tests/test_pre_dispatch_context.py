@@ -30,7 +30,9 @@ class MemoryStream:
     def readline(self) -> bytes:
         self.reads += 1
         if self.reads == 1:
-            return b'{"ok":true,"type":"authenticated"}\n'
+            # The Worker acknowledgement is pinned to the exact closed shape
+            # {ok, type, generation} with a positive generation.
+            return b'{"ok":true,"type":"authenticated","generation":1}\n'
         last = json.loads(self.writes[-1].decode("utf-8"))
         if last.get("type") == "source_binding_capabilities":
             if self.fail_probe:
@@ -206,6 +208,7 @@ class PreDispatchContextTests(unittest.TestCase):
         self.assertIs(error.reply.get("safe_retry"), False)
         self.assertEqual(worker._known_requests.get("memory-timeout"), {
             "request_id": "memory-timeout", "status": "UNKNOWN", "reason": "rpc_timeout",
+            "type": "code_compile",
         })
         self.assertEqual(connect.call_count, 1)
         self.assertEqual(stream.frame_types(), [])

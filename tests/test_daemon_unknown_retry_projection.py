@@ -122,11 +122,14 @@ class _ServiceBackedBackend:
                                     server_ownership="mcp_managed")
         self.ref = self.ledger.bind_model("synthetic-model", ownership="mcp_owned",
                                           fingerprint="synthetic-fingerprint")
+        # The daemon reads bound ledger evidence back off the backend service
+        # after a failure, so the service has to outlive a single invoke.
+        self.service = ExecutionService(self.ledger, _SyntheticSnapshotAdapter(self.order),
+                                        project_root="/synthetic-project",
+                                        on_state_change=self.events.append)
 
     def invoke(self, operation, arguments, execution, operation_id, worker_event):
-        service = ExecutionService(self.ledger, _SyntheticSnapshotAdapter(self.order),
-                                   project_root="/synthetic-project",
-                                   on_state_change=self.events.append)
+        service = self.service
 
         def callback(_args):
             self.order.append("callback")
@@ -156,6 +159,9 @@ class _RaisingBackend:
     def __init__(self, exc):
         self.exc = exc
         self.raised = None
+        # The daemon only reads bound ledger evidence off this attribute; a
+        # raising backend has no execution service.
+        self.service = None
 
     def invoke(self, operation, arguments, execution, operation_id, worker_event):
         try:

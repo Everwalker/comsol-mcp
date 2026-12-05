@@ -1171,6 +1171,14 @@ class _DaemonResourceWorker:
             if method in {"func", "component"} and handle.startswith("model:") and not args:
                 result = {"$worker_handle": f"{handle}:inventory:{method}",
                           "generation": self.generation, "java_type": "List"}
+            elif method == "feature" and handle.startswith("model:") and not args:
+                # Production enumerates the collection tags before it dispatches
+                # a tagged accessor, so the fixture answers the no-argument form
+                # with the one feature this fake model carries.
+                result = {"$worker_handle": f"{handle}:inventory:feature",
+                          "generation": self.generation, "java_type": "List"}
+            elif method == "tags" and handle.endswith(":inventory:feature"):
+                result = ["resource_test"] if self.inventory_complete else None
             elif method == "tags" and ":inventory:" in handle:
                 result = [] if self.inventory_complete else None
             elif method == "param" and handle.startswith("model:"):

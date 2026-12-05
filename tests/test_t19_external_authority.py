@@ -58,10 +58,15 @@ common: dict[str, Any] = {"Any": Any, "Mapping": Mapping}
 contract_tree = parse(SOURCE / "_execution_contract.py")
 ExecutionContractError = compile_node(class_node(contract_tree, "ExecutionContractError"), common)
 java_tree = parse(SOURCE / "_java_worker.py")
-compile_node(function_node(java_tree, "_structured_true"), common)
+# The narrow _structured_true reader became the broader _structured_worker_unknown
+# signal scan, so both Worker error classes now depend on that one helper.
+structured_worker_unknown = compile_node(
+    function_node(java_tree, "_structured_worker_unknown"), common)
 JavaWorkerError = compile_node(class_node(java_tree, "JavaWorkerError"), common)
+JavaWorkerTimeout = compile_node(class_node(java_tree, "JavaWorkerTimeout"), common)
 engine_tree = parse(SOURCE / "_g2_engine.py")
-worker_failure_unknown = compile_node(function_node(engine_tree, "_worker_failure_unknown"), common)
+worker_failure_unknown = compile_node(
+    function_node(engine_tree, "_worker_failure_unknown"), common)
 engine_call = compile_node(function_node(engine_tree, "_call"), {
     **common,
     "ExecutionContractError": ExecutionContractError,
@@ -73,6 +78,16 @@ probe_package = "authority_probe"
 probe_package_module = ModuleType(probe_package)
 probe_package_module.__path__ = []
 sys.modules[probe_package] = probe_package_module
+# _g2_engine._worker_failure_unknown now reads the Worker error classes through a
+# package-relative import, so the probe package must expose the same AST-extracted
+# classes and helper that this file builds above.
+java_worker_stub = ModuleType(f"{probe_package}._java_worker")
+java_worker_stub.JavaWorkerError = JavaWorkerError
+java_worker_stub.JavaWorkerTimeout = JavaWorkerTimeout
+java_worker_stub._structured_worker_unknown = structured_worker_unknown
+sys.modules[f"{probe_package}._java_worker"] = java_worker_stub
+common["__name__"] = f"{probe_package}._g2_engine"
+common["__package__"] = probe_package
 helper_namespace = {
     **common,
     "ExecutionContractError": ExecutionContractError,

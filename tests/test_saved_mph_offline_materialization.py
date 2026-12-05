@@ -14,6 +14,12 @@ from tools import run_native_w23_saved_mph_diagnostic as runner
 
 
 def _seed():
+    # The frozen compiler output and its receipt come from the native W23
+    # pipeline only; without those declared inputs there is nothing to verify.
+    if not os.environ.get("W23_OFFLINE_CLASS_TEST_SEED") or not os.environ.get("W23_OFFLINE_CLASS_TEST_RECEIPT"):
+        pytest.skip("W23_OFFLINE_CLASS_TEST_SEED and W23_OFFLINE_CLASS_TEST_RECEIPT"
+                    " are unset; they are published by"
+                    " tools/run_native_w23_saved_mph_diagnostic.py")
     root = Path(os.environ["W23_OFFLINE_CLASS_TEST_SEED"])
     receipt = json.loads(Path(os.environ["W23_OFFLINE_CLASS_TEST_RECEIPT"]).read_text())
     assert receipt["status"] == "PASS_COMSOL_64_JDK11_COMPILE_AND_JAVAP"
@@ -28,6 +34,9 @@ def _seed():
 
 def _case(name):
     # Keep failed preparation and metadata-copy evidence beside the actual SDK seed.
+    if not os.environ.get("W23_OFFLINE_CLASS_TEST_EVIDENCE"):
+        pytest.skip("W23_OFFLINE_CLASS_TEST_EVIDENCE is unset; it is published by"
+                    " tools/run_native_w23_saved_mph_diagnostic.py")
     root = Path(os.environ["W23_OFFLINE_CLASS_TEST_EVIDENCE"])
     assert root.is_relative_to(runner.EVIDENCE_ROOT)
     root.mkdir(parents=True, exist_ok=True)

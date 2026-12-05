@@ -8,8 +8,10 @@ import sys
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "repository/tools/windows_primary_owner_authority_root_lease_r6b.py"
+# This checkout keeps tools/ beside tests/, so the helper lives one level up
+# rather than under the older "<workspace>/repository/" layout.
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "tools/windows_primary_owner_authority_root_lease_r6b.py"
 SPEC = importlib.util.spec_from_file_location("windows_primary_owner_authority_root_lease_r6b_under_test", SOURCE)
 assert SPEC is not None and SPEC.loader is not None
 R6B = importlib.util.module_from_spec(SPEC)

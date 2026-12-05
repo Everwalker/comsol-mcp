@@ -19,6 +19,8 @@ W21_SOURCE = CANDIDATE / "_w21_execution.py"
 ENGINE_SOURCE = CANDIDATE / "_g2_engine.py"
 DISPATCH_SOURCE = CANDIDATE / "_managed_backend.py"
 DOMAIN_SOURCE = CANDIDATE / "_domain_outcome.py"
+WORKER_SOURCE = CANDIDATE / "_java_worker.py"
+WORKER_SOURCE = CANDIDATE / "_java_worker.py"
 VIRTUAL_FILES = {}
 
 
@@ -167,10 +169,26 @@ def compile_nodes(source, names, namespace):
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(source), "exec"), namespace)
 
 
-def load_worker_failure_unknown():
+def load_worker_signals():
+    """Build the Worker error classes and signal reader that the engine helper
+    reaches through its package-relative import."""
+    namespace: dict[str, Any] = {"Mapping": Mapping, "Any": Any, "BaseException": BaseException}
+    compile_nodes(WORKER_SOURCE,
+                  {"_structured_worker_unknown", "JavaWorkerError", "JavaWorkerTimeout"}, namespace)
+    return namespace
+
+
+def load_worker_failure_unknown(package_name):
     tree = ast.parse(ENGINE_SOURCE.read_text(encoding="utf-8"), filename=str(ENGINE_SOURCE))
     node = next(node for node in tree.body if getattr(node, "name", None) == "_worker_failure_unknown")
-    namespace = {"Mapping": Mapping, "BaseException": BaseException}
+    # The helper reads the Worker signals through a package-relative import, so
+    # the probe package must resolve _java_worker while the helper runs.
+    namespace = {
+        "Mapping": Mapping,
+        "BaseException": BaseException,
+        "__package__": package_name,
+        "__name__": package_name + "._g2_engine",
+    }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(ENGINE_SOURCE), "exec"), namespace)
     return namespace["_worker_failure_unknown"]
 
@@ -240,7 +258,7 @@ class CacheUnknownRepairTests(unittest.TestCase):
         self.addCleanup(lambda: [sys.modules.pop(name, None) for name in tuple(sys.modules)
                                  if name == package_name or name.startswith(package_name + ".")])
         domain = load_domain_outcome(package_name)
-        worker_failure_unknown = load_worker_failure_unknown()
+        worker_failure_unknown = load_worker_failure_unknown(package_name)
         engine_identity_calls = []
 
         runtime = ModuleType(package_name + "._g3_runtime")
@@ -249,6 +267,14 @@ class CacheUnknownRepairTests(unittest.TestCase):
         }
         java_worker = ModuleType(package_name + "._java_worker")
         java_worker.RemoteJava = type("RemoteJava", (), {})
+        worker_signals = load_worker_signals()
+        java_worker.JavaWorkerError = worker_signals["JavaWorkerError"]
+        java_worker.JavaWorkerTimeout = worker_signals["JavaWorkerTimeout"]
+        java_worker._structured_worker_unknown = worker_signals["_structured_worker_unknown"]
+        worker_signals = load_worker_signals()
+        java_worker.JavaWorkerError = worker_signals["JavaWorkerError"]
+        java_worker.JavaWorkerTimeout = worker_signals["JavaWorkerTimeout"]
+        java_worker._structured_worker_unknown = worker_signals["_structured_worker_unknown"]
         observation = ModuleType(package_name + "._observation_store")
         observation.solution_identity = lambda worker, tag, sol: {"solution": sol}
         g3_w21 = ModuleType(package_name + "._g3_w21")

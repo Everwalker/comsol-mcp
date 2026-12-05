@@ -174,9 +174,12 @@ def test_real_persistent_transport_budget_caps_socket_and_queue(owned,tmp_path,m
         def __init__(self):self.read_count=0
         def readline(self):
             self.read_count+=1
-            if self.read_count==1:return b'{"ok":true}\n'
-            reply={'ok':True,'status':'SUCCEEDED','result':{}}
-            if 'request_id' in writes[-1]:reply['request_id']=writes[-1]['request_id']
+            if self.read_count==1:return b'{"ok":true,"type":"authenticated","generation":1}\n'
+            sent=writes[-1]
+            if sent.get('type')=='health':
+                return json.dumps({'ok':True,'status':'HEALTHY','generation':1,'instance_id':'synthetic-instance','connected':True,'server':'comsol-server'}).encode()+b'\n'
+            reply={'ok':True,'status':'SUCCEEDED','type':sent.get('type'),'result':{}}
+            if 'request_id' in sent:reply['request_id']=sent['request_id']
             return json.dumps(reply).encode()+b'\n'
         def write(self,raw):writes.append(json.loads(raw));return len(raw)
         def flush(self):pass
@@ -189,7 +192,7 @@ def test_real_persistent_transport_budget_caps_socket_and_queue(owned,tmp_path,m
     monkeypatch.setattr(java.socket,'create_connection',lambda address,timeout:limits.append(timeout) or Socket())
     # Use health so the actual RPC read path is exercised without a native model action.
     result=worker.health(timeout_s=30)
-    assert result['status']=='SUCCEEDED' and limits==[10.,10.]
+    assert result['status']=='HEALTHY' and limits==[10.,10.]
     worker.submit('modelutil',{'method':'tags','args':[]},rpc_timeout_s=30,queue_timeout_s=60)
     assert writes[-1]['queue_timeout_ms']==10000
     assert limits==[10.,10.,10.,10.]

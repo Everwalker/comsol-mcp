@@ -28,6 +28,11 @@ def branch_code():
 
 
 class FakeDaemon:
+    # The branch reads bound ledger evidence through the backend's execution
+    # service. A synthetic exception carries none, so the real helper returns
+    # None; the backend only has to expose the attribute.
+    backend = SimpleNamespace(service=None)
+
     def _exception(self, exc):
         return {"success": False, "data": {}, "error": {
             "code": exc.code, "stage": exc.stage, "safe_retry": exc.safe_retry,
@@ -36,7 +41,14 @@ class FakeDaemon:
 
 
 def classify(code, stage, safe_retry):
-    namespace = {"self": FakeDaemon(), "exc": SimpleNamespace(code=code, stage=stage, safe_retry=safe_retry, details={})}
+    namespace = {"self": FakeDaemon(),
+                 "exc": SimpleNamespace(code=code, stage=stage, safe_retry=safe_retry, details={}),
+                 # The branch imports its ledger helper package-relative, so the
+                 # compiled branch needs a package identity to resolve it.
+                 "__package__": "comsol_mcp", "__name__": "comsol_mcp._control_daemon",
+                 # The branch also re-reads the request execution block, which
+                 # carries no model reference for these synthetic requests.
+                 "execution": {}}
     exec(branch_code(), namespace)
     return namespace["status"], namespace["result"]
 

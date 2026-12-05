@@ -56,6 +56,15 @@ from _pytest.python import Module as _BuiltinPythonModule
 _TESTS_DIR = Path(__file__).resolve().parent
 _TARGET = _TESTS_DIR / "test_g3_selection_measure_unknown.py"
 
+# Helper modules in this directory are imported by bare name from sibling test
+# modules (for example "from test_g3_w17 import FWiredTree").  Because tests/
+# has an __init__.py, pytest only puts the repository root on sys.path, so those
+# helpers stay unimportable and the collecting module errors out.  The failure is
+# also collection-order dependent: an unrelated test module that adds this
+# directory later hides it.  Make the directory importable up front.
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
+
 # The eight keys the unchanged test's gate actually reads (names only).
 _REQUIRED_KEYS = (
     "G3L_ROOT",

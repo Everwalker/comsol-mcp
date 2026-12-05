@@ -8,10 +8,19 @@ import subprocess
 import sys
 import uuid
 
-from tests.w26_r9_source_fixture import saved_r9_source_fixture
+import pytest
+
+from tests.w26_r9_source_fixture import FIXTURE_MANIFEST, saved_r9_source_fixture
 
 CODE_REPOSITORY = Path(__file__).resolve().parents[1]
 SOURCE_REPOSITORY = CODE_REPOSITORY / "source"
+# The pinned R17/R2 manifest that materializes the exact R9 source bytes lives in
+# a historical run archive this continuation checkout does not carry.
+if not FIXTURE_MANIFEST.is_file():
+    pytest.skip(
+        f"historical R9 persistent source fixture manifest is absent: {FIXTURE_MANIFEST}",
+        allow_module_level=True,
+    )
 SAVED_R9_SOURCE, _SAVED_R9_EXTRAS = saved_r9_source_fixture()
 REPOSITORY = Path(os.environ.get("W25_R9_REPOSITORY_ROOT", SAVED_R9_SOURCE)).resolve()
 SCRATCH_ROOT = Path(os.environ["W25_R9_SCRATCH_ROOT"]).resolve() if os.environ.get("W25_R9_SCRATCH_ROOT") else None

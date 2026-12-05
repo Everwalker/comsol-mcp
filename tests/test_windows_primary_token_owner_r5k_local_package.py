@@ -11,12 +11,19 @@ import subprocess
 import sys
 import time
 
+import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-RUNNER_PATH = ROOT / "repository/tools/prepare_primary_owner_r5k_local.py"
-PLAN_PATH = ROOT / "repository/docs/full_project_continuation_v3/state/WINDOWS_PRIMARY_TOKEN_OWNER_PREP_SOURCE_PLAN_R5K3C.json"
-LEASE_PATH = ROOT / "repository/tools/windows_primary_owner_authority_root_lease_r6.py"
-SSH_WRAPPER_PATH = ROOT / "repository/tools/windows_primary_owner_r5k_strict_ssh_prep.py"
+
+# This checkout keeps tools/ and docs/ beside tests/, so the historical
+# "<workspace>/repository/" layout prefix no longer resolves here.
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER_PATH = ROOT / "tools/prepare_primary_owner_r5k_local.py"
+PLAN_PATH = ROOT / "docs/full_project_continuation_v3/state/WINDOWS_PRIMARY_TOKEN_OWNER_PREP_SOURCE_PLAN_R5K3C.json"
+REQUEST_PATH = ROOT / "docs/full_project_continuation_v3/state/WINDOWS_PRIMARY_TOKEN_OWNER_PREP_MAIN_REVIEW_REQUEST_R5K3C.json"
+LEASE_PATH = ROOT / "tools/windows_primary_owner_authority_root_lease_r6.py"
+SSH_WRAPPER_PATH = ROOT / "tools/windows_primary_owner_r5k_strict_ssh_prep.py"
+MISSING_PLAN = f"historical R5K3C PREP plan input is absent from this checkout: {PLAN_PATH}"
+MISSING_REQUEST = f"historical R5K3C main-review request input is absent: {REQUEST_PATH}"
 SPEC = importlib.util.spec_from_file_location("r5k_builder_test", RUNNER_PATH)
 assert SPEC and SPEC.loader
 BUILDER = importlib.util.module_from_spec(SPEC)
@@ -87,6 +94,7 @@ def test_raw_fingerprint_audit_validates_both_observations_before_projection():
     assert '"raw_source_path_proofs_sha256"' in source
 
 
+@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
 def test_r5j_gate_installs_at_its_hard_coded_absolute_target():
     source = rendered_payload().decode("utf-8")
     assert 'GATE_PATH = HELPER_DIR + r"\\windows_primary_token_owner_outer_gate.py"' in source
@@ -97,6 +105,7 @@ def test_r5j_gate_installs_at_its_hard_coded_absolute_target():
     assert not any(path.endswith("windows_primary_token_owner_outer_gate_r5j.py") for path in targets)
 
 
+@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
 def test_payload_creates_all_five_entry_names_before_directory_measurement_and_binding_finalize():
     source = rendered_payload().decode("utf-8")
     create_entries = source.index('open(path, "x+b", buffering=0)')
@@ -156,7 +165,7 @@ def test_real_contextmanager_rejects_early_owner_copy_and_accepts_after_finally(
 
 
 def test_r6_lease_state_machine_and_generated_manifest_integrity():
-    from repository.tools.windows_primary_owner_authority_root_lease_r6 import (
+    from tools.windows_primary_owner_authority_root_lease_r6 import (
         AuthorityRootLeaseR6, LeaseError, ONCE_STATUS, WAIT_OBJECT_0, WAIT_TIMEOUT,
         _ACTIVE_LEASES,
     )
@@ -310,6 +319,7 @@ def test_r6_lease_state_machine_and_generated_manifest_integrity():
     assert "test_windows_primary_token_owner_r5k_local_package.py" in manifest["files"]
 
 
+@pytest.mark.skipif(not PLAN_PATH.exists(), reason=MISSING_PLAN)
 def test_strict_ssh_wrapper_is_fixed_shell_false_single_popen_and_never_cancels():
     tree = ast.parse(SSH_WRAPPER_PATH.read_text(encoding="utf-8"))
     popen_calls = [node for node in ast.walk(tree)
@@ -347,6 +357,7 @@ def test_strict_ssh_wrapper_is_fixed_shell_false_single_popen_and_never_cancels(
     ]
 
 
+@pytest.mark.skipif(not REQUEST_PATH.exists(), reason=MISSING_REQUEST)
 def test_strict_ssh_timeout_control_retains_same_fake_popen_and_sends_payload_once(tmp_path):
     if not BUILDER.OUTPUT.exists():
         return
@@ -357,7 +368,7 @@ def test_strict_ssh_timeout_control_retains_same_fake_popen_and_sends_payload_on
     spec.loader.exec_module(wrapper)
 
     manifest_path = BUILDER.OUTPUT / "PRIMARY_OWNER_R5K_LOCAL_PREP_MANIFEST.json"
-    request_path = ROOT / "repository/docs/full_project_continuation_v3/state/WINDOWS_PRIMARY_TOKEN_OWNER_PREP_MAIN_REVIEW_REQUEST_R5K3C.json"
+    request_path = REQUEST_PATH
     manifest_raw = manifest_path.read_bytes()
     request_raw = request_path.read_bytes()
     request = json.loads(request_raw)
@@ -556,7 +567,9 @@ def test_real_local_popen_communicate_and_wait_observation_faults_still_hold_ori
 
 def test_cli_entrypoint_success_returns_zero_in_a_real_local_python_process():
     code = (
-        "from repository.tools.windows_primary_owner_r5k_strict_ssh_prep import cli_entrypoint; "
+        # The historical workspace laid this checkout out as <workspace>/repository, so the
+        # archived payload text used the package-qualified name. Here the tool is `tools/`.
+        "from tools.windows_primary_owner_r5k_strict_ssh_prep import cli_entrypoint; "
         "raise SystemExit(cli_entrypoint(lambda: 0))"
     )
     child = subprocess.Popen([sys.executable, "-c", code], cwd=str(ROOT),
