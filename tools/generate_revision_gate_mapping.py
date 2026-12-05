@@ -42,6 +42,13 @@ from _coverage_route_index import (  # noqa: E402
 
 AUDIT_DIR = "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit"
 SEARCH_SCOPES = ("comsol_mcp", "tools", "tests")
+EXCLUDED_LEDGER_TOOLS = frozenset({
+    "tools/_coverage_route_index.py",
+    "tools/generate_current_coverage_provenance.py",
+    "tools/generate_revision_gate_mapping.py",
+    "tools/generate_u01_u12_coverage_reconciliation.py",
+    "tools/verify_coverage_and_gate_ledgers.py",
+})
 OV_PEER = "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories"
 
 #: Criterion inventory.  ``criterion_text`` is quoted from the local or shared
@@ -549,6 +556,8 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
     gate_ids = [criterion["id"] for criterion in CRITERIA]
     tokens = sorted({token for criterion in CRITERIA for token in criterion["tokens"]})
     for path in paths:
+        if path in EXCLUDED_LEDGER_TOOLS:
+            continue
         for index, text in enumerate(lines[path], start=1):
             for gate in gate_ids:
                 if gate in text:

@@ -264,7 +264,8 @@ def rebind_known_gap_pointers(known_gaps: list[dict], source: CandidateSource) -
                     # Adapter methods are stored as Class.method; the AST index keys
                     # nested defs by the same dotted path, with a bare-name fallback.
                     candidates = spans.get(symbol) or spans.get(symbol.split(".")[-1], [])
-                    prior = (location["line"], location["end_line"])
+                    prior = (tuple(location["prior_map_span"]) if "prior_map_span" in location
+                             else (location["line"], location["end_line"]))
                     if not candidates:
                         unresolved += 1
                         location["prior_map_span"] = list(prior)
@@ -518,8 +519,13 @@ def main() -> int:
     package_sites = string_constant_index(source, modules)
 
     # ---- reconciliation of the action set --------------------------------
-    added_ids = [op for op in catalog_ids if op not in prior_rows]
-    removed_ids = [op for op in prior_rows if op not in catalog_ids]
+    is_v2_prior = prior.get("schema_version") == 2
+    if is_v2_prior:
+        added_ids = list(prior["reconciliation"]["added_action_ids"])
+        removed_ids = list(prior["reconciliation"]["removed_action_ids"])
+    else:
+        added_ids = [op for op in catalog_ids if op not in prior_rows]
+        removed_ids = [op for op in prior_rows if op not in catalog_ids]
 
     actions = []
     for catalog_row in catalog_operations:
@@ -528,7 +534,8 @@ def main() -> int:
         binding = bindings.get(operation_id)
         if old:
             row = {key: value for key, value in old.items()}
-            requirement_basis = "INHERITED_FROM_PRIOR_MAP_ROW"
+            requirement_basis = (old.get("requirement_groups_basis", "INHERITED_FROM_PRIOR_MAP_ROW")
+                                 if is_v2_prior else "INHERITED_FROM_PRIOR_MAP_ROW")
         else:
             # Two catalog rows had no prior row. Their frozen requirement groups are
             # inherited from the longest-prefix sibling operation in the prior map,
@@ -589,16 +596,19 @@ def main() -> int:
                 row["current_implementation"]["implementation_sites"]})
         actions.append(row)
 
-    synthetic_rows = [{
-        "operation_id": operation_id,
-        "disposition": "REMOVED_FROM_ACTION_ROWS_NOT_IN_CATALOG",
-        "reason": "The prior map carried this id because it is a registry declaration; it is "
-                  "not an operation in the pinned action catalog, so it no longer appears as an "
-                  "action row. Membership is recorded here for traceability.",
-        "still_registered_in": sorted(
-            set_name for set_name, members in registry_sets.items()
-            if operation_id in members),
-    } for operation_id in sorted(removed_ids)]
+    if is_v2_prior:
+        synthetic_rows = list(prior["reconciliation"]["removed_rows"])
+    else:
+        synthetic_rows = [{
+            "operation_id": operation_id,
+            "disposition": "REMOVED_FROM_ACTION_ROWS_NOT_IN_CATALOG",
+            "reason": "The prior map carried this id because it is a registry declaration; it is "
+                      "not an operation in the pinned action catalog, so it no longer appears as an "
+                      "action row. Membership is recorded here for traceability.",
+            "still_registered_in": sorted(
+                set_name for set_name, members in registry_sets.items()
+                if operation_id in members),
+        } for operation_id in sorted(removed_ids)]
 
     registry_only = sorted(
         op for op, binding in bindings.items() if op not in set(catalog_ids))
@@ -685,8 +695,12 @@ def main() -> int:
                                         "criterion_count": gates["criterion_count"],
                                         "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED"},
             "prior_coverage_sha256": prior["source_identity"]["prior_coverage_sha256"],
-            "historical_basis_commit": prior["source_identity"]["basis_commit"],
-            "prior_map_universal_dod_sha256": prior["source_identity"]["universal_dod_sha256"],
+            "historical_basis_commit": (
+                prior["source_identity"]["historical_basis_commit"] if is_v2_prior
+                else prior["source_identity"]["basis_commit"]),
+            "prior_map_universal_dod_sha256": (
+                prior["source_identity"]["prior_map_universal_dod_sha256"] if is_v2_prior
+                else prior["source_identity"]["universal_dod_sha256"]),
             "prior_map_universal_dod_note": (
                 "The prior map's universal_dod_sha256 is the hash of "
                 "docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen "
@@ -695,10 +709,12 @@ def main() -> int:
         },
         "inherited_gap_pointer_rescan": gap_pointer_rescan,
         "reconciliation": {
-            "supersedes": {"path": PRIOR_MAP_PATH,
-                           "sha256": sha256_bytes(source.blob(PRIOR_MAP_PATH)),
-                           "schema_version": prior["schema_version"],
-                           "action_rows": len(prior["actions"])},
+            "supersedes": (
+                prior["reconciliation"]["supersedes"] if is_v2_prior else
+                {"path": PRIOR_MAP_PATH,
+                 "sha256": sha256_bytes(source.blob(PRIOR_MAP_PATH)),
+                 "schema_version": prior["schema_version"],
+                 "action_rows": len(prior["actions"])}),
             "action_rows": len(actions),
             "catalog_operations": len(catalog_ids),
             "coverage_ledger_rows": len(coverage_ids),

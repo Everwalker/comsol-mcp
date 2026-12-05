@@ -214,6 +214,16 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
     if prior_raw is None:
         raise SystemExit("prior provenance record absent at candidate")
     prior = json.loads(prior_raw)
+    if "historical_baseline" in prior and "source_hashes" not in prior:
+        base = prior["historical_baseline"]
+        prior = {
+            "source_hashes": base["pinned_source_hashes"],
+            "product_source_commit": base["product_source_commit"],
+            "historical_coverage_sha256": base["historical_coverage_sha256"],
+            "nonproduct_fingerprint": base["nonproduct_fingerprint"],
+            "frozen_contract": base["frozen_contract"],
+            "handler_location_differences": [None] * base["handler_location_difference_count"],
+        }
     for key in ("source_hashes", "product_source_commit", "historical_coverage_sha256"):
         if key not in prior:
             raise SystemExit("prior provenance record is not a provenance/1 record: " + key)
