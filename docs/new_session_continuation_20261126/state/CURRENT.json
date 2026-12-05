@@ -1,19 +1,39 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-11-30",
+  "updated_local_date": "2026-12-05",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "LATEST_PUBLIC_DEVELOPMENT_SOURCE; T10_SOFTWARE_CHILDREN_DONE; T10_NATIVE_UNKNOWN_FROZEN; T30_INTEGRATED_PARTIAL; NATIVE_AND_FINAL_NOT_ACCEPTED",
+  "candidate_status": "CANDIDATE_6644DB82_FINAL_AUDIT_BLOCKED_BY_DEFECT; MAC_ARM64_6_4_BOUNDED_NATIVE_PASS; WIN_V54_OFFLINE_INSTALL_PASS_VERIFY_BLOCKED_WAITING_HOST_SCM_V4_PROVISIONING; MACOS_X64_6_4_WAITING_EXTERNAL; DESKTOP_UNVERIFIED; T10_NATIVE_UNKNOWN_FROZEN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "继续按原顺序推进 T30.c 非单调收敛、其余 artifact 登记根锚定、Python 3.10 内存、锁协调及 daemon 代码身份，再推进匹配授权下的原生闭环、适用目标和独立验收。2026-11-30 本次解释器启动并导入 pytest 的探针遭动作审查拒绝；不得重放被拒命令或通过其他入口取得同一效果。后续本任务所有子代理须使用用户指定的 omlx inkling 2 mini；实际模型 ID 和可用路由尚未核实，不得静默使用其他模型。先继续不涉及被拒效果的独立工作；测试、代码变更和原生步骤须分别满足真实前置与既有拒绝围栏。继续保留历史 UNKNOWN_FROZEN、不接管旧资源。",
+  "next_action": "按 final_audit_report.md §7 最小解锁清单推进（候选 commit 6644db82b0d06fe9a30c5849f65cd9cd9dde95f2，VERDICT: BLOCKED_BY_DEFECT）：(1) 修复 tests/test_t19_external_authority.py:61 的收集缺陷（该测试从候选 _java_worker.py 提取缺失的 _structured_true），并分类/修复其余可复现失败（repo_tests.xml 697 失败事件 / 676 个不同失败节点、177 错误 = 7 收集 + 170 setup），恢复或明确处置缺失的历史测试输入；不得为让旧测试变绿而削弱 UNKNOWN、授权或 POINT_IDENTITY_UNVERIFIED 守卫。(2) 将当前动作目录与原始测试子断言对账到冻结候选：GENERAL_COVERAGE_U01_U12.json（274 行 UNVERIFIED，273->275 目录动作，缺少 job.log.event.read 与 job.result.read 两个 action ID）、GENERAL_COVERAGE_CURRENT_PROVENANCE.json（仅 22/58 候选源码哈希匹配，36 个 provenance 哈希已变更）、REVIEW.json 仍为 NOT_RUN；把 U06 实际必需条款映射到 Interp / 正维 measure / EvalPoint 路线边界（u06_regression.xml 2 failed 属 POINT_IDENTITY_UNVERIFIED 安全拒绝），并解决未匹配的 R38-R47 修订门准则。(3) 完成 Windows SCM V4 主机预置与正确拥有者/非提权 SID 上下文，捕获真实生成的 OSGi <=260 UTF-16（含 NUL）路径，在 COMSOL 6.3 与 6.4 上运行正常安装的 MCP；冻结后由独立评审在每个版本上选择并验证两类 U11 任务族（含负向控制，目前 0/4）。必须保留既有 b63（27276/35300/8448）与 D7 macOS 探针（8215/8284/8295、9223/9293/9308、10239/10308/10322）以及 UNKNOWN_FROZEN 原主，不得重放、接管或清理。(4) 提供 macos-x64-6.4 Intel 分发输入/产物（WAITING_EXTERNAL），并在所需主机权限下验证受支持的 Desktop 路线；用户请求的原生硬件跳过仍是跳过而非通过。(5) 任何源码变更后重新冻结、重建并将受影响回归/原生证据绑定到新冻结候选，取得对完整适用 U01-U12 契约的独立评审。原只读仓库不被本审计修改；历史 UNKNOWN_FROZEN 与既有拒绝围栏继续有效。",
   "independent_review": {
-    "status": "NOT_RUN",
-    "verdict": "NOT_ACCEPTED",
+    "status": "COMPLETED_BLOCKED_BY_DEFECT",
+    "verdict": "BLOCKED_BY_DEFECT",
+    "reviewer_tool": "codex exec (gpt-6.1-terra, reasoning_effort=max)",
+    "audit_timestamp": "2026-12-05T10:14:00+08:00",
+    "evaluated_commit": "6644db82b0d06fe9a30c5849f65cd9cd9dde95f2",
     "actual_candidate": null,
-    "evidence_refs": []
+    "evidence_refs": [
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/final_audit_report.md",
+      "final_audit_report.md sha256=6865728ca6038abaa6223dbd6842545db76d2aa20214b7b5b1511d4af4a86e2c",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/build_v54_report.md",
+      "build_v54_report.md sha256=8e89611bf9221573d8ff06d66a9693b5b6cd87d3021c096ed4acb32db680e8a6",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/u11_mac_v54_report.md",
+      "u11_mac_v54_report.md sha256=7267326226bd3d55af05e5f0c57791676cedb6e45672c1360c7dcb2e9b569e7d",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/win_v54_report.md",
+      "win_v54_report.md sha256=e1e09fd3bdfa76bdbc804613a2e11057f462e2ff638f3c695e1f255263136eea (recomputed after §4 requirements_sha256 correction; final_audit_report.md §4 still records the pre-correction 2def037d74e9699624dc6fac74ef38f160249f130599e88528cd0081c4678c3e)"
+    ],
+    "blocking_findings": [
+      "final_audit_report.md §2.1: tests/test_t19_external_authority.py:61 cannot collect because it extracts _structured_true from the candidate _java_worker.py where that function is absent; the U01-U12 map is not a current-candidate clause-level acceptance record (274 action rows UNVERIFIED, 60 original test records and 427 subassertion records NOT_RUN, provenance matching only 22 of 58 candidate source hashes), and its older action map misses the current job.log.event.read and job.result.read catalog IDs.",
+      "final_audit_report.md §2.2: U06 remains UNVERIFIED against the frozen subassertions; u06_regression.xml has 2 failed cases where the candidate safely refused unproven point pairing with POINT_IDENTITY_UNVERIFIED, and the frozen map does not map the 85 core U06 subassertions clause by clause to the Interp / measure / EvalPoint route boundaries.",
+      "final_audit_report.md §2.3: win_v54_report.md §4 inaccurately claimed the rebuilt and recovered Windows requirements_sha256 were identical; rebuilt d9e7f41ed8f738c638577097d1593680802a740d71625e61ac1a0111b24f4ecb vs recovered 8081d764debda65d3100db9d20bd06446c042b9ee12d5802e328e5929d444d6a (both 3,531 bytes / 39 lines, application-wheel hash pin only).",
+      "final_audit_report.md §2.4: required external work remains - Windows 6.3/6.4 native runs and all four reviewer-selected Windows U11 combinations are BLOCKED / NOT_RUN (0/4), Windows SCM provisioning, the reported owner/SID issue and actual OSGi path compliance remain unresolved or unverified, the Intel macOS distribution artifact is WAITING_EXTERNAL, and current v5.4 Desktop verification is UNVERIFIED with the Windows desktop stage NOT_RUN.",
+      "final_audit_report.md §6/§7: U01-U09 UNVERIFIED, U10-U12 BLOCKED, UNIVERSAL_CORE_VERIFIED_SCOPED is not authorized by the evidence, REVIEW.json remains NOT_RUN and is not a candidate-bound approval; VERDICT: BLOCKED_BY_DEFECT."
+    ],
+    "independent_review_scope_note": "The audit read the actual matrix at docs/new_session_continuation_20261126/config/TARGETS.json; the requested repository-root config/TARGETS.json does not exist. Nine protected paths (four historical licenseinfo files and five PEM fixtures) were excluded before git archive, so 22,575 of 22,584 tracked entries were archived. The auditor's actual served model/reasoning level and the dispatched sidecar backend identities were not independently exposed and are UNKNOWN; dispatch parameters are not runtime attestation. No native COMSOL operation or Windows host action was launched by the final audit."
   },
   "baseline_parent_counts": {
     "DONE": 6,
@@ -1945,6 +1965,158 @@
       "push_attempt": "An HTTPS push to refs/heads/work/new-session-20261126 with credential helpers disabled, system/global Git configuration disabled, HOME=/dev/null and interactive prompts disabled exited 128: Git could not read the HTTPS username. No credential or key file was intentionally read. No force push or push to main was attempted.",
       "remote_readback": "A subsequent unauthenticated ls-remote of the exact branch still returned a9dfd4cfa3d43a2dc150a11f82c147c386f5e32b, so the local ledger commit was not synchronized. Git reported the local branch one commit ahead before this entry was added.",
       "remaining": "Sync remains blocked without an authentication path compatible with the user's prohibition on reading credential or key files. Do not infer that GitHub rejected an authenticated push; no authenticated attempt was made."
+    },
+    {
+      "id": "20261205-fix-waves-rebuild-native-v54-and-final-audit",
+      "scope": "Fix waves 14.12A-14.15B, batch3-v54 rebuild, bounded macOS ARM64 COMSOL 6.4 native run, Windows win_v54 offline install/verification, and a fresh post-reboot Independent Final Audit on commit 6644db82b0d06fe9a30c5849f65cd9cd9dde95f2. This entry records verified observations only; it is NOT product acceptance, NOT U01-U12 closure and NOT a target-matrix promotion.",
+      "base_commit": "6644db82b0d06fe9a30c5849f65cd9cd9dde95f2",
+      "fix_waves": {
+        "waves": "14.12A through 14.15B committed and pushed to origin/work/new-session-20261126 at 6644db82b0d06fe9a30c5849f65cd9cd9dde95f2",
+        "verification_scope": "final_audit_report.md §1 confirms that before and after the audit both local HEAD and the local tracking ref origin/work/new-session-20261126 resolved to 6644db82b0d06fe9a30c5849f65cd9cd9dde95f2. This is a local-ref check, not a new GitHub fetch.",
+        "worker_java": {
+          "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
+          "size_bytes": 201581,
+          "sha256": "ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e",
+          "bootstrap_parity": "Installed _windows_worker_bootstrap.py constants WORKER_SOURCE_SIZE=201581 and WORKER_SOURCE_SHA256=ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e matched the installed file; OVERALL BOOTSTRAP PARITY True (build_v54_report.md §4.5)."
+        }
+      },
+      "rebuild_batch3_v54": {
+        "report": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/build_v54_report.md",
+        "report_sha256": "8e89611bf9221573d8ff06d66a9693b5b6cd87d3021c096ed4acb32db680e8a6",
+        "distribution": "comsol-mcp 0.1.16 (release label v5.4); builder CPython 3.12.13; uv 0.11.21; exit code 0",
+        "artifact_sha256": {
+          "release/RELEASE.json": "fe0f2e9701aeadee6769c4f16a12eef44f59e87d6dc0dbda19c6c853c83ce5d6",
+          "release/SOURCE.json": "a9bbbd4a5985c8b1127e01695812c85b2c769cdd9b287003e4009ac19473bb5f",
+          "release/wheel/comsol_mcp-0.1.16-py3-none-any.whl": "8ed972f1e031e6f1db8473977c917c40f2570630c6ff070d967bdbb736c4a30b",
+          "sdist/comsol_mcp-0.1.16.tar.gz": "d16b1082fbb270e13e2206ae11a59bec0ce7444406d59865696f14f271ad93b7",
+          "release/macos_arm64/offline.zip": "2319d34802ff9be2e899cdffb6e7977922c89df115487947ae214d7cfcb77f2a",
+          "release/win_amd64/offline.zip": "fb5bb08835acb64a15246afa7ce24f74b3b5f2e25b21395e71a1162a31436005",
+          "release/win_amd64/requirements.lock": "d9e7f41ed8f738c638577097d1593680802a740d71625e61ac1a0111b24f4ecb",
+          "logical_215_file_source_manifest": "be61b96af3581c681a93402d134cf83d866d1b1a8686c01e3a0196bbeab00eb0",
+          "recovered_win_v54_bundle/RELEASE.json": "d674f4301fe873f808fc3d41b4be3a342b7aed99499c344e83392ef26af76e80",
+          "recovered_win_v54_bundle/offline.zip": "081eafc14dc27d35ee16cf44e4f896fa08169af724898e2f4535221ea48791af",
+          "recovered_win_v54_application_wheel": "fefc5bd4c7a46cfcd966233d82d9510e99afbdc097d5e10d0743ae4e33b9fc8a"
+        },
+        "parity": [
+          "212/212 package files match across candidate package, ws/comsol_mcp, rebuilt wheel, both rebuilt offline bundles, recovered Windows bundle and sdist: 0 missing, 0 extra, 0 payload-hash differences (final_audit_report.md §4).",
+          "Candidate's 220 declared build inputs match the frozen inputs; both source manifests match 215/215 paths and hashes.",
+          "Rebuilt vs recovered application wheel: 218/218 payloads match while all 218 member timestamps differ, so complete wheel SHA-256 values differ. This is source/application-payload parity, not byte-identical artifact reproduction.",
+          "win_amd64/requirements.lock rebuilt d9e7f41ed8f738c638577097d1593680802a740d71625e61ac1a0111b24f4ecb vs recovered 8081d764debda65d3100db9d20bd06446c042b9ee12d5802e328e5929d444d6a: both 3,531 bytes / 39 lines, differing only on the application-wheel hash pin line.",
+          "Dependency wheels: 34/34 rebuilt vs recovered win_amd64 wheel names match; 31/34 dependency archive hashes were independently compared with 0 mismatches, and 3/34 containing protected-name members were skipped by name-only gating. Full dependency-wheel content parity and a full CRC walk remain UNVERIFIED; no protected member was read, copied or hashed."
+        ],
+        "smoke_and_release_gates": [
+          "macos_arm64 offline hash-verified install exit 0 (42 --hash=sha256: pins, 43 distributions installed); pip check exit 0 with no broken requirements.",
+          "stdio initialize returned protocolVersion 2024-11-05 and serverInfo comsol-mcp-server 1.30.0; tools/list returned 114 tools, 114 unique, no duplicates and no null names.",
+          "Clean shutdown exit code 0; descendant PIDs during run []; leaked PIDs after shutdown 0; no lingering comsol_mcp / PersistentComsolWorker processes.",
+          "Protected-member audit over every member name including nested dependency wheels: 0 violations across wheel, sdist, macos_arm64/offline.zip and win_amd64/offline.zip.",
+          "Release metadata still records PACKAGED_NATIVE_UNVERIFIED, native_engine NOT_RUN and platform_matrix UNVERIFIED; macos-x64-6.4 remains WAITING_EXTERNAL."
+        ]
+      },
+      "macos_arm64_6_4_bounded_native": {
+        "report": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/u11_mac_v54_report.md",
+        "report_sha256": "7267326226bd3d55af05e5f0c57791676cedb6e45672c1360c7dcb2e9b569e7d",
+        "runtime": "ARM64 COMSOL Multiphysics 6.4.0 build 293 (development version string observed); remote_engine_build null / NOT_REPORTED",
+        "status": "BOUNDED_RECORDED_MAC_RUNS_ONLY; full target UNVERIFIED; not a U11 acceptance",
+        "modes": {
+          "preflight": "PASS (input verification, member path/type/CRC audit with 0 protected/type/traversal/CRC findings, extraction, venv, offline install, pip check, installed worker identity 201581 bytes / ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e)",
+          "pde_retry": "PASS; stationary PDE solve; three point values max analytic absolute error 1.4541868869066832e-06 below recorded 0.001 tolerance; PNG 7587 bytes sha256 3a0a08b4a4b2e0bbbb3c7acecff636871d2066fdbb78128eae25f1a16cdc8b80 (800x600, CRC PASS, nonblank); solved MPH 917095 bytes sha256 f74777d46b749b16ad5642c7cacc4fe9fe15da3eb2697339a132c4da8f71d142; 25 recorded public calls, 0 UNKNOWN flags",
+          "reopen": "PASS; the exact saved MPH was registered and opened in a new project/session/worker and stored results matched bit for bit [1.3535519364063868, 1.0000003342719583, 0.646447806572053] with max_abs_difference 0.0; the reopen ledger contains no solve, no Java compile and no Java execute; 13 recorded public calls, 0 UNKNOWN flags",
+          "heat": "PASS; pre-existing installed model solved in build 293; T=291.41504074650055 K vs reference 291.4 K, absolute difference 0.015040746500574187 K within 0.1 K; three distinct result.evaluate requests matched trusted Java U11CutPointV54 NumericalFeature.getReal() with abs difference 0.0; PNG 61404 bytes sha256 08c366c622391b39751db3dee0e9c341b0f629f77daa3e9a7cd524d2958c7e80 (800x600, CRC PASS, nonblank); saved MPH 2138933 bytes sha256 9f69acc2c684f9f09dcba5bab9076fd37ba424e1d3bd104c2c1d54c116b498b4; 31 recorded public calls, 0 UNKNOWN flags"
+        },
+        "process_audit": "owned_survivor_count_observed 0 in every mode (pde_retry, reopen, heat); server/worker/daemon/stdio_server all ABSENT at final census with a completed daemon.close() drain (OWNER_DRAINED, exit_code 0). No process was ever signalled.",
+        "negative_controls": "SOLUTION_AXIS_METADATA_UNAVAILABLE (explicit-axis inner='first', operation-level REFUSED while durable job status is FAILED), PROJECT_IDENTITY_MISMATCH (foreign ModelRef), NODE_NOT_FOUND (foreign ephemeral node), ARTIFACT_NOT_FOUND, COMPILE_ERROR, API_UNSUPPORTED (geometry r1 include_values). model.dependencies remains INCOMPLETE with external_code and external_libraries_services UNVERIFIED.",
+        "disclosures": [
+          "D1: private staging used ownership-honouring /private/tmp because /Volumes/SSD reports noowners; JVM temp pinned via _JAVA_OPTIONS=-Djava.io.tmpdir.",
+          "D2: the indexed physics catalog was a derived plain-text corpus rendered from the installed completion catalog; source and derived hashes match but derivation was not regenerated.",
+          "D3: cross-project ModelRef and absent-node refusals carry distinct codes.",
+          "D4: the axis refusal and the durable job status are distinct.",
+          "D5: extra model/registration/readback calls required by the wire are in the ledgers.",
+          "D6: the three Heat result.evaluate calls have distinct request_id/idempotency_key values and each creates and removes its own ephemeral EvalPoint feature.",
+          "D7: three preserved UNKNOWN probe PID groups remain separate from the successful modes and were never signalled - _probe7 8215/8284/8295, _probe11 9223/9293/9308, _probe14 10239/10308/10322; a permitted read-only ps snapshot found all nine D7 PIDs present.",
+          "D8: the report's broader foreign-process census was not independently re-audited.",
+          "D9: separate final workspaces/sessions are evidenced, while the before-state freshness assertion is report-described."
+        ]
+      },
+      "windows_win_v54": {
+        "report": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/win_v54_report.md",
+        "report_sha256_current": "e1e09fd3bdfa76bdbc804613a2e11057f462e2ff638f3c695e1f255263136eea",
+        "report_sha256_note": "Recomputed after §4 was corrected to state that the rebuilt and recovered Windows requirements_sha256 differ. final_audit_report.md §4 still lists the pre-correction 2def037d74e9699624dc6fac74ef38f160249f130599e88528cd0081c4678c3e.",
+        "install": "Offline install 8/8 stages PASS for the recovered Windows bundle (platform, manifest, archive_audit, extract, venv, pip_install, pip_check, worker_identity); install_v54_summary.json 2741 bytes sha256 47d0c65a8fca10e0d7b2dd72c5284373e24bac371219a8298e6b0829932fb899; archive_audit name_and_type_audit PASS, crc_audit PASS, outer_members 47, wheel_members 35, locked_requirement_count 35.",
+        "verification": "BLOCKED; verification_summary.json 2208 bytes sha256 2703c9e133ed541f3588e6ee80f268b56c79af059a76a0e822eb85f886be38e3 reports 3 PASS (platform, manifest_bundle, worker_identity) and 11 NOT_RUN (task_process_baseline, daemon_close, daemon_process_exit, daemon_port_closed, stdio, runtime_discover, desktop_status, zero_task_pid_leak, project_create, job_zero_child_pids, b63_preservation).",
+        "blockers": [
+          "ControlPrivacyError / HOST_PROVIDER_CONFIG_INVALID from _host_scoped_provider._validate_windows_acl_policy: the elevated OpenSSH session created C:\\Users\\everwalker\\b3bv54c owned by BUILTIN\\Administrators rather than the expected non-elevated user SID. The JSON receipt backs ControlPrivacyError; the specific elevated OpenSSH owner/SID mismatch is report-attributed without a raw ACL/SID capture in the reviewed inputs.",
+          "WAITING_HOST_SCM_V4_PROVISIONING remains unresolved.",
+          "The actual v5.4 generated OSGi path <=260 UTF-16 units including NUL is UNVERIFIED, not an observed overlength launch."
+        ],
+        "scope_boundaries": "server_start_or_worker_start_requested false; session_start_or_connect_calls 0; native_server_worker_start BLOCKED; native_server_worker_acceptance NOT_RUN; native_path_compliance BLOCKED / UNVERIFIED; os_network_isolation NOT_TESTED; 0/4 Windows U11 combinations individually evidenced; COMSOL 6.3 and 6.4 engine identities are not observed in these receipts; Windows desktop_status NOT_RUN.",
+        "b63_preservation": "protected_b63_final_unchanged defaulted to false in the receipt because the fail-closed abort left b63_preservation NOT_RUN. A separate direct live Windows SSH check on 192.168.100.2 (2026-12-05 post-reboot) reported all three legacy b63 processes untouched and listening on localhost with unchanged CreationDate: 27276 (python.exe, 127.0.0.1:52566), 35300 (comsolmphserver.exe, 127.0.0.1:52590), 8448 (java.exe, 127.0.0.1:22151). The final audit did not query or alter these PIDs, so that assertion is not independently confirmed by the audit."
+      },
+      "independent_final_audit": {
+        "report": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/final_audit_report.md",
+        "report_sha256": "6865728ca6038abaa6223dbd6842545db76d2aa20214b7b5b1511d4af4a86e2c",
+        "reviewer_tool": "codex exec (gpt-6.1-terra, reasoning_effort=max)",
+        "audit_timestamp": "2026-12-05T10:14:00+08:00",
+        "evaluated_commit": "6644db82b0d06fe9a30c5849f65cd9cd9dde95f2",
+        "verdict": "BLOCKED_BY_DEFECT",
+        "snapshot_scope": "Candidate tree 22584 tracked entries; nine protected paths (four historical licenseinfo files and five PEM fixtures) were excluded before git archive, so 22575 eligible entries were archived using 993 safe pathspec groups. 25 historical tracked symlinks were not followed by the audit's recursive source searches. No native COMSOL operation or Windows host action was launched by this final audit; the original continuation repository was read-only and tracked-file git status --short --untracked-files=no was empty at the end.",
+        "software_verification": {
+          "environment": "/Volumes/SSD/Comsol-MCP/.testenv-proposal-20261130/runtime/bin/python, CPython 3.12.13, pytest 9.1.1, PYTHONDONTWRITEBYTECODE=1, isolated TMPDIR/--basetemp, no native COMSOL server (repository run used a deliberately absent COMSOL_ROOT)",
+          "corretto": "javac 11.0.31 --release 11: first two-JAR attempt FAILED because FlException was absent from that classpath; retry with 349 COMSOL apiplugins/plugins JARs exited 0; 23 class files generated, all major version 55, including PersistentComsolWorker$WorkerGateRejection",
+          "java_ast": "METHODS has 253 literals / 252 distinct names (func occurs twice); 15 WorkerGateRejection construction sites; its catch precedes generic Throwable with explicit pre-invocation refusal fields",
+          "python_symtable": "Python 3.12.13 on actual ws/comsol_mcp: 188/188 modules parsed, 0 unresolved globals, 0 syntax/symtable errors, 0 conditional-global writes or unresolved star/dynamic-import candidates",
+          "dispatch_scan": "169 named dispatch-scanner test-case nodes passed in targeted JUnit, including full-package closed-gate negative controls",
+          "targeted_core": "1111 passed, 4 failed, 16 skipped, 0 errors; 1131 JUnit test cases; the four failures were affected by the SSD noowners temporary directory and a sandbox-denied default write under ws",
+          "targeted_retry": "4 passed (the same four tests rerun on an ownership-honouring isolated /private/tmp directory with an isolated MCP home)",
+          "java_harness": "4 passed (four Java-only proxy/parser/gate tests rerun separately without a live COMSOL engine)",
+          "u06_regression": "2 failed; both expected a complex point integral and the current code safely refused unverified point identity with POINT_IDENTITY_UNVERIFIED",
+          "short_path_retry": "1 passed; one W21 case that failed in the broad run passed using a short isolated temporary root. This does not establish actual Windows path compliance.",
+          "repo_tests_full": "pytest reported 16159 passed, 697 failed, 97 skipped, 177 errors, 1041 subtests passed; exit 1. Distinct-item accounting: 17097 collected items plus 7 module collection errors; 17105 JUnit testcase nodes; 16831 items reached a pass/fail outcome (16155 passing nodes, 676 failing nodes), 170 setup errors, 96 skipped; 697 pytest failure events vs 676 distinct failing nodes (five nodes contain multiple failure elements accounting for 21 additional elements); all 177 error elements are 7 collection errors plus 170 setup errors; all 97 skipped elements are 96 test items plus one collection skip.",
+          "junit_sha256": {
+            "targeted_core.xml": "c685c5b77e422ee8e2b3101fb8569b42563b75b771ad7ab3b6750f9b89a466c1",
+            "targeted_retry.xml": "6ae3054feff71d2e8c6d226686665d1d0516215423b07170cd5dd11bdffe1a23",
+            "java_harness.xml": "7313acd56373d9ec4d702126961389de66a651f1d7a3a315bced3273b3da223f",
+            "u06_regression.xml": "f879dbe9e286f595b352db1262312e7417f0052b5fe7f57cebfc079bcf408a62",
+            "short_path_retry.xml": "d49ceab79653e1e89da0d163dd7fd322f3fca5c4d68fcc891d63d77f9f276b08",
+            "repo_tests.xml": "d39ceb2fde819e2012191c80e514a804d0f9b3de82d4b23138bf57cee1b7afd2",
+            "repo_tests_first_noowners_interrupted.xml": "bd32eadd90113d2ad93f9065afa9af30769294b0760ed1004ac847ff101f9400",
+            "repo_collect_corrected.log": "40348cd4b8362c2cc6f4fa680537f9047499784b727680afc63a33e167047e00",
+            "java_ast_review.md": "ba56004184eccf5cc4f441e249d8dfff54a9d9caecd4c5d60a712a439cf46320",
+            "gates_review.md": "eea4af2743ff09dc623bb73206b58f5a84c2927b36f2f3402d14efe906a644d4",
+            "mac_review.md": "582100d608c030d1e05a1a404e486ccfe9c6260d61fd0a30f2c0119e8a936a67",
+            "windows_review.md": "c42a51249f72a0b8053d0cbac1210d778843375e8c1447e285827191c944ab68",
+            "parity_review.md": "f8fb38e958bfcf8b3f4e186a0896736cfccf71ace4988c3650f02fad90ba31f6"
+          },
+          "collection_errors": "Seven: test_t19_external_authority.py (missing _structured_true), test_w25_r9_overlay_controls.py (missing historical R9 source fixture), test_w26_r23_integrated_three_target_delivery.py (missing W26_R26_TARGET_SOURCE), test_windows_primary_owner_authority_root_lease_r6b.py, test_windows_primary_owner_r6d_readonly_inspector_wrapper_r4.py, test_windows_primary_owner_r6h_native_review_controls.py and test_windows_primary_token_owner_r5k_local_package.py (missing historical files/paths). The initial collection attempt had 16813 collected and 14 errors; adding ws/tests to the Python path resolved seven import errors.",
+          "skip_accounting": "Of the 96 skipped test items, 14 were explicit AUDIT_SECURITY skips for tests that would create/read/copy a protected-name fixture or read the contents of an otherwise name-only PEM member, 7 were AUDIT_SCOPE skips for the live Worker fixture, and 75 were other test/environment skips. No excluded item is presented as passed.",
+          "failure_cause_mix": "Mixed and not all product defects: 142 failed test-case nodes are in test_after_transform_order; 154 failure elements report a projected Windows path-budget excess in W21 setup using the audit's long temporary path; other failures or setup errors reference absent historical fixtures, isolation-denied writes, or changed expectations.",
+          "revision_gates": "R47-1 62 passed, R47-2 7 passed, R46-1 25 passed, R44-1 12 passed plus 1 initially skipped with the skipped Java gate harness separately passed; broad JUnit includes R38-7 module 62 passed, R40-3 26 passed and R43-2 Desktop UNKNOWN 5 passed; R39 scanner negative cases 17 passed by name. R47-3, R45-1, R44-2, R41 and the remaining unmatched R38-R43 criteria lack a complete criterion-to-test mapping and remain UNVERIFIED; a source marker alone is not a PASS."
+        },
+        "u01_u12_honest_statuses": {
+          "U01": "UNVERIFIED",
+          "U02": "UNVERIFIED",
+          "U03": "UNVERIFIED",
+          "U04": "UNVERIFIED",
+          "U05": "UNVERIFIED",
+          "U06": "UNVERIFIED",
+          "U07": "UNVERIFIED",
+          "U08": "UNVERIFIED",
+          "U09": "UNVERIFIED",
+          "U10": "BLOCKED / UNVERIFIED",
+          "U11": "BLOCKED / NOT_RUN",
+          "U12": "BLOCKED BY INTERNAL DEFECTS"
+        },
+        "target_matrix": {
+          "windows-x64-6.3": "REQUIRED; BLOCKED / NOT_RUN; offline install receipt PASS but native use not established",
+          "windows-x64-6.4": "REQUIRED; BLOCKED / NOT_RUN; same architecture bundle/install receipt; version-specific native use not established",
+          "macos-arm64-6.4": "REQUIRED; bounded PDE/reopen/Heat evidence PASS; full target UNVERIFIED",
+          "macos-arm64-6.3": "USER_REQUESTED_SKIP; ARM64 bundle exists but is not a native 6.3 run",
+          "macos-x64-6.3": "USER_REQUESTED_SKIP; Intel architecture build remains required and is not supplied",
+          "macos-x64-6.4": "USER_REQUESTED_SKIP_HARDWARE; REQUIRED and WAITING_EXTERNAL - the hardware skip does not waive the Intel distribution artifact"
+        },
+        "closure_determination": "UNIVERSAL_CORE_VERIFIED_SCOPED is not authorized by the evidence, and WAITING_EXTERNAL as the only remaining status would be misleading because the candidate's test/acceptance mapping defects remain internal. The limited software passes, source/application-payload parity, Windows offline installation and bounded Mac native results retain their stated value.",
+        "independent_review_limits": "The auditor's main-agent model variant and reasoning level are UNKNOWN; five independent sidecars were dispatched explicitly as gpt-6-luna with reasoning_effort=max per the requested fallback rule, but the actual backend/model and reasoning level were not independently exposed by the child runtime. The oMLX status scan showed loaded_count=0 with both Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S and Inkling-2-Mini loaded=false and is_loading=false. A delegated search accidentally scanned Java files throughout the filtered snapshot beyond its assigned package scope; the nine protected files were absent from that snapshot, so the search could not reach them."
+      },
+      "remaining": "This entry does not qualify a candidate. T10 native stays BLOCKED (UNKNOWN_FROZEN). Windows live COMSOL 6.3 / 6.4 target_checks (T43/T44/T45/T46 windows-x64-6.3 and windows-x64-6.4) and the held_out_matrix stay TODO / BLOCKED and are never promoted to DONE. macos-arm64-6.4 target_checks (T44/T45/T46) are NOT marked DONE because u11_mac_v54 is bounded PDE/reopen/Heat evidence only. macos-x64-6.4 distribution stays WAITING_EXTERNAL. actual_qualified_candidate remains null and global_status remains ACTIVE_NOT_COMPLETE. Historical UNKNOWN_FROZEN owners, the preserved b63 Windows PIDs, the three D7 macOS probe PID groups and all prior refusal fences must not be replayed, taken over, signalled or cleaned."
     }
   ]
 }
