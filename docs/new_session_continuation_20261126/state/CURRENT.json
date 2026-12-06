@@ -1,37 +1,38 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-12-06",
+  "updated_local_date": "2026-12-07",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CODE_COMMIT_35F956FC_ITEM1_WINDOWS_FIXES_AND_FULL_SUITE_16911_PASS_0_FAIL_IN_REPO_AND_16756_PASS_155_ENV_FAIL_IN_FA4F_ARCHIVE; LEDGERS_3FCC9A1E_15067_PASS_0_FAIL; WIN_192_168_100_2_MEDIUM_IL_63_64_ITEM1_24_OF_26_PASS_CONTEXT_SD_LIVE_PASS; WIN_PART_B_SCM_T037_STUDY_RUN_U11_BLOCKED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
+  "candidate_status": "CODE_COMMIT_5702FC48_SD_POLICY_AND_BOOTSTRAP_AF_PASS_IN_FA5_17013_PASS_0_FAIL; LEDGERS_863E7E61_15091_PASS_0_FAIL; WIN_192_168_100_2_W7_JUNCTION_58_OF_58_W8_CONFIG_SD_8_OF_8_W9_UNSHIMMED_BOOTSTRAP_LIFECYCLE_PASS; WIN_PART_B_NATIVE_READER_DEFECT_G_PROGRAM_FILES_GAP2_LABEL_LOOPBACK_STUDY_RUN_U11_BLOCKED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "基于最新代码提交 35f956fcbe94bf56bb507f3cad2b5879528de5a2（账本同步至 3fcc9a1e0e04fc524f4e53c421d2813197d3138c）推进后续工作：(1) Item 1（仓库 Windows 缺陷与非实机全量基线）：已完成 comsol_mcp/_platform_win_fs.py（38 处 Windows mkdir mode=0o750）、_session_server.py（Medium IL NTFS junction 回退、OSGi 子树 275 路径预算 + LongPathsEnabled 检查、POSIX dir_fd 安全清理重构）、Unit-A closed witness 键、_windows_host_bootstrap.py result_from_output=True（W3-B-F1/F2）修复；仓库短 basetemp（--basetemp=/private/tmp/c2/bt6，18 字符）全量非实机回归 16,911 passed / 320 skipped / 0 failed / 0 errors（1,058 subtests），15,067 项静态账本校验 0 失败，w6 wheel 213/213 包文件逐字节一致。独立 final_audit_v4_final 使用 20 字符归档基路径（--basetemp=/private/tmp/c2/fa4f 且无 .git）测得 16,756 passed / 155 failed（154 项 W21 261>260 环境路径超限 + 1 项缺 .git 历史），因此严格按其命令计为 FAIL；另 W5/W6 后 _remove_private_tree_by_path 尚未在 Windows 实机复跑。(2) Item 2（Windows 192.168.100.2）：Part A（Medium IL 6.3.0/290 与 6.4.0/293 上 prepare_home、22/21 junction、javac、model.load、dataset.list、study.list、OSGi 275 + LongPathsEnabled=true）在候选 wheel 924db1c4 上达成 24/26，W4 wheel 33c74ccc 实机验证 _Windows.context()/.sd() 通过（无 HANDLE_UNKNOWN）。Part B（Bootstrap.apply、ComsolMCP_* SCM 服务、T037 隔离、study.run、U11）仍 BLOCKED：需解决 W3-B-F3（_planned_sd owner-first 对比真实 SDK DACL-first 字节序冲突，触发 CONFIG_SD）、W3-B-GAP-1（descriptor_hex 拒绝 $bootstrap 槽位）、W3-B-GAP-2（TrustedInstaller 与 _TCB 文件所有权冲突）、W3-B-LABEL（缺失显式完整性标签 ACE）、W3-B-SD-CONTROL（0x9004 对比 0x9404）以及 Windows 11 26300 内建 AppContainerLoopback（UINT64_MAX）阻断宿主回环问题。(3) Item 3（macos-x64-6.4）按用户要求暂缓，保持 WAITING_EXTERNAL（暂缓不等于通过）。(4) 总体 DOD：NOT_CLOSED，actual_qualified_candidate 保持 null，REVIEW.json 保持 NOT_RUN；继续严禁触碰 b63（27276/35300/8448）、D7 探针、UNKNOWN_FROZEN 及任何证书/凭据。",
+  "next_action": "基于最新代码提交 5702fc48442bdf5e3c1f5a3fbd0d563f9430686b（账本同步至 863e7e619e97c4b57e42e3c1158d385ca7e2e9f6）推进剩余阻塞项：(1) Item 1（仓库 Windows 修复、W5/W6/W7/W9 与非实机全量基线）：独立审查 final_audit_v5 在完整 Git 克隆 + 17 字符短路径 --basetemp=/private/tmp/c2/fa 下验收为 PASS（17,013 passed / 320 skipped / 0 failed / 0 errors / 1,058 subtests，82 warnings，耗时 1,879.04 s；drift.py 67/67 unresolved=0；静态账本 15,091 checks PASS / 0 failed；wheelhouse/w9 213/213 逐字节一致）；其中 POSIX _remove_private_tree 使用 dir_fd 句柄而 Windows _remove_private_tree_by_path 受限于缺乏 O_NOFOLLOW/O_DIRECTORY 保持路径遍历边界。(2) Item 2（Windows 192.168.100.2）：已完成 w7_win_w6（Medium IL 22/21 NTFS junction 与 _remove_private_tree_by_path 58/58 PASS）、w8_win_apply（W3-B-F1/F2/F3 与 8/8 前缀内 descriptor_hex 实机字节一致）与 w9_win_unshimmed（零补丁 wheelhouse/w9 完成 Bootstrap.prepare 1.02s -> apply 38.23s -> handoff_runtime 72.48s -> restore 151.37s，实机验证 Defects A-F，峰值专有内存 10.85 GB during restore；g5_lifecycle.py 存在后补探测口径边界与 0x400=CREATE_UNICODE_ENVIRONMENT 标签校正）。Item 2 Part B 仍 PARTIAL/BLOCKED：Defect G（apply 态 NativeTargetReader 对 8/8 前缀内目标仍触发 0xC0000043，handoff 后虽 10/10 打开链路仍因父目录策略阻塞且未做真实 Program Files）、真实 COMSOL Program Files W3-B-GAP-2（TrustedInstaller）/ W3-B-LABEL（缺失 NO_WRITE_UP 完整性标签）、Windows 11 26300 AppContainerLoopback（UINT64_MAX 阻断宿主->Worker 回环）、_windows_t037.py:557-570 三项未实现校验器，以及 study.run 与 U11（0/4）。(3) Item 3（macos-x64-6.4）按用户要求暂缓，保持 WAITING_EXTERNAL（暂缓不等于通过）。(4) 总体 DOD：NOT_CLOSED，actual_qualified_candidate 保持 null，REVIEW.json 保持 NOT_RUN；继续严禁触碰 b63（27276/35300/8448）、D7 探针、UNKNOWN_FROZEN 及任何证书/凭据。",
   "independent_review": {
-    "status": "COMPLETED_FINAL_AUDIT_V4_FINAL_OVERALL_DOD_NOT_CLOSED",
+    "status": "COMPLETED_FINAL_AUDIT_V5_ITEM1_PASS_ITEM2_PARTIAL_BLOCKED_OVERALL_DOD_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "independent Codex reviewer requested as gpt-6.1-terra with reasoning_effort=max; actual served model and effective reasoning level are UNKNOWN (not independently attested by runtime). Two read-only side tasks inside final_audit_v4_final were requested with omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S and reasoning_effort=max (actual served model/effort UNKNOWN).",
-    "review_date_local": "2026-12-06",
-    "evaluated_commit": "35f956fcbe94bf56bb507f3cad2b5879528de5a2",
-    "ledger_head_commit": "3fcc9a1e0e04fc524f4e53c421d2813197d3138c",
+    "reviewer_tool": "independent Codex reviewer requested as gpt-6.1-terra with reasoning_effort=max; three read-only side reviews requested with omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S and reasoning_effort=max; actual served model and effective reasoning level are UNKNOWN (not independently attested by runtime).",
+    "review_date_local": "2026-12-07",
+    "evaluated_commit": "5702fc48442bdf5e3c1f5a3fbd0d563f9430686b",
+    "ledger_head_commit": "863e7e619e97c4b57e42e3c1158d385ca7e2e9f6",
     "actual_candidate": null,
     "reports": [
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v4_final/acceptance_report.md sha256=3b46ca30259f1332ce3b4da1c502a56045a2883704b3b3c29ccb0cfea0d5a3b4",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v3_r2/scopeB_review.md sha256=bc15c8d22b264bd79edc1ce1f33c4284bf06c7b6bb2024c1593b848876bb4edd",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v3_r2/scopeC_evidence_review.md sha256=1cad8f9bc3841eebd21a01acd3a83ef6419f49b20d55aefca4fc3fdcbab61d3a"
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v5/acceptance_report.md sha256=c4d85d608221d8395c3be36868c929daca035c8288b750735e0ccc1bb19e7d16",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w9_win_unshimmed/report.md sha256=fb84e2345850d755fb21bce84bc104b1f6f40a7503226dd3ee7cb92e5dda16b0",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w8_win_apply/report.md sha256=66ee19b1eda1c0b105c3bcddd503379c8c726069bc511dae7157c3cf5f7b93c1",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w7_win_w6/report.md sha256=963b524f5449e189c09bf38cc7cb465165d4c6aff67ada880ee143183b759706"
     ],
     "verdicts": [
-      "Item 1 (final_audit_v4_final specified command): FAIL under exact 20-char basetemp / gitless archive invocation (16,756 passed, 155 failed [154 W21 261>260 path-budget + 1 missing-.git historical rev-parse], 320 skipped, 0 errors); dev run in git checkout with 18-char basetemp /private/tmp/c2/bt6 recorded 16,911 passed, 320 skipped, 0 failed, 0 errors (1,058 subtests); static ledger checks 15,067 passed / 0 failed; W6 wheel 213/213 parity PASS.",
-      "Item 2 (Live Windows 192.168.100.2, historical Scope C receipts): PARTIAL / BLOCKED. Part A Item 1 Medium-IL 6.3.0/290 & 6.4.0/293 on wheel 924db1c4 reached 24/26 stages; W3-B-F1/F2 live context()/sd() passed on wheel 33c74ccc; Bootstrap.apply, ComsolMCP_* SCM provisioning, T037 isolation, study.run and U11 remain BLOCKED.",
+      "Item 1 (final_audit_v5 on local clone + 17-char basetemp /private/tmp/c2/fa): PASS (bounded to repo Windows fixes, non-live suite, ledgers, and W5/W6/W7/W9 changes): 17,013 passed, 320 skipped, 0 failed, 0 errors, 82 warnings, 1,058 subtests passed (time=1879.04s, XML 3b89f1f0...); drift.py 67 dynamic / 0 unresolved; ledger verifier 15,091 passed / 0 failed; W9 wheel 213/213 parity PASS.",
+      "Item 2 (Live Windows 192.168.100.2, scoped): PARTIAL / BLOCKED. Part A COMSOL 6.3/6.4 Item 1 (24/26), W7 Medium-IL junction teardown (58/58), W8 CONFIG_SD parity (8/8), and W9 clean-input unshimmed Bootstrap prepare -> apply -> handoff_runtime -> restore PASS (Defects A-F), whereas NativeTargetReader Defect G in apply state, real Program Files W3-B-GAP-2 / W3-B-LABEL, AppContainerLoopback UINT64_MAX, _windows_t037.py unimplemented verifiers, study.run, and U11 (0/4) remain BLOCKED.",
       "Item 3 (macos-x64-6.4): WAITING_EXTERNAL (deferred != pass).",
       "Overall DOD: NOT_CLOSED; actual_qualified_candidate: null; REVIEW.json: NOT_RUN (4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad)."
     ],
     "ledgers_verified_by_review": {
-      "GENERAL_COVERAGE_U01_U12.json": "ffc7ebe12700b145bcc2d4fb0a87fe990c7922b54d76aa40d7a077a30692fdc0",
-      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "ed28749b1c57182bd8fd813c2744c6475ad6a0f7790e519d561e9eaac6677167",
-      "REVISION_GATES_R38_R47.json": "70fd91a780ed33d3416935919385dc6a21ba67e662e546588c8f5fe82cecab66",
+      "GENERAL_COVERAGE_U01_U12.json": "c8da7fd484125058fd1bde8300dc2ac24104a3e1735107e4289d78882cebde4a",
+      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "3b972f3260b04fd81fc4a968a7b6d12d0ace5b29b6219c26be9fde2e32fa88b3",
+      "REVISION_GATES_R38_R47.json": "a956cfc10f5c6e5ff06f85f3a924502a67be101944246fc968a4ef2eff67aa1d",
       "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
     }
   },
@@ -2242,6 +2243,36 @@
         "preservation": "Windows b63 (PIDs 27276/35300/8448), C:\\v54*, and WFP baseline preserved untouched; all v56/w4 temp artifacts deleted."
       },
       "remaining": "DO NOT claim UNIVERSAL_CORE_VERIFIED_SCOPED, study.run/U11 PASS, or Item 3 completion. actual_qualified_candidate stays null, global_status stays ACTIVE_NOT_COMPLETE, REVIEW.json stays NOT_RUN."
+    },
+    {
+      "id": "20261207-v56-w7-w9-sd-bootstrap-af-and-final-audit-v5",
+      "scope": "W7 SD policy/compile descriptor fixes, live W7 junction teardown + W8 SD parity verification, W9 Bootstrap Defects A-F fixes, unshimmed Windows W9 lifecycle verification, ledger rebinds, and independent final_audit_v5 (gpt-6.1-terra). Item 3 stays WAITING_EXTERNAL.",
+      "commits": {
+        "cde80bcd1b87bbe5abd9d65614a21435712bae02": "fix(windows): compare SD policy across NTFS/SetSecurityInfo layouts and pin compile descriptors (+267/-22 across 5 files; 16,986 passed).",
+        "6d00de190bcb6351d2a69ecf37a0b8e715f5a2de": "docs(ledgers): rebind coverage provenance and gate ledgers to cde80bcd (15,090 checks PASS).",
+        "5702fc48442bdf5e3c1f5a3fbd0d563f9430686b": "fix(windows): resolve Bootstrap Defects A-F (SID extent, compiler input pins, flags, capture ACL, perfdata, O(N) manifest; +607/-36 across 6 files).",
+        "863e7e619e97c4b57e42e3c1158d385ca7e2e9f6": "docs(ledgers): rebind coverage provenance and gate ledgers to 5702fc48 (15,091 checks PASS)."
+      },
+      "software_verification": {
+        "final_audit_v5_suite": {
+          "xml": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v5/full_suite.xml",
+          "xml_sha256": "3b89f1f093b753d68f91ba99c240b591f8cdf3edc89976eb3322999919f90c25",
+          "command_context": "local git clone at 863e7e61, --basetemp=/private/tmp/c2/fa (17 chars), TMPDIR=/private/tmp/cmcp_w2/tmp, -m 'not comsol_server'",
+          "result": "17013 passed, 320 skipped, 0 failed, 0 errors, 82 warnings, 1058 subtests passed (tests=18391, time=1878.891s)"
+        },
+        "w9_wheel_parity": {
+          "path": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/wheelhouse/w9/comsol_mcp-0.1.16-py3-none-any.whl",
+          "sha256": "8ee7d1768dce82275767bb5febcaa129641f8e004768a65db070f0c139833f5f",
+          "parity": "213/213 package files byte-identical to workspace/comsol_mcp/**"
+        },
+        "ledgers_verified": "15091 checks_passed, 0 failure_count, 0 worktree_hash_mismatch_count against 5702fc48"
+      },
+      "windows_192_168_100_2_receipts": {
+        "w7_win_w6": "Medium IL (S-1-16-8192) on wheelhouse/w6 (5c9053b8...): 58/58 junction/rollback assertions PASS on 6.3.0.290 & 6.4.0.293 (non-atomic Windows path walk remains acknowledged).",
+        "w8_win_apply": "wheelhouse/w7 (aa83cb6a...): W3-B-F1/F2/F3 live resolve verified (8/8 in-prefix descriptor parity); exposed Defects A-G with probe shims.",
+        "w9_win_unshimmed": "wheelhouse/w9 (8ee7d176...) ZERO-SHIM clean-input lifecycle PASS: prepare 1.02s -> apply 38.23s -> handoff_runtime 72.48s -> restore 151.37s (peak private bytes 10.85 GB during restore; 674 nodes; javac 0x80404 rc=0 -> 23 classes; 1344 SetSecurityInfo 0 failures; 8/8 in-prefix descriptor parity; clean host scrub with b63 & C:\\v54* intact). Final audit notes post-run harness script mismatch on attribute inspection and 0x400=CREATE_UNICODE_ENVIRONMENT."
+      },
+      "remaining": "Defect G (apply-state 0xC0000043 in NativeTargetReader), real Program Files W3-B-GAP-2/W3-B-LABEL, AppContainerLoopback UINT64_MAX, _windows_t037.py unimplemented verifiers, study.run, Windows U11 (0/4), and Item 3 macos-x64-6.4 (WAITING_EXTERNAL). actual_qualified_candidate stays null, global_status stays ACTIVE_NOT_COMPLETE, REVIEW.json stays NOT_RUN."
     }
   ]
 }
