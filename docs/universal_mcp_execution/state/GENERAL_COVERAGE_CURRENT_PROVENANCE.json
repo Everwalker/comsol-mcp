@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "eab9ef2f0422db1491c095822cdc37efb9b285d0",
-    "tree": "7c01267e770fa6f931c536eddc501fb214a521d5",
+    "commit": "35f956fcbe94bf56bb507f3cad2b5879528de5a2",
+    "tree": "446fa8696adfeb1b2b81188a700558b4a34e05d8",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -851,10 +851,10 @@
     },
     {
       "path": "comsol_mcp/_session_server.py",
-      "candidate_sha256": "f6931964941da1b458fa42418c5f7fa336e89b0abe84f9ebb206902fbc9d3ca9",
-      "candidate_bytes": 68771,
-      "worktree_sha256": "f6931964941da1b458fa42418c5f7fa336e89b0abe84f9ebb206902fbc9d3ca9",
-      "worktree_bytes": 68771,
+      "candidate_sha256": "f73922ae1e1448345591fe07f3af4753d8c89f9468be9439b7e4a51c2eae7dc2",
+      "candidate_bytes": 72277,
+      "worktree_sha256": "f73922ae1e1448345591fe07f3af4753d8c89f9468be9439b7e4a51c2eae7dc2",
+      "worktree_bytes": 72277,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -1133,7 +1133,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "a134144c4297cecf6f88915de5d969b0cfd672f2c59386d4276b1fbdb52e3805",
+      "candidate_sha256": "967b910e2cddd56964a546004ecf58aad21740b7a1fb6f9baba544adf6ba1230",
       "candidate_bytes": 1726698,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -1253,10 +1253,10 @@
     },
     {
       "path": "tests/test_windows_item1_fixes.py",
-      "candidate_sha256": "016bbc8a7eb971054b9dfb33d247bfe09f1a19ba57942fad8062107bf7d905dd",
-      "candidate_bytes": 28876,
-      "worktree_sha256": "016bbc8a7eb971054b9dfb33d247bfe09f1a19ba57942fad8062107bf7d905dd",
-      "worktree_bytes": 28876,
+      "candidate_sha256": "b18b40e9c0aadb1bc49623955386738258d7481546578038c802ce70b0ca8c1f",
+      "candidate_bytes": 35206,
+      "worktree_sha256": "b18b40e9c0aadb1bc49623955386738258d7481546578038c802ce70b0ca8c1f",
+      "worktree_bytes": 35206,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
