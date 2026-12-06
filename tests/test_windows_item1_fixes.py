@@ -459,7 +459,8 @@ class SwapQueuedChildOnWalkOs:
     """Turns a queued subdirectory into an alias at the instant its walk starts.
 
     The swap is armed on whichever entry point the teardown uses, so the
-    pre-fix path that enumerated the queued path directly is raced too.
+    pre-fix path that enumerated the queued path directly is raced too, and so
+    is the descriptor walk's window between inspecting a child and opening it.
     """
 
     def __init__(self, child: Path, target: Path) -> None:
@@ -476,13 +477,22 @@ class SwapQueuedChildOnWalkOs:
             shutil.rmtree(self.child)
             real_os.symlink(self.target, self.child)
 
+    def _names_child(self, path, kwargs) -> bool:
+        """True when this call addresses the child under either walk design."""
+        if isinstance(path, int):
+            return False
+        if Path(path) == self.child:
+            return True
+        # The descriptor walk names the child relative to its pinned parent.
+        return kwargs.get("dir_fd") is not None and str(path) == self.child.name
+
     def open(self, path, *args, **kwargs):
-        if not isinstance(path, int) and Path(path) == self.child:
+        if self._names_child(path, kwargs):
             self._swap_once()
         return real_os.open(path, *args, **kwargs)
 
     def scandir(self, path, *args, **kwargs):
-        if not isinstance(path, int) and Path(path) == self.child:
+        if self._names_child(path, kwargs):
             self._swap_once()
         return real_os.scandir(path, *args, **kwargs)
 
@@ -505,6 +515,154 @@ def test_queued_private_subdirectory_swapped_for_an_alias_stays_contained(
     assert not view.exists()
     assert outside.is_dir()
     assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+class LateAncestorSwapOs:
+    """Renames a scanned private directory and aliases it as its child is inspected.
+
+    The swap is armed on the inspection of the queued child, which is the first
+    thing the teardown does once the parent has been enumerated. A walk that
+    then resolves the child by full path reads the parent path again, and the
+    parent path now names ``outside``, so its removals land in the outside tree.
+    """
+
+    def __init__(self, view: Path, child: Path, moved: Path, outside: Path) -> None:
+        self.view = view
+        self.child = child
+        self.moved = moved
+        self.outside = outside
+        self.swapped = False
+
+    def __getattr__(self, attribute):
+        return getattr(real_os, attribute)
+
+    def _swap_once(self) -> None:
+        if not self.swapped:
+            self.swapped = True
+            real_os.rename(self.view, self.moved)
+            real_os.symlink(self.outside, self.view)
+
+    def _names_child(self, path, kwargs) -> bool:
+        if isinstance(path, int):
+            return False
+        if Path(path) == self.child:
+            return True
+        return kwargs.get("dir_fd") is not None and str(path) == self.child.name
+
+    def lstat(self, path, *args, **kwargs):
+        if self._names_child(path, kwargs):
+            self._swap_once()
+        return real_os.lstat(path, *args, **kwargs)
+
+
+def test_scanned_ancestor_swapped_for_an_alias_keeps_the_outside_tree(tmp_path, monkeypatch):
+    """A parent renamed away cannot redirect child removals into an alias."""
+    outside = tmp_path / "outside"
+    (outside / "child").mkdir(parents=True)
+    marker = outside / "child" / "external_marker"
+    marker.write_bytes(b"precious outside file")
+    view = tmp_path / "private"
+    (view / "child").mkdir(parents=True)
+    inner = view / "child" / "private_copy"
+    inner.write_text("copy", encoding="utf-8")
+    moved = tmp_path / "swapped-away-view"
+    swap_os = LateAncestorSwapOs(view, view / "child", moved, outside)
+    monkeypatch.setattr(session_server, "os", swap_os)
+
+    _remove_private_tree(view)
+
+    assert swap_os.swapped is True
+    # The outside tree keeps its entry and its file.
+    assert outside.is_dir() and (outside / "child").is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"precious outside file"
+    # The tree this call created is still emptied, reached through the root
+    # descriptor it opened before the rename, and the alias left in its place by
+    # the swap is not removed as if it were this call's own view.
+    assert moved.is_dir()
+    assert not (moved / "child").exists()
+    assert not inner.exists()
+    assert view.is_symlink()
+
+
+class DescriptorCallProbeOs:
+    """Records which paths the teardown names, and whether descriptors balance.
+
+    Every call that carries a ``dir_fd`` resolves inside a directory the walk
+    already holds open; any other path argument is a name the walk re-resolves
+    from the filesystem and can therefore be redirected.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.descriptor_calls = 0
+        self.named_paths: list[str] = []
+        self.descriptors_opened = 0
+        self.descriptors_closed = 0
+
+    def __getattr__(self, attribute):
+        return getattr(real_os, attribute)
+
+    def _record(self, path, kwargs) -> None:
+        if kwargs.get("dir_fd") is not None:
+            self.descriptor_calls += 1
+        elif not isinstance(path, int) and Path(path) != self.root:
+            self.named_paths.append(str(path))
+
+    def lstat(self, path, *args, **kwargs):
+        self._record(path, kwargs)
+        return real_os.lstat(path, *args, **kwargs)
+
+    def open(self, path, *args, **kwargs):
+        if not isinstance(path, int):
+            self.descriptors_opened += 1
+        self._record(path, kwargs)
+        return real_os.open(path, *args, **kwargs)
+
+    def scandir(self, path, *args, **kwargs):
+        self._record(path, kwargs)
+        return real_os.scandir(path, *args, **kwargs)
+
+    def unlink(self, path, *args, **kwargs):
+        self._record(path, kwargs)
+        return real_os.unlink(path, *args, **kwargs)
+
+    def rmdir(self, path, *args, **kwargs):
+        self._record(path, kwargs)
+        return real_os.rmdir(path, *args, **kwargs)
+
+    def close(self, fd):
+        self.descriptors_closed += 1
+        return real_os.close(fd)
+
+
+def test_nested_private_tree_is_removed_through_pinned_descriptors(tmp_path, monkeypatch):
+    """Nested directories and internal links are dropped without re-resolving paths."""
+    outside = tmp_path / "outside"
+    (outside / "deep").mkdir(parents=True)
+    file_marker = outside / "vendor.jar"
+    file_marker.write_bytes(b"precious vendor file")
+    directory_marker = outside / "deep" / "vendor.jar"
+    directory_marker.write_bytes(b"precious vendor file")
+    view = tmp_path / "private"
+    (view / "a" / "b" / "c").mkdir(parents=True)
+    (view / "a" / "copy").write_text("copy", encoding="utf-8")
+    (view / "a" / "b" / "c" / "leaf").write_text("leaf", encoding="utf-8")
+    (view / "a" / "b" / "dir_link").symlink_to(outside / "deep", target_is_directory=True)
+    (view / "a" / "b" / "c" / "nested_link").symlink_to(outside, target_is_directory=True)
+    (view / "a" / "file_link").symlink_to(file_marker)
+    (view / "a" / "gone_link").symlink_to(view / "a" / "missing")
+    probe_os = DescriptorCallProbeOs(view)
+    monkeypatch.setattr(session_server, "os", probe_os)
+
+    _remove_private_tree(view)
+
+    assert not view.exists()
+    assert outside.is_dir() and (outside / "deep").is_dir()
+    assert file_marker.is_file() and directory_marker.is_file()
+    # No entry below the root is named by path, and no descriptor is leaked.
+    assert probe_os.descriptor_calls > 0
+    assert probe_os.named_paths == []
+    assert probe_os.descriptors_opened == probe_os.descriptors_closed
 
 
 def test_loopback_rollback_after_root_swap_keeps_the_outside_tree(tmp_path, monkeypatch):

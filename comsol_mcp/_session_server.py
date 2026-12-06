@@ -329,50 +329,90 @@ def _drop_private_tree_alias(path: Path) -> bool:
 def _private_tree_entries(path: Path) -> list[os.DirEntry] | None:
     """Enumerate ``path`` only while it is an ordinary directory in the view.
 
-    Returns None whenever the caller must not descend. On POSIX the directory is
-    opened with ``O_NOFOLLOW`` and enumerated from that descriptor, so the
-    classification and the enumeration observe one object. A path swapped for an
-    alias in between fails that open with ``ENOTDIR``, ``ELOOP`` or ``EMLINK``,
-    and the alias standing there now is dropped instead of walked. Windows offers
-    neither flag, so the reparse-point check in ``_drop_private_tree_alias``
-    stays the guard and the path-based enumeration is unchanged.
+    Returns None whenever the caller must not descend. Windows has neither
+    ``O_NOFOLLOW`` nor ``O_DIRECTORY``, so the reparse-point check in
+    ``_drop_private_tree_alias`` stays the guard and the enumeration is done by
+    path. Only the Windows teardown uses this any more; the POSIX teardown walks
+    pinned descriptors instead, because a path named again can be redirected.
     """
     if _drop_private_tree_alias(path):
         return None
-    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
-        try:
-            with os.scandir(path) as scan:
-                return list(scan)
-        except OSError:
-            return None
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        _drop_private_tree_alias(path)
-        return None
-    try:
-        with os.scandir(descriptor) as scan:
+        with os.scandir(path) as scan:
             return list(scan)
     except OSError:
         return None
-    finally:
-        # os.scandir duplicates the descriptor, so this single close is enough.
+
+
+def _drop_private_tree_entry(parent_fd: int, name: str) -> bool:
+    """Drop ``name`` inside ``parent_fd`` unless it is a plain subdirectory.
+
+    Returns True when the caller must not descend into the entry, including when
+    it has already disappeared. The entry is classified and removed relative to
+    ``parent_fd``, the descriptor of the directory that actually holds it, so a
+    rename of one of its ancestors cannot move the removal somewhere else.
+    """
+    try:
+        info = os.lstat(name, dir_fd=parent_fd)
+    except OSError:
+        return True
+    if not _is_private_tree_link(info) and stat.S_ISDIR(info.st_mode):
+        return False
+    try:
+        os.unlink(name, dir_fd=parent_fd)
+    except OSError:
+        pass
+    return True
+
+
+def _remove_private_tree_contents(parent_fd: int) -> None:
+    """Remove everything inside the already pinned directory ``parent_fd``.
+
+    Each subdirectory is opened with ``O_NOFOLLOW`` from its parent descriptor
+    and walked from that descriptor, mirroring ``shutil._rmtree_safe_fd``: one
+    descriptor stays open per depth level and every later ``lstat``, ``unlink``
+    and ``rmdir`` names its entry relative to a descriptor this call already
+    holds. A subdirectory replaced by a link after it was inspected fails the
+    ``O_NOFOLLOW`` open and is then dropped as an entry instead of being walked.
+    """
+    try:
+        with os.scandir(parent_fd) as scan:
+            names = [entry.name for entry in scan]
+    except OSError:
+        return
+    for name in names:
+        if _drop_private_tree_entry(parent_fd, name):
+            continue
         try:
-            os.close(descriptor)
+            child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                               dir_fd=parent_fd)
+        except OSError:
+            _drop_private_tree_entry(parent_fd, name)
+            continue
+        try:
+            _remove_private_tree_contents(child_fd)
+        finally:
+            try:
+                os.close(child_fd)
+            except OSError:
+                pass
+        # The entry may have been swapped for an alias while it was walked;
+        # rmdir below cannot follow such an alias, so drop it as an entry first.
+        if _drop_private_tree_entry(parent_fd, name):
+            continue
+        try:
+            os.rmdir(name, dir_fd=parent_fd)
         except OSError:
             pass
 
 
-def _remove_private_tree(root: Path) -> None:
-    """Remove a private view bottom-up, never following a link out of it.
+def _remove_private_tree_by_path(root: Path) -> None:
+    """Remove a private view bottom-up by path, the Windows-only teardown.
 
-    ``shutil.rmtree`` is unsafe for these views. On Windows an NTFS junction is
-    reported by ``lstat`` as an ordinary directory, so its walk descends through
-    a junction inside the private view and deletes files inside the inspected
-    COMSOL installation, and a root that is itself an alias is walked the same
-    way. Here every directory is re-inspected before it is enumerated, and every
-    link or junction, the root included, is removed as an entry whose target is
-    left untouched.
+    Windows reports an NTFS junction with ``S_IFDIR`` and gives no ``O_NOFOLLOW``
+    or ``O_DIRECTORY``, so the only available guard is to re-inspect every
+    directory with ``lstat`` before it is enumerated and to drop every link or
+    junction as a single entry whose target is left untouched.
     """
     stack: list[tuple[Path, bool]] = [(root, False)]
     while stack:
@@ -389,6 +429,55 @@ def _remove_private_tree(root: Path) -> None:
         stack.append((current, True))
         for entry in entries:
             stack.append((current / entry.name, False))
+
+
+def _remove_private_tree(root: Path) -> None:
+    """Remove a private view bottom-up, never following a link out of it.
+
+    ``shutil.rmtree`` is unsafe for these views. On Windows an NTFS junction is
+    reported by ``lstat`` as an ordinary directory, so its walk descends through
+    a junction inside the private view and deletes files inside the inspected
+    COMSOL installation, and a root that is itself an alias is walked the same
+    way. Naming each entry again by path is unsafe for the same reason: if an
+    ancestor already enumerated is renamed away and replaced by a link to an
+    outside tree, a later ``lstat`` or ``open`` of ``ancestor/child`` resolves
+    through that link and deletes inside the outside tree. The POSIX teardown
+    therefore pins one descriptor per depth level and resolves every entry with
+    ``dir_fd``, so nothing is re-resolved through a path that changed underneath
+    it. The root itself is opened with ``O_NOFOLLOW`` and removed only while the
+    path still names the very object that was opened.
+    """
+    if _drop_private_tree_alias(root):
+        return
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        _remove_private_tree_by_path(root)
+        return
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        # The root became an alias or vanished while it was being opened.
+        _drop_private_tree_alias(root)
+        return
+    try:
+        opened = os.fstat(root_fd)
+        _remove_private_tree_contents(root_fd)
+    finally:
+        try:
+            os.close(root_fd)
+        except OSError:
+            pass
+    # Leave a replacement alone: a different object now standing at ``root``
+    # belongs to someone else, and its target is never this call's view.
+    try:
+        current = os.lstat(root)
+    except OSError:
+        return
+    if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+        return
+    try:
+        os.rmdir(root)
+    except OSError:
+        pass
 
 
 def _private_directory_link(destination: Path, origin: Path) -> None:
