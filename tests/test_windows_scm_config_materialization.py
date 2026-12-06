@@ -18,7 +18,8 @@ from comsol_mcp import _windows_scm_config_materialization as m
 from comsol_mcp import _windows_scm_config_native as n
 from comsol_mcp import _windows_t037_targets as targets
 from comsol_mcp._execution_contract import ExecutionContractError
-from tests.test_windows_host_bootstrap import FakeWindows, intent_doc, raw_sd, PREFIX, SERVICE_SID
+from tests.test_windows_host_bootstrap import (FakeWindows, component_sd, intent_doc, ntfs_sd, policy_sd,
+                                                PREFIX, raw_sd, SERVICE_SID, sdk_sd, sd_length)
 from tests.test_windows_network_intent import network_profile_and_plan
 from tests.test_windows_t037_targets import wfp_sd
 
@@ -125,10 +126,7 @@ class ConfigWindows(FakeWindows):
                 self.error = 183
                 return C.c_void_p(-1).value
             sa = C.cast(security, C.POINTER(b._SecurityAttributes)).contents
-            head = C.string_at(sa.descriptor, 20)
-            *_, dacl = struct.unpack('<BBHIIII', head)
-            extent = dacl + struct.unpack_from('<H', C.string_at(sa.descriptor+dacl, 8), 2)[0]
-            self.add(path, False, sd=C.string_at(sa.descriptor, extent))
+            self.add(path, False, sd=C.string_at(sa.descriptor, sd_length(sa.descriptor)))
         return super()._open_node(path, access, share, security, 3, flags, template)
 
     def _label_read(self, arg, flags, buffer, size, needed):
@@ -147,11 +145,10 @@ class ConfigWindows(FakeWindows):
         path = self.target(arg)
         if flags==0x80000007:
             assert kind==1 and sacl is None
-            base=owner.value-20
+            base=min(row.value for row in (owner,group,dacl))-20  # component order is host-chosen
             header=struct.unpack('<BBHIIII',C.string_at(base,20))
             assert tuple(p.value for p in (owner,group,dacl))==tuple(base+v for v in (header[3],header[4],header[6]))
-            size=struct.unpack_from('<H',C.string_at(dacl,8),2)[0]
-            self.tree[path]['sd']=C.string_at(base,dacl.value-base+size)
+            self.tree[path]['sd']=C.string_at(base,sd_length(base))
             self.calls.append(('DACL_SET',path))
             return self.fault('DACL_SET',0)
         assert (kind, flags, owner, group, dacl) == (1, 0x10, None, None, None)
@@ -176,9 +173,33 @@ class ConfigWindows(FakeWindows):
         return self.fault('CONFIG_FLUSH', 1)
 
 
-def fixture(*, actor=b.SY, prepared=True, existing_root=False):
+class Windows11ConfigWindows(ConfigWindows):
+    """SOFTWARE_ONLY model of the measured Windows 11 26300 SD re-serialization.
+
+    Every image this fixture stores is what GetKernelObjectSecurity reports for
+    that node: the SDK string conversion emits an ACL-first descriptor, the
+    create paths keep an owner-first image, and a DACL assigned through
+    SetSecurityInfo reads back owner-first with SE_DACL_AUTO_INHERITED added.
+    """
+
+    def sd(self, directory, **kwargs):
+        return sdk_sd(raw_sd(directory, **kwargs))
+
+    def add(self, path, directory, data=b"", sd=None):
+        return super().add(path, directory, data, None if sd is None else ntfs_sd(sd))
+
+    def _security(self, *args):
+        result = super()._security(*args)
+        if len(args) == 7 and args[2] == 0x80000007:
+            path = self.target(args[0])
+            self.tree[path]['sd'] = ntfs_sd(component_sd(args[3].value, args[4].value, args[5].value),
+                                            auto_inherited=True)
+        return result
+
+
+def fixture(*, actor=b.SY, prepared=True, existing_root=False, win11=False):
     doc, source, server = recipe_doc()
-    backend = ConfigWindows(source, server)
+    backend = (Windows11ConfigWindows if win11 else ConfigWindows)(source, server)
     backend.token_user = actor
     if existing_root:
         root=r'C:\Protected\existing-project'
@@ -204,8 +225,8 @@ def fixture(*, actor=b.SY, prepared=True, existing_root=False):
     return original, backend, doc
 
 
-def installed(*, actor=b.SY, existing_root=False):
-    original, backend, doc = fixture(actor=actor, existing_root=existing_root)
+def installed(*, actor=b.SY, existing_root=False, win11=False):
+    original, backend, doc = fixture(actor=actor, existing_root=existing_root, win11=win11)
     result = original.apply(approved_plan_sha256=original.intent.sha256)
     assert result['runtime_qualification'] == 'NOT_QUALIFIED'
     return original, backend, doc
@@ -500,7 +521,7 @@ def test_original_plan_and_approval_cannot_be_substituted(mutation):
     assert backend.calls==before
 
 
-def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True):
+def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True, win11=False):
     """Real normal loaders/guards/owners/parsers; synthetic SDK exports only.
 
     Provider stdio uses a real disposable fd, with explicit path/borrowed-HANDLE
@@ -515,7 +536,7 @@ def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True):
     from tests.test_windows_host_preflight_owner import Function
     from ctypes import wintypes
     import sys
-    original,backend,_=installed(existing_root=existing_root)
+    original,backend,_=installed(existing_root=existing_root,win11=win11)
     original.handoff_runtime()
     document=json.loads(original._configuration.resolved.files[0][1])
     by_key={ntpath.normcase(p):(p,row) for p,row in backend.tree.items()}
@@ -699,6 +720,73 @@ def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True):
         memory.TrustedMemoryResourceConfig.load,resources.TrustedDiskResourceConfig.load)
 
 
+def test_win11_sd_serialization_full_static_path_binds_the_actual_on_disk_bytes():
+    """Windows 11 26300 re-serializes every descriptor; materialization must follow.
+
+    The SDK emits an ACL-first DACL image, the create paths keep an owner-first
+    image, and SetSecurityInfo reads back owner-first with SE_DACL_AUTO_INHERITED.
+    Every gate must still hold and the profile must bind the reported bytes.
+    """
+    original, backend, _ = installed(win11=True)
+    config = original._configuration
+    assert config.descriptors[False] != m._planned_sd(False)  # ACL-first SDK image
+    for row in (config.descriptors[False], config.descriptors[True], config.final_descriptors[True]):
+        assert b.decode_sd(row)['offsets'] [2] == 20 and b.decode_sd(row)['offsets'][0] > 20  # ACL-first SDK image
+    assert m._same_security_policy(config.descriptors[False], m._planned_sd(False))
+    assert not m._same_security_policy(config.descriptors[False], m._planned_sd(True))
+    assert original.preview()['service_state_write_acl'] == 'STATIC_BOUND_SERVICE_DATA_POLICY_NOT_NATIVE_VERIFIED'
+    for relative, node in original.nodes.items():
+        observed = b.decode_sd(node.image.raw_sd)
+        # NTFS serializes owner, then group, then the DACL, whatever it was given.
+        assert observed['offsets'] == tuple(sorted(observed['offsets'])) and observed['offsets'][0] == 20, relative
+        # Only the four generated configs are created without a later DACL write.
+        assert observed['control'] == (0x9004 if relative in m.CONFIG_PATHS else 0x9404), relative
+        assert m._same_security_policy(node.image.raw_sd, config.descriptor_for(node), allow_auto_inherited=True)
+        if relative == 'service-state':
+            continue  # separately approved data policy, asserted below
+        b.check_security(node.image.raw_sd, directory=node.image.directory,
+                         service_sid=None if config._private_source_or_root_holder(node) else SERVICE_SID)
+    state = b.decode_sd(original.nodes['service-state'].image.raw_sd)
+    assert state['owner'] == b.SY and state['control'] == 0x9404
+    assert state['aces'] == ((0, 3, 0x1F01FF, b.SY), (0, 3, 0x1F01FF, b.BA), (0, 3, 0x1301BF, SERVICE_SID))
+    document = json.loads(config.resolved.files[0][1])
+    for target in document['finite_targets']['files']:
+        if not b._within(target['path'], PREFIX):
+            continue
+        node = original.nodes[target['path'][len(PREFIX) + 1:].replace('\\', '/')]
+        assert bytes.fromhex(target['descriptor_hex']) == node.image.raw_sd, target['roles']
+        assert bytes.fromhex(target['descriptor_hex']) != config.final_descriptors[target['kind'] == 'directory']
+    config_row = next(row for row in document['finite_targets']['files'] if row['roles'] == ['config_rx'])
+    assert bytes.fromhex(config_row['descriptor_hex']) == original.nodes['profiles'].image.raw_sd
+    original.handoff_runtime()
+    assert all(n.handle.closed and n.bridge_handle.closed and not n.runtime_handle.closed for n in original.nodes.values())
+    assert original.restore()['state'] == 'RESTORED'
+    assert backend.tree == backend.original and backend.service is None
+
+
+@pytest.mark.parametrize('existing_root', [False, True], ids=['new-root', 'existing-root'])
+def test_win11_sd_serialization_survives_the_four_real_normal_loaders(existing_root, monkeypatch, tmp_path):
+    """The loaders compare the profile intent with a live SDK read, byte for byte."""
+    original, backend, sdk, loaders = _normal_loader_environment(monkeypatch, tmp_path,
+                                                                 existing_root=existing_root, win11=True)
+    loaded = original.load_configurations()
+    assert len(loaded) == 4 and all(call[3] == 'RETURNED' for call in original._configuration.loader_calls)
+    document = json.loads(original._configuration.resolved.files[0][1])
+    by_path = {ntpath.normcase(node.path): node for node in original.nodes.values()}
+    bound = 0
+    for target in document['finite_targets']['files']:
+        node = by_path.get(ntpath.normcase(target['path']))
+        if node is None:
+            continue
+        assert bytes.fromhex(target['descriptor_hex']) == node.image.raw_sd, target['roles']
+        assert b.decode_sd(node.image.raw_sd)['control'] == 0x9404
+        bound += 1
+    assert bound == len([row for row in document['finite_targets']['files'] if b._within(row['path'], PREFIX)])
+    loaded[1].close()
+    original.restore()
+    assert backend.tree == backend.original
+
+
 @pytest.mark.parametrize('existing_root',[False,True],ids=['new-root','existing-root'])
 def test_full_four_normal_loaders_with_real_source_chain_and_readonly_rights(existing_root,monkeypatch,tmp_path,record_testsuite_property):
     from comsol_mcp import _windows_t037 as win, _host_scoped_provider as provider
@@ -745,6 +833,277 @@ def test_full_four_normal_loaders_with_real_source_chain_and_readonly_rights(exi
     original.restore()
     assert backend.tree==backend.original
 
+
+
+TCB_ACES = ((0, 3, 0x1F01FF, b.SY), (0, 3, 0x1F01FF, b.BA))
+SERVICE_ACES = TCB_ACES + ((0, 3, 0x1200A9, SERVICE_SID),)
+DRIFT_MODES = ('unprotected', 'auto_inherit_requested', 'sacl_auto_inherited', 'double_bit',
+               'dacl_defaulted', 'self_relative_cleared', 'world_ace', 'service_write_ace',
+               'reordered', 'owner', 'group', 'wider_mask', 'inherit_flags')
+
+
+def _control(raw, value):
+    return raw[:2] + struct.pack('<H', value) + raw[4:]
+
+
+def _rewrite(raw, *, owner=None, group=None, aces=None, control=None):
+    """The same NTFS-stored layout with one policy component replaced."""
+    sd = b.decode_sd(raw)
+    return policy_sd(owner or sd['owner'], group or sd['group'], aces or sd['aces'],
+                     control=sd['control'] if control is None else control)
+
+
+def tamper_sd(raw, mode):
+    """One host descriptor change that must never satisfy the policy gate."""
+    control = struct.unpack_from('<H', raw, 2)[0]
+    static = {'unprotected': control & ~0x1000,                      # drop SE_DACL_PROTECTED
+              'auto_inherit_requested': control | 0x0100,            # SE_DACL_AUTO_INHERIT_REQ
+              'sacl_auto_inherited': control | 0x0800,               # the SACL twin is not sanctioned
+              'double_bit': control | 0x0400 | 0x0200,               # sanctioned bit plus one more
+              'dacl_defaulted': control | 0x0008,
+              'self_relative_cleared': control & ~0x8000}
+    if mode in static:
+        return _control(raw, static[mode])
+    sd = b.decode_sd(raw)
+    if mode == 'world_ace':
+        return _rewrite(raw, aces=sd['aces'] + ((0, 0, 0x1F01FF, 'S-1-1-0'),))
+    if mode == 'service_write_ace':
+        return _rewrite(raw, aces=sd['aces'] + ((0, 3, 0x1301BF, SERVICE_SID),))
+    if mode == 'reordered':
+        return _rewrite(raw, aces=tuple(reversed(sd['aces'])))
+    if mode == 'owner':
+        return _rewrite(raw, owner=b.BA)
+    if mode == 'group':
+        return _rewrite(raw, group='S-1-5-11')
+    if mode == 'wider_mask':
+        return _rewrite(raw, aces=tuple((kind, flags, mask | 0x01000000, sid)  # MAXIMUM_ALLOWED
+                                        for kind, flags, mask, sid in sd['aces']))
+    if mode == 'inherit_flags':
+        return _rewrite(raw, aces=tuple((kind, flags | 0x10, mask, sid)
+                                        for kind, flags, mask, sid in sd['aces']))
+    raise AssertionError('unknown tamper mode ' + mode)
+
+
+def drifted_sdk_sd(approved, mode):
+    """The descriptor image one host component would report for a given drift."""
+    if mode == 'identical':
+        return approved
+    if mode == 'relayout':
+        return sdk_sd(approved)
+    if mode == 'auto_inherited':
+        return ntfs_sd(approved, auto_inherited=True)
+    if mode == 'null_dacl':
+        return _control(approved, struct.unpack_from('<H', approved, 2)[0] & ~0x0004)
+    if mode == 'sacl_present':
+        return approved[:12] + struct.pack('<I', len(approved)) + approved[16:] + struct.pack('<BBHHH', 4, 0, 8, 0, 0)
+    if mode == 'garbage':
+        return b'not a security descriptor'
+    return tamper_sd(approved, mode)
+
+
+@pytest.mark.parametrize('mode', ['identical', 'relayout', 'auto_inherited'])
+def test_same_security_policy_accepts_only_host_serialization(mode):
+    approved = policy_sd(b.SY, b.BA, TCB_ACES, control=0x9004)
+    actual = drifted_sdk_sd(approved, mode)
+    assert m._same_security_policy(actual, approved, allow_auto_inherited=(mode == 'auto_inherited'))
+    if mode != 'auto_inherited':  # the tolerated bit is only ever accepted on the readback side
+        assert m._same_security_policy(approved, actual, allow_auto_inherited=True)
+
+
+def test_auto_inherited_bit_is_accepted_only_on_an_allowed_readback_side():
+    approved = policy_sd(b.SY, b.BA, SERVICE_ACES, control=0x9004)
+    readback = ntfs_sd(approved, auto_inherited=True)
+    assert not m._same_security_policy(readback, approved)
+    assert m._same_security_policy(readback, approved, allow_auto_inherited=True)
+    assert not m._same_security_policy(approved, readback, allow_auto_inherited=True)
+    assert m._same_security_policy(readback, _control(approved, 0x9404))  # exact match needs no allowance
+
+
+@pytest.mark.parametrize('mode', DRIFT_MODES + ('null_dacl', 'sacl_present', 'garbage'))
+def test_same_security_policy_refuses_every_policy_or_control_drift(mode):
+    approved = policy_sd(b.SY, b.BA, SERVICE_ACES, control=0x9004)
+    actual = drifted_sdk_sd(approved, mode)
+    assert not m._same_security_policy(actual, approved)
+    assert not m._same_security_policy(actual, approved, allow_auto_inherited=True)
+    assert not m._same_security_policy(approved, actual, allow_auto_inherited=True)
+    for broken in (None, b'', 5, memoryview(b'x' * 40)):
+        assert not m._same_security_policy(broken, approved, allow_auto_inherited=True)
+        assert not m._same_security_policy(approved, broken, allow_auto_inherited=True)
+
+
+def test_same_security_policy_keeps_a_four_ace_state_dacl_in_approved_order():
+    client = 'S-1-5-21-100-200-300-1001'
+    aces = TCB_ACES + ((0, 3, 0x1301BF, SERVICE_SID), (0, 0, 0x1200A0, client))
+    approved = policy_sd(b.SY, b.BA, aces, control=0x9004)
+    readback = ntfs_sd(approved, auto_inherited=True)
+    assert m._same_security_policy(readback, approved, allow_auto_inherited=True)
+    assert not m._same_security_policy(_rewrite(approved, aces=tuple(reversed(aces))), approved,
+                                       allow_auto_inherited=True)
+    assert not m._same_security_policy(_rewrite(approved, aces=aces[:3]), approved, allow_auto_inherited=True)
+
+
+def test_measured_host_descriptor_offsets_are_reproduced_byte_for_byte():
+    """The exact Windows 11 26300 layouts measured on the live host stay pinned.
+
+    GetKernelObjectSecurity reported ctrl=0x9004 offsets=[72,84,0,20] for the
+    ConvertStringSecurityDescriptorToSecurityDescriptorW image, ctrl=0x9004
+    offsets=[20,32,0,48] for a node created with SECURITY_ATTRIBUTES, and
+    ctrl=0x9404 offsets=[20,32,0,48] after SetSecurityInfo plus readback. Those
+    three images are three different byte strings carrying one policy, so raw
+    byte equality cannot be the gate while owner, group, ACE order and every
+    other control bit still are. decode_sd reports (owner, group, dacl); the
+    host measurement also printed the always-zero SACL slot between them.
+    """
+    aces = ((0, 3, 0x1F01FF, b.BA), (0, 3, 0x1F01FF, b.SY))
+    sdk_image = policy_sd(b.SY, b.BA, aces, control=0x9004, acl_first=True)
+    created_image = policy_sd(b.SY, b.BA, aces, control=0x9004)
+    written_image = ntfs_sd(created_image, auto_inherited=True)
+    assert len(sdk_image) == len(created_image) == len(written_image) == 100
+    assert b.decode_sd(sdk_image)['offsets'] == (72, 84, 20)
+    assert struct.unpack_from('<H', sdk_image, 2)[0] == 0x9004
+    for image in (created_image, written_image):
+        assert b.decode_sd(image)['offsets'] == (20, 32, 48)
+    assert struct.unpack_from('<H', created_image, 2)[0] == 0x9004
+    assert struct.unpack_from('<H', written_image, 2)[0] == 0x9404
+    assert sdk_image != created_image and created_image != written_image
+    assert ntfs_sd(sdk_image) == created_image  # NTFS ignores the layout it was handed
+    assert ntfs_sd(sdk_image, auto_inherited=True) == written_image
+    assert m._same_security_policy(sdk_image, created_image)
+    assert m._same_security_policy(written_image, created_image, allow_auto_inherited=True)
+    assert not m._same_security_policy(written_image, created_image)
+    assert not m._same_security_policy(created_image, written_image, allow_auto_inherited=True)
+
+
+
+class TamperedWriteWindows(Windows11ConfigWindows):
+    """The host reports a policy-drifted DACL image after SetSecurityInfo."""
+
+    tamper_mode = 'unprotected'
+
+    def _security(self, *args):
+        result = super()._security(*args)
+        if len(args) == 7 and args[2] == 0x80000007:
+            path = self.target(args[0])
+            self.tree[path]['sd'] = tamper_sd(self.tree[path]['sd'], self.tamper_mode)
+        return result
+
+
+@pytest.mark.parametrize('mode', DRIFT_MODES)
+def test_finish_descriptor_refuses_a_drifted_host_dacl_image_before_any_config_write(mode):
+    doc, source, server = recipe_doc()
+    backend = TamperedWriteWindows(source, server)
+    backend.tamper_mode = mode
+    original = b.Bootstrap(b.parse_plan(b.canonical(doc)), backend, seal=b._TEST_SEAL).prepare()
+    with pytest.raises(b.BootstrapError) as error:
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert error.value.code == 'CONFIG_SET_DRIFT'
+    assert not any(row[0] in ('CONFIG_WRITE', 'CREATE_NEW') for row in backend.calls)
+    assert backend.service is not None and backend.tree != backend.original  # nothing is cleaned up silently
+
+
+class RefusingSdkWindows(ConfigWindows):
+    """ConvertStringSecurityDescriptorToSecurityDescriptorW emits a drifted policy."""
+
+    tamper_mode = 'unprotected'
+
+    def sd(self, directory, **kwargs):
+        return tamper_sd(raw_sd(directory, **kwargs), self.tamper_mode)
+
+
+@pytest.mark.parametrize('mode', DRIFT_MODES)
+def test_approved_sdk_descriptor_must_still_be_the_exact_policy(mode):
+    doc, source, server = recipe_doc()
+    backend = RefusingSdkWindows(source, server)
+    backend.tamper_mode = mode
+    with pytest.raises(b.BootstrapError) as error:
+        b.Bootstrap(b.parse_plan(b.canonical(doc)), backend, seal=b._TEST_SEAL).prepare()
+    assert error.value.code == 'CONFIG_SD'
+    assert backend.tree == backend.original and backend.service is None
+
+
+@pytest.mark.parametrize('mode', DRIFT_MODES)
+def test_generated_manifest_gate_refuses_a_swapped_node_descriptor(mode):
+    original, backend, _ = installed(win11=True)
+    node = original.nodes[m.CONFIG_PATHS[0]]
+    swapped = tamper_sd(node.image.raw_sd, mode)
+    backend.tree[node.path]['sd'] = swapped
+    node.image = replace(node.image, raw_sd=swapped)
+    with pytest.raises(b.BootstrapError) as error:
+        original._configuration.compare_generated_manifest()
+    assert error.value.code == 'CONFIG_MANIFEST'
+    assert not original._configuration.loaded
+
+
+@pytest.mark.parametrize('mode', ['unprotected', 'auto_inherit_requested', 'world_ace', 'reordered', 'group'])
+def test_service_state_write_acl_claim_refuses_a_drifted_state_descriptor(mode):
+    original, backend, _ = installed()
+    node = original.nodes['service-state']
+    assert original.preview()['service_state_write_acl'] == 'STATIC_BOUND_SERVICE_DATA_POLICY_NOT_NATIVE_VERIFIED'
+    drift = tamper_sd(node.image.raw_sd, mode)
+    backend.tree[node.path]['sd'] = drift
+    node.image = replace(node.image, raw_sd=drift)
+    assert original.preview()['service_state_write_acl'] == 'NOT_GRANTED_REQUIRES_LATER_EXPLICIT_SCOPE'
+
+
+def test_compile_refuses_one_descriptor_class_with_two_on_disk_images():
+    """The profile binds one byte string per class, so a class must read back alike."""
+    class SplitClassWindows(Windows11ConfigWindows):
+        def _security(self, *args):
+            result = super()._security(*args)
+            if len(args) == 7 and args[2] == 0x80000007 and self.target(args[0]).endswith('java.exe'):
+                self.tree[self.target(args[0])]['sd'] = sdk_sd(self.tree[self.target(args[0])]['sd'])
+            return result
+
+    doc, source, server = recipe_doc()
+    backend = SplitClassWindows(source, server)
+    original = b.Bootstrap(b.parse_plan(b.canonical(doc)), backend, seal=b._TEST_SEAL).prepare()
+    with pytest.raises(b.BootstrapError) as error:
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert error.value.code == 'CONFIG_TARGET_SECURITY'
+    assert not any(row[0] in ('CONFIG_WRITE', 'CREATE_NEW') for row in backend.calls)
+
+
+def test_compile_falls_back_to_the_approved_template_only_without_an_owned_node(monkeypatch):
+    original, backend, _ = installed(win11=True)
+    config = original._configuration
+    approved = config.final_descriptors[True]
+    assert config._observed_descriptor((), approved, service_sid=SERVICE_SID) == approved
+    directories = config._descriptor_class(True, private=False)
+    assert directories and all(node.relative != 'service-state'
+                               and not config._private_source_or_root_holder(node) for node in directories)
+    assert any(node.relative == 'profiles' for node in config._descriptor_class(True, private=True))
+    files = config._descriptor_class(False, private=False)
+    assert files and not any(node.relative in m.CONFIG_PATHS for node in files)
+    original.restore()
+
+
+def test_lost_dacl_ack_cannot_be_acknowledged_into_a_different_policy(monkeypatch):
+    original, backend, _ = fixture()
+    checkpoint = original.owner.checkpoint
+
+    def lose_ack(event, record):
+        if event == 'CONFIG_NODE_POSTIMAGE' and record.label_call.kind == 'DACL':
+            raise RuntimeError('synthetic lost DACL postimage ack')
+        checkpoint(event, record)
+
+    monkeypatch.setattr(original.owner, 'checkpoint', lose_ack)
+    with pytest.raises(b.BootstrapError):
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert original.state == 'CONFIGURATION_ACK_PENDING'
+    acknowledged = original._configuration_ack
+    base = acknowledged.image
+    for mode in ('unprotected', 'auto_inherit_requested', 'world_ace', 'reordered', 'owner', 'group'):
+        object.__setattr__(acknowledged, 'image', replace(base, raw_sd=tamper_sd(base.raw_sd, mode)))
+        with pytest.raises(b.BootstrapError) as error:
+            original.acknowledge_configuration()
+        assert error.value.code == 'CONFIG_ACK_UNKNOWN'
+    assert original.state == 'CONFIGURATION_ACK_PENDING'
+    assert sum(row[0] == 'DACL_SET' for row in backend.calls) == 1  # no setter replay, no new SDK query
+    object.__setattr__(acknowledged, 'image', base)
+    original.acknowledge_configuration()
+    assert original.state == 'PARTIAL_KNOWN'
+    original.restore()
+    assert backend.tree == backend.original
 
 def test_normal_system_loader_preserves_ed09_service_rx_guard_refusal(monkeypatch,tmp_path):
     """Old RX source remains a real normal-loader negative, never accepted intent."""

@@ -880,6 +880,19 @@ class Bootstrap:
         with _zip_inventory(read("materials/offline.zip")):
             pass  # hashed, bounded original retained; no pip/script is executed
 
+    def _service_state_policy_bound(self):
+        """True only when the owned state directory reports the approved DACL.
+
+        NTFS re-serializes the descriptor it was given and adds
+        SE_DACL_AUTO_INHERITED to a DACL it assigned, so the readback is
+        compared as policy, never as the template bytes.
+        """
+        config, node = self._configuration, self.nodes.get('service-state')
+        if config is None or config.state_descriptor is None or node is None or node.image is None:
+            return False
+        from ._windows_scm_config_materialization import _same_security_policy
+        return _same_security_policy(node.image.raw_sd, config.state_descriptor, allow_auto_inherited=True)
+
     def preview(self):
         self._guard({"PREPARED_READONLY", "INSTALLED_STOPPED_START_BLOCKED", "PARTIAL_KNOWN",
                      "RUNTIME_READ_PINNED_START_BLOCKED"})
@@ -895,10 +908,7 @@ class Bootstrap:
                 "runtime": "NORMAL_OFFLINE_MATERIALIZED_PREFIX; NO_VENV; NO_PIP_EXECUTION",
                 "static_runtime_read_pins": self.state == "RUNTIME_READ_PINNED_START_BLOCKED",
                 "service_state_write_acl": ("STATIC_BOUND_SERVICE_DATA_POLICY_NOT_NATIVE_VERIFIED"
-                    if self._configuration is not None and self._configuration.state_descriptor is not None
-                    and 'service-state' in self.nodes and self.nodes['service-state'].image is not None
-                    and self.nodes['service-state'].image.raw_sd == self._configuration.state_descriptor
-                    else "NOT_GRANTED_REQUIRES_LATER_EXPLICIT_SCOPE"),
+                    if self._service_state_policy_bound() else "NOT_GRANTED_REQUIRES_LATER_EXPLICIT_SCOPE"),
                 "trusted_profile_materialization": ("STATIC_FOUR_FILES_ONLY" if self._configuration is not None
                     and self._configuration.resolved is not None else "NOT_PERFORMED"),
                 "token_precondition": self.backend.context(),

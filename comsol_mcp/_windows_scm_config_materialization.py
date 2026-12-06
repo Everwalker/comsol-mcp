@@ -63,6 +63,37 @@ def _planned_sd(directory):
     return raw
 
 
+SE_DACL_AUTO_INHERITED = 0x0400
+
+
+def _same_security_policy(actual_raw, expected_raw, *, allow_auto_inherited=False):
+    """Fail-closed SD policy equality across Windows serialization layouts.
+
+    Windows never re-serializes a security descriptor in the shape it was handed.
+    ConvertStringSecurityDescriptorToSecurityDescriptorW emits an ACL-first
+    self-relative image, the image NTFS keeps from SECURITY_ATTRIBUTES is
+    owner-first, and a DACL assigned through SetSecurityInfo is read back with
+    SE_DACL_AUTO_INHERITED added. Raw byte equality therefore cannot be the
+    policy gate. Owner, group and the exact ordered ACE sequence must still
+    match, and every remaining control bit (SE_DACL_PROTECTED,
+    SE_SELF_RELATIVE, SE_DACL_PRESENT, ...) stays exactly as approved.
+    """
+    try:
+        actual, expected = b.decode_sd(actual_raw), b.decode_sd(expected_raw)
+    except b.BootstrapError:
+        return False
+    if actual['owner'] != expected['owner'] or actual['group'] != expected['group']:
+        return False
+    # SetSecurityInfo writes the protected DACL verbatim, so the approved ACE
+    # order survives the readback; any reordering is treated as drift.
+    if actual['aces'] != expected['aces']:
+        return False
+    if actual['control'] == expected['control']:
+        return True
+    return (allow_auto_inherited
+            and actual['control'] == (expected['control'] | SE_DACL_AUTO_INHERITED))
+
+
 def _state_policy(policy):
     b._fields(policy, {'service_sid','service_access_mask','client'})
     if (policy['service_sid'] != _slot('service_sid') or type(policy['service_access_mask']) is not int
@@ -451,7 +482,7 @@ class _Configuration:
         self._vendor_target_facts_seal = None
         self.descriptors = {False: self.backend.sd(False), True: self.backend.sd(True)}
         for directory, raw in self.descriptors.items():
-            if raw != _planned_sd(directory):
+            if not _same_security_policy(raw, _planned_sd(directory)):
                 b.fail("CONFIG_SD", "actual original SDK policy differs from approved exact DACL bytes")
         self.labels = {k: native.label_bytes(v) for k, v in self.recipe['labels'].items()}
         self._descriptors = tuple(sorted(self.descriptors.items()))
@@ -519,7 +550,9 @@ class _Configuration:
         record=self.native.set_descriptor(node,self.descriptor_for(node))
         image=self.backend.image(node.handle,node.path,node.image.directory)
         label=self.native.read_label(node.handle)
-        if image != replace(record.before,raw_sd=record.raw) or label != record.before_label:
+        if (replace(image,raw_sd=b"") != replace(record.before,raw_sd=b"")
+                or not _same_security_policy(image.raw_sd,record.raw,allow_auto_inherited=True)
+                or label != record.before_label):
             b.fail('CONFIG_SET_DRIFT','DACL-only update changed original identity/content/LABEL')
         self._ack_node(node,image,label,record)
 
@@ -535,7 +568,8 @@ class _Configuration:
         for relative,raw in self.resolved.files:
             node=self.original.nodes[relative]
             self.original._compare_node(node)
-            if (node.image.size,node.image.sha256,node.image.raw_sd) != (len(raw),b.digest(raw),self.descriptors[False]):
+            if ((node.image.size,node.image.sha256) != (len(raw),b.digest(raw))
+                    or not _same_security_policy(node.image.raw_sd,self.descriptors[False],allow_auto_inherited=True)):
                 b.fail('CONFIG_MANIFEST','four final byte/security snapshots must remain bound')
         if self.original.intent.prepared_launch is not None:
             compiler = self.original._compiler_record
@@ -545,7 +579,8 @@ class _Configuration:
             for relative in sorted(self.launch_output_paths | {self.original.intent.prepared_launch.manifest_path}):
                 node = self.original.nodes[relative]
                 self.original._compare_node(node)
-                if node.image.raw_sd != self.final_descriptors[False] or node.image.links != 1 or node.image.attributes & 0x400:
+                if (not _same_security_policy(node.image.raw_sd,self.final_descriptors[False],allow_auto_inherited=True)
+                        or node.image.links != 1 or node.image.attributes & 0x400):
                     b.fail('CONFIG_MANIFEST', 'prepared launch output must remain protected regular single-link data')
                 if relative == self.original.intent.prepared_launch.manifest_path:
                     if (node.image.size, node.image.sha256) != (len(self.launch_manifest_bytes), b.digest(self.launch_manifest_bytes)):
@@ -554,15 +589,15 @@ class _Configuration:
             for relative, node in compiler.capture_nodes:
                 if node.image.directory:
                     self.original._compare_node(node)
-                    if (node.image.raw_sd != self.final_descriptors[True] or node.image.links != 1
-                            or node.image.attributes & 0x400):
+                    if (not _same_security_policy(node.image.raw_sd,self.final_descriptors[True],allow_auto_inherited=True)
+                            or node.image.links != 1 or node.image.attributes & 0x400):
                         b.fail('CONFIG_MANIFEST', 'compiler-created package directory is not final protected regular data')
             if self.expected_namespace != self._expected_namespace:
                 b.fail('CONFIG_MANIFEST', 'closed prepared namespace changed after compiler capture')
             for target, facts in self.vendor_target_facts.items():
                 node = self.original.nodes[target]
                 if ((node.image.size, node.image.sha256) != (facts['target_size'], facts['target_sha256'])
-                        or node.image.raw_sd != self.final_descriptors[False]
+                        or not _same_security_policy(node.image.raw_sd,self.final_descriptors[False],allow_auto_inherited=True)
                         or b.digest(node.image.raw_sd) != facts['target_security_sha256']
                         or node.image.links != 1 or node.image.attributes & 0x400):
                     b.fail('CONFIG_MANIFEST', 'regular vendor copy identity/content/security drifted')
@@ -718,7 +753,8 @@ class _Configuration:
             if node is None or node.handle is None or node.image is None:
                 b.fail('CONFIG_MANIFEST', 'original regular vendor target node is required')
             image = self.backend.image(node.handle, node.path, False)
-            if (image != node.image or image.directory or image.raw_sd != self.final_descriptors[False]
+            if (replace(image,raw_sd=b"") != replace(node.image,raw_sd=b"") or image.directory
+                    or not _same_security_policy(image.raw_sd,self.final_descriptors[False],allow_auto_inherited=True)
                     or image.attributes & 0x400 or image.links != 1
                     or (image.size, image.sha256) != (facts['target_size'], facts['target_sha256'])):
                 b.fail('CONFIG_MANIFEST', 'final readback of protected regular vendor target differs')
@@ -727,6 +763,41 @@ class _Configuration:
             facts['target_file_id'] = [str(image.identity[0]), str(image.identity[1])]
             facts['target_security_sha256'] = b.digest(image.raw_sd)
         self._vendor_target_facts_seal = b.digest(b.canonical(self.vendor_target_facts))
+
+    def _descriptor_class(self, directory, *, private):
+        """Owned nodes whose approved SD is the fixed directory/file template.
+
+        private selects the pre-service private startup/root-holder class. The
+        separately approved service data directory belongs to neither class.
+        """
+        rows = []
+        for node in self.original.nodes.values():
+            if node.image is None or node.image.directory != directory or node.relative == 'service-state':
+                continue
+            if self._private_source_or_root_holder(node) != private:
+                continue
+            rows.append(node)
+        return rows
+
+    def _observed_descriptor(self, nodes, approved, *, service_sid):
+        """One descriptor class' actual GetKernelObjectSecurity bytes.
+
+        compile() must bind what the filesystem really reports, byte for byte,
+        because _windows_t037_targets compares the profile intent with a live
+        SDK read. Every owned node of the class must still satisfy the approved
+        owner/group/DACL policy, and they must all read back identically. If no
+        owned node of the class exists, the approved template stands.
+        """
+        observed = None
+        for node in nodes:
+            raw = node.image.raw_sd
+            b.check_security(raw, directory=node.image.directory, service_sid=service_sid)
+            if not _same_security_policy(raw, approved, allow_auto_inherited=True):
+                b.fail('CONFIG_TARGET_SECURITY', 'owned node security readback differs from the approved policy')
+            if observed is not None and observed != raw:
+                b.fail('CONFIG_TARGET_SECURITY', 'one descriptor class must read back one identical security descriptor')
+            observed = raw
+        return approved if observed is None else observed
 
     def compile(self, sid):
         self.check_original(self.original)
@@ -742,10 +813,18 @@ class _Configuration:
             path,handle,image,label=next(row for row in self.external if row[0]==expected['path'])
         root = dict(path=path, volume_id=str(image.identity[0]), file_id=str(image.identity[1]),
                     owner_id=b.decode_sd(image.raw_sd)['owner'])
+        observed_directories = self._observed_descriptor(
+            self._descriptor_class(True, private=False), self.final_descriptors[True],
+            service_sid=self.service_sid)
+        observed_files = self._observed_descriptor(
+            self._descriptor_class(False, private=False), self.final_descriptors[False],
+            service_sid=self.service_sid)
+        observed_private_directory = self._observed_descriptor(
+            self._descriptor_class(True, private=True), self.descriptors[True], service_sid=None)
         documents = _replace(self.recipe['templates'], dict(service_sid=sid, project_root=root,
-            storage_id='windows-volume:'+root['volume_id'], directory_descriptor_hex=self.final_descriptors[True].hex(),
-            file_descriptor_hex=self.final_descriptors[False].hex(),
-            private_directory_descriptor_hex=self.descriptors[True].hex(), root_holder_descriptor_hex=image.raw_sd.hex()))
+            storage_id='windows-volume:'+root['volume_id'], directory_descriptor_hex=observed_directories.hex(),
+            file_descriptor_hex=observed_files.hex(),
+            private_directory_descriptor_hex=observed_private_directory.hex(), root_holder_descriptor_hex=image.raw_sd.hex()))
         prepared_launch_expected = self.intent.prepared_launch is not None
         trusted_document = documents[CONFIG_PATHS[0]]
         if prepared_launch_expected:
@@ -1023,7 +1102,9 @@ def acknowledge_configuration(original):
         offsets=b.decode_sd(record.raw)['offsets']
         valid=(record.raw == config.descriptor_for(ack.node) and record.call.args[:3] == (record.argument,1,0x80000007)
             and tuple(p.value for p in record.call.args[3:6]) == tuple(base+n for n in offsets)
-            and record.call.args[6] is None and ack.image == replace(record.before,raw_sd=record.raw)
+            and record.call.args[6] is None
+            and replace(ack.image,raw_sd=b"") == replace(record.before,raw_sd=b"")
+            and _same_security_policy(ack.image.raw_sd,record.raw,allow_auto_inherited=True)
             and ack.label == record.before_label)
     else:
         valid=False

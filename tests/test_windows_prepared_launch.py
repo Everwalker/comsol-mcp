@@ -3,6 +3,7 @@ import copy
 import ctypes as C
 import hashlib
 import json
+from dataclasses import replace
 import ntpath
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ from comsol_mcp._session_server import OwnedServerError, ServerDirectories, prep
 from tests.test_windows_host_bootstrap import intent_doc
 from tests.test_windows_scm_config_materialization import (
     ConfigWindows, HOST as SCM_HOST, SERVICE_SID, fixture as v2_config_fixture, recipe_doc,
+    tamper_sd, Windows11ConfigWindows,
 )
 
 
@@ -834,13 +836,13 @@ def _bind_bootstrap_request(document, relative):
 
 
 def _prepared_installer(monkeypatch, *, create_mode="success", output_mode="main", exit_code=0,
-                        bootstrap_request=None):
+                        bootstrap_request=None, win11=False):
     monkeypatch.setattr(config.native, "host_domains", lambda: dict(SCM_HOST))
     document, sources = v3_plan()
     if bootstrap_request is not None:
         _bind_bootstrap_request(document, bootstrap_request)
     _v2, _v2_sources, server = recipe_doc()
-    backend = ConfigWindows(sources, server)
+    backend = (Windows11ConfigWindows if win11 else ConfigWindows)(sources, server)
     vendor_bytes = {
         "bin/win64/comsol.exe": SERVER_SOURCE,
         "bin/win64/server.xml": CONFIG_SOURCE,
@@ -925,6 +927,69 @@ def test_v3_actual_bootstrap_compiler_capture_manifest_handoff_and_restore(monke
     original.restore()
     assert original.state == "RESTORED" and backend.tree == backend.original
     assert original.installer_compiler_state == "RETIRED"
+
+
+def test_v3_win11_descriptor_layout_binds_vendor_compiler_and_manifest_readback(monkeypatch):
+    """Vendor copies, javac output and the manifest must bind the reported SD bytes."""
+    original, backend = _prepared_installer(monkeypatch, win11=True)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    policy = original._configuration
+    assert original.installer_compiler_state == "RETIRED"
+    assert original.preview()["service_state_write_acl"] == "STATIC_BOUND_SERVICE_DATA_POLICY_NOT_NATIVE_VERIFIED"
+    for relative, node in original.nodes.items():
+        observed = b.decode_sd(node.image.raw_sd)
+        assert observed["offsets"][0] == 20 and observed["offsets"] == tuple(sorted(observed["offsets"]))
+        assert observed["control"] == (0x9004 if relative in config.CONFIG_PATHS else 0x9404), relative
+        assert config._same_security_policy(node.image.raw_sd, policy.descriptor_for(node),
+                                            allow_auto_inherited=True)
+    captured = (prepared.OUTPUT_DIR + "/comsol_mcp", prepared.OUTPUT_DIR + "/comsol_mcp/worker_java",
+                prepared.OUTPUT_DIR + "/comsol_mcp/worker_java/PersistentComsolWorker.class",
+                prepared.MANIFEST_PATH)
+    for relative in captured:
+        node = original.nodes[relative]
+        approved = policy.final_descriptors[node.image.directory]
+        assert config._same_security_policy(node.image.raw_sd, approved, allow_auto_inherited=True)
+    document = json.loads(policy.resolved.files[0][1])
+    for row in document["finite_targets"]["files"]:
+        if not b._within(row["path"], PREFIX):
+            continue
+        node = original.nodes[row["path"][len(PREFIX) + 1:].replace("\\", "/")]
+        assert bytes.fromhex(row["descriptor_hex"]) == node.image.raw_sd, row["roles"]
+    manifest_node = original.nodes[prepared.MANIFEST_PATH]
+    manifest = prepared.validate_manifest(backend.read(manifest_node.handle, manifest_node.image.size))
+    for row in manifest["vendor_files"]:
+        node = original.nodes[row["target"]]
+        assert row["target_security_sha256"] == b.digest(node.image.raw_sd)
+        assert config._same_security_policy(node.image.raw_sd, policy.final_descriptors[False],
+                                            allow_auto_inherited=True)
+    for row in manifest["generated_classes"]:
+        node = original.nodes[row["path"]]
+        assert row["security_sha256"] == b.digest(node.image.raw_sd)
+    original._compare()
+    original.handoff_runtime()
+    assert original.state == "RUNTIME_READ_PINNED_START_BLOCKED"
+    original.restore()
+    assert original.state == "RESTORED" and backend.tree == backend.original
+
+
+def test_v3_win11_descriptor_drift_on_disk_is_refused_before_any_reload(monkeypatch):
+    """A host-side SD change under a retained postimage never becomes accepted intent."""
+    original, backend = _prepared_installer(monkeypatch, win11=True)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    for relative, mode in ((prepared.OUTPUT_DIR + "/comsol_mcp", "unprotected"),
+                           (prepared.MANIFEST_PATH, "reordered"), ("service-state", "world_ace"),
+                           ("project/temp", "auto_inherit_requested")):
+        node = original.nodes[relative]
+        backend.tree[node.path]["sd"] = tamper_sd(node.image.raw_sd, mode)
+        with pytest.raises(b.BootstrapError) as error:
+            original._compare()
+        assert error.value.code == "TREE_DRIFT", (relative, mode)
+        backend.tree[node.path]["sd"] = node.image.raw_sd
+    assert original._configuration.compare_generated_manifest() is None
+    assert not original._configuration.loaded
+    original.handoff_runtime()
+    original.restore()
+    assert backend.tree == backend.original
 
 
 @pytest.mark.parametrize(("create_mode", "expected_state"), [

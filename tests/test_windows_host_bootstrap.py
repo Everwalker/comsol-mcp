@@ -56,6 +56,25 @@ def test_token_elevation_leaf_rejects_non_dword_returned_extent(returned_extent)
     assert len(calls) == 1  # no SDK retry for a malformed returned extent
 
 
+def test_sd_relayout_helpers_and_length_model_both_measured_component_orders():
+    """The fixture's SD model is what Windows 11 26300 was measured to report."""
+    for approved in (raw_sd(False), raw_sd(True), raw_sd(True, service_sid=SERVICE_SID), raw_sd(service=True)):
+        assert ntfs_sd(approved) == approved  # the existing builder already uses the NTFS owner-first order
+        acl_first = sdk_sd(approved)
+        assert len(acl_first) == len(approved) and acl_first != approved
+        for image in (approved, acl_first):
+            buffer = C.create_string_buffer(image)
+            assert sd_length(C.addressof(buffer)) == len(image)
+            base, sd = C.addressof(buffer), b.decode_sd(image)
+            assert (sd["owner"], sd["group"], sd["aces"]) == (
+                b.decode_sd(approved)["owner"], b.decode_sd(approved)["group"], b.decode_sd(approved)["aces"])
+            assert component_sd(base + sd["offsets"][0], base + sd["offsets"][1],
+                                base + sd["offsets"][2]) == approved
+        readback = ntfs_sd(acl_first, auto_inherited=True)
+        assert b.decode_sd(readback)["offsets"] == b.decode_sd(approved)["offsets"]
+        assert struct.unpack_from("<H", readback, 2)[0] == struct.unpack_from("<H", approved, 2)[0] | 0x0400
+
+
 @pytest.mark.parametrize("level", [1, 3])
 def test_variable_token_leaf_retains_original_bounded_buffer(level):
     calls = []
@@ -88,6 +107,69 @@ def raw_sd(directory=False, *, service=False, service_sid=None, owner=b.SY, broa
     owner_raw, group_raw = b._sid_bytes(owner), b._sid_bytes(b.BA)
     return (struct.pack("<BBHIIII", 1, 0, 0x9004, 20, 20 + len(owner_raw), 0,
                         20 + len(owner_raw) + len(group_raw)) + owner_raw + group_raw + acl)
+
+
+def policy_sd(owner, group, aces, *, control=0x9004, acl_first=False):
+    """SOFTWARE_ONLY self-relative SD from an explicit ordered owner/group/ACE set."""
+    body = b''
+    for kind, flags, mask, sid in aces:
+        binary = b._sid_bytes(sid)
+        body += struct.pack('<BBHI', kind, flags, 8 + len(binary), mask) + binary
+    acl = struct.pack('<BBHHH', 2, 0, 8 + len(body), len(aces), 0) + body
+    owner, group = b._sid_bytes(owner), b._sid_bytes(group)
+    if acl_first:
+        return (struct.pack('<BBHIIII', 1, 0, control, 20 + len(acl), 20 + len(acl) + len(owner), 0, 20)
+                + acl + owner + group)
+    return (struct.pack('<BBHIIII', 1, 0, control, 20, 20 + len(owner), 0, 20 + len(owner) + len(group))
+            + owner + group + acl)
+
+
+def _relaid_sd(raw, *, acl_first):
+    """Same policy, re-laid-out the way one Windows component serializes it."""
+    sd = b.decode_sd(raw)
+    return policy_sd(sd['owner'], sd['group'], sd['aces'], control=sd['control'], acl_first=acl_first)
+
+
+def sdk_sd(raw):
+    """SOFTWARE_ONLY model of the ACL-first image the SDK string conversion emits."""
+    return _relaid_sd(raw, acl_first=True)
+
+
+def ntfs_sd(raw, *, auto_inherited=False):
+    """SOFTWARE_ONLY model of a Windows 11 26300 NTFS readback image.
+
+    GetKernelObjectSecurity reports the stored descriptor owner-first no matter
+    which layout was handed to CreateFileW/CreateDirectoryW/SetSecurityInfo, and
+    adds SE_DACL_AUTO_INHERITED once NTFS itself assigned the DACL.
+    """
+    packed = _relaid_sd(raw, acl_first=False)
+    if not auto_inherited:
+        return packed
+    return packed[:2] + struct.pack('<H', struct.unpack_from('<H', packed, 2)[0] | 0x0400) + packed[4:]
+
+
+def component_sd(owner_pointer, group_pointer, dacl_pointer):
+    """Self-relative image assembled from SetSecurityInfo component pointers."""
+    def sid(pointer):
+        head = C.string_at(pointer, 8)
+        return C.string_at(pointer, 8 + 4 * head[1])
+    head = C.string_at(dacl_pointer, 8)
+    acl = C.string_at(dacl_pointer, struct.unpack_from('<H', head, 2)[0])
+    owner, group = sid(owner_pointer), sid(group_pointer)
+    return (struct.pack('<BBHIIII', 1, 0, 0x9004, 20, 20 + len(owner), 0, 20 + len(owner) + len(group))
+            + owner + group + acl)
+
+
+def sd_length(pointer):
+    """GetSecurityDescriptorLength model: farthest component extent, layout-free."""
+    _, _, _, owner, group, sacl, dacl = struct.unpack('<BBHIIII', C.string_at(pointer, 20))
+    extent = 20
+    for offset in (owner, group):
+        if offset:
+            extent = max(extent, offset + 8 + 4 * C.string_at(pointer + offset, 8)[1])
+    if dacl:
+        extent = max(extent, dacl + struct.unpack_from('<H', C.string_at(pointer + dacl, 8), 2)[0])
+    return extent
 
 
 def python_pe(import_name=b"python312.dll"):
