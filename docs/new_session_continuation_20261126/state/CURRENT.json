@@ -5,55 +5,35 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CANDIDATE_54A651F2_ITEM1A_TARGETED_PASS_ITEM1B_PASS_MAPPING_ITEM2_PARTIAL_BLOCKED; COMSOL_MCP_212_BYTE_IDENTICAL_TO_6644DB82; WIN_63_64_MODEL_LOAD_PASS_STUDY_RUN_BLOCKED_ISOLATION_PROOF; WIN_U11_0_OF_4_BLOCKED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; T10_NATIVE_UNKNOWN_FROZEN",
+  "candidate_status": "CODE_COMMIT_35F956FC_ITEM1_WINDOWS_FIXES_AND_FULL_SUITE_16911_PASS_0_FAIL_IN_REPO_AND_16756_PASS_155_ENV_FAIL_IN_FA4F_ARCHIVE; LEDGERS_3FCC9A1E_15067_PASS_0_FAIL; WIN_192_168_100_2_MEDIUM_IL_63_64_ITEM1_24_OF_26_PASS_CONTEXT_SD_LIVE_PASS; WIN_PART_B_SCM_T037_STUDY_RUN_U11_BLOCKED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "按两篇独立验收报告（acceptance_report.md 0dda1d5cae956ef4a5fa9eec474cd03a4d053c9e1f25981db2510c6eaddc35f1 与 recheck_acceptance_report.md f5c823315091fa1d07d60664604f6d0c2c1c09a34e1db684be97ed65613d57c9）推进候选 54a651f298ce8cd43e096913c04bdccf44bb6e55；当前判定 Item 1A PASS（仅定向范围）、Item 1B PASS（仅静态映射范围）、Item 2 PARTIAL / BLOCKED、Overall DOD NOT CLOSED、actual_qualified_candidate null、REVIEW.json 仍 NOT_RUN。(1) Item 1A/1B 的收集与对账门已达标（17,139 collected / 0 collection errors；15,046 ledger checks PASS / 0 failed；3,522 个 status-shaped 字段中 0 处状态膨胀），仍需在非沙箱环境处理仓库级测试套件的剩余失败并按 F6/F7 修正归因：test_t35_py310_memory_batch2.py 的 4 MiB tracemalloc 限制实测 11,850,914 bytes（约 11.85 MB）超限，六例大行另有 8 MiB RSS 增量限制（F6，memory 测试尚未重跑）；closed-schema 未发布 witness 键导致 8 个 arm 失败（test_unit_a_node_public_api.py 7 例 + test_d2_nodegroup_remove.py 1 例）；并按 F7 把 S1 的 72 条 production/schema 与 180 条 missing-input 模块级启发式分类改为逐案 triage。不得为让旧测试变绿而削弱任何 UNKNOWN、授权、ExecutionContractError、POINT_IDENTITY_UNVERIFIED 或隔离守卫。(2) Windows 192.168.100.2：处理已证实的真实代码发现——_control_privacy.py:84 等 33 处 mkdir(mode=0o700) 产生受保护 DACL，其第三条 allow ACE 授予 SDDL trustee OW（Owner Rights，S-1-3-4），被 _host_scoped_provider._validate_windows_acl_policy 用 EqualSid 拒绝；_session_server.py:274 的私有安装依赖符号链接，非提权 Medium IL 下报 WinError 1314；_session_server.py:536 的 windows_owned_server_path_budget 未覆盖生成 OSGi 子树，实测 273/274 UTF-16 units（含 NUL）超过 260，而守卫只报 238/260。随后取得控制台提权的 ComsolMCP_* SCM 服务开通证据（真实 OpenSCManagerW(..., 3) 与 CreateServiceW 结果及 SCM security descriptor 回读）、真实签发并固定的 WindowsT037ProfileV2、经验证的 WindowsT037Observer.assess_profile 原生策略与 WFP 证明，以及 _g2_isolation.py:1013 要求的保留 Server/Worker T037 所有权链（按 F8，单有 profile 不能解锁 study.run），以此解锁 study.run，再运行 Reviewer 选定的 4 组 Windows 6.3/6.4 U11 任务族（目前 0/4）。必须保持 b63（27276/35300/8448）、D7 macOS 探针（8215/8284/8295、9223/9293/9308、10239/10308/10322）与 UNKNOWN_FROZEN 原主不被重放、接管、发信号或清理。(3) Item 3（macos-x64-6.4 Intel 分发与 Desktop 验证）按用户指示暂缓，保持 WAITING_EXTERNAL，暂缓不等于通过。(4) 上述所有必需门通过后，完成 REVIEW.json 的最终独立关闭（现为 NOT_RUN，sha256 4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad）。",
+  "next_action": "基于最新代码提交 35f956fcbe94bf56bb507f3cad2b5879528de5a2（账本同步至 3fcc9a1e0e04fc524f4e53c421d2813197d3138c）推进后续工作：(1) Item 1（仓库 Windows 缺陷与非实机全量基线）：已完成 comsol_mcp/_platform_win_fs.py（38 处 Windows mkdir mode=0o750）、_session_server.py（Medium IL NTFS junction 回退、OSGi 子树 275 路径预算 + LongPathsEnabled 检查、POSIX dir_fd 安全清理重构）、Unit-A closed witness 键、_windows_host_bootstrap.py result_from_output=True（W3-B-F1/F2）修复；仓库短 basetemp（--basetemp=/private/tmp/c2/bt6，18 字符）全量非实机回归 16,911 passed / 320 skipped / 0 failed / 0 errors（1,058 subtests），15,067 项静态账本校验 0 失败，w6 wheel 213/213 包文件逐字节一致。独立 final_audit_v4_final 使用 20 字符归档基路径（--basetemp=/private/tmp/c2/fa4f 且无 .git）测得 16,756 passed / 155 failed（154 项 W21 261>260 环境路径超限 + 1 项缺 .git 历史），因此严格按其命令计为 FAIL；另 W5/W6 后 _remove_private_tree_by_path 尚未在 Windows 实机复跑。(2) Item 2（Windows 192.168.100.2）：Part A（Medium IL 6.3.0/290 与 6.4.0/293 上 prepare_home、22/21 junction、javac、model.load、dataset.list、study.list、OSGi 275 + LongPathsEnabled=true）在候选 wheel 924db1c4 上达成 24/26，W4 wheel 33c74ccc 实机验证 _Windows.context()/.sd() 通过（无 HANDLE_UNKNOWN）。Part B（Bootstrap.apply、ComsolMCP_* SCM 服务、T037 隔离、study.run、U11）仍 BLOCKED：需解决 W3-B-F3（_planned_sd owner-first 对比真实 SDK DACL-first 字节序冲突，触发 CONFIG_SD）、W3-B-GAP-1（descriptor_hex 拒绝 $bootstrap 槽位）、W3-B-GAP-2（TrustedInstaller 与 _TCB 文件所有权冲突）、W3-B-LABEL（缺失显式完整性标签 ACE）、W3-B-SD-CONTROL（0x9004 对比 0x9404）以及 Windows 11 26300 内建 AppContainerLoopback（UINT64_MAX）阻断宿主回环问题。(3) Item 3（macos-x64-6.4）按用户要求暂缓，保持 WAITING_EXTERNAL（暂缓不等于通过）。(4) 总体 DOD：NOT_CLOSED，actual_qualified_candidate 保持 null，REVIEW.json 保持 NOT_RUN；继续严禁触碰 b63（27276/35300/8448）、D7 探针、UNKNOWN_FROZEN 及任何证书/凭据。",
   "independent_review": {
-    "status": "COMPLETED_TWO_INDEPENDENT_REVIEWS_OVERALL_DOD_NOT_CLOSED",
+    "status": "COMPLETED_FINAL_AUDIT_V4_FINAL_OVERALL_DOD_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "independent Codex reviewer requested as gpt-6.1-terra with reasoning_effort=max; the runtime exposes no independent attestation of the main reviewer model or effective reasoning level, so both are UNKNOWN. The reviewer's two bounded mechanical assistants were requested as omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S at max and each reported that identity, but effective backend and reasoning level are UNKNOWN.",
+    "reviewer_tool": "independent Codex reviewer requested as gpt-6.1-terra with reasoning_effort=max; actual served model and effective reasoning level are UNKNOWN (not independently attested by runtime). Two read-only side tasks inside final_audit_v4_final were requested with omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S and reasoning_effort=max (actual served model/effort UNKNOWN).",
     "review_date_local": "2026-12-06",
-    "evaluated_commit": "54a651f298ce8cd43e096913c04bdccf44bb6e55",
-    "first_review_evaluated_commit": "c3b2ab7e961e323b5a18908ee808c720d0032a71",
+    "evaluated_commit": "35f956fcbe94bf56bb507f3cad2b5879528de5a2",
+    "ledger_head_commit": "3fcc9a1e0e04fc524f4e53c421d2813197d3138c",
     "actual_candidate": null,
     "reports": [
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v2/acceptance_report.md sha256=0dda1d5cae956ef4a5fa9eec474cd03a4d053c9e1f25981db2510c6eaddc35f1 (first independent acceptance review against c3b2ab7e; findings F1-F7)",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v2/recheck_acceptance_report.md sha256=f5c823315091fa1d07d60664604f6d0c2c1c09a34e1db684be97ed65613d57c9 (targeted re-review of F1-F5 against 54a651f2, adding finding F8)"
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v4_final/acceptance_report.md sha256=3b46ca30259f1332ce3b4da1c502a56045a2883704b3b3c29ccb0cfea0d5a3b4",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v3_r2/scopeB_review.md sha256=bc15c8d22b264bd79edc1ce1f33c4284bf06c7b6bb2024c1593b848876bb4edd",
+      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v3_r2/scopeC_evidence_review.md sha256=1cad8f9bc3841eebd21a01acd3a83ef6419f49b20d55aefca4fc3fdcbab61d3a"
     ],
     "verdicts": [
-      "Item 1A (collection and F1/F2 test repairs): PASS (targeted scope only). 17,139 collected with 0 collection errors; the three previously suppressed independent controls now PASS and the R6H missing-input skip is checkout-relative. The constrained repository-wide failures recorded on c3b2ab7e were not rerun or resolved by the recheck.",
-      "Item 1B (coverage, provenance and revision-gate reconciliation): PASS (static mapping scope only). 15,046 verifier checks passed with 0 failed against 54a651f2 with the ledgers bound to 337d754d. Not product, native or U01-U12 acceptance.",
-      "Item 2 (Windows SCM V4 and native 6.3/6.4): PARTIAL / BLOCKED. Recorded LocalSystem scheduled-task sessions reached model.load; actual SCM service provisioning and MCP study.run remain blocked or unverified.",
-      "Overall DOD / protocol closure: NOT CLOSED. Windows isolation evidence and all four reviewer-selected Windows U11 combinations remain open.",
-      "actual_qualified_candidate: null. REVIEW.json: NOT_RUN (unchanged from c3b2ab7e, sha256 4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad, no reviewer identity, zero findings).",
-      "The first review against c3b2ab7e held Item 1A at CHANGES_REQUIRED with findings F1-F7; the recheck resolved F1 and F2 within the targeted scope and corrected F3-F5, and raised F8."
+      "Item 1 (final_audit_v4_final specified command): FAIL under exact 20-char basetemp / gitless archive invocation (16,756 passed, 155 failed [154 W21 261>260 path-budget + 1 missing-.git historical rev-parse], 320 skipped, 0 errors); dev run in git checkout with 18-char basetemp /private/tmp/c2/bt6 recorded 16,911 passed, 320 skipped, 0 failed, 0 errors (1,058 subtests); static ledger checks 15,067 passed / 0 failed; W6 wheel 213/213 parity PASS.",
+      "Item 2 (Live Windows 192.168.100.2, historical Scope C receipts): PARTIAL / BLOCKED. Part A Item 1 Medium-IL 6.3.0/290 & 6.4.0/293 on wheel 924db1c4 reached 24/26 stages; W3-B-F1/F2 live context()/sd() passed on wheel 33c74ccc; Bootstrap.apply, ComsolMCP_* SCM provisioning, T037 isolation, study.run and U11 remain BLOCKED.",
+      "Item 3 (macos-x64-6.4): WAITING_EXTERNAL (deferred != pass).",
+      "Overall DOD: NOT_CLOSED; actual_qualified_candidate: null; REVIEW.json: NOT_RUN (4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad)."
     ],
-    "review_junit_sha256": {
-      "targeted_s1.xml": "e6f184662b6ced4f1ca963c79d45a6c66dd2e316c7f932395461013c483d165f",
-      "targeted_retry.xml": "3832c54c25bf35b45a1461ce65d89c4c0b495119ba5068d1da8a011799075ea1",
-      "w21_short.xml": "55a6d93df471d585061e02fad12a04ac692a777c36e48b486b0c79e7759ed5f4",
-      "repo_tests_v2.xml": "c014dcd236ae9f2598ccd9d83ed13a6a6ac34f0e9f601f1552a16a4a113115af",
-      "f1_f2_recheck.xml": "3a7b05ac532b4584603905863cc6c9e8f755245fd0a3166516622403fac3e91d",
-      "f1_f2_targeted_recheck.xml": "aef5f57bfa03c9b1a49ffde2e4855fd7f7b2b46af6730be82ca42e250507136d"
-    },
     "ledgers_verified_by_review": {
-      "GENERAL_COVERAGE_U01_U12.json": "8840f090fe5b39001ebbb495c37cf5cb786b7bf8ff8b127f7f5b50abb5b15ce5",
-      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "e68d76e3cb67d1a0b93f82fa5cee32ec87169a49b0fe0ca4fd0a6a5c220b53bf",
-      "REVISION_GATES_R38_R47.json": "bcc7e6481650d46c404853c2ae4a76092defff65dfdbd35e331e1f3d7fbc426a",
-      "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad",
-      "note": "All four values were recomputed read-only on 2026-12-06 in this checkout at HEAD 54a651f2 and match the hashes recorded in recheck_acceptance_report.md."
-    },
-    "honest_caveats": [
-      "F6 retained: test_t35_py310_memory_batch2.py records a tracemalloc peak of about 11,850,914 bytes against a 4 MiB limit, and six large-row cases also carry an 8 MiB RSS-delta limit. S1's machine-dependent framing is not established, the test file and package did not change in this candidate, and the memory tests were NOT rerun in the recheck.",
-      "F7 retained: S1's cause-group script concatenates failure messages per module and assigns the whole module to the first matching regular expression, so the 72 production/schema and 180 missing-input totals are triage groupings, not proven per-failure root causes. The exact JUnit counts stay valid.",
-      "F8 raised and wording corrected: issuance and pinning of a WindowsT037ProfileV2 does not by itself unblock study.run. WindowsT037Observer.assess_profile still returns UNVERIFIED for the V2 path, _require_t037_policy refuses profile-bound session start/connect on that basis, and the isolation route additionally needs the retained Server/Worker ownership plus shared API, factory, Job and profile chain.",
-      "Sandbox and snapshot limits: both reviews used a guard plus sandbox policy that denies protected-path access, writes outside allowed roots, unrelated process inspection or signals, and COMSOL launcher execution, so the runs are not an unrestricted full-suite equivalent. The first snapshot excluded 21 protected-name entries (22,568/22,568 names matched); the recheck snapshot additionally excluded 25 tracked symlinks and matched 22,543 remaining regular-file names.",
-      "Model and reasoning-effort attestation is UNKNOWN for the main reviewer and for the bounded assistants. The OpenViking Rule search tool was not registered in that runtime, so the Rule search check is UNAVAILABLE, not evidence that no rules exist. Regeneration of the S2 ledgers by the reviewers was NOT RUN.",
-      "Windows conclusions rest on reviewed receipts; the recheck performed no new Windows run, SCM provisioning, COMSOL solve or PID inspection."
-    ],
-    "report_hash_drift_note": "recheck_acceptance_report.md pins the Windows live report at d6442cc8f759d17ba2bcfb52205a73a5cef15b92baaf6721e200c77dc3fe7aeb and the S3 report at d9cfdf79c2f5accba527b120ee27efd0ff49d7729e5d60ab35dd63aaf0d2218a; those are pre-F8 values. After the F8 wording correction the same two files hash to 4e4276cd00df19d27081ba6cd4ba1769362d7aa5a908e0d37b2bc390b6168a9f and 09c44467da23cbc86e4d888c8817ae7b218df7e768c027f14a43a38a696b5fa1, recomputed read-only with shasum -a 256 on 2026-12-06. The pre-F8 values stay correct for the content that review actually read; the post-F8 values are the current ones.",
-    "independent_review_scope_note": "Neither review modified the original continuation repository; both read it read-only with git --no-optional-locks and materialized git archive snapshots. Package identity was re-confirmed here independently: the comsol_mcp subtree is b17c9009423c1561e6819d2583f486773fa960c6 with 212 regular files at 6644db82, c3b2ab7e, 337d754d and 54a651f2. No protected file (licenseinfo, lic, key, p12, pfx, pem or credential-named) was opened, hashed or copied in either review or in this state update. Neither review establishes U01-U12 product acceptance, Windows native acceptance or U11 closure."
+      "GENERAL_COVERAGE_U01_U12.json": "ffc7ebe12700b145bcc2d4fb0a87fe990c7922b54d76aa40d7a077a30692fdc0",
+      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "ed28749b1c57182bd8fd813c2744c6475ad6a0f7790e519d561e9eaac6677167",
+      "REVISION_GATES_R38_R47.json": "70fd91a780ed33d3416935919385dc6a21ba67e662e546588c8f5fe82cecab66",
+      "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+    }
   },
   "baseline_parent_counts": {
     "DONE": 6,
@@ -2214,6 +2194,54 @@
         "isolation": "Neither review modified the continuation repository; both read it read-only and built git archive snapshots with protected-name exclusions applied before archiving (21 entries in the first snapshot, 21 entries plus 25 tracked symlinks in the recheck). Guard and sandbox policy denied protected-path access, out-of-root writes, unrelated process inspection or signals, and COMSOL launcher execution, so neither run is an unrestricted full-suite equivalent. No new Windows run, SCM provisioning, COMSOL solve or b63 PID inspection was performed by either review."
       },
       "remaining": "This entry does not qualify a candidate. actual_qualified_candidate stays null and global_status stays ACTIVE_NOT_COMPLETE. All 79 task statuses, all 11 target_checks and the held_out_matrix stay as recorded: T10 native stays BLOCKED with UNKNOWN_FROZEN preserved, windows-x64-6.3 and windows-x64-6.4 target_checks stay TODO / BLOCKED and are never promoted to DONE, macos-x64-6.4 stays WAITING_EXTERNAL with Item 3 deferred by the user, and REVIEW.json stays NOT_RUN until a final independent closure is earned. Open work is the non-sandbox repository-suite failures with F6/F7-corrected attribution, the three Windows code findings (the 0700 mkdir Owner Rights refusal, the symlink privilege dependency, and the generated OSGi path over 260 units), console-elevated SCM service provisioning with actual OpenSCManagerW/CreateServiceW receipts and security-descriptor readback, the T037 profile plus assess_profile/WFP attestation and retained Server/Worker ownership chain that study.run requires, and the 0/4 Windows U11 families. The preserved b63 PIDs 27276/35300/8448, the three D7 macOS probe PID groups (8215/8284/8295, 9223/9293/9308, 10239/10308/10322) and every historical UNKNOWN_FROZEN owner and refusal fence must not be replayed, taken over, signalled or cleaned."
+    },
+    {
+      "id": "20261206-v56-item1-fixes-w3-w6-and-final-audit-v4",
+      "scope": "Checklist Items 1 & 2 implementation, W3-B-F1/F2 handle-adoption fix, W5/W6 _remove_private_tree alias/dir_fd hardening, ledger rebinds, live 192.168.100.2 verification, and independent gpt-6.1-terra audit (v3/v3_r2/v4/v4_final). Item 3 stays deferred WAITING_EXTERNAL.",
+      "commits": {
+        "d125149ea2646ad2b385d93e4cd1405d9cd3c821": "fix(windows,tests): resolve Item 1 Windows defects, G1 bootstrap slot, and full-suite baseline (76 files, +1821/-243).",
+        "c41dd3c74d598f897dd5ba90acea127aa089bba8": "docs(ledgers): rebind ledgers and strengthen roster tracking for d125149e (15,431 checks PASS).",
+        "a1aead1a03cc4cec9a0af2234568a3dd3abc6498": "fix(windows): pass result_from_output=True on _Handle slot adoptions (W3-B-F1/F2) and add 22 real-_Windows tests (+269/-2 across 2 files).",
+        "0608bc2197360719ea2d7333e1ec0a3e640d5a49": "docs(ledgers): rebind ledgers to a1aead1a (15,072 checks PASS).",
+        "eab9ef2f0422db1491c095822cdc37efb9b285d0": "fix(windows): harden _remove_private_tree root and directory alias checks (+379/-29 across 2 files).",
+        "b2d0ce98d07faec64dcd01c6ee77d43d91c76be7": "docs(ledgers): rebind ledgers to eab9ef2f (15,067 checks PASS).",
+        "35f956fcbe94bf56bb507f3cad2b5879528de5a2": "fix(windows): pin _remove_private_tree POSIX traversal to dir_fd descriptors (+280/-33 across 2 files).",
+        "3fcc9a1e0e04fc524f4e53c421d2813197d3138c": "docs(ledgers): rebind ledgers to 35f956fc (15,067 checks PASS)."
+      },
+      "software_verification": {
+        "w6_full_suite_short_basetemp": {
+          "xml": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w6_dirfd/full_suite_short.xml",
+          "command_context": "git checkout at 35f956fc, --basetemp=/private/tmp/c2/bt6 (18 chars), TMPDIR=/private/tmp/cmcp_w2/tmp, -m 'not comsol_server'",
+          "result": "16911 passed, 320 skipped, 0 failed, 0 errors, 1058 subtests passed (tests=18289, time=1800.586s)"
+        },
+        "final_audit_v4_final_suite": {
+          "xml": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_v4_final/full_suite.xml",
+          "xml_sha256": "9735a7fc7074b6492609ae8e61502f9b96b1647aee3ed591baeb3ca7d5a3e770",
+          "command_context": "git archive workspace at 3fcc9a1e (no .git), --basetemp=/private/tmp/c2/fa4f (20 chars), -m 'not comsol_server'",
+          "result": "16756 passed, 155 failed (154 W21 261>260 path-budget + 1 test_operation_store_migrations git rev-parse), 320 skipped, 0 errors, 1058 subtests passed (tests=18289, time=1784.433s)"
+        },
+        "w6_wheel_parity": {
+          "path": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/wheelhouse/w6/comsol_mcp-0.1.16-py3-none-any.whl",
+          "sha256": "5c9053b8443cfbe7de5ae18932efa3ab2a1be93008d51e8a998747dc8ff13b6b",
+          "parity": "213/213 package files byte-identical to workspace/comsol_mcp/**"
+        },
+        "ledgers_verified": "15067 checks_passed, 0 failure_count, 0 worktree_hash_mismatch_count against 35f956fc"
+      },
+      "windows_192_168_100_2_receipts": {
+        "w3_win_part_a_wheel": "924db1c4607062bd95d7af6463b598141153708d4163f10e1bda9ecc1585d80d",
+        "w4_win_bootstrap_wheel": "33c74cccf68c5cb2543ee4f8ff2809c9e39f0cd0c46d2d946a29c288bc8b426c",
+        "observed_pass_part_a": [
+          "Medium IL (S-1-16-8192) on COMSOL 6.3.0/290 & 6.4.0/293 without icacls on control-private: 24/26 stages PASS per receipt (prepare_home without S-1-3-4/OW, 22/21 NTFS junctions bypassing WinError 1314, javac 21.0.11 compile, model.load, dataset.list, study.list, osgi_preferences_subtree_estimated_units_with_nul=275, windows_long_paths_enabled=true, clean shutdown owned_survivor=0).",
+          "Live _Windows.context() and _Windows.sd() PASS on 33c74ccc resolving W3-B-F1 & W3-B-F2 (no HANDLE_UNKNOWN); Bootstrap.prepare() now advances cleanly past SD allocation to CONFIG_SD."
+        ],
+        "blocked_part_b": [
+          "study.run refused ISOLATION_PROOF_REQUIRED on 6.3 & 6.4; U11 0/4 qualified; Bootstrap.apply / ComsolMCP_* SCM provisioning NOT achieved (G4 exited 1066/1 and rolled back cleanly).",
+          "Documented blockers: W3-B-F3 (_planned_sd owner-first offsets [20,32,48] vs SDK DACL-first [72,84,20] causing CONFIG_SD), W3-B-GAP-1 ($bootstrap slot rejection), W3-B-GAP-2 (TrustedInstaller vs _TCB file ownership), W3-B-LABEL (missing explicit NO_WRITE_UP ACEs), W3-B-SD-CONTROL (0x9004 vs 0x9404), and AppContainerLoopback (UINT64_MAX built-in block without CheckNetIsolation).",
+          "Post-W5/W6 _remove_private_tree_by_path has not yet been re-executed on live Windows; host path-based Windows TOCTOU remains acknowledged by design where O_NOFOLLOW/O_DIRECTORY are absent."
+        ],
+        "preservation": "Windows b63 (PIDs 27276/35300/8448), C:\\v54*, and WFP baseline preserved untouched; all v56/w4 temp artifacts deleted."
+      },
+      "remaining": "DO NOT claim UNIVERSAL_CORE_VERIFIED_SCOPED, study.run/U11 PASS, or Item 3 completion. actual_qualified_candidate stays null, global_status stays ACTIVE_NOT_COMPLETE, REVIEW.json stays NOT_RUN."
     }
   ]
 }
