@@ -476,6 +476,10 @@ def _binding(fn):
     return (getattr(fn, "__self__", None), getattr(fn, "__func__", fn))
 
 
+# Records an argument slot that held bulk output storage the holder no longer keeps.
+_RELEASED_OUTPUT_STORAGE = "RELEASED_OUTPUT_STORAGE"
+
+
 class _Call:
     """Held before dispatch, including original function, args and output storage."""
     def __init__(self, owner, name, fn, args, mode, outputs=()):
@@ -535,6 +539,29 @@ class _Call:
         except BaseException:
             self.state = "UNKNOWN"
             raise
+
+    def release_buffers(self):
+        """Forget the declared output storage, but only on a terminal outcome.
+
+        Bulk transient I/O scratch (64 KiB read/write/final path/security
+        descriptor/SCM/token buffers) is the only caller that opts in, so a full
+        COMSOL-tree install no longer pins one scratch buffer per SDK call. Only the
+        objects this call declared as its own output storage are dropped; the
+        argument tuple keeps its arity, so the recorded handle/int/byref arguments
+        stay inspectable and an emptied slot is marked instead of silently shifted.
+        The outcome is already final at SUCCEEDED or KNOWN_FAILURE, and the caller
+        still holds its own reference to any storage it has not finished copying out.
+        A call that is still INVOKING or UNKNOWN keeps its complete original args and
+        outputs, which is the fail-closed record an unresolved native transfer
+        requires.
+        """
+        if self.state not in {"SUCCEEDED", "KNOWN_FAILURE"}:
+            return
+        declared = self.outputs
+        self.args = tuple(_RELEASED_OUTPUT_STORAGE
+                          if any(value is output for output in declared) else value
+                          for value in self.args)
+        self.outputs = ()
 
 
 class _Handle:
@@ -639,9 +666,19 @@ class _Owner:
         if self._uncertain_handles:
             fail("HANDLE_UNKNOWN", "original handle acquisition/registration remains unknown")
 
-    def call(self, name, args, mode="BOOL", outputs=()):
+    def call(self, name, args, mode="BOOL", outputs=(), release_buffers_on_terminal=False):
         self.check()
-        return _Call(self, name, self.api.function(name), args, mode, outputs).run()
+        call = _Call(self, name, self.api.function(name), args, mode, outputs)
+        if not release_buffers_on_terminal:
+            # Default: the holder keeps every original argument and output object
+            # for the whole installer lifetime, exactly as before.
+            return call.run()
+        try:
+            return call.run()
+        finally:
+            # Bulk scratch only: the outcome is already SUCCEEDED/KNOWN_FAILURE or
+            # else UNKNOWN/INVOKING, and release_buffers() keeps the latter intact.
+            call.release_buffers()
 
     def acquire(self, name, args, closer, parent=None, keepalive=()):
         self.check()
@@ -1882,7 +1919,7 @@ class _Windows:
         args = (handle.arg(), buffer, len(buffer), C.byref(needed))
         if level is not None:
             args = (handle.arg(), level, buffer, len(buffer), C.byref(needed))
-        self.owner.call(name, args, outputs=(buffer, needed))
+        self.owner.call(name, args, outputs=(buffer, needed), release_buffers_on_terminal=True)
         if not 4 <= needed.value <= len(buffer):
             fail("SDK_BOUNDS", "SCM output size outside original fixed buffer")
         return buffer, needed.value
@@ -1891,7 +1928,8 @@ class _Windows:
         limit = MAX_SCM_BUFFER if service else MAX_SD
         buffer, needed = C.create_string_buffer(limit), DWORD()
         fn = "QueryServiceObjectSecurity" if service else "GetKernelObjectSecurity"
-        self.owner.call(fn, (handle.arg(), 7, buffer, limit, C.byref(needed)), outputs=(buffer, needed))
+        self.owner.call(fn, (handle.arg(), 7, buffer, limit, C.byref(needed)),
+                        outputs=(buffer, needed), release_buffers_on_terminal=True)
         if not 20 <= needed.value <= limit:
             fail("SD_BOUNDS", "actual serialized SD size exceeds output storage")
         raw = bytes(buffer.raw[:needed.value])
@@ -1952,7 +1990,7 @@ class _Windows:
         buffer, needed, count = C.create_string_buffer(MAX_SCM_BUFFER), DWORD(), DWORD()
         self.owner.call("EnumDependentServicesW",
             (handle.arg(), 3, buffer, len(buffer), C.byref(needed), C.byref(count)),
-            outputs=(buffer, needed, count))
+            outputs=(buffer, needed, count), release_buffers_on_terminal=True)
         # On success pcbBytesNeeded may be zero; returned structures and all
         # pointed-to names must still fit the original fixed buffer.
         if needed.value > len(buffer) or count.value > 64 or count.value * C.sizeof(_Dependent) > len(buffer):
@@ -2116,13 +2154,14 @@ class _Windows:
             count = DWORD()
             requested = min(len(buffer), size - consumed)
             self.owner.call("ReadFile", (handle.arg(), buffer, requested, C.byref(count), None),
-                            outputs=(buffer, count))
+                            outputs=(buffer, count), release_buffers_on_terminal=True)
             if not 0 < count.value <= requested:
                 fail("FILE_BOUNDS", "short/oversized native file read")
             consumed += count.value
             yield bytes(buffer.raw[:count.value])
         count = DWORD()
-        self.owner.call("ReadFile", (handle.arg(), buffer, 1, C.byref(count), None), outputs=(buffer, count))
+        self.owner.call("ReadFile", (handle.arg(), buffer, 1, C.byref(count), None),
+                        outputs=(buffer, count), release_buffers_on_terminal=True)
         if count.value != 0:
             fail("FILE_DRIFT", "actual file exceeds pinned length")
 
@@ -2156,7 +2195,7 @@ class _Windows:
         final = C.create_unicode_buffer(32768)
         # Return is a character count (zero failure), never a BOOL conversion.
         length = self.owner.call("GetFinalPathNameByHandleW", (handle.arg(), final, len(final), 0),
-                                 "COUNT", outputs=(final,))
+                                 "COUNT", outputs=(final,), release_buffers_on_terminal=True)
         if not 0 < length < len(final):
             fail("FILE_PATH", "actual final path exceeds buffer")
         actual = final.value
@@ -2211,7 +2250,8 @@ class _Windows:
             while consumed < len(block):
                 count = DWORD()
                 self.owner.call("WriteFile", (handle.arg(), HANDLE(C.addressof(buffer) + consumed),
-                    len(block) - consumed, C.byref(count), None), outputs=(buffer, count))
+                    len(block) - consumed, C.byref(count), None),
+                    outputs=(buffer, count), release_buffers_on_terminal=True)
                 if not 0 < count.value <= len(block) - consumed:
                     fail("FILE_WRITE_UNKNOWN", "write count invalid after native write")
                 consumed += count.value
@@ -2262,7 +2302,7 @@ class _Windows:
         size = C.sizeof(DWORD) if level == 20 else 65536
         buffer, needed = C.create_string_buffer(size), DWORD()
         self.owner.call("GetTokenInformation", (token.arg(), level, buffer, len(buffer), C.byref(needed)),
-                        outputs=(buffer, needed))
+                        outputs=(buffer, needed), release_buffers_on_terminal=True)
         if not 4 <= needed.value <= len(buffer):
             fail("TOKEN_BOUNDS", "native token output exceeds bound")
         return buffer, needed.value

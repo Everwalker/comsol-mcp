@@ -1,12 +1,14 @@
 """SOFTWARE_ONLY closed prepared-launch plan and normal-producer fixtures."""
 import copy
 import ctypes as C
+import gc
 import hashlib
 import json
 from dataclasses import replace
 import ntpath
 import shutil
 import subprocess
+import weakref
 from pathlib import Path, PureWindowsPath
 from types import MappingProxyType, MethodType, SimpleNamespace as NS
 
@@ -20,7 +22,7 @@ from comsol_mcp import _windows_t037 as t037
 from comsol_mcp import _windows_worker_bootstrap as prepared
 from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._session_server import OwnedServerError, ServerDirectories, prepare_prepared_t037_installation
-from tests.test_windows_host_bootstrap import intent_doc
+from tests.test_windows_host_bootstrap import intent_doc, retained_bulk_scratch
 from tests.test_windows_scm_config_materialization import (
     ConfigWindows, HOST as SCM_HOST, SERVICE_SID, fixture as v2_config_fixture, recipe_doc,
     tamper_sd, Windows11ConfigWindows,
@@ -1351,3 +1353,68 @@ def test_v3_handoff_compares_the_manifest_once_per_pass_not_once_per_node(monkey
     assert len(backend.calls) - calls <= 80 * len(nodes)
     original.restore()
     assert backend.tree == backend.original
+
+
+# Bulk ctypes scratch is transient, so every holder below must pin zero bytes once
+# its SDK call reached SUCCEEDED or KNOWN_FAILURE. That covers both release paths:
+# _Owner.call(release_buffers_on_terminal=True) in _windows_host_bootstrap.py and
+# the explicit call.release_buffers() in _windows_scm_config_native.py, which builds
+# its own GetKernelObjectSecurity _Call records for the per-node LABEL reads and
+# shares one generated-content buffer between its WriteFile and FlushFileBuffers
+# records. The only bulk scratch this lifecycle may still hold is the one-shot pair
+# of system root-path reads, which stay pinned by design.
+ZERO_BULK_HOLDERS = ("ReadFile", "WriteFile", "FlushFileBuffers", "GetFinalPathNameByHandleW",
+                     "GetKernelObjectSecurity", "QueryServiceObjectSecurity",
+                     "QueryServiceConfig", "EnumDependentServicesW", "GetTokenInformation")
+SYSTEM_ROOT_BULK_HOLDERS = frozenset({"GetSystemWindowsDirectoryW", "GetSystemDirectoryW"})
+
+
+def pinned_bulk_bytes(rows, name_prefix):
+    """Total bulk scratch still pinned by one holder family in this fixture."""
+    return sum(total for name, _state, total in rows if name.startswith(name_prefix))
+
+
+def test_v3_full_lifecycle_pins_no_bulk_bootstrap_scratch_on_the_original_owner(monkeypatch):
+    """apply -> handoff_runtime -> restore frees every 64 KiB copy buffer it read."""
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    # The fake backend's own read() allocates nothing, so drive the production bulk
+    # copy helper across the installed tree on this same owner; otherwise the
+    # retention claim below would be vacuous.
+    node = max((n for n in original.nodes.values() if not n.image.directory),
+               key=lambda n: n.image.size)
+    live = node.handle if not node.handle.closed else node.runtime_handle
+    assert node.image.size > 65536 and not live.closed  # the copy spans two 64 KiB blocks
+    scratch, position = [], [0]
+
+    def read(arg, buffer, capacity, output, overlapped):
+        data = backend.tree[node.path]["data"]
+        block = data[position[0]:position[0] + capacity]
+        C.memmove(buffer, block, len(block))
+        C.cast(output, C.POINTER(b.DWORD))[0] = b.DWORD(len(block))
+        position[0] += len(block)
+        scratch.append(weakref.ref(buffer))
+        return 1
+
+    backend.sdk["SetFilePointerEx"] = lambda arg, distance, new_position, method: 1
+    backend.sdk["ReadFile"] = read
+    assert b"".join(b._Windows._read_blocks(backend, live, node.image.size)) == \
+        backend.tree[node.path]["data"]
+    # One shared 64 KiB buffer serves every block plus the EOF probe, and each
+    # terminal ReadFile call already let go of it.
+    assert len(scratch) >= 2 and all(reference() is None for reference in scratch)
+    original.handoff_runtime()
+    assert original.restore()["state"] == "RESTORED"
+    gc.collect()
+    assert all(reference() is None for reference in scratch)
+    reads = [call for call in backend.owner.calls if call.name == "ReadFile"]
+    assert reads and all(call.state == "SUCCEEDED" and call.outputs == ()
+                         and not any(isinstance(value, C.Array) for value in call.args)
+                         for call in reads)
+    used = {call.name for call in backend.owner.calls}
+    assert {"ReadFile", "WriteFile", "FlushFileBuffers",
+            "GetKernelObjectSecurity"} <= used  # the zero rows below are exercised
+    rows = retained_bulk_scratch(backend.owner)
+    assert all(pinned_bulk_bytes(rows, prefix) == 0 for prefix in ZERO_BULK_HOLDERS)
+    assert {name for name, _state, _total in rows} == SYSTEM_ROOT_BULK_HOLDERS
+    assert len(rows) == 2 and all(row[1] == "SUCCEEDED" for row in rows)

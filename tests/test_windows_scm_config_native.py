@@ -3,6 +3,7 @@ import ctypes as C
 import copy
 import gc
 import struct
+import weakref
 from types import MethodType
 
 import pytest
@@ -11,7 +12,7 @@ from comsol_mcp import _windows_host_bootstrap as b
 from comsol_mcp import _windows_scm_config_native as n
 from comsol_mcp import _windows_scm_config_materialization as m
 from tests.test_windows_scm_config_materialization import fixture, installed, no_native
-from tests.test_windows_host_bootstrap import raw_sd
+from tests.test_windows_host_bootstrap import raw_sd, retained_bulk_scratch
 
 
 @pytest.mark.parametrize('rid,mask', [(0x2000,1),(0x3000,3),(0x4000,7)])
@@ -46,6 +47,91 @@ def test_bounded_label_readback_refuses_bad_or_nonexplicit_layout(damage):
     elif damage=='duplicate':
         raw+=raw[28:48];struct.pack_into('<H',raw,22,48);struct.pack_into('<H',raw,24,2)
     with pytest.raises(Exception):n.explicit_label(bytes(raw))
+
+
+def _witnessed_label_reads(backend):
+    """Track every LABEL scratch object the original SDK leaf is handed.
+
+    The companion caches the SDK object it sees at prepare time, so the leaf is
+    wrapped before prepare and the original-binding identity checks still pass.
+    """
+    leaf = backend.sdk['GetKernelObjectSecurity']
+    witnessed = []
+
+    def witnessed_leaf(arg, flags, buffer, size, needed):
+        witnessed.append(weakref.ref(buffer))
+        return leaf(arg, flags, buffer, size, needed)
+
+    backend.sdk['GetKernelObjectSecurity'] = witnessed_leaf
+    return witnessed
+
+
+def test_terminal_label_read_releases_its_bounded_scratch_and_marks_emptied_slots():
+    """A LABEL read is one 64 KiB buffer per node per pass; it must not stay pinned."""
+    original, backend, _ = fixture(prepared=False)
+    witnessed = _witnessed_label_reads(backend)
+    original.prepare()
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    companion = original._configuration.native
+    node = original.nodes[m.CONFIG_PATHS[0]]
+    before = len(original.owner.calls)
+    assert companion.read_label(node.handle) == node.label
+    calls = original.owner.calls[before:]
+    assert len(calls) == 1 and calls[0].name == 'GetKernelObjectSecurity'
+    call = calls[0]
+    assert call.state == 'SUCCEEDED' and call.outputs == ()
+    # Arity survives; only the declared output-storage slots are marked empty.
+    assert len(call.args) == 5 and call.args[2] is b._RELEASED_OUTPUT_STORAGE
+    assert call.args[1] == n.LABEL_SECURITY_INFORMATION and call.args[3] == b.MAX_SD
+    gc.collect()
+    assert len(witnessed) >= 4 and all(reference() is None for reference in witnessed)
+    assert retained_bulk_scratch(original.owner) == []
+    original.restore()
+
+
+def test_unknown_label_read_keeps_original_args_outputs_and_blocks_the_owner():
+    """An unreturned transfer keeps the fail-closed record; nothing is emptied early."""
+    original, backend, _ = installed()
+    companion = original._configuration.native
+    node = original.nodes[m.CONFIG_PATHS[0]]
+    backend.faults['LABEL_READ'] = 'raise'
+    before = len(original.owner.calls)
+    with pytest.raises(OSError):
+        companion.read_label(node.handle)
+    calls = original.owner.calls[before:]
+    assert len(calls) == 1 and calls[0].state == 'UNKNOWN'
+    call = calls[0]
+    assert len(call.outputs) == 2 and C.sizeof(call.outputs[0]) == b.MAX_SD
+    assert len(call.args) == 5 and call.args[2] is call.outputs[0]
+    gc.collect()
+    assert retained_bulk_scratch(original.owner) == [('GetKernelObjectSecurity', 'UNKNOWN', b.MAX_SD)]
+    with pytest.raises(b.BootstrapError) as error:
+        companion.read_label(node.handle)
+    assert error.value.code == 'SDK_UNKNOWN'
+    assert len(original.owner.calls) == before + 1
+    assert retained_bulk_scratch(original.owner) == [('GetKernelObjectSecurity', 'UNKNOWN', b.MAX_SD)]
+
+
+@pytest.mark.parametrize('stage,sdk_leaf', [('CONFIG_WRITE', 'WriteFile'), ('CONFIG_FLUSH', 'FlushFileBuffers')])
+def test_generated_config_write_releases_scratch_only_on_a_terminal_transfer(stage, sdk_leaf):
+    """The generated-content buffer is shared by the write and flush holders."""
+    original, backend, _ = fixture()
+    backend.faults[stage] = 'raise'
+    with pytest.raises(b.BootstrapError):
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert original.state == 'UNKNOWN'
+    content = original._configuration.resolved.files[0][1]
+    failed = [call for call in original.owner.calls if call.state == 'UNKNOWN' and call.name == sdk_leaf]
+    assert len(failed) == 1
+    assert isinstance(failed[0].outputs[0], C.Array)
+    assert C.sizeof(failed[0].outputs[0]) == len(content)
+    assert len(failed[0].args) == (5 if sdk_leaf == 'WriteFile' else 1)
+    assert b._RELEASED_OUTPUT_STORAGE not in failed[0].args
+    returned = [call for call in original.owner.calls
+                if call.name in ('WriteFile', 'FlushFileBuffers') and call.state != 'UNKNOWN']
+    assert returned and all(call.outputs == () and call.args
+                            and b._RELEASED_OUTPUT_STORAGE not in call.outputs for call in returned)
+    assert retained_bulk_scratch(original.owner) == [(sdk_leaf, 'UNKNOWN', len(content))]
 
 
 def test_original_setter_keeps_whole_buffer_original_arguments_and_output_after_gc():

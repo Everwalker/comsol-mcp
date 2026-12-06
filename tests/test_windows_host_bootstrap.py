@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import copy
 import ctypes as C
+import gc
 import io
 import json
 import ntpath
 import struct
+import weakref
 import zipfile
 from types import SimpleNamespace
 
@@ -779,13 +781,47 @@ def test_scm_and_file_ctypes_layouts_are_windows_fixed_width():
     assert C.sizeof(b._Disposition) == 1 and C.sizeof(b._Dependent) == 48
 
 
-def native_file_fixture(*, directory=False, drift=None, output_fault=None):
-    """Real _Windows image/open code, synthetic SDK storage and sharing only."""
+def retained_bulk_scratch(owner, minimum=8192):
+    """SOFTWARE_ONLY rows for the ctypes storage this owner still pins by call.
+
+    This is the memory-retention accounting the bootstrap contract needs: the bulk
+    transient scratch is 64 KiB (ReadFile/WriteFile/final path/security descriptor/
+    token) or MAX_SCM_BUFFER, and it must not stay pinned once a call reached a
+    terminal state. Fixed small structs stay pinned by design.
+    """
+    rows = []
+    for call in owner.calls:
+        counted, total = set(), 0
+        for value in (*call.args, *call.outputs):
+            # The same buffer is normally handed to the leaf in both args and
+            # outputs, so each distinct object is counted once per holder.
+            if isinstance(value, (C.Array, C.Structure)) and id(value) not in counted:
+                counted.add(id(value))
+                if C.sizeof(value) >= minimum:
+                    total += C.sizeof(value)
+        if total:
+            rows.append((call.name, call.state, total))
+    return rows
+
+
+def native_file_fixture(*, directory=False, drift=None, output_fault=None,
+                        raise_at=None, scratch=None):
+    """Real _Windows image/open code, synthetic SDK storage and sharing only.
+
+    scratch receives a weakref to every bulk ctypes buffer a real helper hands an
+    SDK leaf. raise_at makes that leaf raise after it already wrote its output, so
+    the original call holder must stay UNKNOWN with its storage intact.
+    """
+    assert raise_at in {None, "read", "final_path", "security"}
     model = FakeWindows({})
     path = ntpath.join(SOURCE, "image-fixture" if directory else "image-fixture.bin")
     model.add(path, directory, b"SOFTWARE_ONLY actual read-buffer bytes")
     identities, counts, seen, positions = {}, {}, [], {}
     original_open = model.sdk["CreateFileW"]
+
+    def watch(name, value):
+        if scratch is not None:
+            scratch.append((name, weakref.ref(value)))
 
     def opening(*args):
         result = original_open(*args)
@@ -827,6 +863,9 @@ def native_file_fixture(*, directory=False, drift=None, output_fault=None):
     def final_path(arg, buffer, capacity, flags):
         assert flags == 0 and capacity > len(path) + 4
         buffer.value = "\\\\?\\" + model.target(arg)
+        watch("GetFinalPathNameByHandleW", buffer)
+        if raise_at == "final_path":
+            raise OSError("SOFTWARE_ONLY final path buffer written then raised")
         return len(buffer.value)
 
     def seek(arg, distance, new_position, method):
@@ -841,6 +880,9 @@ def native_file_fixture(*, directory=False, drift=None, output_fault=None):
         C.cast(output, C.POINTER(b.DWORD))[0] = b.DWORD(len(block))
         positions[arg.value] += len(block)
         assert overlapped is None
+        watch("ReadFile", buffer)
+        if raise_at == "read":
+            raise OSError("SOFTWARE_ONLY file read buffer written then raised")
         return 1
 
     def security(arg, flags, buffer, capacity, output):
@@ -848,6 +890,9 @@ def native_file_fixture(*, directory=False, drift=None, output_fault=None):
         assert flags == 7 and capacity >= len(raw)
         C.memmove(buffer, raw, len(raw))
         C.cast(output, C.POINTER(b.DWORD))[0] = b.DWORD(len(raw))
+        watch("GetKernelObjectSecurity", buffer)
+        if raise_at == "security":
+            raise OSError("SOFTWARE_ONLY security descriptor buffer written then raised")
         return 1
 
     native = b._Windows._test({
@@ -948,6 +993,136 @@ def test_native_file_id_output_uncertainty_retains_storage_and_blocks_query_or_c
     with pytest.raises(b.BootstrapError): native.fresh_image(path, False)
     with pytest.raises(b.BootstrapError): handle.close(retry_known=True)
     assert (model.calls, seen) == previous_calls and not handle.closed
+
+
+def test_native_bulk_scratch_is_released_after_terminal_image_read_and_sd_calls():
+    scratch = []
+    native, model, path, _ = native_file_fixture(scratch=scratch)
+    handle = native.open_node(path, False)
+    image = native.image(handle, path, False)
+    gc.collect()
+    assert image.sha256 == b.digest(model.tree[path]["data"])
+    assert [name for name, _ in scratch] == ["GetFinalPathNameByHandleW", "ReadFile",
+                                             "ReadFile", "GetKernelObjectSecurity"]
+    assert all(reference() is None for _name, reference in scratch)
+    assert retained_bulk_scratch(native.owner) == []
+    reads = [call for call in native.owner.calls if call.name == "ReadFile"]
+    assert len(reads) == 2 and all(call.state == "SUCCEEDED" and call.outputs == ()
+                                   and not any(isinstance(value, C.Array) for value in call.args)
+                                   for call in reads)
+    # Only the declared output storage left; the recorded read sizes stay inspectable.
+    assert [call.args[2] for call in reads] == [len(model.tree[path]["data"]), 1]
+    assert [call.args[1] for call in reads] == [b._RELEASED_OUTPUT_STORAGE] * 2
+    # The identity holders stay exactly as inspected before; only bulk scratch left.
+    for call in native.owner.calls:
+        if call.name == "GetFileInformationByHandleEx":
+            assert call.outputs[0] is call.args[2]._obj and C.sizeof(call.outputs[0]) == 24
+        elif call.name == "GetFileInformationByHandle":
+            assert C.sizeof(call.outputs[0]) == C.sizeof(b._FileInfo)
+    native.owner.close_all()
+
+
+@pytest.mark.parametrize("leaf,expected", (("read", "ReadFile"),
+                                          ("final_path", "GetFinalPathNameByHandleW"),
+                                          ("security", "GetKernelObjectSecurity")))
+def test_native_bulk_scratch_stays_pinned_when_a_leaf_output_transfer_is_unknown(leaf, expected):
+    scratch = []
+    native, model, path, _ = native_file_fixture(raise_at=leaf, scratch=scratch)
+    handle = native.open_node(path, False)
+    with pytest.raises(OSError):
+        native.image(handle, path, False)
+    failed = [call for call in native.owner.calls if call.state == "UNKNOWN"]
+    assert len(failed) == 1 and failed[0].name == expected
+    assert failed[0].args and C.sizeof(failed[0].outputs[0]) >= b.MAX_SD
+    assert any(reference() is failed[0].outputs[0] for _name, reference in scratch)
+    assert retained_bulk_scratch(native.owner) == [(expected, "UNKNOWN",
+                                                    C.sizeof(failed[0].outputs[0]))]
+    with pytest.raises(b.BootstrapError) as raised:
+        native.owner.close_all()
+    assert raised.value.code == "SDK_UNKNOWN" and not handle.closed
+
+
+def native_write_fixture(*, raise_at=None):
+    """Real _Windows create_file/_read_blocks/WriteFile copy over synthetic storage."""
+    assert raise_at in {None, "read", "write"}
+    payload = bytes(bytearray(range(256))) * 300  # 76 800 bytes: two 64 KiB blocks
+    source, target = ntpath.join(SOURCE, "copy-source.bin"), ntpath.join(SOURCE, "copy-target.bin")
+    state = {"handles": {}, "next": 100, "written": bytearray(), "created": False}
+
+    def opening(path, access, share, security, creation, flags, template):
+        assert template is None and creation == (1 if path == target else 3)
+        if path == target:
+            assert access == 0xC00F0000 and not state["created"]  # the copy writer only
+            state["created"] = True
+        state["next"] += 1
+        state["handles"][state["next"]] = [path, 0]
+        return state["next"]
+
+    def seek(arg, distance, new_position, method):
+        assert distance == 0 and new_position is None and method == 0
+        state["handles"][arg.value][1] = 0
+        return 1
+
+    def read(arg, buffer, capacity, output, overlapped):
+        path, position = state["handles"][arg.value]
+        block = payload[position:position + capacity] if path == source else b""
+        C.memmove(buffer, block, len(block))
+        C.cast(output, C.POINTER(b.DWORD))[0] = b.DWORD(len(block))
+        state["handles"][arg.value][1] += len(block)
+        assert overlapped is None
+        if raise_at == "read":
+            raise OSError("SOFTWARE_ONLY ReadFile wrote its buffer then raised")
+        return 1
+
+    def write(arg, buffer, capacity, output, overlapped):
+        state["written"] += C.string_at(buffer.value, capacity)
+        C.cast(output, C.POINTER(b.DWORD))[0] = b.DWORD(capacity)
+        assert overlapped is None
+        if raise_at == "write":
+            raise OSError("SOFTWARE_ONLY WriteFile wrote its buffer then raised")
+        return 1
+
+    native = b._Windows._test({
+        "CreateFileW": opening, "CloseHandle": lambda arg: 1, "SetFilePointerEx": seek,
+        "ReadFile": read, "WriteFile": write, "FlushFileBuffers": lambda arg: 1,
+    }, lambda: 0, seal=b._TEST_SEAL)
+    return native, state, source, target, payload
+
+
+def test_native_create_file_copy_releases_its_bulk_read_and_write_buffers():
+    native, state, source, target, payload = native_write_fixture()
+    reader = native._open(source, False)
+    writer = native.create_file(target, raw_sd(False), reader, len(payload))
+    gc.collect()
+    assert bytes(state["written"]) == payload
+    copy_calls = [call for call in native.owner.calls if call.name in {"ReadFile", "WriteFile"}]
+    # One shared 64 KiB read buffer streams block by block into one write buffer.
+    assert [call.name for call in copy_calls] == ["ReadFile", "WriteFile", "ReadFile",
+                                                  "WriteFile", "ReadFile"]
+    assert all(call.state == "SUCCEEDED" and call.outputs == ()
+               and not any(isinstance(value, C.Array) for value in call.args)
+               for call in copy_calls)
+    assert retained_bulk_scratch(native.owner) == []
+    # Acquisition/flush holders keep their original storage for later inspection.
+    assert writer.opened.name == "CreateFileW" and writer.opened.args[4] == 1
+    assert writer.opened.outputs and reader.opened.outputs
+    native.owner.close_all()
+
+
+@pytest.mark.parametrize("leaf", ["read", "write"])
+def test_native_create_file_copy_pins_bulk_scratch_on_an_unknown_transfer(leaf):
+    native, state, source, target, payload = native_write_fixture(raise_at=leaf)
+    reader = native._open(source, False)
+    with pytest.raises(OSError):
+        native.create_file(target, raw_sd(False), reader, len(payload))
+    expected = "ReadFile" if leaf == "read" else "WriteFile"
+    failed = [call for call in native.owner.calls if call.state == "UNKNOWN"]
+    assert len(failed) == 1 and failed[0].name == expected
+    assert C.sizeof(failed[0].outputs[0]) == 65536
+    assert retained_bulk_scratch(native.owner) == [(expected, "UNKNOWN", 65536)]
+    with pytest.raises(b.BootstrapError) as raised:
+        native.owner.close_all()
+    assert raised.value.code == "SDK_UNKNOWN"
 
 
 def test_fake_full_install_compare_restore_checks_real_open_sharing_contract():

@@ -135,7 +135,18 @@ class NativeCompanion:
         storage, needed = C.create_string_buffer(b.MAX_SD), b.DWORD()
         arguments = (handle.arg(), LABEL_SECURITY_INFORMATION, storage, len(storage), C.byref(needed))
         self.check()
-        b._Call(self.owner, 'GetKernelObjectSecurity', getter, arguments, 'BOOL', (storage, needed)).run()
+        call = b._Call(self.owner, 'GetKernelObjectSecurity', getter, arguments, 'BOOL', (storage, needed))
+        try:
+            call.run()
+        finally:
+            # This 64 KiB read scratch is bulk transient storage and one LABEL read
+            # runs per node per LABEL pass, so it must not stay pinned by every
+            # successful record. release_buffers() only lets go at SUCCEEDED or
+            # KNOWN_FAILURE and marks the argument slots it empties; an OSError or
+            # malformed return leaves the call UNKNOWN with its original args and
+            # outputs intact. storage/needed stay local here until the SD bytes are
+            # copied out below, so the release cannot dangle anything.
+            call.release_buffers()
         if not 20 <= needed.value <= len(storage):
             b.fail("LABEL_BOUNDS", "original LABEL SD exceeds bounded output storage")
         raw = bytes(storage.raw[:needed.value])
@@ -186,12 +197,19 @@ class NativeCompanion:
         done = 0
         while done < len(raw):
             count = b.DWORD()
+            # The generated-content buffer is bulk transient write scratch that the
+            # flush record below keeps alive as well, so both holders release it.
+            # buffer/raw/node stay referenced here and by the Bootstrap, and only a
+            # declared output object is dropped; an unreturned WriteFile is UNKNOWN
+            # and keeps its complete args and outputs.
             self.owner.call("WriteFile", (handle.arg(), b.HANDLE(C.addressof(buffer) + done),
-                len(raw) - done, C.byref(count), None), outputs=(buffer, count, raw, node))
+                len(raw) - done, C.byref(count), None), outputs=(buffer, count, raw, node),
+                release_buffers_on_terminal=True)
             if not 0 < count.value <= len(raw) - done:
                 b.fail("CONFIG_WRITE_UNKNOWN", "original WriteFile progress is zero/overflow after dispatch")
             done += count.value
-        self.owner.call("FlushFileBuffers", (handle.arg(),), outputs=(buffer, raw, node))
+        self.owner.call("FlushFileBuffers", (handle.arg(),), outputs=(buffer, raw, node),
+                        release_buffers_on_terminal=True)
         return handle
 
     def set_descriptor(self, node, raw):
