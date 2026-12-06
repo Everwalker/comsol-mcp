@@ -287,14 +287,92 @@ def _is_private_tree_link(info: os.stat_result) -> bool:
             or bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT))
 
 
+def _remove_link_or_junction(path: Path) -> None:
+    """Drop a link entry itself and never the tree its target points at.
+
+    ``rmdir`` goes first because Windows removes a junction or a directory
+    symlink that way, while POSIX reports ``ENOTDIR`` for the same path and the
+    ``unlink`` below takes over. Neither call can walk through the alias.
+    """
+    try:
+        os.rmdir(path)
+    except OSError:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _drop_private_tree_alias(path: Path) -> bool:
+    """Remove ``path`` when it is a link, junction or non-directory entry.
+
+    Returns True when the caller must not descend into ``path``, including when
+    the entry is already gone or cannot be inspected. The check uses ``lstat``,
+    so an alias that leaves the private view is dropped as a single entry.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    if _is_private_tree_link(info):
+        _remove_link_or_junction(path)
+        return True
+    if not stat.S_ISDIR(info.st_mode):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return True
+    return False
+
+
+def _private_tree_entries(path: Path) -> list[os.DirEntry] | None:
+    """Enumerate ``path`` only while it is an ordinary directory in the view.
+
+    Returns None whenever the caller must not descend. On POSIX the directory is
+    opened with ``O_NOFOLLOW`` and enumerated from that descriptor, so the
+    classification and the enumeration observe one object. A path swapped for an
+    alias in between fails that open with ``ENOTDIR``, ``ELOOP`` or ``EMLINK``,
+    and the alias standing there now is dropped instead of walked. Windows offers
+    neither flag, so the reparse-point check in ``_drop_private_tree_alias``
+    stays the guard and the path-based enumeration is unchanged.
+    """
+    if _drop_private_tree_alias(path):
+        return None
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        try:
+            with os.scandir(path) as scan:
+                return list(scan)
+        except OSError:
+            return None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        _drop_private_tree_alias(path)
+        return None
+    try:
+        with os.scandir(descriptor) as scan:
+            return list(scan)
+    except OSError:
+        return None
+    finally:
+        # os.scandir duplicates the descriptor, so this single close is enough.
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
 def _remove_private_tree(root: Path) -> None:
     """Remove a private view bottom-up, never following a link out of it.
 
     ``shutil.rmtree`` is unsafe for these views. On Windows an NTFS junction is
     reported by ``lstat`` as an ordinary directory, so its walk descends through
     a junction inside the private view and deletes files inside the inspected
-    COMSOL installation. Here every link or junction is removed as an entry and
-    its target is left untouched.
+    COMSOL installation, and a root that is itself an alias is walked the same
+    way. Here every directory is re-inspected before it is enumerated, and every
+    link or junction, the root included, is removed as an entry whose target is
+    left untouched.
     """
     stack: list[tuple[Path, bool]] = [(root, False)]
     while stack:
@@ -305,34 +383,12 @@ def _remove_private_tree(root: Path) -> None:
             except OSError:
                 pass
             continue
-        stack.append((current, True))
-        try:
-            with os.scandir(current) as scan:
-                entries = list(scan)
-        except OSError:
+        entries = _private_tree_entries(current)
+        if entries is None:
             continue
+        stack.append((current, True))
         for entry in entries:
-            entry_path = Path(entry.path)
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
-                info = None
-            if info is not None and _is_private_tree_link(info):
-                # Drop the junction or symlink itself; never its target tree.
-                try:
-                    os.rmdir(entry_path)
-                except OSError:
-                    try:
-                        os.unlink(entry_path)
-                    except OSError:
-                        pass
-            elif info is not None and stat.S_ISDIR(info.st_mode):
-                stack.append((entry_path, False))
-            else:
-                try:
-                    os.unlink(entry_path)
-                except OSError:
-                    pass
+            stack.append((current / entry.name, False))
 
 
 def _private_directory_link(destination: Path, origin: Path) -> None:

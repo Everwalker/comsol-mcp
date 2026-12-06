@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -23,6 +23,8 @@ from comsol_mcp import _control_privacy as privacy
 from comsol_mcp import _host_scoped_provider as provider
 from comsol_mcp import _platform_win_fs as platform_win_fs
 from comsol_mcp import _session_server as session_server
+from comsol_mcp import _windows_t037_launch_inputs as launch_inputs
+from comsol_mcp import _windows_worker_bootstrap as prepared
 from comsol_mcp._platform_win_fs import private_mkdir, private_mkdir_mode
 from comsol_mcp._session_context import runtime_state_root, session_state_directory
 from comsol_mcp._session_server import (
@@ -32,6 +34,7 @@ from comsol_mcp._session_server import (
     _remove_private_tree,
     _utf16_units_with_nul,
     _windows_long_paths_enabled,
+    prepare_prepared_t037_installation,
     prepare_private_loopback_installation,
     windows_owned_server_path_budget,
 )
@@ -319,6 +322,297 @@ def test_private_tree_teardown_removes_links_but_never_their_targets(tmp_path):
 
     assert not view.exists()
     assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+def test_private_tree_symlink_root_keeps_the_outside_directory(tmp_path):
+    """A private root that is itself an alias loses only the alias entry."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "comsol.jar"
+    marker.write_bytes(b"synthetic jar")
+    view = tmp_path / "private"
+    view.symlink_to(outside, target_is_directory=True)
+
+    _remove_private_tree(view)
+
+    assert not view.is_symlink() and not view.exists()
+    assert outside.is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+class ReparseDirectoryStat:
+    """How Windows ``lstat`` describes an NTFS junction."""
+
+    st_mode = stat.S_IFDIR | 0o755
+    st_file_attributes = session_server._FILE_ATTRIBUTE_REPARSE_POINT
+
+
+class JunctionRootOs:
+    """Reports the private root as a junction and records every walk attempt.
+
+    Windows gives a junction ``S_IFDIR`` plus the reparse attribute, and a walk
+    started at the junction reaches the target tree. The physical stand-in here
+    is a directory symlink, so the proxy supplies the Windows attribute, makes
+    ``rmdir`` drop only the junction entry, and turns any enumeration of the
+    junction into a walk of the outside tree.
+    """
+
+    name = "nt"
+
+    def __init__(self, junction: Path, target: Path) -> None:
+        self.junction = junction
+        self.target = target
+        self.enumerated: list[str] = []
+        self.opened: list[str] = []
+
+    def __getattr__(self, attribute):
+        return getattr(real_os, attribute)
+
+    def lstat(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.junction:
+            return ReparseDirectoryStat()
+        return real_os.lstat(path, *args, **kwargs)
+
+    def open(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.junction:
+            self.opened.append(str(path))
+        return real_os.open(path, *args, **kwargs)
+
+    def scandir(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.junction:
+            self.enumerated.append(str(path))
+            return real_os.scandir(self.target, *args, **kwargs)
+        return real_os.scandir(path, *args, **kwargs)
+
+    def rmdir(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.junction:
+            real_os.unlink(self.junction)
+            return
+        real_os.rmdir(path, *args, **kwargs)
+
+
+def test_private_tree_junction_root_is_dropped_without_being_enumerated(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "comsol.jar"
+    marker.write_bytes(b"synthetic jar")
+    view = tmp_path / "private"
+    real_os.symlink(outside, view)
+    junction_os = JunctionRootOs(view, outside)
+    monkeypatch.setattr(session_server, "os", junction_os)
+
+    _remove_private_tree(view)
+
+    assert junction_os.enumerated == []
+    assert junction_os.opened == []
+    assert not view.is_symlink() and not view.exists()
+    assert outside.is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+class SwapRootOnOpenOs:
+    """Replaces an ordinary private root with an alias as it is opened to walk."""
+
+    def __init__(self, root: Path, target: Path) -> None:
+        self.root = root
+        self.target = target
+        self.descriptors_opened = 0
+        self.enumerated: list[str] = []
+
+    def __getattr__(self, attribute):
+        return getattr(real_os, attribute)
+
+    def open(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.root:
+            self.descriptors_opened += 1
+            shutil.rmtree(self.root)
+            real_os.symlink(self.target, self.root)
+        return real_os.open(path, *args, **kwargs)
+
+    def scandir(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.root:
+            self.enumerated.append(str(path))
+        return real_os.scandir(path, *args, **kwargs)
+
+
+def test_private_tree_root_swapped_between_inspection_and_walk(tmp_path, monkeypatch):
+    """The no-follow descriptor window between lstat and the walk stays closed."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "comsol.jar"
+    marker.write_bytes(b"synthetic jar")
+    view = tmp_path / "private"
+    (view / "bin").mkdir(parents=True)
+    swap_os = SwapRootOnOpenOs(view, outside)
+    monkeypatch.setattr(session_server, "os", swap_os)
+
+    _remove_private_tree(view)
+
+    # The POSIX walk takes the descriptor path, which is what the swap races.
+    assert swap_os.descriptors_opened == 1
+    assert swap_os.enumerated == []
+    assert not view.is_symlink() and not view.exists()
+    assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+class SwapQueuedChildOnWalkOs:
+    """Turns a queued subdirectory into an alias at the instant its walk starts.
+
+    The swap is armed on whichever entry point the teardown uses, so the
+    pre-fix path that enumerated the queued path directly is raced too.
+    """
+
+    def __init__(self, child: Path, target: Path) -> None:
+        self.child = child
+        self.target = target
+        self.swapped = False
+
+    def __getattr__(self, attribute):
+        return getattr(real_os, attribute)
+
+    def _swap_once(self) -> None:
+        if not self.swapped:
+            self.swapped = True
+            shutil.rmtree(self.child)
+            real_os.symlink(self.target, self.child)
+
+    def open(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.child:
+            self._swap_once()
+        return real_os.open(path, *args, **kwargs)
+
+    def scandir(self, path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == self.child:
+            self._swap_once()
+        return real_os.scandir(path, *args, **kwargs)
+
+
+def test_queued_private_subdirectory_swapped_for_an_alias_stays_contained(
+        tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "comsol.jar"
+    marker.write_bytes(b"synthetic jar")
+    view = tmp_path / "private"
+    (view / "bin").mkdir(parents=True)
+    (view / "bin" / "comsol").write_text("copy", encoding="utf-8")
+    swap_os = SwapQueuedChildOnWalkOs(view / "bin", outside)
+    monkeypatch.setattr(session_server, "os", swap_os)
+
+    _remove_private_tree(view)
+
+    assert swap_os.swapped is True
+    assert not view.exists()
+    assert outside.is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"synthetic jar"
+
+
+def test_loopback_rollback_after_root_swap_keeps_the_outside_tree(tmp_path, monkeypatch):
+    source = _installation(tmp_path / "installed")
+    private = tmp_path / "private"
+    outside = tmp_path / "outside-vendor"
+    outside.mkdir()
+    marker = outside / "vendor.jar"
+    marker.write_bytes(b"precious vendor file")
+    moved = tmp_path / "swapped-away-view"
+    source_marker = source / "lib" / "comsol.jar"
+    source_digest = hashlib.sha256(source_marker.read_bytes()).hexdigest()
+    original_copytree = shutil.copytree
+
+    def swap_root_then_fail(origin, destination, *args, **kwargs):
+        if Path(origin) != source / "bin" / "servers":
+            return original_copytree(origin, destination, *args, **kwargs)
+        # The private root is replaced by an alias to a tree this invocation
+        # never created, and the build then fails and rolls back.
+        real_os.rename(private, moved)
+        real_os.symlink(outside, private)
+        raise OSError("synthetic mid-build copy failure")
+
+    monkeypatch.setattr(session_server, "os", ReportedWindowsOs())
+    monkeypatch.setattr(Path, "symlink_to", _no_symbolic_privilege)
+    monkeypatch.setattr(shutil, "copytree", swap_root_then_fail)
+    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
+        CreateJunction=lambda src, dst: real_os.symlink(src, dst)))
+
+    with pytest.raises(OSError, match="synthetic mid-build copy failure"):
+        prepare_private_loopback_installation(source, private, platform_name="win32")
+
+    assert not private.is_symlink() and not private.exists()
+    assert outside.is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"precious vendor file"
+    assert moved.is_dir()
+    assert hashlib.sha256(source_marker.read_bytes()).hexdigest() == source_digest
+
+
+def _t037_view_inputs(tmp_path: Path):
+    """Smallest manifest-backed prepared T037 view the guard accepts."""
+    root = Path(str(tmp_path.resolve()))
+    source = root / "original-comsol"
+    install = root / "protected-install"
+    private = root / "session-view"
+    for directory in (source, install, private):
+        directory.mkdir()
+    contents = {"bin/comsolserver.exe": b"synthetic server image",
+                "bin/servers/webbridge/conf/server.xml": b"<Server/>"}
+    rows = []
+    for relative, raw in contents.items():
+        role = "server_config" if relative.endswith("server.xml") else "server_image"
+        source_path = source / relative
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        source_path.write_bytes(raw)
+        prepared_path = install / "prepared" / "vendor" / relative
+        prepared_path.parent.mkdir(parents=True, exist_ok=True)
+        prepared_path.write_bytes(raw)
+        rows.append(MappingProxyType({
+            "source": relative, "target": "prepared/vendor/" + relative, "role": role,
+            "source_path": str(source_path), "source_size": len(raw),
+            "source_sha256": hashlib.sha256(raw).hexdigest(), "target_size": len(raw),
+            "target_sha256": hashlib.sha256(raw).hexdigest()}))
+    manifest = prepared.PreparedLaunchManifest(
+        path=str(install / "prepared/launch-manifest.json"), installation_prefix=str(install),
+        service_profile_sha256="c" * 64, plan_sha256="d" * 64, vendor_source_root=str(source),
+        vendor_files=tuple(rows), server_image=rows[0]["target"], server_config=rows[1]["target"],
+        version_file=rows[0]["target"], ordered_classpath=(rows[0]["target"],),
+        worker_source=prepared.WORKER_SOURCE,
+        worker_source_sha256=prepared.WORKER_SOURCE_SHA256,
+        worker_source_pin=MappingProxyType({}), jdk_files=MappingProxyType({}),
+        generated_classes=(), role_cwds=MappingProxyType({}),
+        role_cwd_facts=MappingProxyType({}), runtime_temporaries=MappingProxyType({}),
+        configuration_files=(), _seal=prepared._MANIFEST_SEAL)
+    return source, private, manifest
+
+
+def test_prepared_t037_rollback_after_root_swap_keeps_the_outside_tree(
+        tmp_path, monkeypatch):
+    source, private, manifest = _t037_view_inputs(tmp_path)
+    outside = private.parent / "outside-vendor"
+    outside.mkdir()
+    marker = outside / "vendor.jar"
+    marker.write_bytes(b"precious vendor file")
+    moved = private.parent / "swapped-away-view"
+    original_verify = launch_inputs.verify_regular_file
+    verifications = 0
+
+    def swap_root_then_fail(path, *, size, sha256):
+        nonlocal verifications
+        verifications += 1
+        if verifications == 3:
+            # One vendor file is already copied when the private root is swapped
+            # for an alias to a tree this invocation never created.
+            real_os.rename(private, moved)
+            real_os.symlink(outside, private)
+            raise OSError("synthetic root swap during the prepared copy")
+        return original_verify(path, size=size, sha256=sha256)
+
+    monkeypatch.setattr(launch_inputs, "verify_regular_file", swap_root_then_fail)
+
+    with pytest.raises(OSError, match="synthetic root swap during the prepared copy"):
+        prepare_prepared_t037_installation(source, private, manifest)
+
+    assert not private.is_symlink() and not private.exists()
+    assert outside.is_dir()
+    assert marker.is_file() and marker.read_bytes() == b"precious vendor file"
+    assert moved.is_dir()
 
 
 # --------------------------------------------------------------------------
