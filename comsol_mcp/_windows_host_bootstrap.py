@@ -485,6 +485,17 @@ class _Call:
         self.state = "NOT_INVOKED"
         owner.calls.append(self)
 
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, value):
+        # Any write, including a caller's direct assignment, routes through the
+        # owner so its uncertainty index stays exact without re-scanning.
+        self.owner._transition_call(self, value)
+        self._state = value
+
     def run(self):
         if self.state == "SUCCEEDED":
             return self.scalar
@@ -538,6 +549,15 @@ class _Handle:
         self.state = "PENDING"
         owner.handles.append(self)
 
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, value):
+        self.owner._transition_handle(self, value)
+        self._state = value
+
     def adopt(self, value):
         call_matches = (self.opened.state == "SUCCEEDED" and
             ((self.opened.scalar == value) if not self.result_from_output else
@@ -589,18 +609,34 @@ class _Owner:
         self.api, self.calls, self.handles, self.log = api, [], [], []
         self.thread = threading.get_ident()
         self.uncertain = False
+        # Uncertainty is indexed rather than re-scanned: check() runs on every
+        # SDK call, and _Call/_Handle state writes all pass through
+        # _transition_call/_transition_handle, so the index stays exact.
+        self._uncertain_calls, self._uncertain_handles = set(), set()
 
     def checkpoint(self, event, original):
         self.log.append((event, original))
+
+    def _transition_call(self, call, value):
+        if value in {"UNKNOWN", "INVOKING"}:
+            self._uncertain_calls.add(call)
+        else:
+            self._uncertain_calls.discard(call)
+
+    def _transition_handle(self, handle, value):
+        if value in {"UNKNOWN", "PENDING"}:
+            self._uncertain_handles.add(handle)
+        else:
+            self._uncertain_handles.discard(handle)
 
     def check(self):
         if self.thread != threading.get_ident():
             fail("OWNER_THREAD", "original installer thread required")
         if self.uncertain:
             fail("OWNER_UNKNOWN", "installer side-effect/output uncertainty retains original resources")
-        if any(c.state in {"UNKNOWN", "INVOKING"} for c in self.calls):
+        if self._uncertain_calls:
             fail("SDK_UNKNOWN", "original output/result transfer remains unknown")
-        if any(h.state in {"UNKNOWN", "PENDING"} for h in self.handles):
+        if self._uncertain_handles:
             fail("HANDLE_UNKNOWN", "original handle acquisition/registration remains unknown")
 
     def call(self, name, args, mode="BOOL", outputs=()):
@@ -651,6 +687,7 @@ class _Node:
     runtime_handle: _Handle | None = None
     delete_handle: _Handle | None = None
     label: bytes | None = None
+    compiler_readonly_swapped: bool = False
 
 
 @dataclass(frozen=True)
@@ -665,8 +702,8 @@ class _PinClose:
     value: int
     closer: object
     opened_args: tuple
-    calls_before: tuple
-    handles: tuple
+    calls_len: int
+    handles_len: int
     nodes: tuple
 
 
@@ -1049,7 +1086,10 @@ class Bootstrap:
             fail("TREE_DRIFT", "original created postimage is missing")
         self._original_handle(node.handle)  # never replace or rewrap the original writer
         if node.handle.closed and not self.handoff_started:
-            fail("WRITER_UNPROVEN", "original writer was closed outside an explicit handoff")
+            successor = ((node.runtime_handle is not None and not node.runtime_handle.closed)
+                         or (node.delete_handle is not None and not node.delete_handle.closed))
+            if not (node.compiler_readonly_swapped and successor):
+                fail("WRITER_UNPROVEN", "original writer was closed outside an explicit handoff")
         live = [] if node.handle.closed else [node.handle]
         for role, handle in (("bridge", node.bridge_handle), ("runtime", node.runtime_handle),
                              ("delete", node.delete_handle)):
@@ -1069,15 +1109,43 @@ class Bootstrap:
 
     def _close_pin(self, node, role, phase):
         if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
-            self._configuration.compare_generated_manifest()
+            # This node's binding plus the materialized manifest files are both
+            # re-checked before a writer is consumed; the whole-tree passes stay
+            # at apply, handoff entry and handoff exit.
+            self._configuration.compare_manifest_node(node)
+            self._configuration.compare_manifest_files()
         handle = getattr(node, role)
         self._pin_close_ack = None
+        # owner.calls/owner.handles are append-only, so their lengths plus the
+        # exact recorded call object identify the same history as a copy did.
         self._pin_close = _PinClose(phase, node, role, handle, handle.opened, handle.argument,
-            handle.original_value, handle.closer, handle.opened.args, tuple(self.owner.calls),
-            tuple(self.owner.handles), tuple((key, n, n.handle, n.bridge_handle, n.runtime_handle,
-                                             n.delete_handle) for key, n in self.nodes.items()))
+            handle.original_value, handle.closer, handle.opened.args, len(self.owner.calls),
+            len(self.owner.handles), tuple((key, n, n.handle, n.bridge_handle, n.runtime_handle,
+                                           n.delete_handle) for key, n in self.nodes.items()))
         handle.close()  # original _Handle/_Call cache and original native closer only
         self._pin_close = None
+
+    def handoff_compiler_input(self, node):
+        """Move one fixed compiler input image onto a compared read-only pin.
+
+        Windows will not map an image while any handle still retains
+        GENERIC_WRITE, so the create-time writer must be gone before the child
+        is born. The shipped bridge-then-runtime order keeps a compared
+        original HANDLE on the object across that close.
+        """
+        self._guard({"APPLYING"})
+        if self.handoff_started or self.restore_started or node.compiler_readonly_swapped:
+            fail("COMPILER_INPUT_HANDOFF", "one compiler-input writer handoff before the child")
+        if node.handle is None or node.handle.closed or node.image is None or node.image.directory:
+            fail("COMPILER_INPUT_HANDOFF", "only an open original regular-file writer can hand off")
+        node.bridge_handle = self.backend.bridge_node(node.path, False)
+        self._compare_node(node)
+        node.compiler_readonly_swapped = True
+        node.handle.close()
+        node.runtime_handle = self.backend.runtime_node(node.path, False)
+        self._compare_node(node)  # runtime pin preserves identity across the confirmed writer close
+        node.bridge_handle.close()
+        self._compare_node(node)
 
     def _known_pin_close(self):
         """Pure metadata validation; never consume raw_result or query/close an OS object."""
@@ -1111,8 +1179,9 @@ class Bootstrap:
                 or c.name != h.closer_name or c.mode != "BOOL" or c.state != "SUCCEEDED"
                 or type(c.scalar) is not int or not c.scalar
                 or len(c.args) != 1 or c.args[0] is not f.argument
-                or tuple(self.owner.calls) != (*f.calls_before, c)
-                or tuple(self.owner.handles) != f.handles):
+                or len(self.owner.calls) != f.calls_len + 1
+                or self.owner.calls[f.calls_len] is not c
+                or len(self.owner.handles) != f.handles_len):
             return False
         if self.state in {"HANDOFF_CLOSE_ACK_PENDING", "RESTORE_CLOSE_ACK_PENDING"}:
             if (self._pin_close_ack is None or self._pin_close_ack[0] is not f
@@ -1145,20 +1214,29 @@ class Bootstrap:
             fail("HANDOFF_NO_REPEAT", "one original writer-to-read handoff only")
         try:
             self._compare()  # complete namespace/SCM/static inventory before any writer closes
+            if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
+                self._configuration.compare_generated_manifest()
             self.handoff_started, self.state = True, "HANDING_OFF_STATIC_PINS"
             for node in self.nodes.values():
                 if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
-                    self._configuration.compare_generated_manifest()
+                    self._configuration.compare_manifest_node(node)
+                if node.compiler_readonly_swapped:
+                    # This writer already handed off to its compared runtime pin
+                    # before the fixed child mapped the image.
+                    self._compare_node(node)
+                    continue
                 node.bridge_handle = self.backend.bridge_node(node.path, node.image.directory)
                 self._compare_node(node)
                 self._close_pin(node, "handle", "handoff")
                 self._compare_node(node)  # bridge preserves identity across confirmed writer close
                 if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
-                    self._configuration.compare_generated_manifest()
+                    self._configuration.compare_manifest_node(node)
                 node.runtime_handle = self.backend.runtime_node(node.path, node.image.directory)
                 self._compare_node(node)
                 self._close_pin(node, "bridge_handle", "handoff")
                 self._compare_node(node)
+            if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
+                self._configuration.compare_generated_manifest()
             self._compare()
             if any(not n.handle.closed or not n.bridge_handle.closed or n.runtime_handle.closed
                    for n in self.nodes.values()):
@@ -1232,7 +1310,10 @@ class Bootstrap:
             raise BootstrapError(getattr(exc, "code", "RESTORE_COMPARE_UNKNOWN"), str(exc), owner=self) from exc
         self.restore_started, self.state = True, "RESTORING"
         try:
-            if self.handoff_started:
+            # A compiler-input writer is already closed, so its new DELETE pin
+            # and runtime-pin close follow the same order as after a handoff.
+            if self.handoff_started or any(node.compiler_readonly_swapped
+                                           for node in self.nodes.values()):
                 self._restore_phase = "ACQUIRE_DELETE" if not resuming else "PRE_DESTRUCTIVE_CLOSE"
                 for node in self.nodes.values():
                     if node.handle.closed and not resuming:
@@ -1644,7 +1725,11 @@ class _Windows:
             if (len(environment) != len(block) or environment[-2] != "\0"
                     or environment[-1] != "\0"):
                 fail("COMPILER_ENVIRONMENT", "fixed Unicode environment must retain its exact double-NUL block")
-            flags = 0x00000004 | 0x00080000 | 0x00000400 | 0x08000000
+            # CREATE_NO_WINDOW (0x08000000) combined with the restricted child-
+            # process policy makes HotSpot fail at DLL init (0xC0000142) on
+            # Windows 11 26300. Only the console flag is dropped; the handle
+            # list and PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY stay armed.
+            flags = 0x00000004 | 0x00080000 | 0x00000400
             args = (record.argv[0], command_line, None, None, True, flags,
                     C.cast(environment, C.c_void_p), record.cwd, C.byref(startup), C.byref(process_info))
             create = _Call(self.owner, "CreateProcessW", self.function("CreateProcessW"), args, "BOOL",
@@ -1922,8 +2007,11 @@ class _Windows:
                         domain, C.byref(domain_size), C.byref(use)), outputs=(sid, size, domain, domain_size, use))
         if not 8 <= size.value <= 68 or domain_size.value > 256:
             fail("SERVICE_SID", "actual service SID output exceeds original buffers")
+        # Windows leaves cbSid at the caller's input size on every successful
+        # LookupAccountNameW (measured on 26300); only ERROR_MORE_DATA shrinks
+        # it, so the parsed SID extent, not the buffer, is authoritative.
         actual, end = _sid(sid.raw[:size.value])
-        if end != size.value or not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", actual):
+        if not 8 <= end <= size.value or not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", actual):
             fail("SERVICE_SID", "actual service account SID is not a service SID")
         return actual
 
@@ -1989,6 +2077,12 @@ class _Windows:
 
     def open_node(self, path, directory):
         return self._open(path, directory)
+
+    def capture_node(self, path, directory):
+        # An object the compiler created is finalized with SetSecurityInfo and
+        # may have to be deleted by restore, so it needs the create-path
+        # WRITE_DAC/WRITE_OWNER/DELETE rights; open_node stays read-only.
+        return self._open(path, directory, write=True, create=False)
 
     def bridge_node(self, path, directory):
         return self._open(path, directory, share=7)

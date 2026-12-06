@@ -35,7 +35,9 @@ COMPILER_TEMP = "service-state/prepared-launch/compiler-temp"
 SERVER_TEMP = "service-state/prepared-launch/server-temp"
 WORKER_TEMP = "service-state/prepared-launch/worker-temp"
 MAIN_CLASS = "comsol_mcp.worker_java.PersistentComsolWorker"
-JAVA_OPTIONS = ("-proc:none", "-encoding", "UTF-8")
+# -J-XX:-UsePerfData keeps the javac JVM from creating its <TEMP>\hsperfdata_<user>
+# bookkeeping directory, which would otherwise appear inside a closed owned namespace.
+JAVA_OPTIONS = ("-proc:none", "-encoding", "UTF-8", "-J-XX:-UsePerfData")
 MAX_VENDOR_FILES = 2048
 MAX_CLASS_OUTPUTS = 4096
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
@@ -689,6 +691,30 @@ def loopback_server_config(raw: bytes) -> bytes:
     return output
 
 
+def clear_runtime_bookkeeping(original, recipe: PreparedLaunchRecipe) -> None:
+    """Remove the HotSpot perf-data directory the child leaves in its own TEMP.
+
+    A HotSpot child writes performance counters into ``<TEMP>\\hsperfdata_<user>``
+    and leaves that directory behind when it exits. It is not an owned node, so it
+    would trip the closed-namespace gate and keep the compiler TEMP from ever being
+    removed. Only that fixed, empty bookkeeping directory is deleted; any other
+    child inside the compiler TEMP stays a hard refusal that preserves the tree.
+    """
+    original._guard({"APPLYING"})  # only the installing owner may clear its own child TEMP
+    temp = original.intent.destination(recipe.compiler_temp)
+    for name in original.backend.names(temp):
+        if not re.fullmatch(r"hsperfdata_[^\\/:*?\"<>|]+", name):
+            b.fail("PREPARED_OUTPUT", "compiler TEMP namespace holds an unregistered child")
+        path = ntpath.join(temp, name)
+        if original.backend.names(path):
+            b.fail("PREPARED_OUTPUT", "compiler runtime bookkeeping is not empty")
+        handle = original.backend.restore_node(path, True)
+        try:
+            original.backend.delete_node(handle)
+        finally:
+            handle.close()
+
+
 def capture_compiler_outputs(original, configuration, record):
     """Read back the complete fixed class namespace under the retained owner."""
     recipe = original.intent.prepared_launch
@@ -724,7 +750,7 @@ def capture_compiler_outputs(original, configuration, record):
         path = original.intent.destination(relative)
         node = b._Node(path, relative, None)
         original.nodes[relative] = node
-        node.handle = original.backend.open_node(path, True)
+        node.handle = original.backend.capture_node(path, True)
         image = original.backend.image(node.handle, path, True)
         if not image.directory or image.attributes & 0x400 or image.links != 1:
             b.fail("PREPARED_OUTPUT", "compiler-created package directory must be regular and single-link")
@@ -751,7 +777,7 @@ def capture_compiler_outputs(original, configuration, record):
         path = original.intent.destination(relative)
         node = b._Node(path, relative, None)
         original.nodes[relative] = node
-        node.handle = original.backend.open_node(path, False)
+        node.handle = original.backend.capture_node(path, False)
         image = original.backend.image(node.handle, path, False)
         if image.directory or image.attributes & 0x400 or image.links != 1 or not image.size or image.size > b.MAX_FILE:
             b.fail("PREPARED_OUTPUT", "generated class must be a bounded regular single-link file")

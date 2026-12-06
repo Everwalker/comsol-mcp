@@ -445,8 +445,8 @@ class _NodeAck:
     handle: object
     image: object
     label: bytes
-    calls: tuple
-    handles: tuple
+    calls_len: int
+    handles_len: int
     label_call: object
 
 
@@ -565,12 +565,7 @@ class _Configuration:
         self.check_original(self.original)
         if self.resolved is None or set(self.original.nodes) != self.expected_namespace:
             b.fail('CONFIG_MANIFEST','complete original generated manifest required before pin transition')
-        for relative,raw in self.resolved.files:
-            node=self.original.nodes[relative]
-            self.original._compare_node(node)
-            if ((node.image.size,node.image.sha256) != (len(raw),b.digest(raw))
-                    or not _same_security_policy(node.image.raw_sd,self.descriptors[False],allow_auto_inherited=True)):
-                b.fail('CONFIG_MANIFEST','four final byte/security snapshots must remain bound')
+        self.compare_manifest_files()
         if self.original.intent.prepared_launch is not None:
             compiler = self.original._compiler_record
             if (self.launch_manifest_bytes is None or self.launch_output_paths is None
@@ -601,11 +596,75 @@ class _Configuration:
                         or b.digest(node.image.raw_sd) != facts['target_security_sha256']
                         or node.image.links != 1 or node.image.attributes & 0x400):
                     b.fail('CONFIG_MANIFEST', 'regular vendor copy identity/content/security drifted')
+        children = {}
+        for owned in self.original.nodes.values():
+            children.setdefault(ntpath.dirname(owned.path), set()).add(ntpath.basename(owned.path))
         for node in self.original.nodes.values():
-            if node.image.directory:
-                expected={ntpath.basename(n.path) for n in self.original.nodes.values() if ntpath.dirname(n.path)==node.path}
-                if self.backend.names(node.path) != expected:
-                    b.fail('EXTRA_CHILDREN','closed original namespace changed before pin transition')
+            if node.image.directory and self.backend.names(node.path) != children.get(node.path, set()):
+                b.fail('EXTRA_CHILDREN','closed original namespace changed before pin transition')
+
+    def compare_manifest_files(self):
+        """Re-compare the four materialized manifest files through their pins.
+
+        These are the installer-written files another process can still change
+        under a retained handle, so no pin close may consume a writer while one
+        of them has drifted.
+        """
+        if self.resolved is None:
+            b.fail('CONFIG_MANIFEST', 'resolved original manifest required before pin transition')
+        for relative, raw in self.resolved.files:
+            node = self.original.nodes[relative]
+            self.original._compare_node(node)
+            if ((node.image.size, node.image.sha256) != (len(raw), b.digest(raw))
+                    or not _same_security_policy(node.image.raw_sd, self.descriptors[False],
+                                                 allow_auto_inherited=True)):
+                b.fail('CONFIG_MANIFEST', 'four final byte/security snapshots must remain bound')
+
+    def compare_manifest_node(self, node):
+        """One node's half of compare_generated_manifest.
+
+        The pin transition loop closes handles one node at a time and re-ran the
+        whole pass on each close, which re-enumerated every unrelated directory.
+        This keeps the identical per-node byte/security/namespace binding; the
+        full pass still runs at apply, handoff entry and handoff exit.
+        """
+        if self.resolved is None or node.relative not in self.expected_namespace:
+            b.fail('CONFIG_MANIFEST', 'complete original generated manifest required before pin transition')
+        raw = dict(self.resolved.files).get(node.relative)
+        if raw is not None and ((node.image.size, node.image.sha256) != (len(raw), b.digest(raw))
+                or not _same_security_policy(node.image.raw_sd, self.descriptors[False],
+                                             allow_auto_inherited=True)):
+            b.fail('CONFIG_MANIFEST', 'four final byte/security snapshots must remain bound')
+        launch = self.original.intent.prepared_launch
+        if launch is None or self.launch_output_paths is None:
+            return  # outputs are not sealed yet; the full pass binds them during apply
+        if node.relative in self.launch_output_paths:
+            if (not _same_security_policy(node.image.raw_sd, self.final_descriptors[False],
+                                          allow_auto_inherited=True)
+                    or node.image.links != 1 or node.image.attributes & 0x400):
+                b.fail('CONFIG_MANIFEST', 'prepared launch output must remain protected regular single-link data')
+        elif node.relative == launch.manifest_path:
+            if (not _same_security_policy(node.image.raw_sd, self.final_descriptors[False],
+                                          allow_auto_inherited=True)
+                    or node.image.links != 1 or node.image.attributes & 0x400
+                    or (node.image.size, node.image.sha256)
+                    != (len(self.launch_manifest_bytes), b.digest(self.launch_manifest_bytes))):
+                b.fail('CONFIG_MANIFEST', 'protected launch manifest bytes changed')
+        else:
+            record = self.original._compiler_record
+            captured = () if record is None or record.capture_nodes is None else record.capture_nodes
+            if (node.image.directory and any(relative == node.relative and captured_node.image.directory
+                                             for relative, captured_node in captured)
+                    and (not _same_security_policy(node.image.raw_sd, self.final_descriptors[True],
+                                                   allow_auto_inherited=True)
+                         or node.image.links != 1 or node.image.attributes & 0x400)):
+                b.fail('CONFIG_MANIFEST', 'compiler-created package directory is not final protected regular data')
+        facts = self.vendor_target_facts.get(node.relative)
+        if facts is not None and ((node.image.size, node.image.sha256) != (facts['target_size'], facts['target_sha256'])
+                or not _same_security_policy(node.image.raw_sd, self.final_descriptors[False], allow_auto_inherited=True)
+                or b.digest(node.image.raw_sd) != facts['target_security_sha256']
+                or node.image.links != 1 or node.image.attributes & 0x400):
+            b.fail('CONFIG_MANIFEST', 'regular vendor copy identity/content/security drifted')
 
     def compare_label(self, node, handle):
         actual = self.native.read_label(handle)
@@ -651,7 +710,10 @@ class _Configuration:
         self._ack_node(node,image,label,record)
 
     def _ack_node(self,node,image,label,record):
-        ack = _NodeAck(node, node.handle, image, label, tuple(self.owner.calls), tuple(self.owner.handles), record)
+        # owner.calls/owner.handles only ever grow, so their lengths identify the
+        # same history as a snapshot copy without retaining one per node.
+        ack = _NodeAck(node, node.handle, image, label, len(self.owner.calls),
+                       len(self.owner.handles), record)
         self.pending_ack = ack
         self.original._configuration_ack = ack
         self.owner.checkpoint('CONFIG_NODE_POSTIMAGE', ack)
@@ -970,10 +1032,25 @@ def _install_prepared_worker(original, config):
     record.source_sha256 = source_image.sha256
     record.classpath_sha256 = b.digest(b.canonical(classpath_rows))
     record.namespace_before_capture = frozenset(original.nodes)
+    # javac maps its own image, the ordered classpath JARs, the Worker source and
+    # the staged JDK it loads (jli.dll, server/jvm.dll, lib/modules, jvm.cfg). Any
+    # retained handle holding GENERIC_WRITE or DELETE on one of those refuses the
+    # child, so each input first hands its writer to a compared read-only runtime
+    # pin; restore() takes the fresh DELETE pins before any deletion.
+    jdk_root = recipe.compiler.split('/', 1)[0] + '/'
+    compiler_inputs = sorted({relative for relative, node in original.nodes.items()
+                              if relative.startswith(jdk_root) and not node.image.directory}
+                             | set(recipe.classpath) | {recipe.worker_source})
+    for relative in compiler_inputs:
+        node = original.nodes.get(relative)
+        if node is None or node.image.directory:
+            b.fail('PREPARED_COMPILER_INPUT', 'fixed compiler input is not an original owned file node')
+        original.handoff_compiler_input(node)
     original.backend.start_fixed_compiler(original, record)
     if original.installer_compiler_state != 'EXIT_KNOWN':
         b.fail('COMPILER_EXIT_UNKNOWN', 'original fixed compiler did not reach its observed terminal state')
     original.backend.close_fixed_compiler(record, original)
+    worker_bootstrap.clear_runtime_bookkeeping(original, recipe)
     outputs = worker_bootstrap.capture_compiler_outputs(original, config, record)
     compiler_facts = record.public_manifest_record()
     profile_raw = dict(config.resolved.files)[CONFIG_PATHS[0]]
@@ -992,7 +1069,8 @@ def _install_prepared_worker(original, config):
     original.backend.complete_fixed_compiler(record, original)
     config.compare_generated_manifest()
     if record.exit_code != 0:
-        raise b.BootstrapError('COMPILER_FAILED', 'fixed original javac retired with a nonzero exit code', owner=original)
+        raise b.BootstrapError('COMPILER_FAILED', 'fixed original javac retired with a nonzero exit code '
+                               f'{record.exit_code} (0x{record.exit_code:08x})', owner=original)
 
 
 def apply_configuration(original):
@@ -1082,7 +1160,7 @@ def acknowledge_configuration(original):
     ack = config.pending_ack
     if (type(ack) is not _NodeAck or original._configuration_ack is not ack
             or original.nodes.get(ack.node.relative) is not ack.node or ack.node.handle is not ack.handle
-            or tuple(original.owner.calls) != ack.calls or tuple(original.owner.handles) != ack.handles
+            or len(original.owner.calls) != ack.calls_len or len(original.owner.handles) != ack.handles_len
             or ack.label_call not in config.native.label_calls or ack.label_call.call.state != 'SUCCEEDED'
             or ack.label_call.call.scalar != 0 or ack.label_call.handle is not ack.handle
             or ack.label_call.owner is not original.owner or ack.handle.closed

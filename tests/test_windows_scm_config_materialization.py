@@ -1248,3 +1248,81 @@ def test_new_root_wrong_owner_cannot_be_rebound_by_the_real_disk_loader(monkeypa
     with pytest.raises(ExecutionContractError) as error:loaders[3](original.intent.destination(m.CONFIG_PATHS[3]))
     assert error.value.code=='DISK_ROOT_IDENTITY_MISMATCH'
     assert not original._configuration.loaded and not root.runtime_handle.closed
+
+
+class _CountedNodes(dict):
+    """Records how many times the owned-node collection is scanned."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.scans = 0
+
+    def values(self):
+        self.scans += 1
+        return super().values()
+
+
+def test_generated_manifest_groups_owned_children_once_per_pass():
+    original, backend, _doc = installed()
+    configuration = original._configuration
+    counters = _CountedNodes(original.nodes)
+    original.nodes = counters
+    try:
+        configuration.compare_generated_manifest()
+    finally:
+        original.nodes = dict(counters)
+    # Before the grouping each owned directory rescanned every node for its
+    # expected children; one pass now walks the node set a fixed number of times.
+    assert counters.scans <= 4, counters.scans
+
+
+@pytest.mark.parametrize("relative", list(m.CONFIG_PATHS))
+def test_generated_manifest_node_check_binds_each_final_config_file_bytes_and_policy(relative):
+    original, backend, _doc = installed()
+    configuration = original._configuration
+    node, created = original.nodes[relative], original.nodes[relative].image
+    assert configuration.compare_manifest_node(node) is None
+    node.image = replace(created, size=created.size + 1)
+    with pytest.raises(b.BootstrapError) as failure:
+        configuration.compare_manifest_node(node)
+    assert failure.value.code == 'CONFIG_MANIFEST'
+    node.image = replace(created, raw_sd=tamper_sd(created.raw_sd, 'world_ace'))
+    with pytest.raises(b.BootstrapError) as failure:
+        configuration.compare_manifest_node(node)
+    assert failure.value.code == 'CONFIG_MANIFEST'
+    node.image = created
+    assert configuration.compare_manifest_node(node) is None
+
+
+def test_generated_manifest_node_check_refuses_a_node_outside_the_closed_namespace():
+    original, backend, _doc = installed()
+    configuration = original._configuration
+    for relative in ('profiles', 'project', 'project/temp'):
+        assert configuration.compare_manifest_node(original.nodes[relative]) is None
+    with pytest.raises(b.BootstrapError) as failure:
+        configuration.compare_manifest_node(b._Node(PREFIX + r'\foreign', 'foreign', None))
+    assert failure.value.code == 'CONFIG_MANIFEST'
+
+
+def test_node_ack_binds_the_history_by_length_and_refuses_appended_calls(monkeypatch):
+    original, backend, _doc = fixture()
+    checkpoint = original.owner.checkpoint
+
+    def lose_ack(event, record):
+        if event == 'CONFIG_NODE_POSTIMAGE' and record.label_call.kind == 'DACL':
+            raise RuntimeError('synthetic lost DACL postimage ack')
+        checkpoint(event, record)
+
+    monkeypatch.setattr(original.owner, 'checkpoint', lose_ack)
+    with pytest.raises(b.BootstrapError):
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert original.state == 'CONFIGURATION_ACK_PENDING'
+    ack = original._configuration_ack
+    assert ack.calls_len == len(original.owner.calls) and ack.handles_len == len(original.owner.handles)
+    extra = b._Call(original.owner, 'fixture_call_after_ack', lambda: 1, (), 'BOOL')
+    extra.scalar, extra.state = 1, 'SUCCEEDED'
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError) as failure:
+        original.acknowledge_configuration()
+    assert failure.value.code == 'CONFIG_ACK_UNKNOWN' and backend.calls == before
+    assert original.state == 'CONFIGURATION_ACK_PENDING'

@@ -651,7 +651,8 @@ def _wire_compiler_sdk(backend, *, create_mode="success", output_mode="main", ex
     """Only SDK/filesystem leaves are synthetic; original lifecycle methods remain executable."""
     state = {"error": 0, "handles": 0, "create_mode": create_mode, "output_mode": output_mode,
              "exit_code": exit_code, "output_written": False, "create_args": None,
-             "before_birth_names": None, "calls": []}
+             "before_birth_names": None, "calls": [], "create_flags": None,
+             "birth_open_files": None}
 
     def handle(kind, value):
         state["handles"] += 1
@@ -709,6 +710,10 @@ def _wire_compiler_sdk(backend, *, create_mode="success", output_mode="main", ex
                        inherit, flags, environment, cwd, startup_pointer, process_info_pointer):
         assert application.startswith(PREFIX) and cwd.startswith(PREFIX)
         assert inherit is True and flags & 0x00000004 and flags & 0x00080000 and flags & 0x00000400
+        assert flags == 0x00080404 and not flags & 0x08000000  # no CREATE_NO_WINDOW with child policy
+        state["create_flags"] = flags
+        state["birth_open_files"] = {path: (access, share)
+                                     for _handle, (path, access, share) in backend.file_opens.items()}
         assert C.cast(environment, C.c_void_p).value
         startup = C.cast(startup_pointer, C.POINTER(b._StartupInfoExW)).contents
         assert startup.startup.cb == C.sizeof(b._StartupInfoExW)
@@ -748,7 +753,8 @@ def _wire_compiler_sdk(backend, *, create_mode="success", output_mode="main", ex
         worker_package = ntpath.join(package, "worker_java")
         backend.add(package, True, sd=backend.tree[output]["sd"])
         backend.add(worker_package, True, sd=backend.tree[package]["sd"])
-        if state["output_mode"] in {"main", "extra", "reparse"} or state["exit_code"] != 0:
+        if (state["output_mode"] in {"main", "extra", "reparse", "bookkeeping", "bookkeeping_busy"}
+                or state["exit_code"] != 0):
             class_path = ntpath.join(worker_package, "PersistentComsolWorker.class")
             backend.add(class_path, False, b"SOFTWARE_ONLY compiled generic Worker class",
                         sd=backend.tree[worker_package]["sd"])
@@ -757,6 +763,13 @@ def _wire_compiler_sdk(backend, *, create_mode="success", output_mode="main", ex
         if state["output_mode"] == "extra":
             backend.add(ntpath.join(worker_package, "Unexpected.class"), False, b"extra",
                         sd=backend.tree[worker_package]["sd"])
+        if state["output_mode"] in {"bookkeeping", "bookkeeping_busy"}:
+            temp = ntpath.join(PREFIX, *prepared.COMPILER_TEMP.split("/"))
+            bookkeeping = ntpath.join(temp, "hsperfdata_Everwalker")
+            backend.add(bookkeeping, True, sd=backend.tree[temp]["sd"])
+            if state["output_mode"] == "bookkeeping_busy":
+                backend.add(ntpath.join(bookkeeping, "404"), False, b"perf counters",
+                            sd=backend.tree[bookkeeping]["sd"])
         state["output_written"] = True
 
     def wait(_process, timeout):
@@ -1197,3 +1210,144 @@ def test_v3_sealed_output_binding_replacement_blocks_original_transition(monkeyp
     assert failure.value.code == "CONFIG_ORIGIN"
     assert original.owner.uncertain and original.state == "UNKNOWN"
     assert original.handoff_started is False and original.restore_started is False
+
+
+def _compiler_input_relatives(original):
+    """The staged JDK, classpath and Worker source files the fixed child maps."""
+    recipe = original.intent.prepared_launch
+    jdk_root = prepared.COMPILER.split("/")[0] + "/"
+    return sorted({relative for relative, node in original.nodes.items()
+                   if relative.startswith(jdk_root) and not node.image.directory}
+                  | set(recipe.classpath) | {recipe.worker_source})
+
+
+def test_v3_compiler_inputs_release_every_writer_before_the_child_is_born(monkeypatch):
+    """Windows refuses to map an image a retained handle can still write."""
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    relatives = _compiler_input_relatives(original)
+    recipe = original.intent.prepared_launch
+    assert prepared.COMPILER in relatives and recipe.worker_source in relatives
+    assert set(recipe.classpath) <= set(relatives)
+    for relative in relatives:
+        node = original.nodes[relative]
+        assert node.compiler_readonly_swapped and node.handle.closed, relative
+        assert node.runtime_handle is not None and not node.runtime_handle.closed, relative
+        assert node.bridge_handle is not None and node.bridge_handle.closed, relative
+    birth = backend.last_compiler_state["birth_open_files"]
+    assert birth
+    absolute = {original.intent.destination(relative) for relative in relatives}
+    for path, (access, share) in birth.items():
+        if path not in absolute:
+            continue
+        assert access == 0x80020000 and share == 5, (path, hex(access), share)
+    assert sum(1 for path in birth if path in absolute) == len(absolute)
+
+
+def test_v3_fixed_compiler_birth_keeps_child_policy_and_drops_the_console_flag(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    state = backend.last_compiler_state
+    assert ("UpdateProcThreadAttribute", 0x00020002) in state["calls"]  # inherited handle list
+    assert ("UpdateProcThreadAttribute", 0x0002000E) in state["calls"]  # restricted child policy
+    assert state["create_flags"] == 0x00080404
+    assert all(state["create_flags"] & bit for bit in (0x00000004, 0x00080000, 0x00000400))
+    assert not state["create_flags"] & 0x08000000
+
+
+def test_v3_generated_class_capture_uses_the_created_writer_rights(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    captured = (prepared.OUTPUT_DIR + "/comsol_mcp", prepared.OUTPUT_DIR + "/comsol_mcp/worker_java",
+                prepared.OUTPUT_DIR + "/comsol_mcp/worker_java/PersistentComsolWorker.class")
+    for relative in captured:
+        node = original.nodes[relative]
+        assert node.handle.opened.args[0] == node.path and node.handle.opened.args[4] == 3
+        assert node.handle.opened.args[1] == 0xC00F0000 and node.handle.opened.args[2] == 1, relative
+        assert node.handle.opened.args[1] & 0xF0000 == 0xF0000  # DACL/owner write plus DELETE
+        retained = [handle for handle, (path, _access, _share) in backend.file_opens.items()
+                    if path == node.path]
+        assert len(retained) == 1 and retained[0] == node.handle.value, relative
+        assert ("DACL_SET", node.path) in backend.calls  # the descriptor write ran on that pin
+
+
+def test_v3_compiler_temp_bookkeeping_is_cleared_before_the_namespace_gate(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch, output_mode="bookkeeping")
+    temp = ntpath.join(PREFIX, *prepared.COMPILER_TEMP.split("/"))
+    bookkeeping = ntpath.join(temp, "hsperfdata_Everwalker")
+    assert original.apply(approved_plan_sha256=original.intent.sha256)["native_start"] == "NOT_RUN"
+    assert bookkeeping not in backend.tree
+    assert prepared.COMPILER_TEMP in original.nodes
+    assert original._configuration.compare_generated_manifest() is None
+    original.handoff_runtime()
+    original.restore()
+    assert original.state == "RESTORED" and backend.tree == backend.original
+
+
+def test_v3_nonempty_compiler_temp_bookkeeping_is_preserved_and_refused(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch, output_mode="bookkeeping_busy")
+    with pytest.raises(b.BootstrapError) as failure:
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert failure.value.code == "PREPARED_OUTPUT"
+    assert backend.tree[ntpath.join(PREFIX, *prepared.COMPILER_TEMP.split("/"), "hsperfdata_Everwalker")]
+
+
+def test_v3_fixed_compiler_argv_disables_hotspot_perf_data(monkeypatch):
+    original, _backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    argv = list(original._compiler_record.argv)
+    assert "-J-XX:-UsePerfData" in argv
+    assert argv[1:1 + len(prepared.JAVA_OPTIONS)] == list(prepared.JAVA_OPTIONS)
+    manifest_node = original.nodes[prepared.MANIFEST_PATH]
+    manifest = prepared.validate_manifest(_backend_read(original, manifest_node))
+    assert manifest["compiler"]["argv"] == argv
+
+
+def _backend_read(original, node):
+    return original.backend.read(node.handle, node.image.size)
+
+
+def test_v3_failed_compiler_exit_reports_status_and_restores_swapped_inputs(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch, exit_code=1)
+    with pytest.raises(b.BootstrapError) as failure:
+        original.apply(approved_plan_sha256=original.intent.sha256)
+    assert failure.value.code == "COMPILER_FAILED"
+    assert "nonzero exit code 1 (0x00000001)" in str(failure.value)
+    assert original.state == "PARTIAL_KNOWN" and not original.owner.uncertain
+    swapped = [node for node in original.nodes.values() if node.compiler_readonly_swapped]
+    assert swapped and all(node.handle.closed and not node.runtime_handle.closed for node in swapped)
+    original.restore()
+    assert original.state == "RESTORED" and backend.tree == backend.original
+    assert all(node.delete_handle is not None and node.delete_handle.closed for node in swapped)
+
+
+def test_v3_swapped_compiler_inputs_complete_handoff_and_restore(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    swapped = [node for node in original.nodes.values() if node.compiler_readonly_swapped]
+    assert swapped
+    original.handoff_runtime()
+    assert original.state == "RUNTIME_READ_PINNED_START_BLOCKED"
+    for node in swapped:
+        assert node.handle.closed and node.bridge_handle.closed
+        assert node.runtime_handle is not None and not node.runtime_handle.closed
+        assert node.delete_handle is None
+    original.restore()
+    assert original.state == "RESTORED" and backend.tree == backend.original
+
+
+def test_v3_handoff_compares_the_manifest_once_per_pass_not_once_per_node(monkeypatch):
+    original, backend = _prepared_installer(monkeypatch)
+    original.apply(approved_plan_sha256=original.intent.sha256)
+    nodes = tuple(original.nodes.values())
+    directories = tuple(node for node in nodes if node.image.directory)
+    enumerations, open_names, calls = [], backend.names, len(backend.calls)
+    backend.names = lambda path: (enumerations.append(path), open_names(path))[1]
+    original.handoff_runtime()
+    # Entry and exit still run the full pass; the per-node loop never re-walks
+    # an unrelated directory. Per node it would be 4 * nodes * directories, and
+    # the shipped pass measured 7630 enumerations and 6504 calls on this tree.
+    assert len(enumerations) <= 4 * len(directories) + 4 < 4 * len(nodes) * len(directories)
+    assert len(backend.calls) - calls <= 80 * len(nodes)
+    original.restore()
+    assert backend.tree == backend.original

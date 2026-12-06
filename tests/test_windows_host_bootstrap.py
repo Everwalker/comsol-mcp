@@ -416,6 +416,7 @@ class FakeWindows:
     check_initial_service = b._Windows.check_initial_service
     _open = b._Windows._open
     open_node = b._Windows.open_node
+    capture_node = b._Windows.capture_node
     fresh_image = b._Windows.fresh_image
     bridge_node = b._Windows.bridge_node
     runtime_node = b._Windows.runtime_node
@@ -2010,3 +2011,143 @@ def test_native_context_rejects_privilege_arrays_beyond_the_original_buffer():
     with pytest.raises(b.BootstrapError) as raised:
         native.context()
     assert raised.value.code == "TOKEN_BOUNDS" and closed == []
+
+
+def sid_lookup_windows(raw_sid, *, size_out, domain_size_out=6, use=1, trailing=b""):
+    """Real ``lookup_service_sid`` over a leaf reporting the measured Windows sizes.
+
+    ``LookupAccountNameW`` leaves ``cbSid`` at the caller's input buffer size on
+    every successful return; only the ERROR_MORE_DATA path shrinks it. SOFTWARE_ONLY.
+    """
+    observed = {}
+
+    def lookup(system, name, sid, size_pointer, domain_buffer, domain_size_pointer, use_pointer):
+        assert system is None
+        observed["account"] = name
+        C.memmove(sid, raw_sid, len(raw_sid))
+        if trailing:
+            C.memmove(C.byref(sid, len(raw_sid)), trailing, len(trailing))
+        C.cast(size_pointer, C.POINTER(b.DWORD))[0] = size_out
+        C.cast(domain_size_pointer, C.POINTER(b.DWORD))[0] = domain_size_out
+        domain_buffer[0] = "\0"
+        C.cast(use_pointer, C.POINTER(b.DWORD))[0] = use
+        return 1
+
+    native = b._Windows._test({"LookupAccountNameW": lookup}, lambda: 0, seal=b._TEST_SEAL)
+    return native, observed
+
+
+def test_lookup_service_sid_accepts_the_measured_oversized_cbsid_and_trailing_storage():
+    raw = b._sid_bytes(SERVICE_SID)
+    assert len(raw) == 32  # parsed extent is 32 while the caller offered 68 bytes
+    native, observed = sid_lookup_windows(raw, size_out=68, domain_size_out=12, trailing=b"\xff" * 24)
+    assert native.lookup_service_sid("ComsolMCP_fixture") == SERVICE_SID
+    assert observed["account"] == "NT SERVICE\\ComsolMCP_fixture"
+
+
+@pytest.mark.parametrize("mode", ["truncated", "foreign_authority", "foreign_subauthority_count",
+                                  "extent_above_buffer", "extent_below_sid_minimum", "domain_overflow"])
+def test_lookup_service_sid_still_refuses_truncated_foreign_or_out_of_bound_output(mode):
+    raw = b._sid_bytes(SERVICE_SID)
+    if mode == "truncated":
+        native, _ = sid_lookup_windows(raw, size_out=20)  # buffer shorter than the actual SID
+        expected = "SD_BOUNDS"
+    elif mode == "foreign_authority":
+        native, _ = sid_lookup_windows(b._sid_bytes("S-1-5-18"), size_out=68)
+        expected = "SERVICE_SID"
+    elif mode == "foreign_subauthority_count":
+        native, _ = sid_lookup_windows(b._sid_bytes("S-1-5-80-1-2-3-4"), size_out=68)
+        expected = "SERVICE_SID"
+    elif mode == "extent_above_buffer":
+        native, _ = sid_lookup_windows(raw, size_out=72)
+        expected = "SERVICE_SID"
+    elif mode == "extent_below_sid_minimum":
+        native, _ = sid_lookup_windows(raw, size_out=4)
+        expected = "SERVICE_SID"
+    else:
+        native, _ = sid_lookup_windows(raw, size_out=68, domain_size_out=257)
+        expected = "SERVICE_SID"
+    with pytest.raises(b.BootstrapError) as raised:
+        native.lookup_service_sid("ComsolMCP_fixture")
+    assert raised.value.code == expected
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_native_capture_node_keeps_created_writer_rights_and_open_node_stays_readonly(directory):
+    """Compiler-captured objects are finalized and later deleted through this pin."""
+    native, _model, path, _seen = native_file_fixture(directory=directory)
+    capture = native.capture_node(path, directory)
+    assert capture.opened.args[0] == path and capture.opened.args[3] is None
+    assert capture.opened.args[1] == 0xC00F0000 and capture.opened.args[2] == 1
+    assert capture.opened.args[4] == 3  # OPEN_EXISTING: a capture never creates
+    assert capture.opened.args[1] & 0xF0000 == 0xF0000  # READ_CONTROL|DELETE|WRITE_DAC|WRITE_OWNER
+    capture.close()
+    read = native.open_node(path, directory)
+    assert read.opened.args[1] == (0x20080 if directory else 0x80020000)
+    assert not read.opened.args[1] & 0xD0000  # open_node gains no DELETE/WRITE_DAC/WRITE_OWNER
+    native.owner.close_all()
+
+
+class _CountedRecords(list):
+    """Records every full iteration, so a scan of the audit history is observable."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.iterated = 0
+
+    def __iter__(self):
+        self.iterated += 1
+        return super().__iter__()
+
+
+def test_owner_uncertainty_is_indexed_and_direct_state_writes_are_still_caught():
+    api = SimpleNamespace(function=lambda name: (lambda *args: 1), last_error=lambda: 0)
+    owner = b._Owner(api)
+    owner.calls, owner.handles = _CountedRecords(), _CountedRecords()
+    for _ in range(4000):
+        call = b._Call(owner, "fixture_call", lambda: 1, (), "BOOL")
+        call.scalar, call.state = 7, "SUCCEEDED"
+        b._Handle(owner, call, "CloseHandle", call.fn).adopt(7)
+    owner.check()
+    assert owner._uncertain_calls == set() and owner._uncertain_handles == set()
+    for _ in range(1000):
+        owner.check()
+    assert owner.calls.iterated == 0 and owner.handles.iterated == 0
+
+    call, handle = owner.calls[0], owner.handles[0]
+    for state, code in (("UNKNOWN", "SDK_UNKNOWN"), ("INVOKING", "SDK_UNKNOWN")):
+        call.state = state
+        with pytest.raises(b.BootstrapError) as raised:
+            owner.check()
+        assert raised.value.code == code
+        call.state = "SUCCEEDED"
+    for state, code in (("PENDING", "HANDLE_UNKNOWN"), ("UNKNOWN", "HANDLE_UNKNOWN")):
+        handle.state = state
+        with pytest.raises(b.BootstrapError) as raised:
+            owner.check()
+        assert raised.value.code == code
+        handle.state = "ACQUIRED"
+    owner.check()
+    assert owner.calls.iterated == 0 and owner.handles.iterated == 0
+
+
+def test_pin_close_ack_binds_the_appended_history_by_length_and_index(monkeypatch):
+    original, backend, _ = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded, target = original._pin_close, node.handle
+    assert target.close_call.state == "SUCCEEDED" and not target.closed
+    # The lengths plus the exact appended call identify the same history the
+    # pre-close snapshot did, without copying it.
+    assert original.owner.calls[recorded.calls_len:] == [target.close_call]
+    assert recorded.handles_len == len(original.owner.handles)
+    target.close(retry_known=True)
+    assert target.closed
+    extra = b._Call(original.owner, "fixture_appended_after_record", lambda: 1, (), "BOOL")
+    extra.scalar, extra.state = 1, "SUCCEEDED"
+    calls = list(backend.calls)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
