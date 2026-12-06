@@ -9,6 +9,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from ._execution_contract import ExecutionContractError, canonical_project_path, model_ref_from_mapping
+from ._platform_win_fs import private_mkdir
 from ._g2_contract import NodePath, resolve_node_path
 from ._g2_public_api import IDENTITY_FIELDS, provisional_effect, prepare_invoke, execute_prepared, describe_receiver
 from ._g2_engine import validate_node_action, prepare_node_action, execute_node_action, property_get
@@ -236,7 +237,7 @@ def run_owned(backend,operation,ref,body,execution,operation_id,metadata,path,pr
             refuse('MODEL_IDENTITY_MISMATCH','fresh private tag collides with retained ledger epoch')
         if branch and backend.store.get_metadata('artifacts','g2_owned_branch_'+tag) is not None:refuse('ARTIFACT_MISSING','fresh branch metadata collision')
         if destination.exists() or destination.is_symlink(): refuse('ARTIFACT_MISSING','private file collision')
-        destination.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        private_mkdir(destination.parent,parents=True,exist_ok=True)
         data['clone_input']=backend._copy_trial_checkpoint(path,destination,metadata['sha256'])
         owned_file=True;owned_stat=destination.lstat();data['evidence']['stage']='copy_verified'
         # Snapshot and pointer guard precede any private load; never restore a foreign pointer.

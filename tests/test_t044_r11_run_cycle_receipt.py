@@ -26,6 +26,11 @@ RAW_CALLS = {
 
 
 def _actual():
+    summary_path = ACTUAL / 'SUMMARY.json'
+    if not summary_path.is_file():
+        pytest.skip(
+            f"historical captured t044 thermal evidence snapshot is absent: {summary_path}"
+        )
     summary = json.loads((ACTUAL / 'SUMMARY.json').read_text(encoding='utf-8'))
     responses = {
         operation: json.loads((ACTUAL / filename).read_text(encoding='utf-8'))['structuredContent']

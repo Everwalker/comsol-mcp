@@ -98,6 +98,16 @@ class _Node:
     def __getattr__(self, name):
         if name not in CANDIDATE_NAMES:
             raise AttributeError(name)
+        # An injected AttributeError models a receiver that exposes no such
+        # accessor, so it must fail during attribute lookup: that is the only
+        # place production _call recognises genuine absence (API_UNSUPPORTED).
+        # An AttributeError raised from inside a method body is a completed
+        # engine failure and must stay an error row.
+        pending = self._raise_once.get(name)
+        if isinstance(pending, AttributeError):
+            self._raise_once.pop(name)
+            self._log.append(f"ABSENT:{name}")
+            raise pending
 
         def accessor(*args):
             if not args:
@@ -112,6 +122,21 @@ class _Node:
             return child
 
         return accessor
+
+
+class _AbsentAccessor:
+    """Class-level stand-in for an accessor the receiver does not expose.
+
+    Attribute lookup itself fails, which is how production ``_call`` recognises
+    genuine absence (``API_UNSUPPORTED``). A getter that exists and then raises
+    is a completed failure and is never treated as absence.
+    """
+
+    def __set_name__(self, owner, name):
+        self._name = name
+
+    def __get__(self, instance, owner=None):
+        raise AttributeError(self._name)
 
 
 class _PlainWorker:
@@ -237,9 +262,11 @@ def test_absent_and_not_applicable_getters_stay_tolerated_and_complete():
     log: list[str] = []
     not_applicable = ExecutionContractError("ENGINE_CALL_FAILED", "label() not applicable here")
     not_applicable.failure = {"code": "METHOD_NOT_APPLICABLE"}
-    comp = _Node(tag="comp1", type_id="GeometryComponent", log=log,
-                 raise_once={"getType": AttributeError("no getType() on this node"),
-                             "label": not_applicable})
+    class _ComponentWithoutGetType(_Node):
+        getType = _AbsentAccessor()
+
+    comp = _ComponentWithoutGetType(tag="comp1", type_id="GeometryComponent", log=log,
+                                    raise_once={"label": not_applicable})
     model = _Node(tag="model", type_id="Model", log=log, children={"component": {"comp1": comp}})
     result = find_nodes(_PlainWorker(model), "m", {"tag": "comp1"}, limit=10)
     assert result["errors"] == [] and result["complete"] is True

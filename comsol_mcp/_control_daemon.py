@@ -60,6 +60,7 @@ from ._operation_store import (
     session_recovery_evidence_sha256,
 )
 from ._platform_process import process_identity, terminate_process_tree
+from ._platform_win_fs import private_mkdir
 from ._desktop_platforms import create_native_metadata_adapter
 from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError
 from ._project_authority import ProjectAuthority, PROJECT_OPERATIONS
@@ -731,7 +732,7 @@ class ControlDaemon:
             scoped_host_provider = load_host_scoped_provider(host_provider_config)
             owns_scoped_host_provider = True
         self.home = Path(home)
-        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(self.home, parents=True, exist_ok=True)
         self.store = OperationStore(self.home / "operations.sqlite3")
         # Receipt authentication is tied to this original daemon owner.  A
         # restarted owner cannot authenticate its predecessor's local stages.
@@ -5801,7 +5802,7 @@ class ControlDaemon:
         state_root = runtime_state_root(self.home, platform_name=platform.system())
         if state_root.is_symlink():
             raise ExecutionContractError("PERMISSION_DENIED", "session runtime state root cannot be a symlink")
-        state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(state_root, parents=True, exist_ok=True)
         if self.session_runtime_resolver is not None:
             try:
                 runtime = self.session_runtime_resolver(runtime_id, project_id, session_id, project_root, state_root)
@@ -5852,7 +5853,7 @@ class ControlDaemon:
         preferences = session_home / "preferences"
         if preferences.is_symlink():
             raise ExecutionContractError("PERMISSION_DENIED", "per-session preferences directory cannot be a symlink")
-        preferences.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(preferences, parents=True, exist_ok=True)
         installation_root = Path(installation["root"]).resolve(strict=True)
         paths = JavaWorkerPaths(installation_root, valid_jdks[0], preferences, project_root=project_root)
         try:

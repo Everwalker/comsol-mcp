@@ -3,6 +3,7 @@ import copy,json,os
 from pathlib import Path
 import pytest
 from tools import run_native_w23_saved_mph_diagnostic as runner
+from comsol_mcp._g2_engine import _UNKNOWN_DISPATCH_RETAINED
 from tests.test_activity019_private_singleton_ticket import _setup
 from tests.test_ephemeral_result_ticket import _call
 
@@ -74,6 +75,7 @@ def test_actual020_all_three_jobs_and_field_unknown_flags_exact_source_replay(tm
             result=copy.deepcopy(original);result['request_id']=body['request_id'];result['type']=body['type'];actual.append({'current_request':body,'original_actual020_reply':original,'source_rebased_reply':result});return result
         return transport(body)
     d.backend.worker._request=replay
+    retained_before=len(_UNKNOWN_DISPATCH_RETAINED)
     try:
         result=_call(d,r,p,args,'source020-new-field-reproduction-key',1)
         assert len(actual)==1 and result['success'] is False and result['error']['code']=='EXECUTION_STATE_UNKNOWN'
@@ -84,9 +86,17 @@ def test_actual020_all_three_jobs_and_field_unknown_flags_exact_source_replay(tm
         assert replayed['request_id']==current['request_id'] and replayed['failure']==original['failure']
         assert replayed['failure']['execution_state_unknown'] is True
         assert any(q.get('method')=='create' and len(q.get('args',[]))>1 and q['args'][1]=='Interp' for q in requests)
-        assert any(q.get('method')=='remove' for q in requests)
+        # The replayed run latched a structured UNKNOWN, so the first-UNKNOWN fence
+        # withholds the ephemeral Interp cleanup: that removal must never reach the
+        # Worker transport, and the retained attempt has to record it as blocked.
+        attempts=_UNKNOWN_DISPATCH_RETAINED[retained_before:]
+        assert len(attempts)==1 and attempts[0].first_call['method']=='run'
+        assert not any(q.get('method')=='remove' for q in requests)
+        assert any(row['method']=='remove' and row['argument_count']==1
+                   for row in attempts[0].skipped_dispatches)
         assert not any(q.get('method')=='getData' for q in requests)
-        _capture('actual020-field-unknown-reproduction',{'source_only':True,'native':'NOT_RUN','actual020_three_jobs':raw,'transport_boundary_other_replies':'recorded019/syntheticfieldsetup; no actual definition/normal evidence','failed_run_reply_preserved':actual,'real_production_response':result,'consume':consume,'definitions':'NOT_RUN','normal_side':'NOT_RUN'})
+        _capture('actual020-field-unknown-reproduction',{'source_only':True,'native':'NOT_RUN','actual020_three_jobs':raw,'transport_boundary_other_replies':'recorded019/syntheticfieldsetup; no actual definition/normal evidence','failed_run_reply_preserved':actual,'real_production_response':result,'consume':consume,
+            'blocked_cleanup_dispatches':attempts[0].skipped_dispatches,'definitions':'NOT_RUN','normal_side':'NOT_RUN'})
     finally:d.close()
 
 def test_metadata_java_slice_contains_only_sdk_getters_and_fixed_bounds():

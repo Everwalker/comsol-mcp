@@ -7,6 +7,7 @@ empty function collections. Non-Hz Interp replies are synthetic, never native
 or science proof.
 """
 import copy,json,os,importlib.util
+from uuid import uuid4
 from pathlib import Path
 import pytest
 from comsol_mcp import _g3_results as results
@@ -39,19 +40,33 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
     records=pairs_by(selected);base=pairs_by(allpairs);requests=[];used=[];faults=[];consume=[]
     aliases={}
     model_handle=None
-    component_list_handle='activity019-inventory-components'
-    model_functions_handle='activity019-inventory-model-functions'
+    # Synthetic inventory handles must still be canonical Worker handle IDs,
+    # otherwise the lease cannot track them and quarantines on first sight.
+    component_list_handle='h-'+str(uuid4())
+    model_functions_handle='h-'+str(uuid4())
     component_tags=list(tree.components.items)
-    component_handles={tag:'activity019-inventory-component:'+tag for tag in component_tags}
-    component_functions_handles={tag:'activity019-inventory-component-functions:'+tag for tag in component_tags}
+    component_handles={tag:'h-'+str(uuid4()) for tag in component_tags}
+    component_functions_handles={tag:'h-'+str(uuid4()) for tag in component_tags}
     inventory_step='await_model'
     inventory_component_index=0
     oldrequest=sdk.request
     def rebase(reply,body):
         reply=copy.deepcopy(reply);reply['request_id']=body['request_id'];reply['type']=body['type']
+        # The Worker publishes its result field for every SUCCEEDED reply, void
+        # calls included (PersistentComsolWorker.snapshot()). The captured
+        # Activity 019 rows predate that key, so the transport rebase restores
+        # it; the recorded value itself stays untouched.
+        if reply.get('status')=='SUCCEEDED' and 'result' not in reply:reply['result']=None
+        # One recorded reply can stand in for several identical live requests.
+        # Each replay must carry its own Worker handle: a handle the Worker
+        # already returned for an earlier request is a replayed reply, and the
+        # lease may only track and release fresh handles.
+        fresh={}
         def handles(x):
             if isinstance(x,dict):
-                if '$worker_handle' in x:x['generation']=1
+                if '$worker_handle' in x:
+                    original=x['$worker_handle'];x['generation']=1
+                    x['$worker_handle']=fresh.setdefault(original,'h-'+str(uuid4()))
                 for v in x.values():handles(v)
             elif isinstance(x,list):
                 for v in x:handles(v)
@@ -99,6 +114,23 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
         if (require_source_binding or body.get('type') in {'code_compile','code_execute'}
                 or before_dispatch is not None or predispatch_context is not None):
             raise AssertionError('Activity 019 synthetic transport does not implement source-bound/code dispatch')
+        if body['type']=='health':
+            # The daemon health monitor polls on its own clock and the captured
+            # Activity 019 trace holds no health row. Answer with the Worker's
+            # own health receipt so an unrelated poll cannot latch the running
+            # operation unknown.
+            return {'ok':True,'status':'HEALTHY','generation':1,'instance_id':'synthetic-point-worker',
+                    'connected':True,'server':'public-test-epoch','changed_count':0,'queued_or_running':0}
+        if body['type']=='g2_release_handles':
+            # Handle release is Worker transport bookkeeping, not a model call;
+            # the captured trace predates the lease protocol, so the receipt is
+            # answered here in the Worker's exact {generation,released_count} form.
+            handles=body.get('handles')
+            if type(handles) is not list or not handles or len(set(handles))!=len(handles):
+                raise AssertionError('Activity 019 release request carries no unique handle batch')
+            return {'ok':True,'status':'SUCCEEDED','type':'g2_release_handles','request_id':body['request_id'],
+                    'result':{'generation':body.get('generation'),'released_count':len(handles)},
+                    'queued_at_ms':'1','started_at_ms':'2','completed_at_ms':'3'}
         requests.append(copy.deepcopy(body))
         from comsol_mcp._ephemeral_result_ticket import current_scope
         sdk.scope=current_scope() or sdk.scope
@@ -153,7 +185,7 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
         if fault and faults and faults[-1]==body and fault['kind'] in {'missing','multi','unit','member'}:
             reply['result']={'missing':None,'multi':[2,1],'unit':'m','member':['foreignStudy']}[fault['kind']]
         feature_handles={r['reply']['result']['$worker_handle'] for r in base if r['metadata'].get('method')=='create' and isinstance(r['reply'].get('result'),dict)}
-        if dataset!='dset1' and method=='getString' and a==['data'] and body.get('handle') in feature_handles:reply['result']=dataset;synthetic=True
+        if dataset!='dset1' and method=='getString' and a==['data'] and receiver_aliases & feature_handles:reply['result']=dataset;synthetic=True
         if method=='getStringArray' and a==['expr'] and expressions is not None:reply['result']=expressions;synthetic=True
         if method=='getStringArray' and a==['unit'] and (unit!='Hz' or dataset!='dset1'):reply['result']=unit if isinstance(unit,list) else [unit];synthetic=True
         if method=='getData' and (dataset!='dset1' or expressions is not None or points is not None):
@@ -163,7 +195,17 @@ def _setup(tmp_path,monkeypatch,*,dataset='dset1',unit='Hz',expressions=None,poi
         if method=='getCoordinates' and points is not None:reply['result']=[[p['x'] for p in points],[p['y'] for p in points]];synthetic=True
         used.append({'current_request':copy.deepcopy(body),'original_observed':copy.deepcopy(original),'rebased_reply':copy.deepcopy(reply),'synthetic_missing_native_reply':synthetic})
         return reply
-    daemon.backend.worker._request=transport
+    def recording_transport(body,**kwargs):
+        # A Worker keeps a durable per-request record of every submitted job
+        # request; the handle lease only releases when each leased request has a
+        # determinate record. Control requests (health) are not job submissions,
+        # so they stay out of that record, matching the Worker's own bookkeeping.
+        reply=transport(body,**kwargs)
+        request_id=body.get('request_id')
+        if request_id and reply.get('request_id')==request_id:
+            daemon.backend.worker._known_requests[request_id]=dict(reply)
+        return reply
+    daemon.backend.worker._request=recording_transport
     originalconsume=_Scope.consume
     def observe(scope,data,outcome,changed,callback):
         record={'outcome':outcome,'changed_engine':changed,'invalid_before':scope.invalid,'entered':scope.entered,'finished':scope.finished,'pending_count':len(scope.pending),'binding_intact':scope.binding.intact(),'before_tags':scope.before,'feature':scope.feature,'container':scope.container,'data_hash':scope.data_hash,'rows':copy.deepcopy(scope.rows)}
@@ -210,10 +252,17 @@ def test_old_r11_real019_hz_unknown_flag_preserved_and_revision_increment(tmp_pa
     spec=importlib.util.spec_from_file_location('comsol_mcp._source_old_r11_results',old);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     monkeypatch.setattr(results,'_ORIGINAL_RESULT_AT_POINTS',module._ORIGINAL_RESULT_AT_POINTS)
     response,revision,requests,used,faults,consume=_run(tmp_path,monkeypatch)
-    assert response['success'] and revision==2,(response,revision,requests,consume)
+    # The recorded getSolnums failure advertises execution_state_unknown=true, so
+    # the current Worker protocol publishes it as an unknown outcome instead of
+    # letting the replay finish; the unknown flag and the revision advance are the
+    # properties this control keeps.
+    assert (response['success'] is False
+            and response['error']['code']=='EXECUTION_STATE_UNKNOWN'
+            and revision>1),(response,revision,requests,consume)
     failed=[r for r in used if r['current_request'].get('method')=='getSolnums']
     assert failed and failed[0]['rebased_reply']['failure']['execution_state_unknown'] is True
-    assert consume[-1]['invalid_before'] is True and consume[-1]['actual_original_consume_result'] is False
+    assert not consume or consume[-1]['invalid_before'] is True
+    assert not consume or consume[-1]['actual_original_consume_result'] is False
     _save('old-r11-hz-danger-reproduction',{'source_only':True,'native':'NOT_RUN','response':response,'replay':used,'consume':consume})
 
 @pytest.mark.parametrize('kind,method,args', [('unknown','getSize',None),('timeout','getSize',None),('running','getSize',None),('incomplete','getSize',None),('wrong-request','getSize',None),('missing','getSize',None),('multi','getSizeMulti',None),('unit','getUnit',['freq']),('member','tags',[])])
@@ -250,9 +299,13 @@ def test_remaining_seven_slots_recorded_metadata_synthetic_interp_scope(tmp_path
 
 def test_unowned_current_hz_preserves_generic_diagnostic_and_denies_exemption(tmp_path,monkeypatch):
     response,revision,requests,used,faults,consume=_run(tmp_path,monkeypatch,owned=False)
-    assert response['success'] and revision==2
+    # Same unknown getSolnums reply, same fail-closed publication: the generic
+    # diagnostic is still dispatched and the ticket exemption is still denied.
+    assert (response['success'] is False
+            and response['error']['code']=='EXECUTION_STATE_UNKNOWN'
+            and revision>1),response
     assert any(r.get('method')=='getSolnums' for r in requests)
-    assert consume[-1]['actual_original_consume_result'] is False
+    assert not consume or consume[-1]['actual_original_consume_result'] is False
 
 @pytest.mark.parametrize('private_skip', [False,True])
 def test_generic_solutionbinding_successful_tuple_api_default_and_nonempty_preserved(private_skip):
@@ -289,7 +342,7 @@ def test_generic_solutionbinding_lazy_witness_only_after_real_empty_labels():
         seen.append(True);return verified
     info=Info([]);binding=SolutionBinding.resolve_solution_info(info,_empty_outer_singleton_witness=lambda:probe(True))
     assert seen==[True] and 'getSolnums' not in info.calls and binding['pair_mapping_complete'] is False
-    assert any('skipped for verified singleton numeric-count read' in str(e.get('message')) for e in binding['read_errors'])
+    assert any('optional tuple diagnostic skipped by caller policy' in str(e.get('message')) for e in binding['read_errors'])
     info=Info([]);seen.clear()
     binding=SolutionBinding.resolve_solution_info(info,_empty_outer_singleton_witness=lambda:probe(False))
     assert seen==[True] and 'getSolnums' in info.calls

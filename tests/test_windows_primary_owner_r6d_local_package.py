@@ -14,10 +14,17 @@ from tools import prepare_primary_owner_r6d_local as builder
 from tools import windows_primary_token_owner_outer_gate_r5j as r5j
 
 
+MISSING_PREP_RUNNER = f"historical PREP runner snapshot is absent: {builder.RUNNER}"
+MISSING_PREP_INPUTS = (
+    f"historical PREP repository snapshot inputs are absent: {builder.RUNNER}, {builder.TEMPLATE}"
+)
+
+
 def rendered_payload() -> bytes:
     return builder.render_payload({"fixture": True}, b"helper-fixture", b"gate-fixture", b"inner-fixture")
 
 
+@pytest.mark.skipif(not builder.RUNNER.is_file(), reason=MISSING_PREP_RUNNER)
 def test_local_generator_has_no_network_or_process_birth_capability():
     tree = ast.parse(builder.RUNNER.read_text(encoding="utf-8"))
     imported, called = set(), set()
@@ -39,6 +46,8 @@ def test_local_generator_has_no_network_or_process_birth_capability():
     compile(tree, str(builder.RUNNER), "exec")
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_payload_compiles_and_targets_the_exact_r6d_gate_and_five_objects():
     source = rendered_payload().decode("utf-8")
     compile(source, "r6d-fixture-payload.py", "exec")
@@ -175,6 +184,8 @@ class FakeStateRestore:
         return FakeStateChain(self.api, path)
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_private_taskroot_entry_change_rejects_prewrite_source_snapshot_and_accepts_final_snapshot():
     functions = _extract_payload_functions()
     paths = {}
@@ -253,6 +264,8 @@ def test_private_taskroot_entry_change_rejects_prewrite_source_snapshot_and_acce
     assert prewrite_meta["source_path_proofs_sha256"] != final_meta["source_path_proofs_sha256"]
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_exact_root_entry_delta_rejects_unapproved_addition_or_replacement():
     functions = _extract_payload_functions()
     before = {"known": 101}

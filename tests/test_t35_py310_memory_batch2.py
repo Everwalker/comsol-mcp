@@ -988,14 +988,25 @@ store.events = forbidden
 queries = []
 store.db.set_trace_callback(queries.append)
 operation, arguments, execution = json.loads(sys.argv[2])
+# ManagedBackend.invoke's first call imports comsol_mcp._java_worker, which
+# pulls in asyncio, ssl, secrets, tempfile and random. That one-time interpreter
+# import cost (measured at 4.9 MiB RSS / 2.7 MiB traced on this runtime) is not
+# part of the bounded store read path, so run the identical request once and
+# drop its queries before the sampled window opens.
+def invoke_probe(tag):
+    try:
+        return backend.invoke(operation, arguments, execution, tag, None)
+    except ExecutionContractError as exc:
+        return {"success": False, "data": {}, "error": exc.as_dict()}
+
+warmup = invoke_probe("inspect-warmup")
+del warmup
+measured_query_start = len(queries)
 gc.collect()
 rss_before = rss_bytes()
 tracemalloc.start()
 tracemalloc.reset_peak()
-try:
-    response = backend.invoke(operation, arguments, execution, "inspect-probe", None)
-except ExecutionContractError as exc:
-    response = {"success": False, "data": {}, "error": exc.as_dict()}
+response = invoke_probe("inspect-probe")
 _, trace_peak = tracemalloc.get_traced_memory()
 rss_after = rss_bytes()
 tracemalloc.stop()
@@ -1006,8 +1017,10 @@ print(json.dumps({
     "pid": os.getpid(), "sqlite_version": sqlite3.sqlite_version,
     "rss_delta_bytes": max(0, rss_after - rss_before),
     "tracemalloc_peak_bytes": trace_peak, "response": response,
-    "used_bounded_binding": any("octet_length(j.metadata)" in q.lower() for q in queries),
-    "used_bounded_event": any("octet_length(event)" in q.lower() for q in queries),
+    "used_bounded_binding": any(
+        "octet_length(j.metadata)" in q.lower() for q in queries[measured_query_start:]),
+    "used_bounded_event": any(
+        "octet_length(event)" in q.lower() for q in queries[measured_query_start:]),
 }))
 '''
 

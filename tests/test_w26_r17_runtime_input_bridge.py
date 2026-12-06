@@ -45,6 +45,19 @@ PERSISTENT43_MANIFEST = PERSISTENT_INPUT_PACKET / "inputs/current43-reuse-r16-r2
 PERSISTENT43_MANIFEST_SHA256 = "651cfc79e5c8aed521e7bf1669fdb4b85eb5595857184d20b948c161adecf5c5"
 INPUTS = PERSISTENT43_MANIFEST.parent / "wheelhouse"
 
+# The R17 persistent current43 input packet and the R13 explicit data input spec
+# come from the historical W26 workspace layout outside this checkout.
+DATA_INPUT_SPEC = PERSISTENT_INPUT_PACKET / "inputs/w26_r13_explicit_data_input_spec_R16.json"
+skip_without_persistent43_manifest = unittest.skipIf(
+    not PERSISTENT43_MANIFEST.is_file(),
+    "historical W26 R17 persistent current43 input manifest is absent: "
+    f"{PERSISTENT43_MANIFEST}",
+)
+skip_without_data_input_spec = unittest.skipIf(
+    not DATA_INPUT_SPEC.is_file(),
+    f"historical W26 R13 explicit data input spec is absent: {DATA_INPUT_SPEC}",
+)
+
 
 def _new_root(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=prefix, dir="/private/tmp")).resolve()
@@ -146,6 +159,7 @@ def _synthetic_profile(prefix: Path, mode: str, files: dict[str, dict]) -> dict:
     }
 
 
+@skip_without_persistent43_manifest
 class RuntimeInputBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -365,6 +379,7 @@ class RuntimeInputBridgeTests(unittest.TestCase):
 
 
 class PersistentCurrent43ManifestTests(unittest.TestCase):
+    @skip_without_persistent43_manifest
     def test_r17_persistent_manifest_rehashes_all_exact_wheels(self):
         h = _helpers()
         raw, manifest_record = h.raw_file(PERSISTENT43_MANIFEST)
@@ -440,6 +455,7 @@ class ActualLifecycleConsumerArgumentTests(unittest.TestCase):
                 self.assertEqual(instance.external_arguments(phase), expected)
                 self.assertEqual(len(expected), expected_count)
 
+    @skip_without_data_input_spec
     def test_real_wrapped_external_arguments_r12_and_legacy_r11(self):
         self._exercise_wrapped_consumer(data.R12_PROFILE, self.data_spec_record)
         self._exercise_wrapped_consumer(data.R12_PROFILE, self.data_spec_record, mutate_tail=True)

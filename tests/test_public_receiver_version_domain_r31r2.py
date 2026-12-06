@@ -20,6 +20,8 @@ SOLVER_PATH = {"segments": [{"collection": "sol", "tag": "sol1"}]}
 def actual_native_descriptor() -> dict:
     source_root = Path(__file__).resolve().parents[1]
     source_path = source_root.parent / ACTUAL_DESCRIPTOR_RELATIVE
+    if not source_path.is_file():
+        pytest.skip(f"historical R31R2 native descriptor capture is absent: {source_path}")
     raw = source_path.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == ACTUAL_DESCRIPTOR_SHA256
     rows = json.loads(raw)

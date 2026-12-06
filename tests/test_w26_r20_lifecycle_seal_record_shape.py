@@ -17,8 +17,16 @@ INPUT_SPEC = (CANDIDATE.parent / "w26-r17-current175-r12-runtime-input-bridge" /
               / "w26_r13_explicit_data_input_spec_R16.json")
 INPUT_SPEC_SHA256 = "6d0cfbab06da20ac79fa8f7dbe4d8226e868b7307bc376fe145641c06a2f2efe"
 
+# The R17 runtime-input bridge packet lives in the historical W26 workspace
+# layout, which this continuation checkout does not carry.
+skip_without_input_packet = unittest.skipIf(
+    not INPUT_SPEC.is_file(),
+    f"historical W26 R17 runtime input bridge packet is absent: {INPUT_SPEC}",
+)
+
 
 class R20LifecycleSealRecordShapeTests(unittest.TestCase):
+    @skip_without_input_packet
     def test_actual_t044_selector_maps_to_product_helpers_exact_record(self):
         selector = data.r13_data_profile_selector(INPUT_SPEC, INPUT_SPEC_SHA256)
         baseline = data.verify_r13_data_baseline(selector)
@@ -31,6 +39,7 @@ class R20LifecycleSealRecordShapeTests(unittest.TestCase):
         self.assertFalse(baseline["raw_original_store_opened"])
         self.assertEqual(baseline["fullrestore"], "NOT_RUN")
 
+    @skip_without_input_packet
     def test_product_record_retains_exact_stable_identity_fields(self):
         selector = data.r13_data_profile_selector(INPUT_SPEC, INPUT_SPEC_SHA256)
         actual = _helpers().raw_file(Path(selector["seal_record"]["path"]))[1]
@@ -44,6 +53,7 @@ class R20LifecycleSealRecordShapeTests(unittest.TestCase):
             changed[field] = change if field != "mode" else (changed[field] & ~0o777) | change
             self.assertNotEqual(lifecycle._product_seal_first_record(changed), actual, field)
 
+    @skip_without_input_packet
     def test_product_record_refuses_an_unbound_observation_shape(self):
         selector = data.r13_data_profile_selector(INPUT_SPEC, INPUT_SPEC_SHA256)
         changed = dict(selector["seal_record"])

@@ -788,6 +788,12 @@ def _unit_a_data_schema(operation: str) -> dict[str, Any]:
         "execution_state_unknown": {"type": "boolean"}, "partial_change": {"type": "boolean"},
         "cleanup_failed": {"type": "boolean"}, "dispatch_stage": {"type": "string"},
         "domain_outcome": {"type": "object"}, "effect": {"type": "string"}, "verified_outcome": {"type": "string"},
+        # The managed write path publishes the merged dispatch witness on its
+        # callback envelope, and the execution service flattens every envelope
+        # contract key into this domain output. The witness therefore belongs in
+        # the closed output contract next to the other shared outcome keys, so
+        # provenance survives without an undeclared key.
+        "witness": {"type": "object"},
     }
     strings = {"type_id", "copy_method", "source_tag_path", "requested_label", "resolved_effect", "runtime_version", "runtime_version_raw", "runtime_version_format", "capability_registry_sha", "semantic_operation"}
     arrays = {"applied", "failed", "not_executed", "order_before", "order_after", "methods", "receiver_interfaces", "public_interfaces", "retained_member_paths"}

@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 from pathlib import Path
@@ -2305,9 +2306,9 @@ def test_public_owned_start_connect_and_stop_use_exact_same_preferences_and_core
 
 def test_child_environment_has_only_owned_session_runtime_inputs(tmp_path, monkeypatch):
     repo = Path(__file__).resolve().parents[1]
-    monkeypatch.setattr(
-        campaign, "EXPLICIT_SITE_PACKAGES",
-        Path("/Volumes/SSD/COMSOL_MCP_FULL_PROJECT_CONTINUATION_V3/work/dev-python312/lib/python3.12/site-packages"))
+    # The campaign pins its candidate runtime site-packages to a historical scratch volume that
+    # no longer exists here; bind the check to the interpreter actually running this suite.
+    monkeypatch.setattr(campaign, "EXPLICIT_SITE_PACKAGES", Path(sysconfig.get_paths()["purelib"]))
     env = campaign._expected_child_environment(tmp_path / "work", repo)
     assert "COMSOL_ROOT" not in env
     assert "COMSOL_PREFS_DIR" not in env

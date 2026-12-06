@@ -7,6 +7,7 @@ import stat
 import tempfile
 
 from ._execution_contract import ExecutionContractError
+from ._platform_win_fs import private_mkdir
 
 
 def _user_home() -> Path:
@@ -31,7 +32,7 @@ def prepare_lock_root(root: Path) -> None:
         except ControlPrivacyError as exc:
             raise ExecutionContractError("PERMISSION_DENIED", "lock root ownership or ACL is not verified") from exc
         return
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_mkdir(root, parents=True, exist_ok=True)
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         raise ExecutionContractError("PERMISSION_DENIED", "lock root must be a real directory")

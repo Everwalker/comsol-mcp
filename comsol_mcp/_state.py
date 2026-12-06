@@ -16,6 +16,7 @@ from pathlib import Path
 from uuid import uuid4
 from typing import Any, Callable
 
+from comsol_mcp._platform_win_fs import private_mkdir
 from comsol_mcp._server import (
     COMSOL_SERVER_MCP_HOME, COMSOL_ROOT, DEFAULT_HOST,
     LOGS_DIR, OUTPUTS_DIR, STATUS_FILE, WORKFLOW_FILE, OPERATIONS_FILE, SERVER_LOG,
@@ -221,7 +222,7 @@ def _workflow_state_file() -> Path:
                 raise ExecutionContractError(
                     "PERMISSION_DENIED", "session workflow path escapes its session state directory",
                 )
-            session_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_mkdir(session_root, parents=True, exist_ok=True)
             if session_root.is_symlink() or workflow_file.is_symlink():
                 raise ExecutionContractError(
                     "PERMISSION_DENIED", "session workflow path changed during creation",
@@ -254,7 +255,7 @@ def _workflow_state_file() -> Path:
     if not state_dir.exists():
         # Validate before creation, then revalidate after creation so an
         # existing link or path substitution cannot redirect state I/O.
-        state_dir.mkdir(mode=0o700)
+        private_mkdir(state_dir)
         state_dir = _project_scoped_path(root, state_dir)
 
     workflow_file = _project_scoped_path(root, state_dir / "workflow_state.json")

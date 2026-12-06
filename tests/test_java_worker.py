@@ -1878,7 +1878,7 @@ KNOWN_NON_API_PROBES = {
 }
 KNOWN_NON_API_PROBE_SITES = {
     "identifier": {
-        "_g2_engine.py:1229",
+        "_g2_engine.py:1230",
         "_g3_w14.py:2732",
         "_g3_w14.py:2780",
     },
@@ -1897,13 +1897,13 @@ WITHHELD_PENDING_TABLE_REPAIR = {
 WITHHELD_PENDING_TABLE_REPAIR_SITES = {
     "objects": {
         "_g3_common.py:1335",
-        "_g3_results.py:8653",
+        "_g3_results.py:8657",
         "_g3_results.py:557",
-        "_g3_model_domains.py:446",
+        "_g3_model_domains.py:447",
     },
     "object": {
         "_g3_common.py:1338",
-        "_g3_results.py:8657",
+        "_g3_results.py:8661",
         "_g3_results.py:557",
     },
 }
@@ -1970,8 +1970,8 @@ KNOWN_UNIMPLEMENTED_WORKER_PROBES = {
 # receiver refuses them; local receivers are restricted at their call site.
 # Keep each exception tied to the exact reviewed dispatch locations.
 EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
-    "geometry": {"_g2_engine.py:131", "_g2_engine.py:179", "_g2_engine.py:194"},
-    "plotGroup": {"_g2_engine.py:131", "_g2_engine.py:179", "_g2_engine.py:194"},
+    "geometry": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
+    "plotGroup": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
     "field": {"_g3_w15.py:2578"},
     "prop": {"_g3_w15.py:2578"},
     "errors": {"_g3_w16.py:764"},
@@ -2015,18 +2015,18 @@ _PRIVATE_WORKER_HELPERS = frozenset({
 _NAMED_DISPATCH_HELPERS = frozenset({"_call", "_engine_call", "call_probe"})
 _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_desktop_service.py": (1366,),
-    "_g2_engine.py": (131, 1704, 179, 1045, 1063, 2281, 194, 1015, 1440, 1651,
-                       229, 1220, 388, 389, 1182, 1193),
+    "_g2_engine.py": (132, 1714, 180, 1046, 1064, 2291, 195, 1016, 1450, 1661,
+                       230, 1221, 389, 390, 1183, 1194),
     "_g2_public_api.py": (488,),
     "_g3_common.py": (782, 797, 1765),
-    "_g3_model_domains.py": (593, 848, 470),
-    "_g3_results.py": (636, 12292, 597, 690, 701, 2655, 7096, 12950, 13244, 13644, 557, 3742),
+    "_g3_model_domains.py": (594, 849, 471),
+    "_g3_results.py": (636, 12301, 597, 690, 701, 2659, 7100, 12959, 13253, 13653, 557, 3746),
     "_g3_solver_ops.py": (265,),
     "_g3_w13.py": (2365, 312, 316, 2581, 2291, 3075),
     "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
     "_g3_w15.py": (2578, 749),
     "_g3_w16.py": (247, 3417, 764, 1412),
-    "_java_worker.py": (3286,),
+    "_java_worker.py": (3287,),
     "_model_ops.py": (1392, 286, 1405),
     "_probe_manage.py": (154,),
     "_w23_basis_v2_provenance.py": (45, 170, 184),
@@ -4091,7 +4091,7 @@ class _DispatchBindingScanner:
             return literal_guard
         path, line = site["path"], site["line"]
         function = site["function"]
-        if path == "_g2_engine.py" and line in {131, 179, 194}:
+        if path == "_g2_engine.py" and line in {132, 180, 195}:
             accessors = self._global_value("_g2_contract.py", "ACCESSOR_METHODS")
             assert isinstance(accessors, frozenset) and all(type(item) is str for item in accessors)
             contract_class = self.classes_by_path_name.get(("_g2_contract.py", "NodePath"))
@@ -4200,14 +4200,14 @@ class _DispatchBindingScanner:
                         and stable
                         and site["expression"] == "leaf.collection")
 
-            if line == 131:
+            if line == 132:
                 assert function is not None and function["name"] == "_entity_parent"
                 assert entity_parent_has_guarded_collection(), (
                     "guarded leaf.collection was rebound, aliased, or passed to a mutator before dispatch"
                 )
                 return _FiniteStrings(accessors)
 
-            if line == 179:
+            if line == 180:
                 prepare = function["node"] if function and function["name"] == "prepare_node_action" else None
                 validate = next((item["node"] for item in self.functions_by_path_name.get(
                     (path, "validate_node_action"), ())), None)
@@ -4563,7 +4563,7 @@ class _DispatchBindingScanner:
                     and spec_assignment.lineno < validated_spec_store.lineno < spec_retrieved.lineno < line):
                 return getters
 
-        if path == "_g3_results.py" and line == 12950:
+        if path == "_g3_results.py" and line == 12959:
             if (function is None or function["name"] != "_direct_binding_properties"
                     or site["expression"] != "method"):
                 return None
@@ -4613,7 +4613,7 @@ class _DispatchBindingScanner:
     def _private_worker_helper_exemption(self, site: dict[str, object]) -> str | None:
         """Exempt only the RemoteJava same-worker identity call after its type guard."""
         function = site["function"]
-        if (site["path"] != "_g3_results.py" or site["line"] != 13424
+        if (site["path"] != "_g3_results.py" or site["line"] != 13433
                 or site["helper"] != "_call" or site["expression"] != "'entity_identity'"
                 or function is None or function["name"] != "_require_direct_entity_reference"):
             return None
@@ -4656,7 +4656,7 @@ class _DispatchBindingScanner:
         """Record exact open proxy sinks without claiming a local method guard."""
         function = site["function"]
         class_node = function["class"] if function else None
-        if (site["path"] == "_java_worker.py" and site["line"] == 3286
+        if (site["path"] == "_java_worker.py" and site["line"] == 3287
                 and function is not None and function["name"] == "__getattr__"
                 and class_node is not None and class_node.name == "RemoteJava"
                 and site["expression"] == "method"):
@@ -5431,7 +5431,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
                 "DesktopCoordinator forwards a managed queue operation, not a Java Worker method",
         }, f"local helper exemptions changed: {local_exemptions}"
         assert open_proxy_sinks == {
-            "_java_worker.py:3286":
+            "_java_worker.py:3287":
                 "RemoteJava forwards method through PersistentJavaWorker.submit('call'); Worker METHODS gates that route",
         }, f"open proxy sink inventory changed: {open_proxy_sinks}"
         dynamic_sites = [site for site in sites
@@ -5447,7 +5447,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
             f"{site['path']}:{site['line']}": sorted(site["value"])
             for site in sites if site.get("classification") == "private_worker_helper"
         }
-        assert private_helper_sites == {"_g3_results.py:13424": ["entity_identity"]}, (
+        assert private_helper_sites == {"_g3_results.py:13433": ["entity_identity"]}, (
             f"private Worker helper exemptions changed: {private_helper_sites}"
         )
         for name, expected in KNOWN_NON_ENGINE_CALL_SITES.items():
@@ -5521,7 +5521,9 @@ def _protected_excluded_package_sources() -> dict[str, str]:
             pattern in part.lower() for pattern in ("licenseinfo", ".lic", ".key", ".p12", ".pfx", "credential")
         ) for part in path.relative_to(package).parts)
     }
-    assert len(sources) == 188, f"expected all 188 eligible comsol_mcp Python files, found {len(sources)}"
+    assert len(sources) == 189, (
+        f"expected all 189 eligible comsol_mcp Python files, found {len(sources)}"
+    )
     return sources
 
 
@@ -6362,7 +6364,7 @@ def test_dispatched_engine_method_scanner_rejects_new_unknown_generic_helper_cal
 
 
 def test_dispatched_engine_method_scanner_rejects_unrelated_accessor_guard():
-    engine_lines = [""] * 124 + [
+    engine_lines = [""] * 125 + [
         "def _entity_parent(path):",
         "    parsed = NodePath.from_wire(path)",
         "    leaf = parsed.segments[-1]",
@@ -6395,7 +6397,7 @@ def test_dispatched_engine_method_scanner_rejects_unrelated_accessor_guard():
     "        if collection not in ACCESSOR_METHODS:\n            raise ValueError()\n        collection = supplied\n",
 ])
 def test_dispatched_engine_method_scanner_rejects_bypassed_nodepath_guard(tail):
-    engine = "\n".join([""] * 124 + [
+    engine = "\n".join([""] * 125 + [
         "def _entity_parent(path):",
         "    parsed = NodePath.from_wire(path)",
         "    leaf = parsed.segments[-1]",
@@ -6443,7 +6445,7 @@ def test_dispatched_engine_method_scanner_rejects_guarded_leaf_rebinding_and_ali
         "with manager as leaf: pass",
         "match candidate:\n        case leaf: pass",
     ):
-        lines = [""] * (124 - intervening.count("\n")) + [
+        lines = [""] * (125 - intervening.count("\n")) + [
             "def _entity_parent(path):",
             "    parsed = NodePath.from_wire(path)",
             "    leaf = parsed.segments[-1]",
@@ -6478,7 +6480,7 @@ R42_7_NODEPATH_CONTRACT = (
 
 
 # Mirrors the reviewed prepare_node_action flow with its three guard-proven dispatch
-# lines at their exact reviewed line numbers (131, 179, and 194).
+# lines at their exact reviewed line numbers (132, 180, and 195).
 R42_7_ENGINE_LINES_HEAD = [
     "def _model(worker, model_tag):",
     "    return worker.model(model_tag)",
@@ -6495,7 +6497,7 @@ R42_7_ENGINE_LINES_HEAD = [
     "            raise ValueError()",
     "    return body",
     "",
-    *[""] * 109,
+    *[""] * 110,
     "def _entity_parent(worker, model_tag, path):",
     "    parsed = NodePath.from_wire(path)",
     "    leaf = parsed.segments[-1]",
@@ -6528,9 +6530,9 @@ R42_7_ENGINE_LINES_HEAD = [
 def _r42_7_engine(variant: list[str] | None = None) -> str:
     lines = list(R42_7_ENGINE_LINES_HEAD)
     if variant is not None:
-        # Replace the prepared statement (line 137) without shifting the reviewed
+        # Replace the prepared statement (line 138) without shifting the reviewed
         # dispatch lines, consuming blank padding after it.
-        lines = lines[:136] + variant + lines[136 + len(variant):]
+        lines = lines[:137] + variant + lines[137 + len(variant):]
     return "\n".join(lines) + "\n"
 
 
@@ -6540,8 +6542,8 @@ def test_dispatched_engine_method_scanner_proves_prepared_guard_chain_for_synthe
         "_g2_contract.py": R42_7_NODEPATH_CONTRACT,
     })
     assert methods == {
-        "geometry": {"_g2_engine.py:131", "_g2_engine.py:179", "_g2_engine.py:194"},
-        "plotGroup": {"_g2_engine.py:131", "_g2_engine.py:179", "_g2_engine.py:194"},
+        "geometry": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
+        "plotGroup": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
     }
 
 
@@ -6569,19 +6571,19 @@ def test_dispatched_engine_method_scanner_fails_closed_on_prepared_rebinding_var
 def test_dispatched_engine_method_scanner_proves_original_prepared_flow_package_wide():
     sources = _protected_excluded_package_sources()
     engine_lines = sources["_g2_engine.py"].splitlines(keepends=True)
-    assert engine_lines[138] == '    prepared: dict[str, Any] = {"body": body}\n', (
+    assert engine_lines[139] == '    prepared: dict[str, Any] = {"body": body}\n', (
         "the reviewed prepare_node_action prepared-body statement changed"
     )
     methods = _dispatched_engine_methods_from_sources(sources)
-    assert any(location == "_g2_engine.py:179"
+    assert any(location == "_g2_engine.py:180"
                for locations in methods.values() for location in locations), (
-        "the exact original package body must keep the guarded dispatch at _g2_engine.py:179"
+        "the exact original package body must keep the guarded dispatch at _g2_engine.py:180"
     )
     mutated = dict(sources)
     mutated["_g2_engine.py"] = "".join(
-        engine_lines[:138]
+        engine_lines[:139]
         + ['    body, prepared = {"collection": "clearAll", "parent": {"segments": []}}, {}\n']
-        + engine_lines[139:]
+        + engine_lines[140:]
     )
     with pytest.raises(AssertionError, match=r"guarded body\['collection'\] was rebound"):
         _dispatched_engine_methods_from_sources(mutated)
@@ -7162,7 +7164,7 @@ def test_full_package_scan_fails_closed_on_module_level_helper_rebind():
                       if site.get("classification") == "shadowed_dispatch_helper"}
     assert "_g2_engine.py" in shadowed_paths
     assert {"_g3_common.py", "_g3_results.py", "_g3_w16.py"} & shadowed_paths
-    assert not any(location.endswith(":179") and location.startswith("_g2_engine.py:")
+    assert not any(location.endswith(":180") and location.startswith("_g2_engine.py:")
                    for locations in found.values() for location in locations)
 
 

@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from tools import w26_application_bundle as app
 
 
@@ -28,6 +30,11 @@ R9_EXTRA_HASHES = {
 
 def saved_r9_source_manifest() -> dict:
     """Read the persistent byte manifest without referring to old tmp receipts."""
+    if not FIXTURE_MANIFEST.is_file():
+        pytest.skip(
+            f"historical R9 persistent source fixture manifest is absent: {FIXTURE_MANIFEST}",
+            allow_module_level=True,
+        )
     helper = app._helpers()
     raw, record = helper.raw_file(FIXTURE_MANIFEST)
     if record["sha256"] != FIXTURE_MANIFEST_SHA256:

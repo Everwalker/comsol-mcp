@@ -112,6 +112,58 @@ def test_v1_v2_remain_closed_and_v3_pins_published_worker_source():
             b.parse_plan(b.canonical(tampered))
 
 
+def test_v3_installed_service_pins_the_bound_bootstrap_request(monkeypatch):
+    original, backend = _prepared_installer(
+        monkeypatch, bootstrap_request="profiles/bootstrap-request.json")
+    bound = ntpath.join(original.intent.prefix, "profiles", "bootstrap-request.json")
+    assert original.intent.bootstrap_request == bound
+    assert original.intent.argv[-2:] == ("--windows-scm-bootstrap-request", bound)
+    assert b.parse_plan(b.canonical(_bound_plan_document())) == original.intent
+
+    result = original.apply(approved_plan_sha256=original.intent.sha256)
+    assert result["native_start"] == "NOT_RUN"
+    assert backend.service["binary"] == original.intent.command_line
+    assert "--windows-scm-bootstrap-request" in backend.service["binary"]
+    # The installer provisions no request file: the SCM reader validates it
+    # fail-closed at read time, so the plan only binds where it must live.
+    assert "profiles/bootstrap-request.json" not in original.nodes
+    assert bound not in backend.tree
+
+
+def _bound_plan_document():
+    document, _sources = v3_plan()
+    return _bind_bootstrap_request(document, "profiles/bootstrap-request.json")
+
+
+@pytest.mark.parametrize("tamper", ["unbound", "flag_only", "v2"])
+def test_v3_plan_requires_the_request_field_and_pinned_argv_to_agree(tamper):
+    if tamper == "unbound":
+        document, _sources = v3_plan()
+        document["bootstrap_request"] = "profiles/bootstrap-request.json"
+    elif tamper == "flag_only":
+        document, _sources = v3_plan()
+        argv = list(document["service_argv"]) + ["--windows-scm-bootstrap-request",
+                ntpath.join(document["prefix"], "profiles", "bootstrap-request.json")]
+        document["service_argv"] = argv
+        document["quoted_command_line"] = subprocess.list2cmdline(argv)
+    else:
+        document, _sources, _server = recipe_doc()
+        document["bootstrap_request"] = "profiles/bootstrap-request.json"
+    with pytest.raises(b.BootstrapError):
+        b.parse_plan(b.canonical(document))
+
+
+@pytest.mark.parametrize("relative", ["offline/bootstrap-request.json",
+                                      "profiles/../service-state/bootstrap-request.json",
+                                      "profiles\\bootstrap-request.json",
+                                      "C:/profiles/bootstrap-request.json"])
+def test_v3_plan_rejects_a_request_outside_the_protected_trees(relative):
+    document, _sources = v3_plan()
+    with pytest.raises(b.BootstrapError):
+        _bind_bootstrap_request(document, relative)
+        b.parse_plan(b.canonical(document))
+
+
 def _protected_manifest_document():
     prefix = PREFIX
     rows = []
@@ -766,9 +818,27 @@ def _wire_compiler_sdk(backend, *, create_mode="success", output_mode="main", ex
     return state
 
 
-def _prepared_installer(monkeypatch, *, create_mode="success", output_mode="main", exit_code=0):
+def _bind_bootstrap_request(document, relative):
+    argv = b.service_argv(document["prefix"], document["service_name"], version=3,
+                          bootstrap_request=relative)
+    document["service_argv"] = list(argv)
+    document["quoted_command_line"] = subprocess.list2cmdline(argv)
+    document["bootstrap_request"] = relative
+    # The V4 provisioning recipe pins the launcher argv digest, so the approved
+    # template has to be re-bound to the same extended argv.
+    images = document["provisioning"]["templates"][
+        config.CONFIG_PATHS[0]]["host_resource_profile"]["launch_images"]
+    next(row for row in images if row["role"] == "launcher")["argv_sha256"] = b.digest(
+        b.canonical(list(argv)))
+    return document
+
+
+def _prepared_installer(monkeypatch, *, create_mode="success", output_mode="main", exit_code=0,
+                        bootstrap_request=None):
     monkeypatch.setattr(config.native, "host_domains", lambda: dict(SCM_HOST))
     document, sources = v3_plan()
+    if bootstrap_request is not None:
+        _bind_bootstrap_request(document, bootstrap_request)
     _v2, _v2_sources, server = recipe_doc()
     backend = ConfigWindows(sources, server)
     vendor_bytes = {

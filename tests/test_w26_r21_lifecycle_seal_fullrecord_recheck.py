@@ -26,7 +26,16 @@ FULL_READER_DRIFT_FIELDS = ("mtime_ns", "ctime_ns", "dev", "inode", "sha256", "p
                             "uid", "nlink", "mode", "bytes")
 PRODUCT_READER_DRIFT_FIELDS = ("dev", "inode", "sha256", "path", "uid", "nlink", "mode", "bytes")
 
+# The R17 runtime-input bridge packet that carries the explicit data input spec and
+# its T044 baseline lives in the historical W26 workspace layout, outside this
+# continuation checkout.
+skip_without_input_packet = unittest.skipIf(
+    not INPUT_SPEC.is_file(),
+    f"historical W26 R17 runtime input bridge packet is absent: {INPUT_SPEC}",
+)
 
+
+@skip_without_input_packet
 class R21ActualSealCrossReaderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

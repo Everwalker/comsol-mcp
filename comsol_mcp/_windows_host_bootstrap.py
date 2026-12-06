@@ -160,6 +160,7 @@ class BootstrapIntent:
     original_raw: bytes = b""
     provisioning: bytes = b""
     prepared_launch: object = None
+    bootstrap_request: str | None = None
 
     @property
     def directories(self):
@@ -175,15 +176,39 @@ class BootstrapIntent:
         return self.prefix if not relative else ntpath.join(self.prefix, *relative.split("/"))
 
 
-def service_argv(prefix, name, *, version=1):
+def _bootstrap_request(prefix, value):
+    """Absolute Bootstrap request path, or None when the plan binds none.
+
+    Only ``profiles`` and ``service-state`` are accepted: those are the two
+    protected trees the installer owns, and the SCM request reader
+    (``_windows_t037_bootstrap.read_private_bootstrap``) needs an absolute
+    canonical path inside one of them.
+    """
+    if value is None:
+        return None
+    _relative(value)
+    if value.split("/")[0] not in {"profiles", "service-state"}:
+        fail("PLAN_PATH", "Bootstrap request must sit directly under profiles or service-state")
+    path = ntpath.join(prefix, *value.split("/"))
+    if len(path) > 240:
+        fail("PLAN_PATH", "Bootstrap request path exceeds the installed prefix length bound")
+    return path
+
+
+def service_argv(prefix, name, *, version=1, bootstrap_request=None):
+    if bootstrap_request is not None and version != 3:
+        fail("PLAN_SCHEMA", "only the version 3 Bootstrap argv may bind a Bootstrap request")
     if version in {2, 3}:
-        return (ntpath.join(prefix, "python312", "tools", "python.exe"), "-B", "-I",
+        argv = [ntpath.join(prefix, "python312", "tools", "python.exe"), "-B", "-I",
                 "-m", "comsol_mcp._control_daemon", "--home",
                 ntpath.join(prefix, "service-state"), "--windows-scm-service-name", name,
                 "--windows-t037-profile", ntpath.join(prefix, "profiles", "trusted-profile.json"),
                 "--host-provider-config", ntpath.join(prefix, "profiles", "host-provider.json"),
                 "--memory-resource-config", ntpath.join(prefix, "profiles", "memory-resource.json"),
-                "--disk-resource-config", ntpath.join(prefix, "profiles", "disk-resource.json"))
+                "--disk-resource-config", ntpath.join(prefix, "profiles", "disk-resource.json")]
+        if bootstrap_request is not None:
+            argv += ["--windows-scm-bootstrap-request", _bootstrap_request(prefix, bootstrap_request)]
+        return tuple(argv)
     if version != 1:
         fail("PLAN_SCHEMA", "unsupported Bootstrap argv version")
     return (ntpath.join(prefix, "python312", "tools", "python.exe"), "-B", "-I",
@@ -212,10 +237,14 @@ def parse_plan(raw):
         raise BootstrapError("PLAN_JSON", "invalid bounded JSON") from exc
     version = (3 if type(doc) is dict and doc.get("schema") == SCHEMA_V3 else
                2 if type(doc) is dict and doc.get("schema") == SCHEMA_V2 else 1)
+    # ``bootstrap_request`` is the only optional plan field, and only in V3;
+    # every other schema keeps its exact closed field set.
+    has_request = version == 3 and "bootstrap_request" in doc
     _fields(doc, {"schema", "prefix", "source_root", "service_name", "files",
                   "materials", "runtime_layout", "service_argv", "quoted_command_line"}
             | ({"provisioning"} if version in {2, 3} else set())
-            | ({"prepared_launch"} if version == 3 else set()))
+            | ({"prepared_launch"} if version == 3 else set())
+            | ({"bootstrap_request"} if has_request else set()))
     if doc["schema"] not in {SCHEMA, SCHEMA_V2, SCHEMA_V3} or doc["runtime_layout"] != "CPYTHON312_NORMAL_OFFLINE_MATERIALIZED":
         fail("PLAN_SCHEMA", "only the initial normal-CPython materialized layout is supported")
     name = doc["service_name"]
@@ -276,7 +305,8 @@ def parse_plan(raw):
            for f in files if f.role == "jdk"]
     if digest(canonical(sorted(jdk, key=lambda r: r["path"]))) != materials["jdk_inventory_sha256"]:
         fail("PLAN_HASH", "JDK inventory digest mismatch")
-    argv = service_argv(prefix, name, version=version)
+    request_relative = doc["bootstrap_request"] if has_request else None
+    argv = service_argv(prefix, name, version=version, bootstrap_request=request_relative)
     command_line = subprocess.list2cmdline(argv)  # formatting only: never executed
     if doc["service_argv"] != list(argv) or doc["quoted_command_line"] != command_line:
         fail("PLAN_COMMAND", "exact original argv array and Windows quoted command line required")
@@ -294,7 +324,7 @@ def parse_plan(raw):
                           digest(raw) if version in {2, 3} else digest(canonical(doc)),
                           doc["schema"], raw if version in {2, 3} else b"",
                           canonical(doc["provisioning"]) if version in {2, 3} else b"",
-                          prepared_launch)
+                          prepared_launch, _bootstrap_request(prefix, request_relative))
 
 
 def _sid(raw, offset=0):

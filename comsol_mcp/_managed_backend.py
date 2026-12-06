@@ -39,6 +39,7 @@ from ._g2_code import compile_result, execution_result
 from ._g2_transactions import TransactionStore, preview_transaction, validate_invariants
 from ._g2_isolation import configured_receipt, verify_owned_server
 from ._platform_paths import default_comsol_help_roots
+from ._platform_win_fs import private_mkdir
 from ._session_context import (
     CanonicalSocket,
     OwnedServerProcessIdentity,
@@ -516,7 +517,7 @@ def _refusal_envelope(operation: str, exc: ExecutionContractError, witness: Any,
     exactly as declared, and definite refusals keep their own retry facts.
     """
     from ._domain_outcome import STAGE_VALIDATION, domain_envelope
-    unknown_state = exc.code == "EXECUTION_STATE_UNKNOWN"
+    unknown_state = exc.code in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN"}
     refusal = {
         "code": exc.code,
         "message": str(exc),
@@ -567,7 +568,7 @@ def _external_change_detection_metadata() -> dict[str, str]:
 class ProcessLock:
     """Fail closed when another local process owns the same execution scope."""
     def __init__(self, path: Path):
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(path.parent, parents=True, exist_ok=True)
         if path.is_symlink() or path.parent.is_symlink():
             raise ExecutionContractError("PERMISSION_DENIED", "lock path must not be a symlink")
         self.handle = path.open("a+")
@@ -606,7 +607,7 @@ class ManagedBackend:
                  session_worker_factory=None, session_peer_observer=None,
                  host_permission_ceiling=None):
         self.home, self.store = Path(home), store
-        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(self.home, parents=True, exist_ok=True)
         self.package_resource_root = Path(__file__).resolve().parent
         self.private_control_root = self.home
 
@@ -1159,7 +1160,7 @@ class ManagedBackend:
         try:
             runtime_for_worker = runtime
             session_home = session_state_directory(runtime.session_state_root, project_id, session_id)
-            session_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_mkdir(session_home, parents=True, exist_ok=True)
             if session_home.is_symlink() or not session_home.resolve().is_relative_to(runtime.session_state_root.resolve()):
                 raise ValueError("session state directory is not private")
             worker_state = session_home / "worker"
@@ -1183,7 +1184,7 @@ class ManagedBackend:
                 if not preferences.is_dir():
                     raise ValueError("owned Server preferences directory is unavailable")
             else:
-                preferences.mkdir(mode=0o700, parents=True, exist_ok=True)
+                private_mkdir(preferences, parents=True, exist_ok=True)
             if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
                 raise ValueError("endpoint is invalid")
             if existing_worker is not None:
@@ -3684,10 +3685,15 @@ class ManagedBackend:
                     )
                     envelope["effect"] = effect
                     return envelope
-                if (exc.stage == "validation" and exc.code not in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN"}
+                if (exc.stage == "validation"
                         and not witness.mutation_issued and not witness.unknown_worker_replies
                         and not witness.active_worker_requests):
-                    # The validation stage and dispatch witness agree.
+                    # The validation stage and dispatch witness agree.  A definite
+                    # refusal keeps its own code and retry fact; an explicit
+                    # EXECUTION_STATE_UNKNOWN is projected as an unresolved state
+                    # with the retry declaration pinned to False, never as a
+                    # definite refusal and never with a suppressed fail-closed
+                    # UNKNOWN.
                     return _refusal_envelope(operation, exc, witness, effect=effect)
                 # A raise that cannot prove "nothing was dispatched" must keep
                 # the fail-closed state, with the cause preserved for evidence.
@@ -5664,7 +5670,7 @@ class ManagedBackend:
         scope_before: list[dict[str, Any]] = []
         if scope_requests:
             scope_before = self._capture_trial_scope(ref.model_tag, scope_requests)
-        trial_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(trial_path.parent, parents=True, exist_ok=True)
         copy_info = self._copy_trial_checkpoint(source=checkpoint_path, destination=trial_path, expected_sha256=checkpoint_metadata["sha256"])
         trial = None
         result = None

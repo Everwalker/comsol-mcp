@@ -17,10 +17,17 @@ from tools import windows_primary_token_owner_outer_gate_r5j as r5j
 from tools import windows_primary_owner_r6e_strict_ssh_prep as ssh_wrapper
 
 
+MISSING_PREP_RUNNER = f"historical PREP runner snapshot is absent: {builder.RUNNER}"
+MISSING_PREP_INPUTS = (
+    f"historical PREP repository snapshot inputs are absent: {builder.RUNNER}, {builder.TEMPLATE}"
+)
+
+
 def rendered_payload() -> bytes:
     return builder.render_payload({"fixture": True}, b"helper-fixture", b"gate-fixture", b"inner-fixture")
 
 
+@pytest.mark.skipif(not builder.RUNNER.is_file(), reason=MISSING_PREP_RUNNER)
 def test_local_generator_has_no_network_or_process_birth_capability():
     tree = ast.parse(builder.RUNNER.read_text(encoding="utf-8"))
     imported, called = set(), set()
@@ -42,6 +49,8 @@ def test_local_generator_has_no_network_or_process_birth_capability():
     compile(tree, str(builder.RUNNER), "exec")
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_payload_compiles_and_targets_the_exact_r6d_gate_and_five_objects():
     source = rendered_payload().decode("utf-8")
     compile(source, "r6d-fixture-payload.py", "exec")
@@ -182,6 +191,8 @@ class FakeStateRestore:
         return FakeStateChain(self.api, path)
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_private_taskroot_entry_change_rejects_prewrite_source_snapshot_and_accepts_final_snapshot():
     functions = _extract_payload_functions()
     paths = {}
@@ -260,6 +271,8 @@ def test_private_taskroot_entry_change_rejects_prewrite_source_snapshot_and_acce
     assert prewrite_meta["source_path_proofs_sha256"] != final_meta["source_path_proofs_sha256"]
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_exact_root_entry_delta_rejects_unapproved_addition_or_replacement():
     functions = _extract_payload_functions()
     before = {"known": 101}
@@ -314,6 +327,8 @@ def _change_fingerprint(row, field_index, delta=1):
             value[field_index] += delta
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_r6d_gate_projection_function_is_exactly_the_unchanged_r5j_source():
     r6d_raw = builder.R6D_GATE.read_bytes()
     r5j_raw = builder.R5J_GATE.read_bytes()
@@ -321,6 +336,8 @@ def test_r6d_gate_projection_function_is_exactly_the_unchanged_r5j_source():
         builder._function_source(r5j_raw, "_r5j_identity_projection")
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_outside_taskroot_ancestor_change_and_write_drift_is_accepted_and_fully_recorded():
     functions = _extract_payload_functions()
     before = _representative_raw_path_proof()
@@ -341,6 +358,8 @@ def test_outside_taskroot_ancestor_change_and_write_drift_is_accepted_and_fully_
     assert all("before" in row and "after" in row for row in diagnostic["raw_deltas"])
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_private_taskroot_time_drift_is_rejected_after_both_raw_proofs_are_audited():
     functions = _extract_payload_functions()
     before = _representative_raw_path_proof()
@@ -353,6 +372,8 @@ def test_private_taskroot_time_drift_is_rejected_after_both_raw_proofs_are_audit
 
 
 @pytest.mark.parametrize("mutation", ["file_identity", "creation_time", "size", "security_descriptor"])
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_outside_ancestor_non_time_identity_or_security_drift_is_rejected(mutation):
     functions = _extract_payload_functions()
     before = _representative_raw_path_proof()
@@ -371,6 +392,8 @@ def test_outside_ancestor_non_time_identity_or_security_drift_is_rejected(mutati
         functions["check_same_raw_proof"](FakeGate(), before, after, mutation)
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_raw_sentinel_text_is_rejected_before_projection_can_mask_it():
     functions = _extract_payload_functions()
     before = _representative_raw_path_proof()
@@ -473,6 +496,8 @@ def test_strict_wrapper_is_exact_r6e_payload_and_r6d_target_bound_without_real_s
     assert invocation["payload_sha256"] == "a" * 64 and invocation["payload_bytes"] == 4096
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_wrapper_fake_popen_sends_one_payload_and_retains_same_object_until_natural_terminal(tmp_path):
     fixture = _wrapper_fixture(tmp_path)
     remote = {
@@ -528,6 +553,8 @@ def test_wrapper_fake_popen_sends_one_payload_and_retains_same_object_until_natu
     assert terminal["signals_kills_retries_resends"] == 0
 
 
+@pytest.mark.skipif(not (builder.RUNNER.is_file() and builder.TEMPLATE.is_file()),
+                    reason=MISSING_PREP_INPUTS)
 def test_wrapper_rejects_payload_drift_before_popen_or_output_creation(tmp_path):
     fixture = _wrapper_fixture(tmp_path)
     fixture["payload_path"].write_bytes(b"changed after exact manifest")

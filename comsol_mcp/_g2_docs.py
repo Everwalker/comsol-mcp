@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any, Iterable, Mapping
 
 from ._execution_contract import ExecutionContractError
+from ._platform_win_fs import private_mkdir
 
 
 _VERSION_RE = re.compile(r"(?:COMSOL|comsol|version|v)?[^0-9]*(6[.]3|6[.]4)(?:[^0-9]|$)")
@@ -127,7 +128,7 @@ class OfflineDocsIndex:
         self.allowed_roots = tuple(Path(path).resolve() for path in roots if Path(path).exists())
         if not self.allowed_roots:
             raise ExecutionContractError("UNAVAILABLE", "no approved offline documentation root is available")
-        self.database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(self.database.parent, parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.database, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")

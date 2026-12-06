@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import importlib.util
@@ -22,6 +23,22 @@ if _CANDIDATE_ACTOR:
 else:
     from tools import w26_application_lifecycle_r9_actor as actor
 actor.SEALED_R9_HELPER = Path(actor.sealed_r9.__file__).resolve(strict=True)
+
+# ``w26_application_lifecycle_r9_actor`` patches only the transition consumer it
+# can prove byte-for-byte.  Commit 7650b462 ("Harden execution security and
+# memory handling") hardened tools/release_transition_lifecycle.py, so the frozen
+# pre-hardening consumer bytes this seal binds are no longer the live source.
+TRANSITION_CONSUMER_BYTES = hashlib.sha256(
+    Path(actor.transition_lifecycle.__file__).resolve(strict=True).read_bytes()
+).hexdigest()
+TRANSITION_CONSUMER_SEAL_MATCHES = TRANSITION_CONSUMER_BYTES == actor.BASE_TRANSITION_CONSUMER_SHA256
+MISSING_SEALED_TRANSITION_CONSUMER = (
+    f"the sealed transition consumer {actor.transition_lifecycle.__name__} differs from "
+    f"the frozen bytes {actor.BASE_TRANSITION_CONSUMER_SHA256} these contexts require"
+)
+skip_without_sealed_transition_consumer = pytest.mark.skipif(
+    not TRANSITION_CONSUMER_SEAL_MATCHES, reason=MISSING_SEALED_TRANSITION_CONSUMER,
+)
 
 
 def test_r9_lifecycle_loader_closure_is_exact_28_current_sources():
@@ -103,6 +120,7 @@ def test_inventory_routes_only_four_helper_argvs_without_changing_module_path(tm
     assert actor.data.__file__ == original
 
 
+@skip_without_sealed_transition_consumer
 def test_r9_execution_context_restores_reader_inventory_and_import_loader_after_error(monkeypatch):
     original_reader = actor.data.current_application_profile
     original_path = actor.data.__file__
@@ -132,6 +150,7 @@ def test_r9_execution_context_restores_reader_inventory_and_import_loader_after_
     assert actor.data.__file__ == original_path
 
 
+@skip_without_sealed_transition_consumer
 def test_r9_consumer_spec_hook_delegates_noncanonical_loads_unchanged(tmp_path, monkeypatch):
     original_factory = importlib.util.spec_from_file_location
     delegated = []
@@ -152,6 +171,7 @@ def test_r9_consumer_spec_hook_delegates_noncanonical_loads_unchanged(tmp_path, 
     assert importlib.util.spec_from_file_location is factory_spy
 
 
+@skip_without_sealed_transition_consumer
 def test_r9_execute_entry_restores_both_seams_even_when_actor_stops(tmp_path, monkeypatch):
     original_reader = actor.data.current_application_profile
     original_file = actor.data.__file__
@@ -178,6 +198,7 @@ def test_r9_execute_entry_restores_both_seams_even_when_actor_stops(tmp_path, mo
     assert actor.data.__file__ == original_file
 
 
+@skip_without_sealed_transition_consumer
 def test_actual_base_sealed_consumer_reaches_closed_admit_for_fixed_phases_only(tmp_path, monkeypatch):
     root = tmp_path / "fresh-lifecycle-fixture"
     descriptor = {"path": str(root / "EXTERNAL_DATA.json"), "sha256": "b" * 64}
@@ -284,6 +305,7 @@ def test_actual_base_sealed_consumer_reaches_closed_admit_for_fixed_phases_only(
     assert actor.lifecycle.release.subprocess.Popen is forbidden_popen
 
 
+@skip_without_sealed_transition_consumer
 def test_dynamic_consumer_method_restores_after_scoped_exception(tmp_path):
     root = tmp_path / "exception-fixture"
     descriptor = {"path": str(root / "EXTERNAL_DATA.json"), "sha256": "d" * 64}

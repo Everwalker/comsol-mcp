@@ -5,6 +5,7 @@ import base64
 import contextvars
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -40,7 +41,10 @@ class MemoryStream:
         request = json.loads(raw.decode("utf-8"))
         self.writes.append(request)
         if request.get("token") == "fake-token":
-            self.responses.append(b'{"ok":true}\n')
+            # The Worker requires an exact authenticated acknowledgement:
+            # exactly the ok/type/generation keys, with a positive generation.
+            self.responses.append(
+                b'{"ok":true,"type":"authenticated","generation":1}\n')
         elif request.get("type") == "source_binding_capabilities":
             self.responses.append(json.dumps({
                 "ok": True,
@@ -165,7 +169,11 @@ def exercise_request_witness_and_managed_service() -> None:
     original = patch_transport(stream)
     try:
         with tempfile.TemporaryDirectory(prefix="t13-frame-") as tmp:
-            project = Path(tmp)
+            # The source snapshot binds the project root one component at a time
+            # with O_NOFOLLOW, so a temp path reached through the macOS
+            # /var -> /private/var symlink is not bindable. Bind the real
+            # directory the temp name resolves to.
+            project = Path(tmp).resolve()
             (project / "Main.java").write_text("public class Main {}\n", encoding="utf-8")
             backend = object.__new__(_managed_backend.ManagedBackend)
             backend._project_root_context = contextvars.ContextVar("fake-project-root", default=None)
@@ -612,11 +620,15 @@ def exercise_ast_contracts() -> None:
     trees = {name: ast.parse(path.read_text(encoding="utf-8")) for name, path in files.items()}
     worker_text = files["worker"].read_text(encoding="utf-8")
     submit_tree = trees["worker"]
-    submit_method = next(
-        node for node in ast.walk(submit_tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "submit"
+    # ``submit`` is the public entry and delegates its whole body to
+    # ``_submit_under_handle_gate``, which is where the local-witness guard now
+    # runs; both frames together are the submit path the guard must stay on.
+    submit_method_names = {"submit", "_submit_under_handle_gate"}
+    submit_source = "\n".join(
+        ast.get_source_segment(worker_text, node) or ""
+        for node in ast.walk(submit_tree)
+        if isinstance(node, ast.FunctionDef) and node.name in submit_method_names
     )
-    submit_source = ast.get_source_segment(worker_text, submit_method) or ""
     check("_local_predispatch_error_matches_call" in submit_source,
           "submit requires private local witness helper")
     check("exc.reply.get(\"source_operation_dispatched\") is False" not in submit_source,
@@ -638,8 +650,12 @@ def exercise_ast_contracts() -> None:
     check('"request_serialization"' in managed_text and '"WORKER_REQUEST_SERIALIZATION_FAILED"' in managed_text,
           "ManagedBackend carries safe serialization code/stage")
     service_text = files["service"].read_text(encoding="utf-8")
-    check("outcome, changed = final_state(data, engine_changed=changed_engine)" in service_text,
-          "ExecutionService retains shared final classification")
+    # The call now also carries the active dispatch witness, so pin the shared
+    # classifier call shape rather than one literal source line.
+    check(re.search(
+        r"outcome, changed = final_state\(\s*data,\s*engine_changed=changed_engine,",
+        service_text) is not None,
+        "ExecutionService retains shared final classification")
     check('self.ledger.finish(ticket, outcome=outcome, changed=changed, fingerprint=after["fingerprint"])' in service_text,
           "ExecutionService commits classifier failed/no-change result")
     ephemeral_path = SOURCE / "comsol_mcp/_ephemeral_result_ticket.py"

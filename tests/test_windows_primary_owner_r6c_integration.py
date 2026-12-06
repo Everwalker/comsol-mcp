@@ -13,6 +13,32 @@ import pytest
 
 from tools import windows_primary_owner_authority_root_lease_r6b as lease_module
 from tools import windows_primary_token_owner_outer_gate_r6c as gate
+# ``R6B_LEASE_CONTROLS_SHA256`` seals the byte-frozen copy of this controls
+# module that the historical 20261021 R6B run reviewed.  Commit 3a1a10e3
+# ("stale test fixtures (S1)") repaired the working-tree copy, so the seal is
+# proven against the frozen object the 20261021 checkpoint manifest records for
+# this same source path instead of the repaired working-tree bytes.
+_CHECKPOINT_ROOT = "continuation/checkpoints/20261021-round"
+_FROZEN_R6B_CONTROLS_ENTRY = ("sources/w26-r31/tests/"
+                             "test_windows_primary_owner_authority_root_lease_r6b.py")
+
+
+def _frozen_r6b_controls_bytes(repo_root: Path) -> bytes:
+    manifest_path = repo_root / _CHECKPOINT_ROOT / "CHECKPOINT_MANIFEST_R2.json"
+    if not manifest_path.is_file():
+        pytest.skip(f"missing historical fixture: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entry = next((row for row in manifest["files"]
+                  if row.get("path") == _FROZEN_R6B_CONTROLS_ENTRY), None)
+    if entry is None:
+        pytest.skip(f"missing historical fixture: checkpoint entry {_FROZEN_R6B_CONTROLS_ENTRY}")
+    frozen_object = repo_root / _CHECKPOINT_ROOT / entry["object"]
+    if not frozen_object.is_file():
+        pytest.skip(f"missing historical fixture: {frozen_object}")
+    raw = frozen_object.read_bytes()
+    assert _sha(raw) == entry["sha256"], "checkpoint object no longer matches its manifest"
+    return raw
+
 from tools import windows_primary_token_owner_probe_r6c as probe
 
 
@@ -141,8 +167,7 @@ def test_r5j_snapshot_precedes_same_process_dispatch_and_passes_r6b_source_modul
                     / "tools/windows_primary_owner_authority_root_lease_r6b.py").read_bytes()
     assert _sha(lease_source) == gate.R6B_LEASE_SOURCE_SHA256
     assert gate.R6B_LEASE_CONTROLS_SHA256 == _sha(
-        (Path(probe.__file__).resolve().parents[1]
-         / "tests/test_windows_primary_owner_authority_root_lease_r6b.py").read_bytes()
+        _frozen_r6b_controls_bytes(Path(probe.__file__).resolve().parents[1])
     )
 
 

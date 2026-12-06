@@ -108,6 +108,11 @@ class R18CurrentSystemReaderProofTests(unittest.TestCase):
         app_result = app_root / "APPLICATION_BUNDLE_RESULT.json"
         app_wheel = app_root / "comsol_mcp-0.1.10-py3-none-any.whl"
         old_wheel = repository / "evidence" / "w22_vcsel" / "delivery" / "comsol_mcp-0.1.9-py3-none-any.whl"
+        if not (app_result.is_file() and app_wheel.is_file() and old_wheel.is_file()):
+            raise unittest.SkipTest(
+                "historical W26 R17 main-actual app2 terminal inputs are absent: "
+                f"{app_root}, {old_wheel}"
+            )
         profile = {"schema": "synthetic-current-profile-for-reader-test"}
         local = {}
         for name, raw in (("python", b"synthetic python"), ("descriptor", b"synthetic descriptor"),

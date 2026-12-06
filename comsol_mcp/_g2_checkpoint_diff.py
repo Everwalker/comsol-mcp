@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from ._execution_contract import ExecutionContractError, canonical_project_path, model_ref_from_mapping
+from ._platform_win_fs import private_mkdir
 from ._g2_contract import ACCESSOR_METHODS, NodePath, engine_value_spec, typed_value_from_engine, validate_typed_value
 from ._g2_engine import _parse_search_budget
 from ._g2_public_api import VERSION, IDENTITY_FIELDS, describe_receiver, normalize_public_runtime_version, supports_release
@@ -632,7 +633,7 @@ def run_diff(backend,ref,body,execution,selected,isolation):
                 if current.st_size>Budget.SERIALIZED_BYTES_CAP:fail('BUDGET_EXCEEDED','private checkpoint input exceeds500MiB engineering copy bound')
                 if tag in client_call('tags') or tag in backend.service.ledger._models or tag in backend.service.ledger._generations:fail('MODEL_IDENTITY_MISMATCH','fresh owned diff tag collides')
                 if target.exists() or target.is_symlink():fail('ARTIFACT_MISSING','fresh private input collision')
-                target.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+                private_mkdir(target.parent,parents=True,exist_ok=True)
                 copy['copy']=backend._copy_trial_checkpoint(path,target,row['sha256']);owned=True;owned_stat=target.lstat()
                 attempted=True;client_call('load',target,tag=tag);copy['loaded']=True
                 if tag not in client_call('tags'):fail('EXECUTION_STATE_UNKNOWN','private copy load identity missing')

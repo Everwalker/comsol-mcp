@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from ._platform_win_fs import private_mkdir
 
 _LIMIT = 64 * 1024
 _SEAL = object()
@@ -81,7 +82,7 @@ def prepare_home(value, *, create):
             prepare_home(parent, create=True)
         # Parent pins survive mkdir and validation of the inherited child DACL.
         def make(_meta):
-            home.mkdir(mode=0o700, exist_ok=False)
+            private_mkdir(home, exist_ok=False)
             return _within_home(home, lambda _child: home)
         return _within_home(parent, make)
     except BaseException as error:

@@ -38,6 +38,11 @@ class R28BackupProducerProfileSpecTests(unittest.TestCase):
         self.profile_spec_record = self.helper.publish(
             self.root / "CURRENT_PROFILE_SPEC_r28test.json", self.profile_spec
         )
+        if not DATA_INPUT_SPEC.is_file():
+            raise unittest.SkipTest(
+                "historical W26 R17 explicit data input spec is absent: "
+                f"{DATA_INPUT_SPEC}"
+            )
         raw, self.data_input_record = self.helper.raw_file(DATA_INPUT_SPEC)
         if (self.data_input_record["sha256"] != DATA_INPUT_SPEC_SHA256
                 or json.loads(raw).get("schema") != "w26-r13-explicit-data-input-spec/1"):

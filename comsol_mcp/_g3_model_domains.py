@@ -55,6 +55,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._execution_contract import ExecutionContractError, PreWriteRefusal
+from ._platform_win_fs import private_mkdir
 from ._g2_contract import NodePath, property_schema_from_engine
 from ._g2_engine import _call, property_index_set, property_set
 from ._g3_common import (
@@ -214,7 +215,7 @@ def _stage_path(root: Path, suffix: str) -> tuple[Path, Path]:
     from ._artifact_store import _assert_no_symlink_components
     staging = root / "g2_artifacts" / ".domain-export-staging"
     _assert_no_symlink_components(staging.parent, field="domain staging parent")
-    staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_mkdir(staging, parents=True, exist_ok=True)
     _assert_no_symlink_components(staging, field="domain staging directory")
     private_dir = Path(tempfile.mkdtemp(prefix="domain-", dir=staging))
     os.chmod(private_dir, 0o700)

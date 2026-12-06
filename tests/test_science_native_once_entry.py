@@ -13,7 +13,12 @@ ROOT=Path(__file__).resolve().parents[1]
 PREP=ROOT.parent/'_state/science-public-recipes/current-r4/BINDING_PROPOSAL.json'
 
 def _approved_from(proposal_path, monkeypatch):
-    proposal=json.loads(proposal_path.read_text());base=json.loads(Path(proposal['binding']).read_text())
+    if not proposal_path.exists():
+        pytest.skip(f"missing external fixture: {proposal_path}")
+    proposal=json.loads(proposal_path.read_text())
+    if not Path(proposal['binding']).exists():
+        pytest.skip(f"missing external fixture: {proposal['binding']}")
+    base=json.loads(Path(proposal['binding']).read_text())
     authority=Path('/private/tmp')/('cvscience-entry-software-'+uuid4().hex);authority.mkdir(mode=0o700)
     runtime=Path('/private/tmp')/('cvscience-native-software-'+uuid4().hex)
     base['authority']=str(authority);base['runtime_namespace']=str(runtime);base['activity_id']=runtime.name

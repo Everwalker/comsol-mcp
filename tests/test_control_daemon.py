@@ -63,8 +63,15 @@ def test_reconcile_uses_durable_completion_after_worker_replacement(tmp_path):
         record, _ = daemon.store.begin(request_id="r", idempotency_key="k", request_hash="h", operation="model_load",
                                        metadata={"execution": {"project_id": project_id}})
         job_id = record["job_id"]
-        for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-            daemon.store.add_event(job_id, "worker_request", {"request_id": "old-worker-load", "phase": phase, "status": status})
+        # A completed durable request is proven only by the matching
+        # submitted/observed pair carrying its request kind and terminal reply.
+        daemon.store.add_event(job_id, "worker_request", {
+            "request_id": "old-worker-load", "phase": "submitted", "kind": "model"})
+        daemon.store.add_event(job_id, "worker_request", {
+            "request_id": "old-worker-load", "phase": "observed", "kind": "model",
+            "status": "SUCCEEDED",
+            "reply": {"ok": True, "request_id": "old-worker-load", "type": "model",
+                      "status": "SUCCEEDED", "result": None}})
         daemon.store.update_job(job_id, "UNKNOWN")
         result = daemon.dispatch({"operation": "job_reconcile", "arguments": {"job_id": job_id},
                                   "execution": {"project_id": project_id}})
@@ -77,7 +84,11 @@ def test_reconcile_uses_durable_completion_after_worker_replacement(tmp_path):
 
 def test_reconcile_never_ignores_pending_request_beyond_first_log_page(tmp_path):
     class Replacement:
-        def status(self, identifier): return {"request_id": identifier, "status": "RUNNING"}
+        def status(self, identifier):
+            # The replacement Worker answers with a protocol-complete status
+            # reply whose type matches the request kind recorded durably.
+            return {"ok": True, "request_id": identifier, "type": "run_study",
+                    "status": "RUNNING"}
     from types import SimpleNamespace
     root = tmp_path / "projects"
     root.mkdir()
@@ -98,9 +109,15 @@ def test_reconcile_never_ignores_pending_request_beyond_first_log_page(tmp_path)
         )
         job_id = record["job_id"]
         for index in range(501):
-            daemon.store.add_event(job_id, "worker_request", {"request_id": str(index), "phase": "submitted"})
+            request_id = str(index)
+            daemon.store.add_event(job_id, "worker_request", {
+                "request_id": request_id, "phase": "submitted", "kind": "run_study"})
             if index < 500:
-                daemon.store.add_event(job_id, "worker_request", {"request_id": str(index), "phase": "observed", "status": "SUCCEEDED"})
+                daemon.store.add_event(job_id, "worker_request", {
+                    "request_id": request_id, "phase": "observed", "kind": "run_study",
+                    "status": "SUCCEEDED",
+                    "reply": {"ok": True, "request_id": request_id, "type": "run_study",
+                              "status": "SUCCEEDED", "result": None}})
         daemon.store.update_job(job_id, "UNKNOWN")
         result = daemon.dispatch({"operation": "job_reconcile", "arguments": {"job_id": job_id},
                                   "execution": {"project_id": project_id}})

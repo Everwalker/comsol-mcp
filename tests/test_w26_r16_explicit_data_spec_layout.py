@@ -25,6 +25,14 @@ class R16ExplicitDataSpecLayoutTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repository = self.root / "repository"
         self.repository.mkdir()
+        if not SOURCE_TOOLS.is_dir():
+            raise unittest.SkipTest(
+                f"historical frozen source/tools copy is absent: {SOURCE_TOOLS}"
+            )
+        if not INPUT_SPEC.is_file():
+            raise unittest.SkipTest(
+                f"historical W26 R17 runtime input bridge packet is absent: {INPUT_SPEC}"
+            )
         shutil.copytree(SOURCE_TOOLS, self.repository / "tools",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         common_source = (CANDIDATE.parents[1] / "continuation/packets/w26-offline-venv-unit-r1"

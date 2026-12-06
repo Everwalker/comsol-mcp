@@ -28,6 +28,7 @@ from typing import Any, Iterator, Mapping
 from uuid import uuid4
 
 from ._managed_backend import ProcessLock
+from ._platform_win_fs import private_mkdir
 
 
 DATABASE_NAME = "operations.sqlite3"
@@ -1380,7 +1381,7 @@ def _copy_file_exclusive(source: Path, target: Path) -> None:
 
 def _capture_original_files(home: Path, recovery: Path, paths: Mapping[str, Path]) -> dict[str, dict[str, Any]]:
     old_dir = recovery / "original"
-    old_dir.mkdir(mode=0o700)
+    private_mkdir(old_dir)
     state: dict[str, dict[str, Any]] = {}
     for role in ("database", "wal", "shm"):
         source = paths[role]
@@ -1517,7 +1518,7 @@ def _copy_snapshot_to_home(home: Path, recovery: Path, journal: dict[str, Any]) 
     paths = _database_paths(home, required=False, allow_partial=True)
     displaced = recovery / "interrupted"
     if not displaced.exists():
-        displaced.mkdir(mode=0o700)
+        private_mkdir(displaced)
     elif displaced.is_symlink() or not displaced.is_dir():
         raise StateBackupError("RECOVERY_PATH_INVALID", "interrupted restore area is not a private directory")
     journal["phase"] = "ROLLBACK_STARTED"
@@ -1660,7 +1661,7 @@ def restore_backup(
             verified_backup = None
 
             recovery = locked / f"state-recovery-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:10]}"
-            recovery.mkdir(mode=0o700)
+            private_mkdir(recovery)
             original_files = _capture_original_files(locked, recovery, current)
             journal = {
                 "schema": JOURNAL_SCHEMA,
@@ -1677,7 +1678,7 @@ def restore_backup(
             journal_written = True
 
             displaced = recovery / "displaced"
-            displaced.mkdir(mode=0o700)
+            private_mkdir(displaced)
             journal["phase"] = "SWAP_STARTED"
             _journal_write(locked, journal)
             for role in ("wal", "shm", "database"):
@@ -2094,7 +2095,7 @@ def _create_directory_tree(root: Path, relative: str, *,
         for index, part in enumerate(parts):
             if index >= existing_components:
                 try:
-                    os.mkdir(part, 0o700, dir_fd=current)
+                    private_mkdir(part, dir_fd=current)
                 except FileExistsError as exc:
                     raise StateBackupError("RESTORE_STAGE_COLLISION", "restore staging directory already exists") from exc
             child = os.open(part, _posix_directory_flags(), dir_fd=current)

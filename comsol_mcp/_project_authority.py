@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from comsol_mcp._execution_contract import ExecutionContractError
+from comsol_mcp._platform_win_fs import private_mkdir
 from comsol_mcp._project_root import close_binding_releasing, open_project_root_binding
 
 
@@ -203,14 +204,14 @@ class ProjectAuthority:
                 try:
                     info = cursor.lstat()
                 except FileNotFoundError:
-                    os.mkdir(cursor, 0o700)
+                    private_mkdir(cursor)
                     created.append(cursor)
                     info = cursor.lstat()
                 if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
                     raise ExecutionContractError("PROJECT_WORKSPACE_SYMLINK_REFUSED", "workspace ancestor is not a real directory")
                 if not _is_within(cursor.resolve(strict=True), self.workspace_root):
                     raise ExecutionContractError("PROJECT_WORKSPACE_OUTSIDE_ROOT", "workspace ancestor escaped the authorized root")
-            os.mkdir(path, 0o700)
+            private_mkdir(path)
             created.append(path)
             if path.resolve(strict=True) != path or not _is_within(path.resolve(strict=True), self.workspace_root):
                 raise ExecutionContractError("PROJECT_WORKSPACE_OUTSIDE_ROOT", "created workspace identity changed during creation")

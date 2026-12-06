@@ -58,6 +58,11 @@ class R27DynamicSealedScriptTests(unittest.TestCase):
         self.profile_record = self.helper.publish(
             self.root / "CURRENT_PROFILE_SPEC_r27test.json", self.profile_spec
         )
+        if not DATA_INPUT_SPEC.is_file():
+            raise unittest.SkipTest(
+                "historical W26 R17 explicit data input spec is absent: "
+                f"{DATA_INPUT_SPEC}"
+            )
         _, self.data_input_record = self.helper.raw_file(DATA_INPUT_SPEC)
         if self.data_input_record["sha256"] != DATA_INPUT_SPEC_SHA256:
             raise RuntimeError("R27 test data-input spec differs from its frozen source bytes")

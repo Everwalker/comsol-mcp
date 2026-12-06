@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from ._job_event_digest import CanonicalJobEventDigests
 from ._job_project_scope import consistent_project_id
 from ._json_error_stream import project_error_chunks
+from ._platform_win_fs import private_mkdir
 
 
 # ``resume_claims`` is an additive SQLite table.  Keep the on-disk version at
@@ -301,7 +302,7 @@ def session_recovery_evidence_sha256(value: dict[str, Any]) -> str:
 class OperationStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(self.path.parent, parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         try:

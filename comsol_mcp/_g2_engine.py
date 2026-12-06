@@ -25,6 +25,7 @@ from ._g2_contract import (
 )
 from ._g2_property_path_guard import require_known_file_path
 from ._g2_transactions import INVARIANT_TYPES, TransactionRecord, run_transaction, transaction_fingerprint
+from ._platform_win_fs import private_mkdir
 
 
 NODE_ACTION_FIELDS = {
@@ -1228,7 +1229,16 @@ def inspect_node(worker: Any, model_tag: str, path: Mapping[str, Any], *, includ
             try:
                 identifier = _call(node, "identifier")
             except ExecutionContractError as exc:
-                if exc.code != "API_UNSUPPORTED":
+                # An accessor this node does not carry is a definite readback
+                # gap, never an unresolved engine state.  ``_call`` reports a
+                # missing accessor as API_UNSUPPORTED and an accessor that
+                # raises AttributeError when invoked as a determinate
+                # ENGINE_CALL_FAILED whose cause is that AttributeError; both
+                # mean the same thing for this optional Physics getter.
+                unavailable = (exc.code == "API_UNSUPPORTED"
+                               or (exc.code == "ENGINE_CALL_FAILED"
+                                   and isinstance(exc.__cause__, AttributeError)))
+                if not unavailable:
                     raise
                 result.update({
                     "identifier": None,
@@ -2091,7 +2101,7 @@ def _entry_envelope(*, path: Mapping[str, Any], name: str, key: str, value: Mapp
 
 
 def create_checkpoint(worker: Any, model_tag: str, destination: Path, label: str, *, include_solution: bool = False) -> dict[str, Any]:
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_mkdir(destination.parent, parents=True, exist_ok=True)
     model = _model(worker, model_tag)
     started_ns = time.monotonic_ns()
     final = destination

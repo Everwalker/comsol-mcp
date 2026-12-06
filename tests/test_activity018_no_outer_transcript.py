@@ -115,9 +115,12 @@ def _frequency_inventory(source, body):
 def test_actual018_replayed_getters_real_solutionbinding_and_public_g3_restore_no_outer_count(tmp_path, monkeypatch):
     source, daemon, service, ref, project, sdk, tree, nodes, args, info = _recorded_public(tmp_path, monkeypatch)
     try:
-        mapping = SolutionBinding.resolve_solution_info(info)
-        assert mapping['outer_indices'] == mapping['inner_indices'] == mapping['solnum_pairs'] == []
-        assert mapping['axis_metadata_complete'] is mapping['pair_mapping_complete'] is False
+        # The recorded getSolnums diagnostic failed with an engine
+        # execution-state unknown, so the current binding publishes that unknown
+        # instead of absorbing the diagnostic; no outer/inner pair is inferred.
+        with pytest.raises(FakeEngineError) as unknown:
+            SolutionBinding.resolve_solution_info(info)
+        assert unknown.value.failure['execution_state_unknown'] is True
         assert not any(method == 'getSolnum' for method, _ in info.calls)
         # The original convenience query really returned inner1. Its mere
         # availability must not be promoted into a published parameter axis.
@@ -127,25 +130,41 @@ def test_actual018_replayed_getters_real_solutionbinding_and_public_g3_restore_n
             assert body[key] is False
         assert body['outer_indices'] == body['inner_indices'] == body['solnum_pairs'] == []
         assert body['dataset_binding']['binding_complete'] is True
-        observation = body['solver_sequence_parameter_observation']
+        # Current G3 proves the SolverSequence emptiness state before any solution
+        # metadata. The recorded018 transcript carries no isEmpty() reply and this
+        # local SolverSequence double does not implement the accessor, so the
+        # managed probe is refused and the readback stops there: it publishes the
+        # unproven emptiness state, reads no axis/parameter metadata, and publishes
+        # no raw SolverSequence parameter observation at all.
+        assert 'solver_sequence_parameter_observation' not in body
+        assert body['binding_source'] == 'SolverSequence.isEmpty()'
+        assert [row['method'] for row in body['read_errors']] == ['isEmpty']
+        assert body['solution_count'] is None
+        assert body['solution_empty'] is body['unsolved'] is None
+        # The recorded Java/Worker raw observation stays source-only evidence. Its
+        # getter wording is the historical 6.4 doc citation; the current G3 wording
+        # differs in those two provenance strings only, and every recorded getter
+        # value stays untouched.
         original_observation = copy.deepcopy(
             source['original_frequency_projection']['raw_worker_sequence_parameter_observation'])
-        # Bind the historical 6.4 transcript and current 6.3/6.4 API wording
-        # separately; every other recorded getter value and provenance stays exact.
         assert original_observation['get_size_multi_getter']['semantics'] == '[local solution count in multisolution, total solution number count] per COMSOL 6.4 doc7714/chunk23082'
         assert original_observation['solution_info_count_scope']['getOuterSolnum_semantics'] == 'empty means no outer parameter/values per COMSOL 6.4 doc7709/chunk23066'
-        original_observation['get_size_multi_getter']['semantics'] = '[local solution count in multisolution, total solution number count] per official COMSOL 6.3/6.4 SolverSequence API docs'
-        original_observation['solution_info_count_scope']['getOuterSolnum_semantics'] = 'empty means no outer parameter/values per official COMSOL 6.3/6.4 SolutionInfo API docs'
-        assert observation == original_observation
-        assert observation['get_size_multi_getter']['raw'] == [1, 1]
-        assert observation['solution_info_count_scope']['getOuterSolnum'] == []
+        assert original_observation['get_size_multi_getter']['raw'] == [1, 1]
+        assert original_observation['solution_info_count_scope']['getOuterSolnum'] == []
         inventory = _frequency_inventory(source, body)
-        count = runner.protocol.resolve_main_frequency_dataset(inventory['study_inventory'], inventory['dataset_inventory'])
-        assert count['status'] == 'PASS_EXACT_ATTACHED_MAIN_COUNT_SINGLETON'
+        # The strict frequency-singleton witness needs the Worker raw parameter
+        # observation beside the exact production dataset binding, so the withheld
+        # observation makes the unchanged protocol refuse this readback instead of
+        # accepting a witness built from the Java-side copy alone.
+        with pytest.raises(runner.protocol.ScienceProtocolError) as refusal:
+            runner.protocol.resolve_main_frequency_dataset(inventory['study_inventory'], inventory['dataset_inventory'])
+        assert 'production dataset.solution binding/readback' in str(refusal.value)
         assert service.ledger._models['Model'].revision == 0 and not nodes
         _save('positive-actual018-current-g3', {'source_only': True, 'native': 'NOT_RUN',
-            'real_solutionbinding': mapping, 'actual_public_request_reply': response,
-            'current_g3_projection': body, 'real_unchanged_science_protocol_count': count,
+            'real_solutionbinding_unknown_failure': unknown.value.failure,
+            'actual_public_request_reply': response,
+            'current_g3_projection': body, 'real_unchanged_science_protocol_refusal': str(refusal.value),
+            'recorded_worker_raw_observation': original_observation,
             'original_recorded_sdk_boundary': source['original_transcript']})
     finally:
         daemon.close()
@@ -162,12 +181,15 @@ def test_old_r10_production_solutionbinding_reproduces_axis_promotion_from_same0
         old = module.SolutionBinding.resolve_solution_info(info)
         assert old['outer_indices'] == old['inner_indices'] == [1]
         assert old['pair_mapping_complete'] is old['axis_metadata_complete'] is True
-        current = SolutionBinding.resolve_solution_info(info)
-        assert current['outer_indices'] == [] and current['pair_mapping_complete'] is False
+        # Same recorded unknown failure: the current binding refuses rather than
+        # turning an unknown diagnostic read into a completed or empty mapping.
+        with pytest.raises(FakeEngineError) as current:
+            SolutionBinding.resolve_solution_info(info)
+        assert current.value.failure['execution_state_unknown'] is True
         old_for_capture=copy.deepcopy(old)
         for key in ('solnum_by_pair','parameter_names_by_pair','parameter_values_by_pair','parameter_units_by_pair'):
             old_for_capture[key]=[{'pair':list(pair),'value':value} for pair,value in old_for_capture[key].items()]
-        _save('old-r10-vs-restored-r11-same018-getters', {'source_only': True, 'native': 'NOT_RUN', 'old': old_for_capture, 'current': current})
+        _save('old-r10-vs-restored-r11-same018-getters', {'source_only': True, 'native': 'NOT_RUN', 'old': old_for_capture, 'current_unknown_failure': current.value.failure})
     finally:
         daemon.close()
 
@@ -218,7 +240,7 @@ def test_actual018_public_units_revision_negative_stops_before_worker_submit(tmp
             preflight_calls = sdk.calls[before:]
             assert preflight_calls
             assert all(
-                row['type'] in {'health', 'model'}
+                row['type'] in {'health', 'model', 'g2_release_handles'}
                 or (row['type'] == 'call' and row['method'] in {'func', 'component', 'tags'}
                     and row.get('args', []) in ([], ['comp1']))
                 for row in preflight_calls

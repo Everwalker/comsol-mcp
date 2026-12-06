@@ -19,7 +19,12 @@ from comsol_mcp._runtime_state import restore_runtime_state, save_runtime_state
 
 
 ROOT = Path('/Volumes/SSD/Comsol-MCP/workspaces/universal-completion-20261107')
+
 BACKEND = ROOT / 'comsol_mcp/_managed_backend.py'
+
+MISSING_PINNED_WORKSPACE = (
+    f"historical pinned universal-completion workspace source is absent: {BACKEND}"
+)
 SESSION = 'synthetic-project-binding-session'
 SERVER = 'synthetic-project-binding-server'
 MODEL = 'synthetic-project-binding-model'
@@ -75,6 +80,7 @@ def make_state(schema):
 
 
 @pytest.mark.parametrize('schema', [1, True], ids=['int1', 'legacy-true'])
+@pytest.mark.skipif(not BACKEND.is_file(), reason=MISSING_PINNED_WORKSPACE)
 def test_restore_then_persist_preserves_project_attribution(schema):
     identity, state = make_state(schema)
     source_ref = state['models'][MODEL]['ref']

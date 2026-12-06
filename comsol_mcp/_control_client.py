@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from ._platform_process import process_identity
+from ._platform_win_fs import private_mkdir
 from ._control_privacy import ControlPrivacyError
 
 
@@ -121,7 +122,7 @@ def control_home(*, create: bool = True) -> Path:
             raise RuntimeError("Control directory is not private")
         return home
     home = COMSOL_SERVER_MCP_HOME.resolve() / "control-private"
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_mkdir(home, parents=True, exist_ok=True)
     if home.is_symlink():
         raise RuntimeError("Control directory must not be a symlink")
     if hasattr(os, "getuid") and home.stat().st_uid != os.getuid():

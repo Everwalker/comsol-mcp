@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable, Iterable, Mapping
 
 from ._platform_process import process_identity
+from ._platform_win_fs import private_mkdir
 from ._process_diagnostics import write_startup_diagnostic
 from ._session_context import (
     CanonicalSocket,
@@ -124,14 +125,19 @@ ListenerReader = Callable[[int], Iterable[ListenerRow]]
 def _safe_directory(path: Path, *, parents: bool = True) -> Path:
     if path.is_symlink():
         raise OwnedServerError("owned Server state path cannot be a symlink")
-    path.mkdir(mode=0o700, parents=parents, exist_ok=True)
+    private_mkdir(path, parents=parents, exist_ok=True)
     resolved = path.resolve(strict=True)
     if not resolved.is_dir():
         raise OwnedServerError("owned Server state path is not a directory")
-    try:
-        os.chmod(resolved, 0o700)
-    except OSError as exc:
-        raise OwnedServerError("owned Server state permissions could not be restricted") from exc
+    if os.name != "nt":
+        # Windows os.chmod only toggles the read-only attribute, so it cannot
+        # restrict this directory the way 0o700 does on POSIX. The Windows
+        # create mode 0o750 keeps an inheritable DACL that the package ACL
+        # verifier accepts.
+        try:
+            os.chmod(resolved, 0o700)
+        except OSError as exc:
+            raise OwnedServerError("owned Server state permissions could not be restricted") from exc
     return resolved
 
 
@@ -143,7 +149,7 @@ def create_server_directories(runtime: SessionRuntimeConfig, project_id: str,
     root = session_root / "owned-server"
     if root.exists() or root.is_symlink():
         raise OwnedServerError("owned Server state already exists; refusing an implicit restart")
-    root.mkdir(mode=0o700)
+    private_mkdir(root)
     directories = _server_directories(root)
     for path in (
         directories.private_installation, directories.runtime,
@@ -271,6 +277,86 @@ def owned_server_preferences_directory(
         raise OwnedServerError("owned Server preference binding could not be verified") from exc
 
 
+_WINDOWS_PRIVILEGE_NOT_HELD = 1314
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_private_tree_link(info: os.stat_result) -> bool:
+    """True for a symlink or an NTFS junction/reparse point."""
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def _remove_private_tree(root: Path) -> None:
+    """Remove a private view bottom-up, never following a link out of it.
+
+    ``shutil.rmtree`` is unsafe for these views. On Windows an NTFS junction is
+    reported by ``lstat`` as an ordinary directory, so its walk descends through
+    a junction inside the private view and deletes files inside the inspected
+    COMSOL installation. Here every link or junction is removed as an entry and
+    its target is left untouched.
+    """
+    stack: list[tuple[Path, bool]] = [(root, False)]
+    while stack:
+        current, children_done = stack.pop()
+        if children_done:
+            try:
+                os.rmdir(current)
+            except OSError:
+                pass
+            continue
+        stack.append((current, True))
+        try:
+            with os.scandir(current) as scan:
+                entries = list(scan)
+        except OSError:
+            continue
+        for entry in entries:
+            entry_path = Path(entry.path)
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                info = None
+            if info is not None and _is_private_tree_link(info):
+                # Drop the junction or symlink itself; never its target tree.
+                try:
+                    os.rmdir(entry_path)
+                except OSError:
+                    try:
+                        os.unlink(entry_path)
+                    except OSError:
+                        pass
+            elif info is not None and stat.S_ISDIR(info.st_mode):
+                stack.append((entry_path, False))
+            else:
+                try:
+                    os.unlink(entry_path)
+                except OSError:
+                    pass
+
+
+def _private_directory_link(destination: Path, origin: Path) -> None:
+    """Alias a source directory inside the private installation view.
+
+    ``symlink_to`` stays first so existing behaviour is unchanged. A Medium
+    integrity Windows token has no ``SeCreateSymbolicLinkPrivilege``, so
+    ``symlink_to`` fails there with ``WinError 1314``; an NTFS junction needs no
+    special privilege, and a regular directory copy remains as the last resort.
+    """
+    try:
+        destination.symlink_to(origin, target_is_directory=True)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != _WINDOWS_PRIVILEGE_NOT_HELD:
+            raise
+        try:
+            import _winapi
+
+            # CreateJunction(src_path, dst_path) links dst_path -> src_path.
+            _winapi.CreateJunction(str(origin), str(destination))
+        except OSError:
+            shutil.copytree(origin, destination, dirs_exist_ok=True)
+
+
 def prepare_private_loopback_installation(source_root: Path, private_root: Path, *,
                                           platform_name: str | None = None) -> dict[str, Any]:
     """Build an isolated installation view and bind its private WebBridge XML to loopback.
@@ -294,16 +380,20 @@ def prepare_private_loopback_installation(source_root: Path, private_root: Path,
     if not source_xml.is_file() or source_xml.is_symlink():
         raise OwnedServerError("installed WebBridge server.xml is missing or aliased")
     source_digest_before = _sha256(source_xml)
-    target.mkdir(mode=0o700, parents=True, exist_ok=target_preexisting)
+    private_mkdir(target, parents=True, exist_ok=target_preexisting)
     try:
         for entry in source.iterdir():
             if entry.name == "bin":
                 continue
             destination = target / entry.name
             if entry.is_dir() and not entry.is_symlink():
-                destination.symlink_to(entry, target_is_directory=True)
+                _private_directory_link(destination, entry)
             elif entry.is_symlink():
-                destination.symlink_to(entry.resolve(strict=True), target_is_directory=entry.resolve().is_dir())
+                resolved_origin = entry.resolve(strict=True)
+                if resolved_origin.is_dir():
+                    _private_directory_link(destination, resolved_origin)
+                else:
+                    destination.symlink_to(resolved_origin)
             elif entry.is_file():
                 if selected_platform in {"darwin", "mac", "macos"}:
                     destination.symlink_to(entry)
@@ -313,15 +403,19 @@ def prepare_private_loopback_installation(source_root: Path, private_root: Path,
                 raise OwnedServerError(f"unsupported COMSOL installation root entry: {entry.name}")
 
         private_bin = target / "bin"
-        private_bin.mkdir(mode=0o700)
+        private_mkdir(private_bin)
         for entry in (source / "bin").iterdir():
             destination = private_bin / entry.name
             if entry.name == "servers":
                 shutil.copytree(entry, destination, symlinks=True)
             elif entry.is_dir() and not entry.is_symlink():
-                destination.symlink_to(entry, target_is_directory=True)
+                _private_directory_link(destination, entry)
             elif entry.is_symlink():
-                destination.symlink_to(entry.resolve(strict=True), target_is_directory=entry.resolve().is_dir())
+                resolved_origin = entry.resolve(strict=True)
+                if resolved_origin.is_dir():
+                    _private_directory_link(destination, resolved_origin)
+                else:
+                    destination.symlink_to(resolved_origin)
             else:
                 shutil.copy2(entry, destination)
 
@@ -350,8 +444,9 @@ def prepare_private_loopback_installation(source_root: Path, private_root: Path,
         }
     except BaseException:
         # The target belongs to this invocation and has not been exposed to a
-        # launched process. Remove only its newly created private files.
-        shutil.rmtree(target, ignore_errors=True)
+        # launched process. Remove only its newly created private files, and
+        # never descend through a junction that points back at the source tree.
+        _remove_private_tree(target)
         raise
 
 
@@ -403,7 +498,7 @@ def prepare_prepared_t037_installation(source_root: Path, private_root: Path, ma
                     raise OwnedServerError("prepared private vendor parent is not an ordinary directory")
                 break
             for item in reversed(missing):
-                item.mkdir(mode=0o700)
+                private_mkdir(item)
                 verify_regular_directory(item)
             try:
                 destination.lstat()
@@ -450,7 +545,7 @@ def prepare_prepared_t037_installation(source_root: Path, private_root: Path, ma
                 "private_server_config_sha256": server_config["target_sha256"],
                 "install_tree_mutated": False, "view_kind": "FINITE_REGULAR_COPIES"}
     except BaseException:
-        shutil.rmtree(target, ignore_errors=True)
+        _remove_private_tree(target)
         raise
 
 
@@ -533,6 +628,39 @@ def _utf16_units_with_nul(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2 + 1
 
 
+_WINDOWS_LONG_PATHS_REGISTRY_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+_WINDOWS_LONG_PATHS_REGISTRY_VALUE = "LongPathsEnabled"
+
+# COMSOL generates an OSGi/Equinox subtree inside ``-prefsdir`` that none of the
+# inspected paths above covers. This is the deepest generated file observed on
+# COMSOL 6.4 build 293 (6.3 build 290 differs only in the bundle version and the
+# DLL build), measured as 274 UTF-16 units including NUL from an 11-character
+# installation root. The tail below is joined to ``preferences`` with a Windows
+# separator, so the count is the same on any host that runs this Windows guard.
+_WINDOWS_OSGI_PREFERENCES_TAIL = (
+    "configuration\\comsol\\org.eclipse.equinox.launcher"
+    "\\org.eclipse.equinox.launcher.win32.win32.x86_64_1.2.1300.v20250331-1702"
+    "\\eclipse_11911.dll"
+)
+
+
+def _windows_long_paths_enabled() -> bool | None:
+    """Read LongPathsEnabled, or return None when it cannot be observed."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            _WINDOWS_LONG_PATHS_REGISTRY_KEY) as key:
+            value, _value_type = winreg.QueryValueEx(key, _WINDOWS_LONG_PATHS_REGISTRY_VALUE)
+    except OSError:
+        return None
+    return value == 1
+
+
 def windows_owned_server_path_budget(session_state_root: Path, project_id: str,
                                      session_id: str, *, server_np: int | None = None,
                                      process_factory: Any = None) -> dict[str, Any]:
@@ -542,6 +670,11 @@ def windows_owned_server_path_budget(session_state_root: Path, project_id: str,
     legacy path consumers. CreateProcessW's independent command-line ceiling is
     checked separately. The project/session hash directory is constructed by
     the same identity helper used by the runtime launcher.
+
+    The generated OSGi/Equinox subtree below ``preferences`` is reported
+    separately because no root length keeps it inside 260 UTF-16 units. On a
+    live Windows host that subtree is only launchable while the OS reports
+    ``LongPathsEnabled=1``, so the preflight refuses to start a Server without it.
     """
     session_root = session_state_directory(Path(session_state_root), project_id, session_id)
     root = session_root / "owned-server"
@@ -602,11 +735,27 @@ def windows_owned_server_path_budget(session_state_root: Path, project_id: str,
             f"{command_line_units} UTF-16 units including NUL "
             f"(limit {_WINDOWS_MAX_COMMAND_LINE_UNITS_WITH_NUL})",
         )
+    osgi_preferences_units = _utf16_units_with_nul(
+        str(directories.preferences) + "\\" + _WINDOWS_OSGI_PREFERENCES_TAIL,
+    )
+    osgi_exceeds_legacy_260 = osgi_preferences_units > _WINDOWS_MAX_PATH_UNITS_WITH_NUL
+    long_paths_enabled = _windows_long_paths_enabled()
+    if os.name == "nt" and osgi_exceeds_legacy_260 and long_paths_enabled is not True:
+        raise OwnedServerError(
+            "Windows COMSOL Server path budget exceeded: the generated OSGi Equinox "
+            f"subtree under preferences requires {osgi_preferences_units} UTF-16 units "
+            f"including NUL (limit {_WINDOWS_MAX_PATH_UNITS_WITH_NUL}). LongPathsEnabled=1 "
+            "is required because COMSOL generates this subtree inside -prefsdir and no "
+            "session root length keeps it under the legacy 260-unit bound.",
+        )
     return {
         "path_limit_utf16_units_including_nul": _WINDOWS_MAX_PATH_UNITS_WITH_NUL,
         "path_utf16_units_including_nul": path_units,
         "command_line_limit_utf16_units_including_nul": _WINDOWS_MAX_COMMAND_LINE_UNITS_WITH_NUL,
         "command_line_utf16_units_including_nul": command_line_units,
+        "osgi_preferences_subtree_estimated_units_with_nul": osgi_preferences_units,
+        "osgi_subtree_exceeds_legacy_260": osgi_exceeds_legacy_260,
+        "windows_long_paths_enabled": long_paths_enabled,
     }
 
 

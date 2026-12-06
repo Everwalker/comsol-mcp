@@ -432,10 +432,54 @@ def test_plan_is_finite_intent_and_binds_actual_argv_without_shell():
         b.Bootstrap(plan, object(), seal=object())
 
 
+def test_v3_service_argv_binds_optional_bootstrap_request_inside_prefix():
+    plain = b.service_argv(PREFIX, "ComsolMCP_fixture", version=3)
+    assert plain == b.service_argv(PREFIX, "ComsolMCP_fixture", version=3, bootstrap_request=None)
+    assert len(plain) == 17 and "--windows-scm-bootstrap-request" not in plain
+    for relative in ("profiles/bootstrap-request.json", "service-state/bootstrap-request.json"):
+        argv = b.service_argv(PREFIX, "ComsolMCP_fixture", version=3, bootstrap_request=relative)
+        expected = ntpath.join(PREFIX, *relative.split("/"))
+        assert len(argv) == 19 and argv[:17] == plain
+        assert argv[17:] == ("--windows-scm-bootstrap-request", expected)
+        assert len(expected) <= 240
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_v1_v2_service_argv_cannot_bind_a_bootstrap_request(version):
+    with pytest.raises(b.BootstrapError, match="version 3"):
+        b.service_argv(PREFIX, "ComsolMCP_fixture", version=version,
+                       bootstrap_request="profiles/bootstrap-request.json")
+
+
+@pytest.mark.parametrize("request_relative", [
+    "", "..", "../bootstrap-request.json", "profiles/../bootstrap-request.json",
+    "profiles\\bootstrap-request.json", "C:/profiles/bootstrap-request.json",
+    "C:\\Protected\\ComsolMCP_fixture\\profiles\\bootstrap-request.json",
+    "bootstrap-request.json", "offline/bootstrap-request.json",
+    "profiles//bootstrap-request.json", "profiles/../service-state/x.json",
+    "profiles/" + "a" * 200 + ".json", "profiles/" + "a" * 235 + ".json",
+])
+def test_bootstrap_request_binding_is_fail_closed(request_relative):
+    with pytest.raises(b.BootstrapError):
+        b.service_argv(PREFIX, "ComsolMCP_fixture", version=3, bootstrap_request=request_relative)
+
+def test_bootstrap_request_binding_keeps_the_absolute_path_inside_the_bound():
+    long_prefix = "C:\\" + "a" * 215
+    absolute = ntpath.join(long_prefix, "profiles", "bootstrap-request.json")
+    assert len(absolute) > 240
+    with pytest.raises(b.BootstrapError, match="length bound"):
+        b.service_argv(long_prefix, "ComsolMCP_fixture", version=3,
+                       bootstrap_request="profiles/bootstrap-request.json")
+    near = "C:\\" + "b" * 100
+    assert b.service_argv(near, "ComsolMCP_fixture", version=3,
+                          bootstrap_request="profiles/bootstrap-request.json")[-2:] == (
+        "--windows-scm-bootstrap-request", ntpath.join(near, "profiles", "bootstrap-request.json"))
+
+
 @pytest.mark.parametrize("mutation", [
     "extra", "duplicate_file", "escape", "drive", "unc", "prefix_overlap",
     "argv", "quoted", "venv", "collision", "size_bool", "bad_hash", "service_name",
-    "fake_profile", "unknown_role", "jdk_hash",
+    "fake_profile", "unknown_role", "jdk_hash", "request_field", "request_v2",
 ])
 def test_closed_plan_rejects_noncanonical_or_unbound_intent(mutation):
     doc, _ = intent_doc()
@@ -455,6 +499,11 @@ def test_closed_plan_rejects_noncanonical_or_unbound_intent(mutation):
     elif mutation == "fake_profile": doc["project_id"] = "fake-guid"
     elif mutation == "unknown_role": doc["files"][0]["role"] = "issuer"
     elif mutation == "jdk_hash": doc["materials"]["jdk_inventory_sha256"] = "0" * 64
+    elif mutation == "request_field": doc["bootstrap_request"] = "profiles/bootstrap-request.json"
+    elif mutation == "request_v2":
+        doc["schema"] = b.SCHEMA_V2
+        doc["provisioning"] = {}
+        doc["bootstrap_request"] = "profiles/bootstrap-request.json"
     with pytest.raises(b.BootstrapError):
         b.parse_plan(encode(doc))
 

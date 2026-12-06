@@ -1246,6 +1246,44 @@ def _persistent_worker_with_stub(project_root, request):
     return worker
 
 
+class _HandleTable:
+    """Canonical Worker handle IDs keyed by the fixture name they stand for.
+
+    A fresh Worker reply carries a fresh canonical handle ID, and the Worker
+    lease only tracks such IDs, so the fake transport cannot reuse a fixed
+    string for a handle it hands out more than once.
+    """
+
+    def __init__(self):
+        self._names = {}
+
+    def fresh(self, name):
+        handle = "h-" + str(uuid4())
+        self._names[handle] = name
+        return handle
+
+    def name(self, handle):
+        return self._names.get(handle)
+
+
+def _worker_reply(body, *, result, generation=71):
+    """Answer in the Worker's own per-request receipt shape.
+
+    A determinate Worker reply names the request it answers, the command type
+    it answers, and publishes its result field even for void calls. A reply
+    that omits any of those is an unresolved outcome, not a success.
+    """
+    return {"ok": True, "status": "SUCCEEDED", "request_id": body["request_id"],
+            "type": body["type"], "generation": generation, "result": result}
+
+
+def _worker_refusal(body, *, code, message, generation=71):
+    """Refuse determinately: the failure carries an explicit false unknown flag."""
+    return {"ok": False, "status": "FAILED", "request_id": body["request_id"],
+            "type": body["type"], "generation": generation, "execution_state_unknown": False,
+            "failure": {"code": code, "message": message, "execution_state_unknown": False}}
+
+
 def _reject_unbound_worker_transport_source_requests(
     body, *, require_source_binding, before_dispatch, predispatch_context,
 ):
@@ -1308,6 +1346,7 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
 
     daemon, service, _old_worker, project_id, model_ref, execution, _host = _setup(tmp_path)
     sent = []
+    handles = _HandleTable()
     stage_request = f"actual-worker-{mode}"
     try:
         defined = daemon.dispatch({
@@ -1328,9 +1367,8 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
             sent.append(dict(body))
             request_type = body["type"]
             if request_type == "model":
-                return {"ok": True, "status": "OK", "generation": 71,
-                        "result": {"$worker_handle": "bound-model-handle", "generation": 71,
-                                   "java_type": "Model"}}
+                return _worker_reply(body, result={"$worker_handle": handles.fresh("bound-model"),
+                                                   "generation": 71, "java_type": "com.comsol.model.Model"})
             assert request_type == "call", body
             method = body["method"]
             args = body.get("args", [])
@@ -1345,27 +1383,37 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
                 assert attempt["status"] == "DISPATCH_INTENT"
                 assert not any(item.get("kind") == "worker-dispatch" for item in attempt["evidence"])
 
-            if method == "tags" and body["handle"] == "inventory-func" and mode == "unknown_inventory":
+            if method == "tags" and handles.name(body["handle"]) == "inventory-func" and mode == "unknown_inventory":
                 raise JavaWorkerTimeout("injected inventory response loss")
             if method in {"func", "component"} and not args:
-                result = {"$worker_handle": f"inventory-{method}", "generation": 71, "java_type": "List"}
-            elif method == "tags" and body["handle"] in {"inventory-func", "inventory-component"}:
-                result = (["external1"] if mode == "external_function" and body["handle"] == "inventory-func"
-                          else None if mode == "incomplete_inventory" and body["handle"] == "inventory-func" else [])
+                result = {"$worker_handle": handles.fresh(f"inventory-{method}"),
+                          "generation": 71, "java_type": "List"}
+            elif method == "tags" and handles.name(body["handle"]) in {"inventory-func", "inventory-component"}:
+                result = (["external1"] if mode == "external_function"
+                          and handles.name(body["handle"]) == "inventory-func"
+                          else None if mode == "incomplete_inventory"
+                          and handles.name(body["handle"]) == "inventory-func" else [])
             elif method == "func" and args == ["external1"]:
-                result = {"$worker_handle": "external-function", "generation": 71, "java_type": "Function"}
-            elif method == "getType" and body["handle"] == "external-function":
+                result = {"$worker_handle": handles.fresh("external-function"),
+                          "generation": 71, "java_type": "Function"}
+            elif method == "getType" and handles.name(body["handle"]) == "external-function":
                 result = "External"
             elif method == "study" and not args:
-                result = {"$worker_handle": "study-collection", "generation": 71, "java_type": "StudyList"}
+                result = {"$worker_handle": handles.fresh("study-collection"),
+                          "generation": 71, "java_type": "StudyList"}
             elif method == "study" and args == ["std2"]:
-                result = {"$worker_handle": "study-std2", "generation": 71, "java_type": "Study"}
+                result = {"$worker_handle": handles.fresh("study-std2"), "generation": 71, "java_type": "Study"}
             elif method == "get" and args == ["std2"]:
-                result = {"$worker_handle": "study-std2", "generation": 71, "java_type": "Study"}
+                result = {"$worker_handle": handles.fresh("study-std2"), "generation": 71, "java_type": "Study"}
             elif method == "tags":
                 result = ["std2"]
             elif method == "label":
                 result = "Study 2"
+            elif method == "getFilePath":
+                # backend.invoke reads the bound model's own path through the
+                # Worker before the stage dispatch; the synthetic model has no
+                # saved file, so the honest answer is the empty path.
+                result = ""
             elif method == "run":
                 if mode == "timeout":
                     service.adapter.fingerprint = "stage-solve-may-have-run"
@@ -1379,7 +1427,7 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
                 result = None
             else:
                 raise AssertionError(f"unexpected Worker request: {body}")
-            return {"ok": True, "status": "OK", "generation": 71, "result": result}
+            return _worker_reply(body, result=result)
 
         worker = _persistent_worker_with_stub(daemon.backend.project_root, transport)
         daemon.backend.worker = worker
@@ -1431,7 +1479,8 @@ def test_stage_uses_real_worker_rpc_identity_and_persists_before_send(
             study_reads = [item for item in sent if item.get("method") == "study"]
             assert len(study_reads) == 1 and study_reads[0].get("args") == ["std2"]
             assert not [item for item in sent if item.get("method") in {"get", "tags"}
-                        and item.get("handle") not in {"inventory-func", "inventory-component"}]
+                        and handles.name(item.get("handle"))
+                        not in {"inventory-func", "inventory-component"}]
             assert not [item for item in sent if item.get("method") == "label"]
             assert (Path(project["workspace"]) / "stage_outputs" / f"{attempt['attempt_id']}.mph").is_file()
             dispatch_evidence = [item for item in attempt["evidence"] if item.get("kind") == "worker-dispatch"]
@@ -1483,6 +1532,7 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
     stage_request = f"production-wrapper-{case}"
     study_handle_for = {"std1": "study-std1-handle", "std2": "study-std2-handle"}
     model_handles: list[str] = []
+    handles = _HandleTable()
     try:
         plan = _plan_v2()
         plan["stages"][1]["study_target"]["segments"][0]["tag"] = requested_tag
@@ -1503,15 +1553,16 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
             if body["type"] == "model":
                 model_handle = f"bound-model-phase-{len(model_handles) + 1}"
                 model_handles.append(model_handle)
-                return {"ok": True, "status": "OK", "generation": 71,
-                        "result": {"$worker_handle": model_handle, "generation": 71,
-                                   "java_type": "Model"}}
+                return _worker_reply(body, result={"$worker_handle": handles.fresh(model_handle),
+                                                   "generation": 71,
+                                                   "java_type": "com.comsol.model.Model"})
             assert body["type"] == "call", body
             method = body["method"]
             args = body.get("args", [])
             if method in {"func", "component"} and not args:
-                result = {"$worker_handle": f"inventory-{method}", "generation": 71, "java_type": "List"}
-            elif method == "tags" and body["handle"] in {"inventory-func", "inventory-component"}:
+                result = {"$worker_handle": handles.fresh(f"inventory-{method}"),
+                          "generation": 71, "java_type": "List"}
+            elif method == "tags" and handles.name(body["handle"]) in {"inventory-func", "inventory-component"}:
                 result = []
             elif method == "study" and not args:
                 result = {"$worker_handle": "study-collection", "generation": 71,
@@ -1520,26 +1571,25 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
                 tag = args[0]
                 assert tag == requested_tag, f"non-target Study lookup reached transport: {tag!r}"
                 if tag not in study_handle_for:
-                    return {"ok": False, "status": "FAILED", "generation": 71,
-                            "failure": {"code": "NODE_NOT_FOUND", "message": "study tag not found"}}
-                result = {"$worker_handle": study_handle_for.get(tag, "study-missing-handle"),
+                    return _worker_refusal(body, code="NODE_NOT_FOUND", message="study tag not found")
+                result = {"$worker_handle": handles.fresh(study_handle_for.get(tag, "study-missing-handle")),
                           "generation": 71, "java_type": "Study"}
             elif method == "get" and len(args) == 1:
                 tag = args[0]
                 assert tag == requested_tag, f"non-target Study collection lookup reached transport: {tag!r}"
                 if tag not in study_handle_for:
-                    return {"ok": False, "status": "FAILED", "generation": 71,
-                            "failure": {"code": "NODE_NOT_FOUND", "message": "study tag not found"}}
-                result = {"$worker_handle": study_handle_for[tag], "generation": 71, "java_type": "Study"}
+                    return _worker_refusal(body, code="NODE_NOT_FOUND", message="study tag not found")
+                result = {"$worker_handle": handles.fresh(study_handle_for[tag]),
+                          "generation": 71, "java_type": "Study"}
             elif method == "tags":
                 result = ["std1", "std2"]
             elif method == "label":
-                assert body["handle"] in model_handles and not args, (
+                assert handles.name(body["handle"]) in model_handles and not args, (
                     f"Study label or setter call reached transport: {body!r}"
                 )
                 result = "production wrapper model"
             elif method == "run":
-                assert body["handle"] == study_handle_for.get(requested_tag)
+                assert handles.name(body["handle"]) == study_handle_for.get(requested_tag)
                 service.adapter.fingerprint = f"stage-solve-completed-{case}"
                 result = None
             elif method == "save":
@@ -1551,7 +1601,7 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
                 result = ""
             else:
                 raise AssertionError(f"unexpected Worker call: {body}")
-            return {"ok": True, "status": "OK", "generation": 71, "result": result}
+            return _worker_reply(body, result=result)
 
         worker = _persistent_worker_with_stub(daemon.backend.project_root, transport)
         daemon.backend.worker = worker
@@ -1581,15 +1631,17 @@ def test_production_run_study_wrapper_dispatches_stage_by_exact_tag(
         saves = [item for item in calls if item.get("method") == "save"]
         model_labels = [item for item in calls if item.get("method") == "label"]
         assert len(runs) == expected_runs
-        assert all(item["handle"] == study_handle_for[requested_tag] for item in runs)
+        assert all(handles.name(item["handle"]) == study_handle_for[requested_tag] for item in runs)
         assert len(saves) == expected_runs
         assert len(set(model_handles)) == len(model_handles)
         assert len(model_handles) == (2 if expected_runs else 1)
-        assert all(item["handle"] in model_handles and item.get("args") == [] for item in model_labels)
+        assert all(handles.name(item["handle"]) in model_handles and item.get("args") == []
+                   for item in model_labels)
         assert not [item for item in calls if item.get("method") == "study"
                     and item.get("args") and item["args"] != [requested_tag]]
         assert not [item for item in calls if item.get("method") in {"get", "tags"}
-                    and item.get("handle") not in {"inventory-func", "inventory-component"}]
+                    and handles.name(item.get("handle"))
+                    not in {"inventory-func", "inventory-component"}]
         if expected_runs:
             assert result["success"] is False
             assert result["error"]["code"] == "STAGE_ACCEPTANCE_UNVERIFIED"
@@ -2334,8 +2386,12 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
             raise JavaWorkerTimeout("injected loss after result.evaluate dispatch")
         result = None
         if kind == "health":
-            result = {"generation": worker_generation, "instance_id": "worker-stage-test",
-                      "connected": True, "server": "synthetic-test-fixture"}
+            # The health control reply is its own receipt: the Worker answers
+            # with HEALTHY, not with the task SUCCEEDED shape.
+            return {"ok": True, "status": "HEALTHY", "request_id": body.get("request_id"),
+                    "type": "health", "generation": worker_generation,
+                    "instance_id": "worker-stage-test", "connected": True,
+                    "server": "synthetic-test-fixture"}
         elif kind == "model_snapshot":
             tag = body["tag"]
             result = {
@@ -2362,6 +2418,8 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                     result = None
                 elif method == "study" and args:
                     result = handle(f"study-{args[0]}-handle", java_type="Study")
+                elif method == "study" and not args:
+                    result = handle("study-list-handle", java_type="StudyList")
                 elif method == "result":
                     result = handle("result-handle", java_type="Result")
                 elif method == "sol":
@@ -2370,10 +2428,20 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                     result = handle("modelnode-list-handle", java_type="ModelNodeList")
                 elif method == "component" and args == ["comp1"]:
                     result = handle("component-comp1-handle", java_type="Component")
+                elif method == "getFilePath":
+                    # backend.invoke reads the bound model's own path through
+                    # the Worker; this synthetic model has no saved file.
+                    result = ""
             elif receiver in {"inventory-func-handle", "inventory-component-handle"} and method == "tags":
                 result = []
             elif receiver.startswith("study-") and method == "run":
                 result = None
+            elif receiver.startswith("study-") and method == "feature" and not args:
+                # This synthetic model deliberately does not expose a study step
+                # tree.  The refusal is determinate, so the production read
+                # reports the missing steps instead of inventing them.
+                return _worker_refusal(body, code="ENGINE_CALL_FAILED",
+                                       message="study feature() unavailable in this fixture")
             elif receiver == "result-handle" and method == "dataset":
                 result = handle("dataset-list-handle", java_type="DatasetList")
             elif receiver == "result-handle" and method == "numerical":
@@ -2396,13 +2464,25 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
             elif receiver == "solution-list-handle" and method == "get" and args in (["sol1"], ["sol2"]):
                 result = handle(f"solution-{args[0]}-handle", java_type="SolverSequence")
             elif receiver in {"solution-sol1-handle", "solution-sol2-handle"}:
-                if method == "getPVals":
+                if method == "isEmpty":
+                    # The stored solution for this synthetic model is solved,
+                    # so the emptiness probe the production route performs
+                    # before reading metadata answers False.
+                    result = False
+                elif method == "getPVals":
                     result = [1.0]
                 elif method == "study":
                     result = "std1" if "sol1" in receiver else "std2"
                 elif method == "getSolutioninfo":
                     result = handle(f"solution-info-{receiver.removeprefix('solution-').removesuffix('-handle')}-handle",
                                     java_type="SolutionInfo")
+                else:
+                    # Every other SolverSequence introspection getter stays
+                    # outside this fixture.  The refusal is determinate, so each
+                    # optional count/identity witness reports its own gap
+                    # instead of the Worker outcome becoming unresolved.
+                    return _worker_refusal(body, code="ENGINE_CALL_FAILED",
+                                           message=f"{method} unavailable in this fixture")
             elif receiver in {"solution-info-sol1-handle", "solution-info-sol2-handle"}:
                 if method == "getOuterSolnum":
                     result = [1]
@@ -2416,6 +2496,25 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                     result = [["s"]]
                 elif method == "getLevelNames":
                     result = ["t"]
+                else:
+                    # As for the SolverSequence getters, every SolutionInfo
+                    # introspection getter this fixture does not model is
+                    # refused determinately so each optional count witness
+                    # records its own gap.
+                    return _worker_refusal(body, code="ENGINE_CALL_FAILED",
+                                           message=f"{method} unavailable in this fixture")
+            elif receiver == "study-list-handle" and method == "tags":
+                result = ["std1", "std2"]
+            elif receiver == "study-list-handle" and method == "get" and args in (["std1"], ["std2"]):
+                result = handle(f"study-{args[0]}-handle", java_type="Study")
+            elif receiver in {"study-std1-handle", "study-std2-handle"}:
+                study_tag = receiver.removeprefix("study-").removesuffix("-handle")
+                if method == "tag":
+                    result = study_tag
+                elif method == "label":
+                    result = f"Study {study_tag}"
+                elif method == "getType":
+                    result = "Stationary"
             elif receiver == "modelnode-list-handle" and method == "tags":
                 result = ["comp1"]
             elif receiver == "component-comp1-handle" and method == "geom":
@@ -2547,7 +2646,11 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
                 raise AssertionError(f"unexpected PersistentJavaWorker call: {body}")
         else:
             raise AssertionError(f"unexpected PersistentJavaWorker command: {body}")
-        response = {"ok": True, "status": "ok", "generation": worker_generation, "result": result}
+        # Answer in the Worker's own per-request receipt shape.  A reply that
+        # omits the command type it answers, or reports a status the Worker
+        # terminal set does not contain, is an unresolved outcome, not success.
+        response = {"ok": True, "status": "SUCCEEDED", "generation": worker_generation,
+                    "result": result, "type": body["type"]}
         if isinstance(body.get("request_id"), str):
             response["request_id"] = body["request_id"]
         return response
@@ -2680,7 +2783,19 @@ def test_stage_output_real_managed_backend_persists_model_snapshot_and_binding_r
             "SELECT job_id FROM jobs WHERE operation_id=?", (attempt["operation_id"],),
         ).fetchone()
         assert job_row is not None
-        stored = [row["metadata"] for row in daemon.store.events(job_row["job_id"], limit=1000)
+        # Page through the whole stage log.  The store clamps one page to 1000
+        # rows and the managed output read dispatches far more Worker RPCs than
+        # that, so a single page would silently drop the tail of every child
+        # operation's request chain.
+        stage_events: list[dict] = []
+        offset = 0
+        while True:
+            page = daemon.store.events(job_row["job_id"], offset=offset, limit=1000)
+            stage_events.extend(page)
+            if len(page) < 1000:
+                break
+            offset += len(page)
+        stored = [row["metadata"] for row in stage_events
                   if row["event"] == "worker_request" and isinstance(row["metadata"].get("w21_stage_output"), dict)]
         output_kinds = {row.get("kind") for row in stored}
         assert {"model_snapshot", "model", "call"}.issubset(output_kinds)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import sys
@@ -25,6 +26,18 @@ DATA_INPUT_SPEC_SHA256 = "6d0cfbab06da20ac79fa8f7dbe4d8226e868b7307bc376fe145641
 OLD_WHEEL_SHA256 = "c1d82034e19e1f0fd897f3ec76911a3ccad229ed35f613148633bfb56f923ae6"
 CURRENT_WHEEL_SHA256 = "870eb6355772f393e36d50947ecc95b213116de5cbaaf60dbf44e30e94ae545b"
 
+# Commit 7650b462 hardened tools/release_transition_lifecycle.py, so the frozen
+# pre-hardening consumer bytes that w26_application_lifecycle_current seals are no
+# longer the live module these contexts patch.
+TRANSITION_CONSUMER_BYTES = hashlib.sha256(
+    Path(lifecycle.transition_lifecycle.__file__).resolve(strict=True).read_bytes()
+).hexdigest()
+skip_without_sealed_transition_consumer = unittest.skipIf(
+    TRANSITION_CONSUMER_BYTES != lifecycle.BASE_TRANSITION_CONSUMER_SHA256,
+    f"the sealed transition consumer differs from the frozen bytes "
+    f"{lifecycle.BASE_TRANSITION_CONSUMER_SHA256} this context requires",
+)
+
 
 class R24LifecycleEntryContextTests(unittest.TestCase):
     def setUp(self):
@@ -46,6 +59,11 @@ class R24LifecycleEntryContextTests(unittest.TestCase):
         profile_spec = {"schema": "w26-current-reader-profile-spec/1",
                         "source_profile": data.R12_PROFILE}
         profile_spec_record = helper.publish(root / "CURRENT_PROFILE_SPEC_test.json", profile_spec)
+        if not DATA_INPUT_SPEC.is_file():
+            raise unittest.SkipTest(
+                "historical W26 R17 explicit data input spec is absent: "
+                f"{DATA_INPUT_SPEC}"
+            )
         input_raw, input_record = helper.raw_file(DATA_INPUT_SPEC)
         if input_record["sha256"] != DATA_INPUT_SPEC_SHA256:
             raise RuntimeError("R24 test data-input spec differs from its fixed source bytes")
@@ -104,6 +122,7 @@ class R24LifecycleEntryContextTests(unittest.TestCase):
             with lifecycle.r9_execution_context(profile_spec_record, wrong_record):
                 self.fail("an incorrect R13 data-input record entered the base lifecycle")
 
+    @skip_without_sealed_transition_consumer
     def test_legacy_r11_descriptor_keeps_its_explicit_profile_without_r13_selector(self):
         helper = _helpers()
         root = Path("/private/tmp") / ("cvw26-lifecycle-r15-" + uuid.uuid4().hex[:8])

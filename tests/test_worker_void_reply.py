@@ -195,9 +195,20 @@ def test_strict_recovery_consumer_accepts_actual_java_null_success(java_snapshot
 
 def test_strict_recovery_consumer_accepts_actual_java_failure_with_failure_object(java_snapshots):
     replies, _work = java_snapshots
-    observed = _recovery_observation(replies['failed'])
+    failed = replies['failed']
+    # RequestState.executionStateUnknown() treats a failure map that never
+    # asserts execution_state_unknown=false as an unknown outcome, and the
+    # Python recovery consumer applies the same rule. The harness's bare-code
+    # snapshot therefore stays non-terminal.
+    assert _recovery_observation(failed)['terminal'] is False
+    # Production Java failure sites do assert the marker
+    # (failure.put("execution_state_unknown", false)). That determinate FAILED
+    # snapshot is terminal and its failure object is retained verbatim.
+    determinate = {**failed, 'failure': {**failed['failure'], 'execution_state_unknown': False}}
+    observed = _recovery_observation(determinate)
     assert observed['terminal'] is True
-    assert observed['_terminal_replies']['worker-request']['failure'] == {'code': 'TEST_FAILURE'}
+    assert observed['_terminal_replies']['worker-request']['failure'] == {
+        'code': 'TEST_FAILURE', 'execution_state_unknown': False}
 
 
 @pytest.mark.parametrize('mutation', [

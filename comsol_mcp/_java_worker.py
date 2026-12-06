@@ -29,6 +29,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ._platform_process import process_identity
+from ._platform_win_fs import private_mkdir
 from ._lock_coordination import check_legacy_lock, lock_root, prepare_lock_root
 from ._execution_contract import ExecutionContractError
 
@@ -1326,7 +1327,7 @@ def _atomic_export_file(destination: str | Path, save_callback: Callable[[Path],
     publication_status = "not_attempted"
     try:
         canonical_project_path(project_root, temporary_directory)
-        temporary_directory.mkdir(mode=0o700, exist_ok=False)
+        private_mkdir(temporary_directory, exist_ok=False)
         if temporary_directory.is_symlink() or not temporary_directory.is_dir():
             raise ValueError("source export temporary directory is not a regular staging directory")
         if canonical_project_path(project_root, temporary_directory) != temporary_directory.resolve(strict=True):
@@ -1795,7 +1796,7 @@ class PersistentJavaWorker:
                 temp_dir = self.state_dir / "tmp"
                 if temp_dir.is_symlink() or (temp_dir.exists() and not temp_dir.is_dir()):
                     raise JavaWorkerError("T037 Worker temporary leaf is not an ordinary directory")
-                temp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                private_mkdir(temp_dir, parents=True, exist_ok=True)
                 try: os.chmod(temp_dir, 0o700)
                 except OSError: pass
                 log = (self.state_dir / "worker.stderr.log").open("a", encoding="utf-8")

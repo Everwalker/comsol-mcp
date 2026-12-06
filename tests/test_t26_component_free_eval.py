@@ -214,7 +214,10 @@ def test_prior_seven_rejection_controls_remain_prewrite_refusals(
     controls = (
         (_componentless_solution_tree(), explicit_selection, "DATASET_BINDING_INCOMPLETE"),
         (_componentless_solution_tree(), spatial_selection, "DATASET_BINDING_INCOMPLETE"),
-        (_componentless_solution_tree(), weighted, "DATASET_BINDING_INCOMPLETE"),
+        # weight_expression with aggregate='global' is refused by the prior
+        # spec-shape gate before the dataset-binding proof runs, so this control
+        # stays a pre-write refusal that publishes that gate's own code.
+        (_componentless_solution_tree(), weighted, "API_UNSUPPORTED"),
         (_componentless_solution_tree(), entity_dimension, "DATASET_BINDING_INCOMPLETE"),
         (derived, derived_spec, "DATASET_BINDING_INCOMPLETE"),
         (getter_failure, _global_spec(), "DATASET_BINDING_INCOMPLETE"),

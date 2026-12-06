@@ -37,11 +37,16 @@ def extracted_method(name):
     wrapper = ast.Module(body=[ast.ClassDef(name="Harness", bases=[], keywords=[],
                                             body=[method], decorator_list=[])],
                          type_ignores=[])
+    # ``_execute`` resolves its intra-package imports inside the method body, so the
+    # extracted code needs the real package context; without it every relative
+    # import raises ImportError before the trace-write guard runs.
     namespace = {"ExecutionContractError": SyntheticExecutionContractError,
                  "Mapping": __import__("collections.abc").abc.Mapping,
                  "sqlite3": sqlite3, "TERMINAL": {"SUCCEEDED", "FAILED", "CANCELLED",
                                                       "EXPIRED", "LOST"},
-                 "time": time}
+                 "time": time,
+                 "__name__": "comsol_mcp._control_daemon",
+                 "__package__": "comsol_mcp"}
     exec(compile(ast.fix_missing_locations(wrapper), str(SOURCE), "exec"), namespace)
     return namespace["Harness"].__dict__[name]
 
@@ -134,6 +139,9 @@ class FakeBackend:
         self.scenario = scenario
         self.calls = 0
         self.engine_send_count = 0
+        # ``_execute`` reads the bound execution service only for ledger evidence
+        # on a raising dispatch; this double has no execution service.
+        self.service = None
 
     def invoke(self, _operation, _arguments, _execution, _operation_id, callback):
         self.calls += 1

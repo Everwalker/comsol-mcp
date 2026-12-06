@@ -115,6 +115,16 @@ class _UnknownEndpoint:
     def __getattr__(self, name):
         if name not in CANDIDATE_NAMES:
             raise AttributeError(name)
+        # An injected AttributeError models a receiver that exposes no such
+        # accessor, so it must fail during attribute lookup: that is the only
+        # place production _call recognises genuine absence (API_UNSUPPORTED).
+        # An AttributeError raised from inside a method body is a completed
+        # engine failure and must stay an error row.
+        pending = self._raise_once.get(name)
+        if isinstance(pending, AttributeError):
+            self._raise_once.pop(name)
+            self._log.append(f"ABSENT:{name}")
+            raise pending
 
         def accessor(*args):
             self._log.append(name if not args else f"{name}:{','.join(map(str, args))}")

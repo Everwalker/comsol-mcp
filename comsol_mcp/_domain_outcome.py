@@ -110,8 +110,12 @@ FAILED_STATUS_TOKENS = frozenset({"FAILED", "FAIL", "ERROR", "REFUSED", "REJECTE
 PARTIAL_STATUS_TOKENS = frozenset({"PARTIAL_FAILURE", "PARTIAL", "PARTIALLY_APPLIED"})
 
 #: ``status`` tokens that mean "the operation applied / answered".
+#: ``COMPLETED`` is the terminal token this repository already publishes for a
+#: finished run (the control daemon's terminal-status set and the W21/W24
+#: science case receipts), so the shared classifier must read it as an answered
+#: operation instead of an unrecognised one.
 SUCCEEDED_STATUS_TOKENS = frozenset({
-    "APPLIED", "OK", "COMPLETE", "VERIFIED", "OBSERVED", "PASS", "PASSED",
+    "APPLIED", "OK", "COMPLETE", "COMPLETED", "VERIFIED", "OBSERVED", "PASS", "PASSED",
     "SUCCEEDED", "READY", "AVAILABLE", "REFRESHED", "INCOMPLETE", "CLEARED", "SAMPLED",
     "CREATED", "LOADED", "SAVED", "CLONED", "CLOSED", "REGISTERED", "EXECUTED",
 })
@@ -468,10 +472,20 @@ def _trusted_witness_has_evidence(witness: DispatchWitness | None) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _unknown_failure(cause: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Keep an unresolved state canonical while retaining its original cause."""
+def _unknown_failure(cause: Mapping[str, Any] | None, *, retain_cause_code: bool = False) -> dict[str, Any]:
+    """Keep an unresolved state canonical while retaining its original cause.
+
+    ``retain_cause_code`` is set only when the cause is an item the operation
+    itself reported in its ``failed`` list.  Such a record names the concrete
+    engine failure that left the state unresolved, so the caller keeps seeing
+    that error class; the unresolved state is still published separately by
+    ``state``/``execution_state_unknown``, and ``safe_retry`` stays False.  An
+    error/refusal/engine_error cause keeps the canonical UNKNOWN code.
+    """
     if cause is not None and cause.get("code") == "EXECUTION_STATE_UNKNOWN":
         return {**cause, "safe_retry": False}
+    if retain_cause_code and isinstance(cause.get("code"), str) and cause["code"]:
+        return {**cause, "safe_retry": False, "details": {"cause": dict(cause)}}
     failure: dict[str, Any] = {
         "code": "EXECUTION_STATE_UNKNOWN",
         "message": "the operation left an unresolved engine state",
@@ -521,7 +535,12 @@ class DomainOutcome:
         if self.success:
             return None
         if self.state == STATE_UNKNOWN:
-            return _unknown_failure(self.failure or self.engine_error)
+            # ``classify`` already normalized the unresolved-state failure, so
+            # republish that record instead of re-canonicalizing it and losing
+            # the concrete error class the operation reported.
+            if self.failure is not None:
+                return dict(self.failure)
+            return _unknown_failure(self.engine_error)
         if self.failure is not None:
             return dict(self.failure)
         if self.engine_error is not None:
@@ -866,8 +885,10 @@ def classify(operation: str, data: Mapping[str, Any] | None, *,
     # A refusal whose proof was contradicted is an UNKNOWN reconciliation case,
     # even though the refusal block carries an otherwise usable error code.
     failure = None if refusal_contradiction else success_record
+    reported_failure = None
     if state != STATE_SUCCEEDED and failure is None:
         declared_failure = _first_failed_record(data.get("failed"))
+        reported_failure = declared_failure
         if declared_failure is not None:
             failure = declared_failure
         elif engine_error is not None:
@@ -905,7 +926,7 @@ def classify(operation: str, data: Mapping[str, Any] | None, *,
 
     if state == STATE_UNKNOWN:
         cause = success_record if refusal_contradiction and success_record is not None else failure
-        failure = _unknown_failure(cause)
+        failure = _unknown_failure(cause, retain_cause_code=cause is not None and cause is reported_failure)
 
     return DomainOutcome(
         operation=operation,

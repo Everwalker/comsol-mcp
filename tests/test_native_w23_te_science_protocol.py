@@ -491,6 +491,11 @@ def test_production_complex_point_readback_preserves_exact_dataset_shape_and_coo
 def _offline_delta_validator_fixture(root: Path, monkeypatch, *, add_unallowlisted: bool = False):
     science = saved_mph.science
     original = _W23_R13_ORIGINAL_BASE
+    if not (original / "prepare/source_manifest.json").is_file():
+        pytest.skip(
+            "missing external fixture: historical W23 R13 base prepare evidence is absent: "
+            f"{original}"
+        )
     base_root = root / "pinned-r13"
     (base_root / "prepare/offline_gates").mkdir(parents=True)
     for relative in (

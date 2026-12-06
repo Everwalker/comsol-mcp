@@ -37,6 +37,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterator, Mapping, Sequence
 
 from ._execution_contract import ExecutionContractError
+from ._platform_win_fs import private_mkdir
 
 
 MAX_CHUNK_BYTES = 16 * 1024 * 1024
@@ -420,7 +421,7 @@ def _ensure_pinned_registered_directory(binding: Any, relative_parts: Sequence[s
                 child = os.open(component, dir_flags, dir_fd=current)
             except FileNotFoundError:
                 try:
-                    os.mkdir(component, mode=0o700, dir_fd=current)
+                    private_mkdir(component, dir_fd=current)
                     created += 1
                 except FileExistsError:
                     pass
@@ -648,7 +649,7 @@ def register_project_artifact(
         # project before the later post-create check rejected the path.
         stage("DIRECTORY_START")
         _assert_no_symlink_components(destination.parent, field="registered artifact directory")
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(destination.parent, parents=True, exist_ok=True)
         _assert_no_symlink_components(destination.parent, field="registered artifact directory")
         stage("DIRECTORY_COMPLETE")
         stage("PUBLICATION_START")

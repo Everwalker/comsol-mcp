@@ -49,6 +49,10 @@ def _count(tree):
     binding = results._resolve_dataset_binding(tree.model, 'dset1')
     return results._single_stored_solution_count_observation(tree.model, binding, 'sol1')
 
+@pytest.mark.skipif(
+    not R9_ACTUAL.is_file(),
+    reason=f"historical R9 actual terminal evidence input is absent: {R9_ACTUAL}",
+)
 def test_exact_r9_actual_getter_shape_is_preserved_without_parameter_reinterpretation():
     actual = json.loads(R9_ACTUAL.read_text())
     observations = {row['method']: row.get('reply', {}).get('result') for row in actual['focus_getters']}

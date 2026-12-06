@@ -85,6 +85,8 @@ def _matrix(path: Path) -> Path:
     repository_root = Path(__file__).resolve().parents[1]
     workspace_root = repository_root.parent
     original = workspace_root / "_state" / "windows-restored-host-current-20261014" / binding.ORIGINAL_MATRIX_NAME
+    if not original.is_file():
+        pytest.skip(f"historical Windows restored-host current matrix input is absent: {original}")
     path.write_bytes(original.read_bytes())
     return path
 

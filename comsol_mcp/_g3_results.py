@@ -1608,6 +1608,10 @@ def _remove_ephemeral(container: Any, tag: str, cleanup: dict[str, Any], errors:
     """Remove the ephemeral node and verify the removal (never leave it behind silently)."""
     attempt = _active_unknown_dispatch_attempt()
     if attempt is not None and attempt.first_unknown is not None:
+        # Record the dispatch the fence prevented, exactly as ``_call`` records
+        # it for any later SDK call, so the attempt still shows which cleanup
+        # was withheld instead of leaving no trace of it.
+        attempt.block(container, "remove", (tag,))
         cleanup["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
         cleanup["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
         cleanup["cleanup_failed"] = True
@@ -10779,6 +10783,10 @@ def _result_evaluate_body(
         if attempt is not None and attempt.first_unknown is not None:
             for record in cleanup_records:
                 if record["created"] and not record["removed"]:
+                    # Record the removal the fence withheld, the same way a
+                    # blocked later SDK call is recorded, so the attempt shows
+                    # which cleanup was prevented instead of leaving no trace.
+                    attempt.block(numerical_list, "remove", (record["tag"],))
                     record["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
                     record["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
                     record["cleanup_failed"] = True
@@ -12086,6 +12094,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     finally:
         attempt = _active_unknown_dispatch_attempt()
         if cleanup["created"] and attempt is not None and attempt.first_unknown is not None:
+            attempt.block(numerical_list, "remove", (ephemeral_tag,))
             cleanup["cleanup_status"] = "SKIPPED_AFTER_FIRST_UNKNOWN"
             cleanup["cleanup_skip_reason"] = "a structured UNKNOWN prevents further SDK dispatch"
             cleanup["cleanup_failed"] = True

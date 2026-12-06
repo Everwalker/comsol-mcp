@@ -22,6 +22,7 @@ import tempfile
 from typing import Any, Mapping
 
 from ._execution_contract import ExecutionContractError, PreWriteRefusal
+from ._platform_win_fs import private_mkdir
 
 MODEL_SAVE_FORMAT = "application/vnd.comsol.mph"
 MODEL_SAVE_ROLE = "saved_model"
@@ -1970,7 +1971,7 @@ def recipe_register(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
             raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "content-addressed recipe filename contains different bytes")
     else:
         if admitted_root_binding is None:
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_mkdir(target.parent, parents=True, exist_ok=True)
         publish_parameter_table_bytes_no_clobber(
             context["project_root"], relative, raw,
             expected_project_identity=expected_project_identity,

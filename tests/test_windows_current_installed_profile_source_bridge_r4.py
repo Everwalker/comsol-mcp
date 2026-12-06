@@ -23,7 +23,9 @@ def test_current_latest_profile_fails_closed_without_reviewed_reader_or_app():
     else:
         assert readiness["source_lock_candidate"]["source_profile"] == latest
         assert readiness["source_lock_candidate"]["reviewed_sha256"] is None
-        assert readiness["reader"]["exists"] is False
+        assert readiness["reader"]["path"].endswith("tools/w26_sealed_data_r9.py")
+        assert readiness["reader"]["exists"] is True
+        assert readiness["reader"]["status"] == "NO_PINNED_REVIEWED_READER_ROUTE"
         assert readiness["current_actual_app_artifact"] == "NOT_SUPPLIED_TO_THIS_BRIDGE"
         if readiness["source_lock_candidate"]["exists"]:
             assert readiness["source_lock_candidate"]["status"].startswith("UNPINNED_GENERATION")
@@ -79,6 +81,9 @@ def test_r6_remains_historical_and_is_not_routed_through_the_successor_bridge():
 
 
 def test_unmocked_r7_reader_audits_actual_app7a_bytes_without_process_creation(monkeypatch):
+    if not bridge.R7_APP7A_ROOT.is_dir():
+        pytest.skip(f"missing external fixture: historical R7 App7a artifact root is absent: {bridge.R7_APP7A_ROOT}")
+
     def forbid_popen(*_args, **_kwargs):
         pytest.fail("source-profile verification must not create a process")
 

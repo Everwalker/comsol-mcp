@@ -20,7 +20,12 @@ from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._runtime_state import RuntimeStateError, restore_runtime_state, save_runtime_state
 
 ROOT = Path('/Volumes/SSD/Comsol-MCP/workspaces/universal-completion-20261107')
+
 BACKEND = ROOT / 'comsol_mcp/_managed_backend.py'
+
+MISSING_PINNED_WORKSPACE = (
+    f"historical pinned universal-completion workspace source is absent: {BACKEND}"
+)
 SESSION = 'synthetic-conflict-session'
 SERVER = 'synthetic-conflict-server'
 MODEL = 'synthetic-conflict-model'
@@ -95,6 +100,7 @@ def restore_and_persist(store, identity):
     return current_key
 
 
+@pytest.mark.skipif(not BACKEND.is_file(), reason=MISSING_PINNED_WORKSPACE)
 def test_existing_integer_project_binding_stays_usable():
     identity, state = make_state(1)
     ref_key = key(state['models'][MODEL]['ref'])
@@ -106,6 +112,7 @@ def test_existing_integer_project_binding_stays_usable():
     assert store.writes
 
 
+@pytest.mark.skipif(not BACKEND.is_file(), reason=MISSING_PINNED_WORKSPACE)
 def test_legacy_conflicting_project_bindings_refuse_without_persisted_changes():
     identity, state = make_state(True)
     original_ref = state['models'][MODEL]['ref']

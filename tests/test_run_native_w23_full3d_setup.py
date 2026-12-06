@@ -721,8 +721,15 @@ def test_resource_receipt_does_not_bind_wrong_pid_or_missing_birth_to_popen() ->
     assert receipt["managed_worker"]["status"] == "NEVER_DISPATCHED"
 
 
+def _skip_without_pinned_runtime() -> None:
+    """Skip only the cases that must spawn the historical pinned 3.12 runtime."""
+    if not EXPECTED_PYTHON.is_file():
+        pytest.skip(f"missing external fixture: pinned Python runtime is absent: {EXPECTED_PYTHON}")
+
+
 def _start_actual_isolation_helper_process(tmp_path: Path):
     """Start a harmless loopback child and obtain the real _process_snapshot shape."""
+    _skip_without_pinned_runtime()
     from comsol_mcp._g2_isolation import _process_snapshot
 
     work = tmp_path.resolve()
@@ -1045,12 +1052,17 @@ def test_real_control_daemon_public_dispatch_binds_exact_popen_without_comsol(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = Path.cwd().resolve()
+    _skip_without_pinned_runtime()
     manifest_path = repository / ".w23_published_archive_manifest.json"
     archive_was_created = not manifest_path.is_file()
     if archive_was_created:
         published = subprocess.run(["git", "rev-parse", "origin/main"], cwd=repository,
                                    capture_output=True, text=True, check=False, timeout=20)
-        assert published.returncode == 0, published.stderr
+        if published.returncode != 0:
+            pytest.skip(
+                "missing external input: this checkout has no origin/main revision, so the "
+                f"published W23 archive base commit is unavailable: {published.stderr.strip()}"
+            )
         from tools import run_native_w23_full3d_setup as runner
         archive_root = tmp_path / f"comsol-mcp-w23-full3d-smoke-{uuid4().hex}"
         monkeypatch.setattr(runner, "EVIDENCE_PREFIX", str(tmp_path / "comsol-mcp-w23-full3d-"))

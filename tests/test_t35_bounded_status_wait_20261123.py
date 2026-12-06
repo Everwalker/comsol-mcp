@@ -75,6 +75,27 @@ def _finish_job(daemon: ControlDaemon, record: dict, result: dict) -> None:
     assert status == "SUCCEEDED"
 
 
+def _durable_worker_request(daemon: ControlDaemon, job_id: str, request_id: str,
+                            kind: str = "model") -> None:
+    """Append the two durable events one completed Worker request really leaves.
+
+    ``PersistentJavaWorker._emit_request_event`` always stamps the request kind
+    on both rows and carries the terminal reply on the observed row. The
+    hardened reconciliation reader accepts a completed request only from that
+    matching pair with a protocol-valid reply; a kind-less, reply-less row is
+    unresolved evidence and sends reconciliation to the Worker-binding gate.
+    """
+    daemon.store.add_event(job_id, "worker_request", {
+        "request_id": request_id, "phase": "submitted", "kind": kind,
+    })
+    daemon.store.add_event(job_id, "worker_request", {
+        "request_id": request_id, "phase": "observed", "kind": kind,
+        "status": "SUCCEEDED",
+        "reply": {"ok": True, "request_id": request_id, "type": kind,
+                  "status": "SUCCEEDED", "result": None},
+    })
+
+
 def _call_job(
     daemon: ControlDaemon,
     action: str,
@@ -97,10 +118,7 @@ def test_reconcile_requires_matching_project_and_retains_unknown(daemon_projects
     record = _begin_job(daemon, project_a, "reconcile-scope")
     job_id = record["job_id"]
     daemon.store.update_job(job_id, "UNKNOWN", {"private_marker": "project-a-only"})
-    for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-        daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "synthetic-old-request", "phase": phase, "status": status,
-        })
+    _durable_worker_request(daemon, job_id, "synthetic-old-request")
 
     denied = _call_job(daemon, "job.reconcile", job_id, project_b)
     assert denied["success"] is False
@@ -127,10 +145,7 @@ def test_reconcile_streams_logs_without_collecting_unrelated_events(daemon_proje
             "request_id": "old-request", "phase": "observed", "status": "SUCCEEDED",
             "diagnostic": "x" * (1024 * 1024),
         })
-    for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-        daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "old-request", "phase": phase, "status": status,
-        })
+    _durable_worker_request(daemon, job_id, "old-request")
 
     def no_bulk_event_read(*_args, **_kwargs):
         raise AssertionError("reconciliation must not collect all event pages")
@@ -171,10 +186,7 @@ def test_reconcile_refuses_incomplete_event_snapshot(daemon_projects) -> None:
     record = _begin_job(daemon, project_a, "reconcile-corrupt-event")
     job_id = record["job_id"]
     daemon.store.update_job(job_id, "UNKNOWN")
-    for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-        daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "old-request", "phase": phase, "status": status,
-        })
+    _durable_worker_request(daemon, job_id, "old-request")
     daemon.store.db.execute(
         "UPDATE job_events SET metadata=? WHERE job_id=? AND id=(SELECT MAX(id) FROM job_events WHERE job_id=?)",
         ("{", job_id, job_id),
@@ -198,10 +210,7 @@ def test_reconcile_omits_oversized_result_without_decoding(daemon_projects, monk
     accepted, actual_status = daemon.store.finish(record["operation_id"], status=status, result=stored)
     assert accepted and actual_status == status
     if status == "UNKNOWN":
-        for phase, worker_status in (("submitted", None), ("observed", "SUCCEEDED")):
-            daemon.store.add_event(job_id, "worker_request", {
-                "request_id": "old-request", "phase": phase, "status": worker_status,
-            })
+        _durable_worker_request(daemon, job_id, "old-request")
 
     def no_full_result_decode(*_args, **_kwargs):
         raise AssertionError("reconcile decoded an oversized result")
@@ -223,10 +232,7 @@ def test_reconcile_refuses_drift_after_snapshot(daemon_projects, monkeypatch, ch
     record = _begin_job(daemon, project_a, f"reconcile-drift-{change}")
     job_id = record["job_id"]
     daemon.store.update_job(job_id, "UNKNOWN")
-    for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-        daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "synthetic-old-request", "phase": phase, "status": status,
-        })
+    _durable_worker_request(daemon, job_id, "synthetic-old-request")
     original = daemon.store.update_reconciliation_scoped
 
     def change_before_write(*args, **kwargs):
@@ -262,10 +268,7 @@ def test_reconcile_refuses_in_place_event_edit_after_snapshot(daemon_projects, m
     record = _begin_job(daemon, project_a, "reconcile-inplace-event-edit")
     job_id = record["job_id"]
     daemon.store.update_job(job_id, "UNKNOWN")
-    for phase, status in (("submitted", None), ("observed", "SUCCEEDED")):
-        daemon.store.add_event(job_id, "worker_request", {
-            "request_id": "synthetic-old-request", "phase": phase, "status": status,
-        })
+    _durable_worker_request(daemon, job_id, "synthetic-old-request")
     original = daemon.store.update_reconciliation_scoped
 
     def edit_before_write(*args, **kwargs):

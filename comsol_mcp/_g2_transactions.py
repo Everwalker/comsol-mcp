@@ -23,6 +23,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from ._execution_contract import ExecutionContractError
+from ._platform_win_fs import private_mkdir
 from ._g2_registry import validate_call
 
 
@@ -372,7 +373,7 @@ class TransactionStore:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(self.path.parent, parents=True, exist_ok=True)
         self._records: dict[str, dict[str, Any]] = {}
         self._blocked: TransactionStoreError | None = None
         raw = None
@@ -461,7 +462,7 @@ class TransactionStore:
             raise ExecutionContractError("INVALID_REQUEST", "transaction store is not BLOCKED")
         blocking = self._blocked
         target_dir = Path(destination_dir) if destination_dir is not None else self.path.parent
-        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_mkdir(target_dir, parents=True, exist_ok=True)
         recovered_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         try:
             raw = self.path.read_bytes()

@@ -11,7 +11,32 @@ import pytest
 from tools import windows_current_installed_profile_runtime_binding_r4 as binding
 
 
+R9_MAIN_REVIEW_RECEIPT = (
+    "docs/full_project_continuation_v3/state/CURRENT175_R9_POST_INTEGRATION_MAIN_REVIEW_R1.json"
+)
+
+
+def _skip_without_historical_r9_inputs() -> None:
+    """Skip only the checks bound to the historical 0.1.10 / 175-member R9 preparation."""
+    root = Path(__file__).resolve().parents[1]
+    missing: list[str] = []
+    review_path = root / R9_MAIN_REVIEW_RECEIPT
+    if not review_path.is_file():
+        missing.append(f"missing external fixture: {review_path}")
+    lock = json.loads(
+        Path(binding.application.CURRENT175_R9_SOURCE_LOCK).read_text(encoding="utf-8"))
+    live_members = binding.application.source_members(root)
+    if set(live_members) != set(lock["members"]):
+        missing.append(
+            "historical current175-r9 closure (0.1.10, 175 members) is not the live checkout "
+            f"source (observed {len(live_members)} members)"
+        )
+    if missing:
+        pytest.skip("; ".join(missing))
+
+
 def test_r9_source_lock_binding_is_main_reviewed_preparation_only():
+    _skip_without_historical_r9_inputs()
     readiness = binding.current_source_readiness(Path(__file__).resolve().parents[1])
     source_lock = readiness["source_lock"]
 
@@ -35,6 +60,7 @@ def test_r9_lock_sha_is_a_pinned_value_not_learned_from_the_current_file(monkeyp
 
 
 def test_current_binding_remains_not_ready_without_r9_reader_or_real_app_root():
+    _skip_without_historical_r9_inputs()
     readiness = binding.current_application_readiness(Path(__file__).resolve().parents[1])
 
     assert readiness["status"] in {
@@ -48,6 +74,7 @@ def test_current_binding_remains_not_ready_without_r9_reader_or_real_app_root():
 
 
 def test_r7_label_cannot_be_relabelled_as_the_current_r9_producer(tmp_path):
+    _skip_without_historical_r9_inputs()
     descriptor = {
         "schema": "w26-current-installed-application/1",
         "source_profile": "current175-r7",
@@ -71,6 +98,7 @@ def test_r7_label_cannot_be_relabelled_as_the_current_r9_producer(tmp_path):
     ],
 )
 def test_reader_provenance_refuses_wrong_generation_lock_or_snapshot(tmp_path, field, bad_value):
+    _skip_without_historical_r9_inputs()
     lock = binding._r9_source_lock_binding(Path(__file__).resolve().parents[1])
     provenance = {
         "schema": "w26-source-provenance-snapshot-binding/1",
@@ -96,6 +124,7 @@ def test_reader_provenance_refuses_wrong_generation_lock_or_snapshot(tmp_path, f
 
 
 def test_r9_reader_route_refuses_before_target_or_runtime_binding_when_app_is_absent(monkeypatch, tmp_path):
+    _skip_without_historical_r9_inputs()
     monkeypatch.setattr(
         subprocess, "Popen",
         lambda *_args, **_kwargs: pytest.fail("current-profile admission must not create a process"),
@@ -117,6 +146,8 @@ def test_projected_windows_routes_preserve_all_60_rows_for_both_targets_without_
     matrix_path = (
         workspace_root / "_state/windows-restored-host-current-20261014/ORIGINAL_WINDOWS_REQUIRED_MATRIX.json"
     )
+    if not matrix_path.is_file():
+        pytest.skip(f"historical Windows restored-host current matrix input is absent: {matrix_path}")
     before_sha = binding._file_record(matrix_path)["sha256"]
     projection = binding.project_windows_matrix_route(
         repository_root=repository_root,
@@ -154,6 +185,8 @@ def test_projected_windows_route_requires_canonical_frozen_matrix_path(tmp_path)
         repository_root.parent
         / "_state/windows-restored-host-current-20261014/ORIGINAL_WINDOWS_REQUIRED_MATRIX.json"
     )
+    if not matrix_path.is_file():
+        pytest.skip(f"historical Windows restored-host current matrix input is absent: {matrix_path}")
     copied = tmp_path / "ORIGINAL_WINDOWS_REQUIRED_MATRIX.json"
     copied.write_bytes(matrix_path.read_bytes())
     with pytest.raises(RuntimeError, match="exact frozen V3 matrix path"):

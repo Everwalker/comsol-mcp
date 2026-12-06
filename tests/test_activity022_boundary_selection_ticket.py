@@ -49,7 +49,11 @@ def _fresh_model_component_handles(sdk,tree):
         nonlocal serial
         result=original_value(obj)
         if obj is tree.model or obj is tree.components.items['comp1']:
-            serial+=1;handle=str(uuid.uuid4());sdk.objects[handle]=obj;sdk.ids[id(obj)]=handle
+            # Every published handle must stay in the SDK's handle→type table,
+            # both so a later lookup of the same object reuses a described
+            # handle and so the Model-root release guard still recognises it.
+            serial+=1;handle='h-'+str(uuid.uuid4());sdk.objects[handle]=obj;sdk.ids[id(obj)]=handle
+            sdk.types[handle]=result['java_type']
             return {**result,'$worker_handle':handle}
         return result
     sdk.value=value
@@ -297,7 +301,15 @@ def test_actual_fault_fires_and_never_exempts_revision(tmp_path,monkeypatch,faul
         if fault=='units' and av!=['unit']:return None
         fired=True
         if fault in {'global-child','wrong-parent','child-generation'}:
-            value=sdk.value(g if fault=='global-child' else nodes[-1].child)
+            if fault=='global-child':
+                # The SDK hands out a fresh handle for every retrieval, so the
+                # only Worker-visible form of "this is the model's global
+                # selection, not the feature's own child" is the Worker reusing
+                # the handle it already returned for that named selection.
+                prior=next(r['return_handle'] for r in sdk.scope.rows
+                    if r.get('method')=='selection' and r.get('args')==['selInputPort'] and r.get('return_handle'))
+                value={'$worker_handle':prior,'generation':1,'java_type':'com.comsol.model.FixtureSDKEntity'}
+            else:value=sdk.value(nodes[-1].child)
             if fault=='child-generation':value={**value,'generation':2}
             if fault=='wrong-parent':sdk.scope.feature='foreign-parent'
             return {'ok':True,'status':'SUCCEEDED','type':body['type'],'request_id':body['request_id'],'result':value}
