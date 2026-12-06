@@ -1663,3 +1663,268 @@ def test_native_config_sets_only_four_privileges_restricted_sid_and_false_noncra
     native.configure(handle, "sid_type", 3)
     native.configure(handle, "failure_flag", False)
     assert captured == [(6, multi), (5, 3), (4, 0)]
+
+
+# --- W3-B-F1 / W3-B-F2: real _Windows.sd() and _Windows.context() leaves -----
+# These cover the BOOL-returning SDK calls whose real result arrives in an output
+# slot. SOFTWARE_ONLY synthetic allocations only; never an OS readback.
+
+SD_LEAVES = [
+    pytest.param({"directory": False},
+                 "O:SYG:BAD:P(A;;0x1f01ff;;;SY)(A;;0x1f01ff;;;BA)", {}, id="file"),
+    pytest.param({"directory": True},
+                 "O:SYG:BAD:P(A;OICI;0x1f01ff;;;SY)(A;OICI;0x1f01ff;;;BA)", {"directory": True},
+                 id="directory"),
+    pytest.param({"directory": False, "service": True},
+                 "O:SYG:BAD:P(A;;0xf01ff;;;SY)(A;;0xf01ff;;;BA)", {"service": True}, id="service"),
+    pytest.param({"directory": True, "service": True},
+                 "O:SYG:BAD:P(A;;0xf01ff;;;SY)(A;;0xf01ff;;;BA)", {"directory": True, "service": True},
+                 id="service_directory"),
+    pytest.param({"directory": True, "service_sid": SERVICE_SID},
+                 "O:SYG:BAD:P(A;OICI;0x1f01ff;;;SY)(A;OICI;0x1f01ff;;;BA)"
+                 f"(A;OICI;0x1200a9;;;{SERVICE_SID})", {"directory": True, "service_sid": SERVICE_SID},
+                 id="directory_service_sid"),
+    pytest.param({"directory": False, "service": True, "service_sid": SERVICE_SID},
+                 "O:SYG:BAD:P(A;;0xf01ff;;;SY)(A;;0xf01ff;;;BA)"
+                 f"(A;;0x1200a9;;;{SERVICE_SID})",
+                 {"service": True, "service_sid": SERVICE_SID}, id="service_service_sid"),
+]
+
+
+def sd_fixture(raw, *, write_slot=True, write_size=True, returned_size=None, returned_bool=1):
+    """One original synthetic HLOCAL; the real production leaf must free it exactly once."""
+    storage = C.create_string_buffer(raw, len(raw))
+    address, seen, freed = C.addressof(storage), [], []
+
+    def convert(text, revision, out, size):
+        seen.append((text, revision))
+        if write_slot:
+            # Reference storage here so the original allocation outlives this fixture.
+            C.cast(out, C.POINTER(C.c_void_p))[0] = C.c_void_p(C.addressof(storage))
+        if write_size:
+            C.cast(size, C.POINTER(b.DWORD))[0] = b.DWORD(len(raw) if returned_size is None else returned_size)
+        return returned_bool
+
+    native = b._Windows._test({
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW": convert,
+        "LocalFree": lambda value: freed.append(value.value) or None,
+    }, lambda: 122, seal=b._TEST_SEAL)
+    return native, address, seen, freed  # convert keeps storage alive through its closure
+
+
+@pytest.mark.parametrize(("call_kwargs", "sddl", "raw_kwargs"), SD_LEAVES)
+def test_native_sd_returns_exact_binary_sd_and_frees_the_original_allocation_once(
+        call_kwargs, sddl, raw_kwargs):
+    expected = raw_sd(**raw_kwargs)
+    native, address, seen, freed = sd_fixture(expected)
+    actual = native.sd(**call_kwargs)
+    assert actual == expected and type(actual) is bytes
+    assert b"O:SY" not in actual  # binary security descriptor, never SDDL text
+    assert b.decode_sd(actual)["owner"] == b.SY and b.decode_sd(actual)["group"] == b.BA
+    assert seen == [(sddl, 1)]
+    # W3-B-F1: ConvertStringSecurityDescriptorToSecurityDescriptorW returns BOOL TRUE and
+    # writes the allocation address into the output slot; the adopted handle is the slot.
+    assert len(native.owner.handles) == 1
+    allocation = native.owner.handles[0]
+    assert allocation.result_from_output is True and allocation.slot.value == address
+    assert allocation.opened.mode == "BOOL" and allocation.opened.scalar == 1
+    assert allocation.original_value == allocation.value == address
+    assert allocation.closer_name == "LocalFree" and allocation.closed is True
+    assert allocation.close_call.state == "SUCCEEDED" and freed == [address]
+    assert [c.name for c in native.owner.calls] == [
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW", "LocalFree"]
+    native.owner.close_all()
+    assert freed == [address]  # one allocation, one LocalFree
+
+
+@pytest.mark.parametrize("bad_output", ["null_slot", "zero_size", "oversize"])
+def test_native_sd_rejects_invalid_original_allocation_without_freeing_anything(bad_output):
+    raw = raw_sd(True)
+    native, _address, _seen, freed = sd_fixture(
+        raw, write_slot=bad_output != "null_slot", write_size=bad_output != "zero_size",
+        returned_size=0 if bad_output == "zero_size" else (b.MAX_SD + 1 if bad_output == "oversize" else len(raw)))
+    with pytest.raises(b.BootstrapError) as raised:
+        native.sd(True)
+    assert raised.value.code == "SD_ALLOCATION_UNKNOWN"
+    assert freed == [] and native.owner.handles == []
+    assert native.owner.calls[0].state == "UNKNOWN"
+
+
+def test_native_sd_bool_failure_with_written_output_retains_the_original_allocation():
+    raw = raw_sd(False)
+    native, address, _seen, freed = sd_fixture(raw, returned_bool=0)
+    with pytest.raises(b.KnownSdkFailure):
+        native.sd(False)
+    assert freed == [] and native.owner.handles == []
+    assert native.owner.calls[0].state == "UNKNOWN"
+    with pytest.raises(b.BootstrapError) as raised:
+        native.owner.close_all()
+    assert raised.value.code == "SDK_UNKNOWN" and freed == []
+    assert address > 0
+
+
+def test_handle_adapter_never_adopts_a_bool_scalar_for_a_slot_delivered_handle():
+    """Regression pin for the W3-B-F1/W3-B-F2 mechanism at the adapter level."""
+    slot = C.c_void_p(0x2F00)
+    closer = lambda value: None  # noqa: E731 - never reached on the rejecting path
+    for result_from_output, expected in ((False, "HANDLE_UNKNOWN"), (True, None)):
+        native = b._Windows._test({"CloseHandle": closer, "LocalFree": closer}, lambda: 0,
+                                  seal=b._TEST_SEAL)
+        call = b._Call(native.owner, "OpenProcessToken", lambda: 1, (), "BOOL", (slot,))
+        call.state, call.scalar = "SUCCEEDED", 1
+        handle = b._Handle(native.owner, call, "CloseHandle", closer, slot=slot,
+                           result_from_output=result_from_output)
+        if expected is None:
+            assert handle.adopt(slot.value) is handle
+            assert handle.original_value == slot.value and handle.argument.value == slot.value
+        else:
+            with pytest.raises(b.BootstrapError) as raised:
+                handle.adopt(slot.value)
+            assert raised.value.code == expected
+
+
+TOKEN_HANDLE = 0x5A5A
+TOKEN_USER = "S-1-5-21-1000-2000-3000-1001"
+
+
+def token_fixture(user_sid, *, elevation, member, restore_enabled, restore_luid=(0x1234, 0),
+                  token=TOKEN_HANDLE, user_pointer=None, user_extent=None, privilege_rows=None):
+    """Real production token leaf over a synthetic, bounded SDK backend."""
+    user_raw = b._sid_bytes(user_sid)
+    opened, closed, seen = [], [], []
+
+    def open_token(process, access, out):
+        opened.append((process.value, access))
+        C.cast(out, C.POINTER(C.c_void_p))[0] = C.c_void_p(token)
+        return 1
+
+    def token_information(handle, level, buffer, size, needed):
+        assert handle.value == token
+        seen.append(level)
+        if level == 1:
+            assert size == 65536
+            pointer = C.addressof(buffer) + 16 if user_pointer is None else user_pointer(buffer, size)
+            C.cast(buffer, C.POINTER(C.c_void_p))[0] = C.c_void_p(pointer)
+            C.memmove(C.addressof(buffer) + 16, user_raw, len(user_raw))
+            C.cast(needed, C.POINTER(b.DWORD))[0] = b.DWORD(
+                16 + len(user_raw) if user_extent is None else user_extent)
+        elif level == 20:
+            assert size == C.sizeof(b.DWORD)
+            C.cast(buffer, C.POINTER(b.DWORD))[0] = b.DWORD(elevation)
+            C.cast(needed, C.POINTER(b.DWORD))[0] = b.DWORD(C.sizeof(b.DWORD))
+        else:
+            assert level == 3 and size == 65536
+            rows = [(restore_luid[0], restore_luid[1], 2 if restore_enabled else 0)
+                    ] if privilege_rows is None else privilege_rows
+            C.cast(buffer, C.POINTER(b.DWORD))[0] = b.DWORD(len(rows))
+            for index, row in enumerate(rows):
+                struct.pack_into("<IiI", buffer, 4 + index * 12, *row)
+            C.cast(needed, C.POINTER(b.DWORD))[0] = b.DWORD(4 + len(rows) * 12)
+        return 1
+
+    def check_membership(supplied_token, admin_sid, member_out):
+        # create_string_buffer keeps a terminating NUL, so read the exact SID extent.
+        assert supplied_token is None
+        assert C.string_at(admin_sid, len(b._sid_bytes(b.BA))) == b._sid_bytes(b.BA)
+        C.cast(member_out, C.POINTER(b.BOOL))[0] = b.BOOL(member)
+        return 1
+
+    def lookup_privilege(scope, name, luid_out):
+        assert scope is None and name == "SeRestorePrivilege"
+        row = C.cast(luid_out, C.POINTER(b._Luid)).contents
+        row.low, row.high = restore_luid
+        return 1
+
+    native = b._Windows._test({
+        "OpenProcessToken": open_token, "GetTokenInformation": token_information,
+        "CheckTokenMembership": check_membership, "LookupPrivilegeValueW": lookup_privilege,
+        "CloseHandle": lambda value: closed.append(value.value) or 1,
+    }, lambda: 5, seal=b._TEST_SEAL)
+    return native, opened, closed, seen
+
+
+@pytest.mark.parametrize(("user_sid", "elevation", "member", "restore", "elevated", "owner"), [
+    (b.SY, 0, 0, True, True, True),
+    (b.BA, 1, 1, False, True, False),
+    (TOKEN_USER, 1, 1, True, True, True),
+    (TOKEN_USER, 1, 0, False, False, False),
+    (TOKEN_USER, 0, 1, True, False, True),
+    (TOKEN_USER, 0, 0, False, False, False),
+])
+def test_native_context_reads_the_actual_token_and_closes_the_adopted_handle_once(
+        user_sid, elevation, member, restore, elevated, owner):
+    native, opened, closed, seen = token_fixture(user_sid, elevation=elevation, member=member,
+                                                 restore_enabled=restore)
+    answer = native.context()
+    assert answer == {"elevated_admin": elevated, "can_assign_SYSTEM_owner": owner,
+                      "token_user_sid": user_sid, "enables_privileges": False}
+    assert opened == [(0xFFFFFFFFFFFFFFFF, 8)] and seen == [1, 20, 3]
+    # W3-B-F2: OpenProcessToken returns BOOL TRUE and writes the token handle into the
+    # output slot; CloseHandle must receive that adopted handle, never the BOOL scalar.
+    assert closed == [TOKEN_HANDLE]
+    assert len(native.owner.handles) == 1
+    handle = native.owner.handles[0]
+    assert handle.result_from_output is True and handle.slot.value == TOKEN_HANDLE
+    assert handle.opened.mode == "BOOL" and handle.opened.scalar == 1
+    assert handle.original_value == TOKEN_HANDLE and handle.closed is True
+    assert handle.close_call.state == "SUCCEEDED"
+    assert [c.name for c in native.owner.calls] == [
+        "OpenProcessToken", "GetTokenInformation", "GetTokenInformation", "CheckTokenMembership",
+        "GetTokenInformation", "LookupPrivilegeValueW", "CloseHandle"]
+    assert "AdjustTokenPrivileges" not in native.sdk  # context never elevates
+
+
+def test_native_context_reports_privileges_only_when_the_actual_luid_matches():
+    native, _opened, closed, _seen = token_fixture(
+        TOKEN_USER, elevation=1, member=1, restore_enabled=True, restore_luid=(0x9ABC, 0x0001),
+        privilege_rows=[(0x1234, 0x0000, 2), (0x0000, 0x0000, 0)])
+    answer = native.context()
+    assert answer["elevated_admin"] is True and answer["can_assign_SYSTEM_owner"] is False
+    assert answer["enables_privileges"] is False and closed == [TOKEN_HANDLE]
+
+
+@pytest.mark.parametrize("outcome", ["known_failure", "known_failure_with_slot"])
+def test_native_context_token_open_failure_never_closes_a_hypothetical_handle(outcome):
+    closed, written = [], []
+
+    def open_token(process, access, out):
+        if outcome == "known_failure_with_slot":
+            C.cast(out, C.POINTER(C.c_void_p))[0] = C.c_void_p(TOKEN_HANDLE)
+            written.append(TOKEN_HANDLE)
+        return 0
+
+    native = b._Windows._test({
+        "OpenProcessToken": open_token,
+        "CloseHandle": lambda value: closed.append(value.value) or 1,
+    }, lambda: 5, seal=b._TEST_SEAL)
+    with pytest.raises(b.KnownSdkFailure):
+        native.context()
+    assert closed == [] and native.owner.handles == []
+    call = native.owner.calls[0]
+    assert call.state == ("KNOWN_FAILURE" if outcome == "known_failure" else "UNKNOWN")
+    assert call.error == 5 and call.scalar == 0
+    if written:
+        with pytest.raises(b.BootstrapError) as raised:
+            native.owner.close_all()
+        assert raised.value.code == "SDK_UNKNOWN" and closed == []
+
+
+def test_native_context_rejects_token_user_pointer_outside_the_original_buffer():
+    native, _opened, closed, _seen = token_fixture(
+        TOKEN_USER, elevation=0, member=0, restore_enabled=True,
+        user_pointer=lambda buffer, size: C.addressof(buffer) + size - 4)
+    with pytest.raises(b.BootstrapError) as raised:
+        native.context()
+    assert raised.value.code == "TOKEN_BOUNDS"
+    assert closed == []  # the adopted token stays owned by the original owner
+    native.owner.close_all()
+    assert closed == [TOKEN_HANDLE]  # recovery still frees exactly one handle
+
+
+def test_native_context_rejects_privilege_arrays_beyond_the_original_buffer():
+    native, _opened, closed, _seen = token_fixture(
+        TOKEN_USER, elevation=0, member=0, restore_enabled=True,
+        privilege_rows=[(1, 0, 0)] * 129)
+    with pytest.raises(b.BootstrapError) as raised:
+        native.context()
+    assert raised.value.code == "TOKEN_BOUNDS" and closed == []

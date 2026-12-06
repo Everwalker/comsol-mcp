@@ -1940,7 +1940,8 @@ class _Windows:
             call.state = "UNKNOWN"
             fail("SD_ALLOCATION_UNKNOWN", "original SDK SD allocation/size is invalid")
         try:
-            allocation = _Handle(self.owner, call, "LocalFree", original_closer, slot=slot).adopt(slot.value)
+            allocation = _Handle(self.owner, call, "LocalFree", original_closer, slot=slot,
+                           result_from_output=True).adopt(slot.value)
         except BaseException:
             call.state = "UNKNOWN"
             raise
@@ -2179,7 +2180,8 @@ class _Windows:
             call.state = "UNKNOWN"
             fail("TOKEN_UNKNOWN", "SDK token result has no original handle")
         try:
-            token = _Handle(self.owner, call, "CloseHandle", original_closer, slot=slot).adopt(slot.value)
+            token = _Handle(self.owner, call, "CloseHandle", original_closer, slot=slot,
+                       result_from_output=True).adopt(slot.value)
         except BaseException:
             call.state = "UNKNOWN"
             raise
