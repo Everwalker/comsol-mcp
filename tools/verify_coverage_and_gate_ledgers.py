@@ -75,6 +75,19 @@ def blob_lines(source: CandidateSource, path: str) -> list[str]:
     return raw.decode("utf-8").splitlines()
 
 
+def candidate_changed_paths(source: CandidateSource) -> list[str]:
+    """The ``comsol_mcp/**`` and ``tests/**`` paths the candidate commit changed."""
+
+    import subprocess
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(source.root), "diff-tree",
+         "--no-commit-id", "--name-only", "-r", "-c", source.commit],
+        check=True, capture_output=True, text=True,
+    )
+    return sorted(path for path in completed.stdout.split()
+                  if path.startswith(("comsol_mcp/", "tests/")))
+
+
 def verify_tracked_hashes(source: CandidateSource, provenance: dict, check: Checker) -> None:
     """Every tracked source hash must equal the pinned candidate blob, exactly once."""
 
@@ -115,6 +128,11 @@ def verify_tracked_hashes(source: CandidateSource, provenance: dict, check: Chec
     zero_hash_mismatch = all(row["candidate_sha256"] == sha256_bytes(source.blob(row["path"]))
                              for row in provenance["tracked_source_hashes"])
     check.check(zero_hash_mismatch, "zero_candidate_hash_mismatches_across_tracked_roster")
+    # Every product or test file the candidate itself touched must appear in the
+    # roster, otherwise the ledger would be silent about a candidate edit.
+    tracked = {row["path"] for row in provenance["tracked_source_hashes"]}
+    for path in candidate_changed_paths(source):
+        check.check(path in tracked, "provenance_tracks_candidate_commit_change", path)
 
 
 def verify_contract_hashes(source: CandidateSource, ledger: dict, provenance: dict,

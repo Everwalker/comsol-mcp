@@ -8,6 +8,12 @@ current record additionally binds every tracked source and contract file to the
 live candidate commit, and re-resolves each recorded handler pointer in
 ``GENERAL_COVERAGE.json`` against the candidate AST.
 
+The tracked roster is the historical roster widened in two deterministic ways:
+an explicit list of current-generation files, and every ``comsol_mcp/**`` or
+``tests/**`` path that the pinned candidate commit itself changed. The second
+rule means a regeneration cannot lose sight of a file the candidate touched,
+including files the commit adds.
+
 This is a pure source view: it makes no route, execution, native, Windows, or
 acceptance claim, and it never changes an acceptance status.
 """
@@ -18,12 +24,14 @@ import argparse
 import collections
 import json
 import pathlib
+import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from _coverage_route_index import (  # noqa: E402
     CandidateSource,
+    is_protected,
     resolve_symbol,
     sha256_bytes,
     sha256_file,
@@ -49,6 +57,7 @@ ADDITIONAL_TRACKED_PATHS = (
     "comsol_mcp/_execution_service.py",
     "comsol_mcp/_g2_contract.py",
     "comsol_mcp/_measure_spec.py",
+    "comsol_mcp/_platform_win_fs.py",
     "comsol_mcp/_windows_worker_bootstrap.py",
     "comsol_mcp/worker_java/PersistentComsolWorker.java",
     "docs/comsol_mcp_design_v1/02_ACTION_CATALOG.json",
@@ -67,6 +76,7 @@ ADDITIONAL_TRACKED_PATHS = (
     "tests/test_fix14_9c_dispatch_guards.py",
     "tests/test_java_worker.py",
     "tests/test_registration.py",
+    "tests/test_windows_item1_fixes.py",
 )
 
 #: Ledgers that this toolchain regenerates.  Their worktree copy legitimately
@@ -78,6 +88,25 @@ GENERATED_LEDGER_PATHS = (
     "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
     "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
 )
+
+#: Prefixes whose files join the roster whenever the pinned candidate commit
+#: changes them, so newly added product or test files are tracked automatically.
+CANDIDATE_DELTA_PREFIXES = ("comsol_mcp/", "tests/")
+
+
+def candidate_changed_paths(root: pathlib.Path, commit: str) -> list[str]:
+    """Every ``comsol_mcp/**`` or ``tests/**`` path the candidate commit touched."""
+
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), "diff-tree",
+         "--no-commit-id", "--name-only", "-r", "-c", commit],
+        check=True, capture_output=True, text=True,
+    )
+    return sorted(
+        path for path in completed.stdout.split()
+        if path.startswith(CANDIDATE_DELTA_PREFIXES) and not is_protected(path)
+    )
+
 
 #: Contracts whose current hash must equal a value the frozen audit pinned.
 EXPECTED_CONTRACT_HASHES = {
@@ -117,10 +146,12 @@ def historical_baseline(root: pathlib.Path, prior_provenance: dict) -> dict:
     }
 
 
-def tracked_roster(prior_provenance: dict) -> list[str]:
+def tracked_roster(prior_provenance: dict, candidate_paths: list[str]) -> list[str]:
     historical = [path for path in prior_provenance["source_hashes"] if path != HISTORICAL_NONPRODUCT_FINGERPRINT]
-    roster = sorted(set(historical) | set(ADDITIONAL_TRACKED_PATHS))
-    duplicates = (set(historical) & set(ADDITIONAL_TRACKED_PATHS)) - set()
+    roster = sorted(set(historical) | set(ADDITIONAL_TRACKED_PATHS) | set(candidate_paths))
+    # The candidate delta legitimately repeats historical paths; only an explicitly
+    # listed addition that was already historical is a mistake worth stopping on.
+    duplicates = set(historical) & set(ADDITIONAL_TRACKED_PATHS)
     if duplicates:
         raise SystemExit(f"roster overlap: {sorted(duplicates)}")
     return roster
@@ -240,7 +271,8 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
     if catalog["operation_count"] != len(catalog["operations"]) != 275:
         raise SystemExit("action catalog operation count mismatch")
 
-    roster = tracked_roster(prior)
+    candidate_changes = candidate_changed_paths(root, commit)
+    roster = tracked_roster(prior, candidate_changes)
     rows = []
     mismatches = []
     for path in roster:
@@ -362,6 +394,14 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
             "changed_since_historical_baseline": changed,
             "unchanged_since_historical_baseline": unchanged,
             "added_for_current_candidate": additions,
+            "candidate_commit_changed_paths": candidate_changes,
+            "candidate_commit_changed_path_count": len(candidate_changes),
+            "all_candidate_commit_changes_tracked": (
+                set(candidate_changes) <= {row["path"] for row in rows}),
+            "candidate_commit_delta_note": (
+                "These are the comsol_mcp/** and tests/** paths that the pinned "
+                "candidate commit itself changed or added. Every one of them is carried "
+                "in tracked_source_hashes, so a regeneration cannot lose a candidate edit."),
         },
         "recorded_pointer_rescan": pointer_scan,
         "scope": (
@@ -396,6 +436,10 @@ def main() -> None:
         "bytes": len(payload_bytes),
         "sha256": sha256_bytes(payload_bytes),
         "tracked_source_count": payload["tracked_source_count"],
+        "candidate_commit_changed_path_count":
+            payload["roster_delta"]["candidate_commit_changed_path_count"],
+        "all_candidate_commit_changes_tracked":
+            payload["roster_delta"]["all_candidate_commit_changes_tracked"],
         "worktree_hash_mismatch_count": payload["candidate"]["worktree_hash_mismatch_count"],
         "generated_ledger_paths": payload["candidate"]["generated_ledger_paths"],
         "pointer_status_counts": payload["recorded_pointer_rescan"]["pointer_status_counts"],
