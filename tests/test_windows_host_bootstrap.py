@@ -1800,6 +1800,7 @@ def native_scm_fixture(*, bad_pointer=None):
         needed(out, used)
         return 1
     def status(handle, level, buffer, size, out):
+        assert level == 0
         row = C.cast(buffer, C.POINTER(b._ServiceStatus)).contents
         row.service_type, row.state = 16, 1
         needed(out, C.sizeof(row))
@@ -2326,3 +2327,75 @@ def test_pin_close_ack_binds_the_appended_history_by_length_and_index(monkeypatc
     with pytest.raises(b.BootstrapError) as raised:
         original.restore()
     assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
+
+
+# A whole owned-node copy on every pin close made handoff and restore quadratic.
+# The recorded rows are unchanged and stay in NODE_BINDING_CHUNK-sized chunks, so
+# these tests pin both the chunk invalidation and that detection did not shrink.
+TEST_BINDING_CHUNK = 2
+
+
+def test_pin_close_binding_snapshot_is_chunked_and_re_draws_only_one_chunk(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, _backend, _ = install()
+    keys = tuple(original.nodes)
+    first = original._node_binding_snapshot()
+    assert sum(len(chunk) for chunk in first) == len(keys)
+    assert len(first) == -(-len(keys) // TEST_BINDING_CHUNK) > 1
+    assert all(len(chunk) <= TEST_BINDING_CHUNK for chunk in first)
+    # A second snapshot costs chunk references, not new rows.
+    again = original._node_binding_snapshot()
+    assert again is not first and all(old is new for old, new in zip(first, again))
+
+    changed = original.nodes[keys[-1]]
+    changed.delete_handle = copy.copy(changed.handle)
+    original._refresh_node_binding(changed)
+    second = original._node_binding_snapshot()
+    redrawn = [index for index, (old, new) in enumerate(zip(first, second)) if old is not new]
+    assert redrawn == [original._binding_chunk_of[changed.relative]]
+    row = second[redrawn[0]][keys.index(changed.relative) % TEST_BINDING_CHUNK]
+    assert row == (changed.relative, changed, changed.handle, changed.bridge_handle,
+                   changed.runtime_handle, changed.delete_handle)
+    assert all(old is new for index, (old, new) in enumerate(zip(first, second))
+               if index != redrawn[0])
+
+
+def test_known_pin_close_still_refuses_a_node_handle_bound_outside_the_close_path(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, backend, _hook = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded = original._pin_close
+    assert recorded is not None and len(recorded.nodes) > 1 and recorded.nodes_len == len(original.nodes)
+    assert original._known_pin_close() is True
+    # Replace one binding of a node that sits in a chunk this close never re-drew.
+    closing_chunk = original._binding_chunk_of[node.relative]
+    other = next(value for key, value in original.nodes.items()
+                 if original._binding_chunk_of[key] != closing_chunk)
+    other.handle = copy.copy(other.handle)
+    assert original._known_pin_close() is False
+    calls = list(backend.calls)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
+
+
+def test_handoff_and_restore_record_node_bindings_at_chunk_cost(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, _backend, _ = install()
+    nodes = len(original.nodes)
+    drawn = []
+    actual = b.Bootstrap._binding_row
+
+    def counting(self, key, node):
+        drawn.append(key)
+        return actual(self, key, node)
+
+    monkeypatch.setattr(b.Bootstrap, "_binding_row", counting)
+    original.handoff_runtime()
+    original.restore()
+    # One row per owned node for the pass, plus one chunk per changed handle slot.
+    # The old per-close whole-map copy drew 3 * nodes * nodes rows on this path.
+    assert nodes <= len(drawn) <= (1 + 3 * TEST_BINDING_CHUNK) * nodes

@@ -1,12 +1,15 @@
 """Windows COMSOL window observer and selector-profile-gated UI Automation.
 
-The observer binds top-level COMSOL windows to process creation time, logon
-SID, interactive session, and executable version.  The control adapter uses
-only exact host-observed UIA selectors from a protected profile; it never
-falls back to titles, coordinates, global input, or managed-server Java calls.
+The observer binds top-level COMSOL windows to process creation time, the
+process token user SID, interactive session, and executable version.  The
+control adapter uses only exact host-observed UIA selectors from a protected
+profile; it never falls back to titles, coordinates, global input, or
+managed-server Java calls.
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -30,8 +33,55 @@ from ._desktop_selector_profile import load_selector_profile
 from ._desktop_uia import WindowsUIAutomationGateway
 
 
+# pywin32 312 does not export ``win32process.QueryFullProcessImageName``
+# (W15d observation on pywin32 312), so the image path is read through
+# kernel32 directly and the legacy pywin32 wrapper is only a fallback when
+# the installed build still provides it.
+# 32767 characters covers Windows extended-length paths, so a long image
+# path is never truncated into a wrong identity.
+_FULL_IMAGE_NAME_LIMIT_CHARS = 32767
+
+
+def _query_full_process_image_name_via_kernel32(process_handle: Any) -> str:
+    """Read the process image path through kernel32.QueryFullProcessImageNameW."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    query_image_name = kernel32.QueryFullProcessImageNameW
+    query_image_name.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    query_image_name.restype = wintypes.BOOL
+    buffer = ctypes.create_unicode_buffer(_FULL_IMAGE_NAME_LIMIT_CHARS)
+    buffer_chars = wintypes.DWORD(_FULL_IMAGE_NAME_LIMIT_CHARS)
+    # Recent pywin32 builds return a PyHANDLE object from OpenProcess; ctypes
+    # marshals only plain integers for HANDLE, so convert before the call.
+    if not query_image_name(int(process_handle), 0, buffer, ctypes.byref(buffer_chars)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    image_path = buffer.value
+    if not image_path:
+        raise OSError("QueryFullProcessImageNameW returned an empty image path")
+    return image_path
+
+
+def _query_full_process_image_name(win32process_module: Any, process_handle: Any) -> str:
+    """Prefer kernel32; use the legacy pywin32 wrapper only when it exists."""
+    try:
+        return _query_full_process_image_name_via_kernel32(process_handle)
+    except (AttributeError, OSError, TypeError):
+        # ``AttributeError`` covers ctypes without WinDLL (non-Windows) or a
+        # kernel32 without the export; ``OSError`` covers WinDLL load failure
+        # and a FALSE return from QueryFullProcessImageNameW; ``TypeError``
+        # covers a handle that cannot be converted for the ctypes call.
+        legacy_query = getattr(win32process_module, "QueryFullProcessImageName", None)
+        if not callable(legacy_query):
+            raise
+        return legacy_query(process_handle, 0)
+
+
 class WindowsMetadataAdapter(MetadataOnlyDesktopAdapter):
-    """Read process/window birth identity using pywin32 on Windows only."""
+    """Read process/window birth identity using pywin32 and kernel32 on Windows only."""
 
     def status(self, runtime_id: str | None = None) -> dict[str, Any]:
         profile = versioned_native_profile("windows")
@@ -67,7 +117,7 @@ class WindowsMetadataAdapter(MetadataOnlyDesktopAdapter):
             token = None
             try:
                 process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-                executable = win32process.QueryFullProcessImageName(process, 0)
+                executable = _query_full_process_image_name(win32process, process)
                 basename = executable.replace("/", "\\").rsplit("\\", 1)[-1].lower()
                 if not basename.startswith("comsol") or "mphserver" in basename or basename == "comsolmphserver.exe":
                     return True
@@ -75,6 +125,11 @@ class WindowsMetadataAdapter(MetadataOnlyDesktopAdapter):
                     win32process, win32ts, process, int(pid),
                 )
                 token = win32security.OpenProcessToken(process, win32con.TOKEN_QUERY)
+                # ``TokenUser`` yields the account SID that owns the process
+                # (``S-1-5-21-...-1001`` on the W15d host), which is distinct
+                # from that token's logon SID (``S-1-5-5-...``); both were
+                # observed on the same process token there.  ``login_id``
+                # intentionally records the token user SID by design.
                 token_user = win32security.GetTokenInformation(token, win32security.TokenUser)
                 login_id = win32security.ConvertSidToStringSid(token_user[0])
                 version_info = win32api.GetFileVersionInfo(executable, "\\")

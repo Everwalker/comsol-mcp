@@ -5,7 +5,7 @@ from ._code_identity import LOADED_CODE_IDENTITY
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -176,6 +176,14 @@ SESSION_ALIASES = {f"session_{name}": f"session.{name}" for name in (
 
 def _utc_millis() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _wall_clock_seconds() -> float | None:
+    """Wall-clock epoch seconds, or ``None`` when the system wall clock fails."""
+    try:
+        return time.time()
+    except Exception:
+        return None
 
 
 def _write_control_daemon_identity(home: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -705,6 +713,36 @@ def _claim_stage_callback(daemon, record, timeouts, submitted):
     return None
 
 
+class _RoutedDesktopCoordinator(DesktopCoordinator):
+    """Coordinator that also carries the daemon private Desktop request scope.
+
+    The public RPC route installs a richer scope before dispatch. When the
+    daemon-owned coordinator is entered directly instead, a minimal scope with
+    the operation and frozen arguments is still required, because the effect
+    authorizer must resolve the exact targeted session. Only the daemon
+    constructs this coordinator, so the scope stays daemon-private and is
+    never caller supplied.
+    """
+
+    def __init__(self, *, daemon, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._daemon = daemon
+
+    def dispatch(self, operation: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        scope = self._daemon._desktop_request_scope
+        if scope.get() is not None:
+            return super().dispatch(operation, arguments)
+        try:
+            frozen = json.dumps(dict(arguments), sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError):
+            frozen = None
+        token = scope.set({"operation": operation, "arguments_json": frozen, "hash": None})
+        try:
+            return super().dispatch(operation, arguments)
+        finally:
+            scope.reset(token)
+
+
 class ControlDaemon:
     def __init__(self, home, *, service=None, registry=None, worker=None, project_root=None,
                  desktop_adapter=None, project_authorization_verifier=None,
@@ -824,7 +862,9 @@ class ControlDaemon:
         self._retained_appcontainer_profile_effects = {}
         self._appcontainer_profile_effect_lock = threading.RLock()
         self._t037_policy_observation_owner = None
-        self.desktop = DesktopCoordinator(
+        self._desktop_request_scope = ContextVar(f"desktop_request_{id(self)}", default=None)
+        self.desktop = _RoutedDesktopCoordinator(
+            daemon=self,
             store=self.store,
             adapter=desktop_adapter if desktop_adapter is not None else create_native_metadata_adapter(),
             authorize=self._authorize_desktop,
@@ -835,7 +875,6 @@ class ControlDaemon:
             publish_capture=self._publish_desktop_capture,
             publish_save_copy=self._publish_desktop_save_copy,
         )
-        self._desktop_request_scope = ContextVar(f"desktop_request_{id(self)}", default=None)
         self._desktop_unpersisted_attempts = {}
         self.lock = threading.RLock()
         self._admission_lock = threading.RLock()
@@ -1018,6 +1057,98 @@ class ControlDaemon:
         request = issuer.issue(runtime, phase=phase, plan=plan,
                                authorization_ref=authorization_ref, receipt=receipt)
         return self._submit_internal_host_control(request)
+
+    def _submit_scm_host_control_sequence(self, runtime, sequence):
+        """Run one parsed ordered bootstrap sequence inside this live SCM runtime.
+
+        Each step re-enters the exact single-request SCM issuer route, so it
+        keeps its own plan scope, provider grant, one-use approval and original
+        receipt, and stays bound to this same live ServiceMain runtime: an SCM
+        stop fails the next issue closed. The next step is dispatched only
+        after the previous lane job reported confirmed terminal success. On
+        refusal, failure, unknown or unconfirmed terminal state the sequence
+        stops there: it dispatches nothing further, cancels nothing, replays
+        nothing, and every accepted step keeps its durable admission and
+        retained executor owner for operator reconciliation.
+        """
+        from ._windows_t037_bootstrap import (BootstrapSequenceRequest, BootstrapStep,
+                                              MAX_SEQUENCE_STEPS, SEQUENCE_OUTCOME_SCHEMA)
+        from ._windows_t037_broker import WindowsScmError
+        if (type(sequence) is not BootstrapSequenceRequest
+                or sequence.phase not in {"APPLY", "RESTORE"}
+                or not 1 <= len(sequence.steps) <= MAX_SEQUENCE_STEPS
+                or any(type(step) is not BootstrapStep or step.phase != sequence.phase
+                       for step in sequence.steps)):
+            raise WindowsScmError(
+                "SCM_BOOTSTRAP_SEQUENCE_REQUIRED",
+                "only a fully parsed daemon-owned bootstrap sequence may enter this route",
+                safe_retry=False, stage="validation",
+            )
+        composite = Future()
+
+        def confirmed_terminal(phase, result):
+            from ._w26_os_resources import AppliedHostChangeReceipt
+            if phase == "APPLY":
+                return type(result) is AppliedHostChangeReceipt
+            return (isinstance(result, dict) and result.get("success") is True
+                    and result.get("execution_state") == "SUCCEEDED")
+
+        def run():
+            completed = []
+            stop = None
+            for step in sequence.steps:
+                try:
+                    future = self._submit_scm_host_control(
+                        runtime, phase=step.phase, plan=step.plan,
+                        authorization_ref=step.authorization_ref, receipt=step.receipt)
+                    result = future.result()
+                except BaseException as cause:
+                    stop = {"step_index": step.step_index,
+                            "reason_code": getattr(cause, "code", None) or type(cause).__name__}
+                    break
+                if not confirmed_terminal(step.phase, result):
+                    stop = {"step_index": step.step_index,
+                            "reason_code": "SCM_BOOTSTRAP_STEP_TERMINAL_UNCONFIRMED"}
+                    break
+                completed.append({"step_index": step.step_index, "phase": step.phase,
+                                  "plan_sha256": step.plan.sha256,
+                                  "step_source_sha256": step.source_sha256})
+            if stop is None:
+                composite.set_result({
+                    "schema": SEQUENCE_OUTCOME_SCHEMA, "sequence_state": "SUCCEEDED",
+                    "phase": sequence.phase, "source_sha256": sequence.source_sha256,
+                    "completed_steps": completed,
+                })
+                return
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_SEQUENCE_STOPPED",
+                "ordered SCM bootstrap stopped before the next dispatch; the stopping step "
+                "keeps its durable admission and executor owner and automatic replay is forbidden",
+                safe_retry=False, stage="execution",
+                details={"stopped_at_step": stop["step_index"], "reason_code": stop["reason_code"],
+                         "completed_step_count": len(completed), "completed_steps": completed,
+                         "dispatched_after_stop": False, "cancelled": False, "replayed": False},
+            ))
+
+        def guarded_run():
+            try:
+                run()
+            except BaseException as internal:
+                try:
+                    composite.set_exception(WindowsScmError(
+                        "SCM_BOOTSTRAP_SEQUENCE_INTERNAL",
+                        "bootstrap sequence orchestration failed internally; accepted steps "
+                        "remain owned by their original durable records",
+                        safe_retry=False, stage="execution",
+                        details={"cause_code": getattr(internal, "code", None)
+                                 or type(internal).__name__},
+                    ))
+                except Exception:
+                    pass  # The composite was already resolved; never overwrite an owner.
+
+        threading.Thread(target=guarded_run, name="windows-scm-bootstrap-sequence",
+                         daemon=True).start()
+        return composite
 
     def _submit_internal_host_control(self, request):
         """Queue one sealed SCM-issued host mutation on the existing serial lane."""
@@ -4905,23 +5036,235 @@ class ControlDaemon:
             self._desktop_request_scope.reset(token)
 
     def _authorize_desktop(self, project_id: str, permission: str) -> bool:
-        """Map catalog Desktop permissions to host-owned capability grants."""
+        """Map catalog Desktop permissions to the selected session live grants.
+
+        READ keeps deliberate sessionless Desktop status visibility. Every
+        effect permission resolves one exact project-bound connected session -
+        a live managed runtime, or the explicitly attached legacy default
+        service whose attached ledger identity matches the request - and
+        requires the full typed ModelRef (or retained binding) to be
+        attributed to this project. The capability must then sit in that
+        session effective grants: its current ledger narrowed by that backend
+        current host ceiling and by the frozen daemon-start grant ceiling, so
+        neither a later ceiling mutation nor a permissive or mocked project
+        policy callback can widen an effect. Current project policy is then
+        required through ProjectAuthority inside the selected session context;
+        a policy callback failure or a non-record result is no authorization,
+        and a legacy request with no persisted project record is refused. A
+        replay of an already-claimed idempotency key admits no new effect and
+        replays with its stored outcome instead.
+        """
         if not isinstance(project_id, str) or not project_id:
             return False
-        service = self.backend.service
-        if permission == "READ" and service is None:
-            # The control endpoint is same-user, loopback-only, and bearer
-            # authenticated. A read-only platform status query does not need a
-            # COMSOL session; connected sessions still use the ledger grant.
-            return True
-        if service is None:
+        if permission == "READ":
+            service = self.backend.service
+            if service is None:
+                # The control endpoint is same-user, loopback-only, and bearer
+                # authenticated. A read-only platform status query does not need a
+                # COMSOL session; connected sessions still use the ledger grant.
+                return True
+            permissions = getattr(getattr(service, "ledger", None), "permissions", None)
+            if not isinstance(permissions, set):
+                return False
+            return "inspect" in permissions
+        required = self._DESKTOP_EFFECT_PERMISSIONS.get(permission)
+        if required is None:
             return False
-        permissions = getattr(getattr(service, "ledger", None), "permissions", None)
-        if not isinstance(permissions, set):
+        scope = self._desktop_request_scope.get()
+        if scope is None:
+            # Effect authority is only ever evaluated for a routed Desktop
+            # request; an unrouted probe can neither resolve nor grant it.
             return False
-        required = {"READ": "inspect", "PROJECT_WRITE": "project_write",
-                    "HOST_CONTROL": "host_control", "TRUSTED_CODE": "trusted_code"}.get(permission)
-        return required is not None and required in permissions
+        capture = self._desktop_effect_session(project_id, scope, required)
+        if capture is None:
+            return False
+        return self._desktop_policy_authorization(project_id, required, capture)
+
+    _DESKTOP_EFFECT_PERMISSIONS = {
+        "PROJECT_WRITE": "project_write", "HOST_CONTROL": "host_control",
+        "TRUSTED_CODE": "trusted_code",
+    }
+
+    def _desktop_host_grants(self, backend, service):
+        """Effective host grants for one exact backend/service identity.
+
+        The selected session ledger is narrowed by that backend current host
+        permission ceiling and by the daemon-start grant ceiling captured in
+        ProjectAuthority. A ceiling mutated after start can only narrow the
+        result, and a permissive or mocked project-policy callback can never
+        re-widen it. Returns None when any authority source is missing or
+        malformed, which is no grant at all.
+        """
+        ledger_permissions = getattr(getattr(service, "ledger", None), "permissions", None)
+        if not isinstance(ledger_permissions, (set, frozenset)):
+            return None
+        current = getattr(backend, "host_permission_ceiling", None)
+        default_backend = getattr(self, "_default_backend", None)
+        default_ceiling = getattr(default_backend, "host_permission_ceiling", None)
+        startup = getattr(self.project_authority, "grant_ceiling", None)
+        if (not isinstance(current, (set, frozenset))
+                or not isinstance(default_ceiling, (set, frozenset))
+                or not isinstance(startup, (set, frozenset))):
+            return None
+        if any(not isinstance(item, str)
+               for item in (*ledger_permissions, *current, *default_ceiling, *startup)):
+            return None
+        # The selected session ledger is the grant; the selected backend current
+        # ceiling, the daemon default backend current ceiling, and the frozen
+        # startup grant ceiling are all upper bounds. A mocked or permissive
+        # project-policy callback therefore cannot supply an intersection that
+        # the host configuration itself withholds.
+        return set(ledger_permissions) & set(current) & set(default_ceiling) & set(startup)
+
+    def _desktop_capture_for_ref(self, project_id, model_ref):
+        """Capture the exact session backend for one full typed ModelRef.
+
+        The reference must resolve through the registered-binding and lifecycle
+        recheck, be attributed to the requesting project, and still name an
+        active non-retired model state in that session ledger, so a missing,
+        malformed, retired, ambiguous, or foreign-project model never resolves
+        an effect target. Returns the capture dict, or None on any refusal.
+        """
+        try:
+            capture = self._desktop_capture_backend(project_id, model_ref.session_id)
+            attributed = capture["backend"].model_project_binding(model_ref.as_dict())
+            capture["service"].ledger._state_for(model_ref)
+        except Exception:
+            return None
+        if attributed != {"attribution": "PROJECT_BOUND", "project_id": project_id}:
+            return None
+        capture["bound_ref"] = model_ref
+        return capture
+
+    def _desktop_pinned_capture_current(self, capture) -> bool:
+        """True while a request-pinned capture still names the exact live session.
+
+        A replacement runtime registered later under the same project and
+        session id is a different identity: the registered-object, Worker
+        handle, worker epoch/instance, and lifecycle comparisons all refuse, as
+        does a retired client or a captured reference that is no longer
+        project-bound or active in that ledger.
+        """
+        try:
+            self._desktop_recheck_backend(capture)
+            model_ref = capture.get("bound_ref")
+            if model_ref is not None:
+                attributed = capture["backend"].model_project_binding(model_ref.as_dict())
+                if attributed != {"attribution": "PROJECT_BOUND", "project_id": capture["project"]}:
+                    return False
+                capture["service"].ledger._state_for(model_ref)
+        except Exception:
+            return False
+        return True
+
+    def _desktop_effect_session(self, project_id: str, scope: dict, ledger_permission: str):
+        """Resolve the single project-bound session a routed request targets.
+
+        The identity comes from the request full typed ModelRef, the explicit
+        migration target session, or the leased window retained verified
+        binding. A ModelRef must decode to the exact managed identity and be
+        attributed to this project before it can name a session, so a missing,
+        malformed, wrong-project, retired, revoked, or ambiguous target never
+        resolves an effect target and no untyped request falls through to some
+        other session. The explicitly attached legacy default service stays
+        available because the shared registered-binding and lifecycle recheck
+        admits it only when its ledger identity matches the request session.
+        The resolved session effective grants (ledger narrowed by the current
+        and startup ceilings) must carry the required capability. Returns the
+        capture dict, or None on any refusal.
+        """
+        pinned = scope.get("session_capture")
+        if isinstance(pinned, dict):
+            # One session identity is resolved per request and reused for every
+            # later recheck, so a mid-request replacement or retirement of the
+            # registered runtime cannot be silently re-adopted.
+            capture = pinned if self._desktop_pinned_capture_current(pinned) else None
+        else:
+            capture = self._desktop_request_session_capture(project_id, scope, scope.get("operation"))
+        if capture is None:
+            return None
+        grants = self._desktop_host_grants(capture["backend"], capture["service"])
+        if grants is None or ledger_permission not in grants:
+            return None
+        scope["session_capture"] = capture
+        return capture
+
+    def _desktop_request_session_capture(self, project_id, scope, operation):
+        """Resolve the one session capture a routed Desktop request targets."""
+        from ._execution_contract import model_ref_from_mapping
+        try:
+            arguments = json.loads(scope["arguments_json"])
+        except (ValueError, TypeError, KeyError):
+            return None
+        if not isinstance(arguments, dict):
+            return None
+        ref_field = {"desktop.bind": "model_ref", "desktop.show_model": "model_ref",
+                     "desktop.shell_execute": "expected_model_ref"}.get(operation)
+        if ref_field is not None:
+            try:
+                model_ref = model_ref_from_mapping(json.loads(arguments[ref_field]))
+            except Exception:
+                return None
+            capture = self._desktop_capture_for_ref(project_id, model_ref)
+            if capture is not None and operation == "desktop.shell_execute":
+                # Shell authority has to belong to the session this leased window
+                # is already bound to. Otherwise the authorization session could
+                # differ from the window/session the coordinator acts on after
+                # the claim, and the bound model could change in between.
+                retained = self._desktop_retained_binding(arguments.get("window_ref"))
+                if retained is None or retained != model_ref:
+                    return None
+            return capture
+        if operation == "desktop.migrate_standalone":
+            candidate = arguments.get("target_session_id")
+            if not isinstance(candidate, str) or not candidate:
+                return None
+            try:
+                return self._desktop_capture_backend(project_id, candidate)
+            except Exception:
+                return None
+        if operation in {"desktop.select_node", "desktop.capture", "desktop.action"}:
+            retained = self._desktop_retained_binding(arguments.get("window_ref"))
+            if retained is None:
+                return None
+            return self._desktop_capture_for_ref(project_id, retained)
+        return None
+
+    def _desktop_retained_binding(self, window_ref):
+        """Return the retained verified binding ModelRef for a leased window."""
+        if not isinstance(window_ref, str):
+            return None
+        with self.desktop._lease_lock:
+            binding = self.desktop._bindings.get(window_ref)
+        return getattr(binding, "model_ref", None) if binding is not None else None
+
+    def _desktop_policy_authorization(self, project_id: str, permission: str, capture):
+        """Require current project policy under the selected session host grants.
+
+        Entering the selected managed session makes the live permission
+        provider evaluate that session backend ceiling and ledger instead of
+        the default backend, without mutating any shared provider. The same
+        authority is also required here independently of that provider: the
+        selected ledger narrowed by its current backend ceiling and the frozen
+        startup grant ceiling, so a permissive or mocked project-policy
+        callback cannot authorize a capability the host or session withdrew.
+        Any exception, or a return that is not a project record, is no
+        authorization; a legacy request whose project record is missing is
+        therefore refused rather than admitted on a ledger grant alone.
+        """
+        grants = self._desktop_host_grants(capture["backend"], capture["service"])
+        if grants is None or permission not in grants:
+            return False
+        runtime = capture["runtime"]
+        try:
+            if runtime is None:
+                admitted = self.project_authority.authorize_operation(project_id, permission)
+            else:
+                with use_session_context(runtime):
+                    admitted = self.project_authority.authorize_operation(project_id, permission)
+        except Exception:
+            return False
+        return isinstance(admitted, Mapping)
 
     def _desktop_parent_claim(self, context, *, migration=False):
         if context is None:
@@ -5162,6 +5505,11 @@ class ControlDaemon:
         self._desktop_owned_ref_guard(capture, ignore_parent=parent.operation_id)
         if self._desktop_file_witness(parent.project_id, arguments["model_path"]) != witness:
             raise DesktopOperationError("SAVE_COPY_UNVERIFIED", "copy changed while queued", safe_retry=False)
+        # Queue delay can retire a session or revoke a grant after admission.
+        # This recheck runs on the session lane, so the live provider sees the
+        # selected backend, the ledger check never consults a policy callback,
+        # and the refusal stays pre-dispatch and determinate.
+        self._desktop_lane_effect_recheck(parent.project_id, parent, capture, scope, ("project_write",))
         backend, service, client = capture["backend"], capture["service"], capture["client"]
         record = {**self.store.get_operation(parent.operation_id), "job_id": parent.job_id}
         attempt = {"parent_id": parent.operation_id, "job_id": parent.job_id, "request_hash": parent.request_hash,
@@ -5406,8 +5754,9 @@ class ControlDaemon:
         service = backend.service
         if service is None or not backend.endpoint_key:
             return self._reject_unavailable_desktop_engine_route(operation)
-        required_authority = "host_control" if operation == "desktop.binding.label_set" else "inspect"
-        self.project_authority.authorize_operation(project_id, required_authority)
+        # Each effect below is reauthorized on this session lane immediately
+        # before it runs, against this exact captured backend/service identity:
+        # queue delay can retire the session or revoke a grant after admission.
         attributed = backend.model_project_binding(model_ref.as_dict())
         if attributed.get("attribution") != "PROJECT_BOUND" or attributed.get("project_id") != project_id:
             raise DesktopOperationError("MODEL_IDENTITY_MISMATCH", "typed model is not attributed to this project", safe_retry=True)
@@ -5447,6 +5796,7 @@ class ControlDaemon:
         # validated V1 fingerprint components (or reports coverage UNKNOWN)
         # and external counter. It neither creates a Desktop binding nor proves
         # complete model/dirty state preservation or COMSOL atomic CAS.
+        self._desktop_lane_effect_recheck(project_id, context, capture, request_scope, ("inspect",))
         with backend.context(context.operation_id, self._session_worker_event_callback(record)):
             evidence = service.inspect_evidence(model_ref)
         if service.ledger._state_for(model_ref).dirty:
@@ -5462,6 +5812,13 @@ class ControlDaemon:
                 raise DesktopOperationError("WORKER_BINDING_MISMATCH", "active-model label challenge requires the exact persistent Worker", safe_retry=True)
             label = arguments.get("label")
             set_label = operation == "desktop.binding.label_set"
+            # The label getter/setter is its own Worker effect, so it is
+            # reauthorized here even though a managed inspect already ran in
+            # this lane: a grant revoked between that inspect and this call
+            # cannot admit a label write, including a challenge restoration.
+            self._desktop_lane_effect_recheck(
+                project_id, context, capture, request_scope,
+                ("host_control",) if set_label else ("inspect",))
             with backend.context(context.operation_id, self._session_worker_event_callback(record)):
                 reply = service.execute_legacy(
                     "api_invoke",
@@ -5563,6 +5920,153 @@ class ControlDaemon:
             "stage": "validation", "safe_retry": True,
         }}
 
+    def _desktop_effect_policy_recheck(self, project_id, capture, permissions):
+        """Recheck host and project authority immediately before a queued effect.
+
+        The grant check never consults a policy callback: it intersects the
+        selected session ledger with that backend current host ceiling, the
+        daemon default backend current ceiling, and the frozen daemon-start
+        grant ceiling, so neither a ceiling mutation nor a permissive or mocked
+        callback can restore a grant the selected session no longer holds. The
+        policy call then runs inside the active session lane, where the real
+        provider sees that backend ceiling and the persisted project policy, and
+        a non-record return is no authorization.
+        The refusal is pre-dispatch and reaches the caller as a determinate
+        validation-stage failure.
+        """
+        grants = self._desktop_host_grants(capture["backend"], capture["service"])
+        if grants is None or not set(permissions) <= grants:
+            refusal = DesktopOperationError(
+                "PERMISSION_REQUIRED", "queued Desktop effect lost its session grant", safe_retry=False)
+            refusal.stage = "validation"
+            raise refusal
+        for permission in permissions:
+            try:
+                admitted = self.project_authority.authorize_operation(project_id, permission)
+            except Exception as exc:
+                refusal = DesktopOperationError(
+                    "PERMISSION_REQUIRED", f"queued Desktop effect lost {permission} policy authority",
+                    safe_retry=False)
+                refusal.stage = "validation"
+                raise refusal from exc
+            if not isinstance(admitted, Mapping):
+                refusal = DesktopOperationError(
+                    "PERMISSION_REQUIRED", f"queued Desktop effect lost {permission} policy authority",
+                    safe_retry=False)
+                refusal.stage = "validation"
+                raise refusal
+
+    def _desktop_lane_effect_recheck(self, project_id, context, capture, request_scope,
+                                     substep_permissions):
+        """Recheck the parent operation grants plus this substep before an effect.
+
+        A Worker or engine call in a queued Desktop lane is an effect of the
+        parent catalog operation, so the parent full permission set is required
+        again and not only the substep own permission: a host_control or
+        project_write revoked after the claim stops this call. Authority is
+        evaluated on the session capture pinned for that request, and the lane
+        capture must still name that same runtime, backend, and service, so a
+        replacement session registered mid-request is refused rather than
+        adopted. The refusal is pre-dispatch and determinate.
+        """
+        permissions = []
+        for catalog in self.desktop._permissions(str(context.operation)):
+            mapped = self._DESKTOP_EFFECT_PERMISSIONS.get(catalog)
+            if mapped is None:
+                refusal = DesktopOperationError(
+                    "PERMISSION_REQUIRED", f"{catalog} has no Desktop effect permission mapping",
+                    safe_retry=False)
+                refusal.stage = "validation"
+                raise refusal
+            permissions.append(mapped)
+        permissions.extend(substep_permissions)
+        pinned = request_scope.get("session_capture") if isinstance(request_scope, dict) else None
+        target = capture
+        if isinstance(pinned, dict):
+            if (not self._desktop_pinned_capture_current(pinned)
+                    or pinned.get("runtime") is not capture.get("runtime")
+                    or pinned.get("backend") is not capture.get("backend")
+                    or pinned.get("service") is not capture.get("service")):
+                refusal = DesktopOperationError(
+                    "PERMISSION_REQUIRED", "queued Desktop effect lost its pinned session",
+                    safe_retry=False)
+                refusal.stage = "validation"
+                raise refusal
+            target = pinned
+        self._desktop_effect_policy_recheck(project_id, target, tuple(dict.fromkeys(permissions)))
+
+    def _desktop_publish_authorization(self, project_id: str, capture, permissions):
+        """Recheck host and project authority immediately before a publication.
+
+        An admission-time grant may have been revoked before the adapter or
+        engine effect completed. Publication is a durable project write, so it
+        is admitted only against the exact captured session identity: that
+        session must still be the live registered runtime, Worker handle, and
+        non-retired client it was when captured, so a retired or replacement
+        session is refused; its ledger narrowed by that backend current ceiling
+        and the frozen startup grant ceiling; then current project policy inside
+        the captured session context. A revoked grant or lost session fences the
+        already-started effect as UNKNOWN instead of publishing under a stale
+        admission, and a non-record policy return is no authorization.
+        """
+        if (not isinstance(capture, Mapping) or capture.get("backend") is None
+                or capture.get("service") is None):
+            raise DesktopOperationError(
+                "PERMISSION_REQUIRED", "Desktop publication has no captured session identity",
+                side_effect_started=True, safe_retry=False)
+        if not self._desktop_pinned_capture_current(capture):
+            raise DesktopOperationError(
+                "PERMISSION_REQUIRED", "Desktop publication session is retired or replaced",
+                side_effect_started=True, safe_retry=False)
+        grants = self._desktop_host_grants(capture["backend"], capture["service"])
+        if grants is None or not set(permissions) <= grants:
+            raise DesktopOperationError(
+                "PERMISSION_REQUIRED", "Desktop publication lost its session grant",
+                side_effect_started=True, safe_retry=False)
+        runtime = capture.get("runtime")
+        record = None
+        for permission in permissions:
+            if runtime is None:
+                admitted = self.project_authority.authorize_operation(project_id, permission)
+            else:
+                with use_session_context(runtime):
+                    admitted = self.project_authority.authorize_operation(project_id, permission)
+            if not isinstance(admitted, Mapping):
+                raise DesktopOperationError(
+                    "PERMISSION_REQUIRED", f"Desktop publication lost {permission} authority",
+                    side_effect_started=True, safe_retry=False)
+            if permission == "project_write":
+                record = admitted
+        return record
+
+    def _desktop_publication_capture(self, project_id, scope, target_session_id):
+        """Return the exact session capture a Desktop publication is bound to.
+
+        A routed request pins one session capture at admission, and a queued
+        migration lane records the capture it loaded under, so publication reuses
+        that identity. Only an unrouted helper call resolves a session here: an
+        explicit target session is resolved exactly, otherwise the explicitly
+        attached default service identity is used. No other session is guessed.
+        """
+        if isinstance(scope, Mapping):
+            for key in ("session_capture", "capture"):
+                candidate = scope.get(key)
+                if isinstance(candidate, dict):
+                    return candidate
+        if isinstance(target_session_id, str) and target_session_id:
+            try:
+                return self._desktop_capture_backend(project_id, target_session_id)
+            except Exception:
+                return None
+        service = self._default_backend.service
+        session_id = getattr(getattr(service, "ledger", None), "session_id", None)
+        if service is None or not isinstance(session_id, str) or not session_id:
+            return None
+        try:
+            return self._desktop_capture_backend(project_id, session_id)
+        except Exception:
+            return None
+
     @staticmethod
     def _resolve_desktop_action(project_id, action):
         raise DesktopOperationError("UNSUPPORTED_CONTROL", "no observed versioned COMSOL action selector profile", safe_retry=True)
@@ -5570,14 +6074,42 @@ class ControlDaemon:
     def _resolve_desktop_artifact(self, project_id, artifact_id):
         from ._artifact_store import resolve_registered_artifact, local_artifact_host_identity, local_engine_host_identity
         from ._desktop_service import TrustedSourceArtifact
-        project = self.project_authority.authorize_operation(project_id, "trusted_code")
-        service = self.backend.service
-        if service is None or not self.backend.endpoint_key:
+        # Shell source provenance is bound to the session targeted by the
+        # routed shell_execute request.  Resolve that session backend so a
+        # managed shell never registers against the default endpoint. A routed
+        # shell request must name a full project-bound ModelRef that resolves
+        # to a connected session; otherwise no authority is established and the
+        # request fails closed before any artifact read. Only an unrouted
+        # helper call keeps the explicitly attached default service.
+        scope = self._desktop_request_scope.get()
+        shell_capture = None
+        if isinstance(scope, dict) and scope.get("operation") == "desktop.shell_execute":
+            from ._execution_contract import model_ref_from_mapping
+            try:
+                request_arguments = json.loads(scope["arguments_json"])
+                model_ref = model_ref_from_mapping(json.loads(request_arguments["expected_model_ref"]))
+            except Exception:
+                model_ref = None
+            shell_capture = (self._desktop_capture_for_ref(project_id, model_ref)
+                             if model_ref is not None else None)
+            if shell_capture is None:
+                raise DesktopOperationError(
+                    "MODEL_IDENTITY_MISMATCH",
+                    "desktop.shell_execute requires an exact project-bound connected expected_model_ref",
+                    category=BLOCKED_PERMISSION, safe_retry=True)
+        shell_backend = shell_capture["backend"] if shell_capture is not None else self.backend
+        if shell_capture is not None and shell_capture["runtime"] is not None:
+            with use_session_context(shell_capture["runtime"]):
+                project = self.project_authority.authorize_operation(project_id, "trusted_code")
+        else:
+            project = self.project_authority.authorize_operation(project_id, "trusted_code")
+        service = shell_backend.service
+        if service is None or not shell_backend.endpoint_key:
             raise DesktopOperationError("UNSUPPORTED_CONTROL", "no exact managed endpoint for registered source provenance", safe_retry=True)
         record = resolve_registered_artifact(
             project["workspace"], self.store, artifact_id, project_id=project_id,
             current_host_identity=local_artifact_host_identity(),
-            current_engine_host_identity=local_engine_host_identity(self.backend.endpoint_key),
+            current_engine_host_identity=local_engine_host_identity(shell_backend.endpoint_key),
             current_server_instance_id=service.ledger.server_instance_id,
             max_size_bytes=512 * 1024,
         )
@@ -5646,13 +6178,28 @@ class ControlDaemon:
             ref = model_ref_from_mapping(dict(model_ref))
             capture = self._desktop_capture_backend(project_id, ref.session_id)
             service = capture["service"]
+            scope = getattr(self, "_desktop_request_scope", None)
+            scope = scope.get() if scope is not None else None
+            pinned = scope.get("session_capture") if isinstance(scope, dict) else None
+            if (isinstance(pinned, dict) and (pinned.get("runtime") is not capture.get("runtime")
+                    or pinned.get("backend") is not capture.get("backend")
+                    or pinned.get("service") is not capture.get("service"))):
+                raise DesktopOperationError(
+                    "MODEL_IDENTITY_MISMATCH", "capture ModelRef session differs from the pinned request session",
+                    side_effect_started=True, safe_retry=False)
             if (service is None or service.ledger._state_for(ref).dirty
                     or service.ledger.model_ownership.get(ref.model_tag) != "mcp_owned"):
                 raise DesktopOperationError("MODEL_BINDING_UNKNOWN", "capture ModelRef is not a clean MCP-owned project model", safe_retry=False)
             binding = capture["backend"].model_project_binding(ref.as_dict())
             if binding.get("attribution") != "PROJECT_BOUND" or binding.get("project_id") != project_id:
                 raise DesktopOperationError("MODEL_IDENTITY_MISMATCH", "capture ModelRef is not bound to the requested project", safe_retry=False)
-            project = self.project_authority.authorize_operation(project_id, "project_write")
+            # The capture itself was an effect: recheck both host and project
+            # authority against this exact captured session identity now, before
+            # any workspace publication. A revoked grant here fences the
+            # already-started effect as UNKNOWN rather than publishing under a
+            # stale admission.
+            project = self._desktop_publish_authorization(
+                project_id, capture, ("project_write", "host_control"))
             host_identity = local_artifact_host_identity()
             engine_identity = local_engine_host_identity(capture["backend"].endpoint_key)
         except DesktopOperationError:
@@ -5736,7 +6283,14 @@ class ControlDaemon:
         try:
             request = json.loads(scope["arguments_json"])
             requested_destination = Path(request["save_policy"]["destination_path"]).expanduser().resolve(strict=False)
-            project = self.project_authority.authorize_operation(project_id, "project_write")
+            target = request.get("target_session_id")
+            publish_capture = self._desktop_publication_capture(project_id, scope, target)
+            # A Save Copy publication is the durable tail of a migration: both
+            # migration authorities are required again against the pinned target
+            # session, so host_control revoked after the adapter save refuses and
+            # fences the already-started effect as UNKNOWN instead of publishing.
+            project = self._desktop_publish_authorization(
+                project_id, publish_capture, ("project_write", "host_control"))
             root = Path(project["workspace"]).resolve(strict=True)
             final_path = ArtifactStore(root).resolve_safe_path(str(destination), allow_overwrite=False)
             relative = final_path.relative_to(root).as_posix()
@@ -15248,9 +15802,16 @@ class ControlDaemon:
                         self._worker_admission_inflight += 1
                 if may_observe:
                     try:
-                        self.worker_health = {**self.worker.health(timeout_s=0.2), "observed_at": time.time()}
+                        health = self.worker.health(timeout_s=0.2)
+                        observed_at = _wall_clock_seconds()
+                        if observed_at is None:
+                            raise OSError("control daemon wall clock is unavailable")
+                        self.worker_health = {**health, "observed_at": observed_at}
                     except Exception:
-                        self.worker_health = {"status": "UNKNOWN", "observed_at": time.time()}
+                        # Fail closed: neither an unreadable Worker nor an untimestampable
+                        # observation may be published as a fresh health claim, and the
+                        # monitor thread itself must survive to keep observing.
+                        self.worker_health = {"status": "UNKNOWN", "observed_at": None}
                     finally:
                         with self._admission_lock:
                             self._worker_admission_inflight -= 1

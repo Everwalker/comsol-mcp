@@ -327,8 +327,7 @@ def test_java_worker_is_loopback_authenticated_and_reports_health(worker):
     assert health["status"] == "HEALTHY"
     assert health["instance_id"]
     assert "token" not in worker.runtime_metadata()
-    with socket.create_connection((host, port), timeout=1) as conn:
-        stream = conn.makefile("rwb")
+    with socket.create_connection((host, port), timeout=1) as conn, conn.makefile("rwb") as stream:
         stream.write(b'{"token":"wrong"}\n'); stream.flush()
         reply = json.loads(stream.readline())
     assert reply["code"] == "AUTH_FAILED"
@@ -2026,7 +2025,7 @@ _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
     "_g3_w15.py": (2578, 749),
     "_g3_w16.py": (247, 3417, 764, 1412),
-    "_java_worker.py": (3287,),
+    "_java_worker.py": (3573,),
     "_model_ops.py": (1392, 286, 1405),
     "_probe_manage.py": (154,),
     "_w23_basis_v2_provenance.py": (45, 170, 184),
@@ -4656,7 +4655,7 @@ class _DispatchBindingScanner:
         """Record exact open proxy sinks without claiming a local method guard."""
         function = site["function"]
         class_node = function["class"] if function else None
-        if (site["path"] == "_java_worker.py" and site["line"] == 3287
+        if (site["path"] == "_java_worker.py" and site["line"] == 3573
                 and function is not None and function["name"] == "__getattr__"
                 and class_node is not None and class_node.name == "RemoteJava"
                 and site["expression"] == "method"):
@@ -5431,7 +5430,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
                 "DesktopCoordinator forwards a managed queue operation, not a Java Worker method",
         }, f"local helper exemptions changed: {local_exemptions}"
         assert open_proxy_sinks == {
-            "_java_worker.py:3287":
+            "_java_worker.py:3573":
                 "RemoteJava forwards method through PersistentJavaWorker.submit('call'); Worker METHODS gates that route",
         }, f"open proxy sink inventory changed: {open_proxy_sinks}"
         dynamic_sites = [site for site in sites
@@ -5521,8 +5520,8 @@ def _protected_excluded_package_sources() -> dict[str, str]:
             pattern in part.lower() for pattern in ("licenseinfo", ".lic", ".key", ".p12", ".pfx", "credential")
         ) for part in path.relative_to(package).parts)
     }
-    assert len(sources) == 189, (
-        f"expected all 189 eligible comsol_mcp Python files, found {len(sources)}"
+    assert len(sources) == 192, (
+        f"expected all 192 eligible comsol_mcp Python files, found {len(sources)}"
     )
     return sources
 

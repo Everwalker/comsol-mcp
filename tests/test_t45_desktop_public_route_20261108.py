@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import threading
 from pathlib import Path
 
@@ -149,14 +150,17 @@ def test_http_seven_keyed_routes_reach_coordinator_gates(http_route, name, argum
 
 def test_http_nested_key_replay_conflict_and_explicit_mismatch(http_route):
     harness, tools = http_route
+    bound_ref = harness.service.ledger.bind_model("t45_forged_bind", ownership="mcp_owned", fingerprint="b" * 64)
+    harness.backend.model_project_binding = lambda _ref: {"attribution": "PROJECT_BOUND", "project_id": "p"}
     arguments = {"project_id": "p", "idempotency_key": "nested-key", "request_id": "nested-id",
-                 "window_ref": "dw_forged_handle", "model_ref": "model-ref"}
+                 "window_ref": "dw_forged_handle", "model_ref": json.dumps(bound_ref.as_dict())}
     first = _call(tools, "operation_call", operation_id="desktop.bind", arguments=arguments)
     replay = _call(tools, "registry_call", operation_id="desktop.bind", arguments=arguments)
     assert _error_code(first) == _error_code(replay) == "WINDOW_HANDLE_EXPIRED"
     assert harness.daemon.store.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 1
+    bound_ref2 = harness.service.ledger.bind_model("t45_forged_bind2", ownership="mcp_owned", fingerprint="d" * 64)
     conflict = _call(tools, "registry_call", operation_id="desktop.bind",
-                     arguments={**arguments, "model_ref": "different"})
+                     arguments={**arguments, "model_ref": json.dumps(bound_ref2.as_dict())})
     assert _error_code(conflict) == "IDEMPOTENCY_CONFLICT"
     for execution in ({"idempotency_key": "different"}, {"request_id": "different"},
                       {"project_id": "different"}):
@@ -253,27 +257,28 @@ def test_public_migration_replay_never_repeats_effects(route):
 
 def test_public_host_control_actions_refuse_forged_or_stale_window_handles(route):
     harness, tools = route
+    bound_ref = harness.service.ledger.bind_model("t45_forged_ref", ownership="mcp_owned", fingerprint="c" * 64)
+    harness.backend.model_project_binding = lambda _ref: {"attribution": "PROJECT_BOUND", "project_id": "p"}
     for name, kwargs, allowed in (
-        ("desktop_bind", dict(model_ref="model-ref"),
-         ("MODEL_BINDING_UNKNOWN", "UNSUPPORTED_CONTROL", "WINDOW_HANDLE_EXPIRED",
-          "MODEL_IDENTITY_MISMATCH")),
-        ("desktop_show_model", dict(model_ref="model-ref"), ("WINDOW_HANDLE_EXPIRED",)),
+        ("desktop_bind", dict(model_ref=json.dumps(bound_ref.as_dict())), ("WINDOW_HANDLE_EXPIRED",)),
+        ("desktop_show_model", dict(model_ref=json.dumps(bound_ref.as_dict())), ("WINDOW_HANDLE_EXPIRED",)),
         ("desktop_select_node", dict(path={"segments": [{"collection": "geom", "tag": "1"}]}),
-         ("WINDOW_HANDLE_EXPIRED",)),
-        ("desktop_action", dict(action={"action_id": "unknown"}), ("WINDOW_HANDLE_EXPIRED",)),
+         ("PERMISSION_REQUIRED",)),
+        ("desktop_action", dict(action={"action_id": "unknown"}), ("PERMISSION_REQUIRED",)),
     ):
         result = _call(tools, name, project_id="p", idempotency_key=f"t45-forged-{name}",
                        window_ref="dw_forged_handle", **kwargs)
         assert not result.structuredContent["success"], name
         assert _error_code(result) in allowed, (name, result.structuredContent)
         assert result.isError is True
-    # Forged-handle attempts may open durable claims, but every such claim is
-    # terminal FAILED with no adapter effect: never UNKNOWN, never SUCCEEDED.
+    # Operations with a bound ModelRef open a durable claim and terminate FAILED
+    # at the coordinator handle check; window-only operations refuse before any
+    # claim when no retained window binding exists.
     rows = harness.daemon.store.db.execute(
         "SELECT status FROM operations WHERE operation IN "
         "('desktop.bind','desktop.show_model','desktop.select_node','desktop.action')"
     ).fetchall()
-    assert len(rows) == 4
+    assert len(rows) == 2
     assert all(row[0] == "FAILED" for row in rows)
 
 

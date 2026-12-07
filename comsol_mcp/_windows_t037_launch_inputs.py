@@ -16,6 +16,8 @@ from typing import Any, Mapping
 
 from ._execution_contract import ExecutionContractError
 from . import _windows_worker_bootstrap as prepared
+from ._worker_ipc import (WORKER_TRANSPORT_LOOPBACK_TCP, WORKER_TRANSPORT_NAMED_PIPE,
+                          WorkerIpcPlan)
 
 _INPUT_SEAL = object()
 _BASE_KEYS = frozenset(("SystemRoot", "WINDIR", "SystemDrive", "PATH", "TEMP", "TMP"))
@@ -263,6 +265,28 @@ def _bindings(manifest):
     return tuple(rows)
 
 
+def worker_transport_arguments(endpoint, ipc_plan: WorkerIpcPlan | None, factory) -> tuple[str, ...]:
+    """The one legal transport pair for a Worker child, bound to the active profile.
+
+    The historical fixed loopback port stays the default.  An AppContainer plan
+    instead names the host-owned pipe the Worker must dial, because the host
+    cannot connect into an AppContainer listener at all.
+    """
+    if ipc_plan is None:
+        return ("--port", str(endpoint[1]))
+    if type(ipc_plan) is not WorkerIpcPlan:
+        _fail("Worker transport plan must be the derived WorkerIpcPlan")
+    if ipc_plan.transport == WORKER_TRANSPORT_NAMED_PIPE:
+        if (ipc_plan.profile_sha256 != factory.profile.sha256
+                or ipc_plan.session_id != factory.session_id
+                or ipc_plan.appcontainer_sid != factory.profile.appcontainer_sid):
+            _fail("Worker pipe plan differs from the active profile, session or AppContainer SID")
+        return ("--pipe", ipc_plan.pipe_name)
+    if ipc_plan.transport != WORKER_TRANSPORT_LOOPBACK_TCP:
+        _fail("Worker transport plan is unknown")
+    return ("--port", str(endpoint[1]))
+
+
 def build_server_inputs(factory, runtime, directories, argv, *, stdio):
     manifest = _manifest(factory)
     if not _same_path(os.fspath(runtime.installation_root), manifest.vendor_source_root):
@@ -292,7 +316,8 @@ def build_server_inputs(factory, runtime, directories, argv, *, stdio):
 
 
 def build_worker_inputs(factory, paths, *, state_dir, temp_dir, preferences, endpoint,
-                        server_lock_root, generation, token, classpath, stdio):
+                        server_lock_root, generation, token, classpath, stdio,
+                        ipc_plan: WorkerIpcPlan | None = None):
     manifest = _manifest(factory)
     if not _same_path(os.fspath(paths.comsol_root), manifest.vendor_source_root):
         _fail("Worker COMSOL root differs from the installer-pinned original runtime")
@@ -328,7 +353,8 @@ def build_worker_inputs(factory, paths, *, state_dir, temp_dir, preferences, end
     if preferences is not None:
         argv.append(f"-Dcs.prefsdir={preferences}")
     argv.extend(("-cp", classpath_text, "comsol_mcp.worker_java.PersistentComsolWorker"))
-    argv.extend(("--port", str(endpoint[1]), "--endpoint-file", os.fspath(state_dir / "worker_endpoint.json"),
+    argv.extend((*worker_transport_arguments(endpoint, ipc_plan, factory),
+                 "--endpoint-file", os.fspath(state_dir / "worker_endpoint.json"),
                  "--server-lock-root", os.fspath(server_lock_root), "--generation", str(generation)))
     cwd = ntpath.join(manifest.installation_prefix, *manifest.role_cwds["worker"].split("/"))
     environment_block = _environment_block(environment)

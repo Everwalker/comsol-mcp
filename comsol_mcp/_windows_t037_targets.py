@@ -729,8 +729,9 @@ def _source_fact(reader, profile, path):
                        source_subject_sid=profile.service_account_sid)
     _descriptor(fact['descriptor'])  # source config must be protected by the declared installer TCB
     ace = fact['label'].ace
+    # These exact RIDs are Medium, High and System respectively.
     if ace is None or ace.rid not in (0x2000, 0x3000, 0x4000) or not ace.mask & 1 or ace.flags & 8:
-        _fail('FINITE_PROFILE_SOURCE_LABEL_MISMATCH', 'protected source requires a real explicit Medium-or-higher NO_WRITE_UP label')
+        _fail('FINITE_PROFILE_SOURCE_LABEL_MISMATCH', 'protected source requires an explicit Medium, High, or System NO_WRITE_UP label')
     if (fact['content_sha256'] != profile.source_sha256
             or fact['legacy_identity'] != (profile.source_identity.get('device'), profile.source_identity.get('inode'))
             or fact['source_chain_sha256'] != profile.source_identity.get('security_sha256')):

@@ -279,8 +279,40 @@ def _project_root(recipe, prefix, directories):
     b.fail('CONFIG_ROOT', 'unsupported/unconfigured project-root mode')
 
 
+def _validate_image_material(image, *, prefix, staged, protected, prepared_launch=None):
+    """Bind an image to its approved staged, prepared, or external material."""
+    target = protected.get(image.role + '_image')
+    if (target is None or target.kind != 'file'
+            or ntpath.normcase(target.path) != ntpath.normcase(image.path)
+            or target.content_sha256 != image.image_sha256):
+        b.fail('CONFIG_IMAGE', 'image must match its exact approved finite target and digest')
+    item = staged.get(ntpath.normcase(image.path))
+    if item is not None:
+        if item.sha256 != image.image_sha256:
+            b.fail('CONFIG_IMAGE', 'installed image digest differs from approved material')
+        return
+    if b._within(image.path, prefix):
+        rows = () if prepared_launch is None else prepared_launch.vendor_files
+        matches = [row for row in rows
+                   if row.role == image.role + '_image'
+                   and ntpath.normcase(ntpath.join(prefix, *row.target.split('/')))
+                       == ntpath.normcase(image.path)]
+        if len(matches) != 1 or matches[0].sha256 != image.image_sha256:
+            b.fail('CONFIG_IMAGE', 'owned image must match an approved prepared vendor target and digest')
+    elif prepared_launch is not None:
+        # An external image can also be the pinned source of a prepared copy.
+        # Bind the two approvals when they name the same actual source path.
+        matches = [row for row in prepared_launch.vendor_files
+                   if row.role == image.role + '_image'
+                   and ntpath.normcase(ntpath.join(prepared_launch.vendor_source_root, *row.source.split('/')))
+                       == ntpath.normcase(image.path)]
+        if len(matches) > 1 or matches and matches[0].sha256 != image.image_sha256:
+            b.fail('CONFIG_IMAGE', 'prepared vendor source digest differs from the approved external image')
+    # External targets are bound above and re-read by observe_external() before use.
+
+
 def _validate_documents(documents, *, recipe, prefix, name, files, argv, root, final,
-                        trusted_payload=None, prepared_launch_expected=False):
+                        trusted_payload=None, prepared_launch_expected=False, prepared_launch=None):
     from ._windows_t037 import parse_profile_v4_document
     from ._w26_memory_resources import parse_memory_profile_document
     from ._windows_t037_network import derive_session_network_intent
@@ -301,13 +333,12 @@ def _validate_documents(documents, *, recipe, prefix, name, files, argv, root, f
         b.fail("CONFIG_BINDING", "host domains/service/root must bind the exact Bootstrap intent")
     derive_session_network_intent(profile)  # no dynamic-port/default fallback
     by_path = {ntpath.normcase(ntpath.join(prefix, *f.path.split('/'))): f for f in files}
+    protected = {r: t for t in profile.finite_targets.files for r in t.roles}
     for image in host.launch_images:
-        item = by_path.get(ntpath.normcase(image.path))
-        if item is not None and item.sha256 != image.image_sha256:
-            b.fail("CONFIG_IMAGE", "installed image digest differs from approved material")
+        _validate_image_material(image, prefix=prefix, staged=by_path, protected=protected,
+                                 prepared_launch=prepared_launch)
         if image.role == "launcher" and (image.path != argv[0] or image.argv_sha256 != b.digest(b.canonical(list(argv)))):
             b.fail("CONFIG_ARGV", "launcher must bind the exact all-four SCM argv")
-    protected = {r: t for t in profile.finite_targets.files for r in t.roles}
     if protected["config_rx"].path != ntpath.join(prefix, 'profiles') or protected["config_rx"].content_sha256 is not None:
         b.fail("CONFIG_CYCLE", "config_rx must be the owned directory with null content hash")
     if recipe['project_root']['kind'] == 'NEW_DIRECTORY':
@@ -903,7 +934,7 @@ class _Configuration:
             profile = _validate_documents(documents, recipe=self.recipe, prefix=self.intent.prefix,
                 name=self.intent.service_name, files=self.intent.files, argv=self.intent.argv,
                 root=root, final=True, trusted_payload=trusted_raw,
-                prepared_launch_expected=prepared_launch_expected)
+                prepared_launch_expected=prepared_launch_expected, prepared_launch=self.intent.prepared_launch)
             provider = documents[CONFIG_PATHS[1]]
             host = profile.host_resource_profile
             index = _typed_stop_grant(self.recipe, provider, host.project_id)
@@ -921,7 +952,7 @@ class _Configuration:
         else:
             _validate_documents(documents, recipe=self.recipe, prefix=self.intent.prefix, name=self.intent.service_name,
                 files=self.intent.files, argv=self.intent.argv, root=root, final=True,
-                prepared_launch_expected=prepared_launch_expected)
+                prepared_launch_expected=prepared_launch_expected, prepared_launch=self.intent.prepared_launch)
             frozen = tuple((p, b.canonical(documents[p])) for p in CONFIG_PATHS)
         if any(not 0 < len(raw) <= b.MAX_PLAN for _, raw in frozen):
             b.fail("CONFIG_BYTES", "final configuration bytes exceed bound")

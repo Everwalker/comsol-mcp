@@ -1116,7 +1116,15 @@ class CtypesWindowsPolicyApi:
             _fail("T037_NATIVE_SCM_ABI_INVALID", f"{label} size query was unexpected", winerror=int(error))
         buffer = C.create_string_buffer(needed.value)
         returned = DWORD(0)
-        if not call(buffer, needed.value, C.byref(returned)) or returned.value != needed.value:
+        # lpBytesNeeded is a failure-only output: if the queried data shrinks
+        # between the insufficient-buffer query and this successful call, the
+        # success may legitimately report fewer bytes than were requested.
+        # Only a zero or beyond-owned-extent claim is refused here, with the
+        # same returned-range gate used by _service_security; truncation below
+        # the expected structure is refused by the QUERY_SERVICE_CONFIGW and
+        # SERVICE_SID_INFO size guards in observe_service instead of being
+        # mislabeled through a stale ERROR_MORE_DATA reading in _winerr.
+        if not call(buffer, needed.value, C.byref(returned)) or not 0 < returned.value <= needed.value:
             self._winerr(label)
         return buffer, int(returned.value)
 
@@ -1225,6 +1233,15 @@ class CtypesWindowsPolicyApi:
                 sid_mode = "RESTRICTED"
             status = SERVICE_STATUS_PROCESS()
             returned = DWORD(0)
+            # QueryServiceStatusEx takes its InfoLevel by value and its cbSize
+            # from this structure's layout, so neither may drift silently: the
+            # documented pairing is InfoLevel 0 with a 36-byte
+            # SERVICE_STATUS_PROCESS.  Anything else is refused before the call.
+            if (type(self.SC_STATUS_PROCESS_INFO) is not int
+                    or self.SC_STATUS_PROCESS_INFO != 0
+                    or C.sizeof(status) != 36):
+                _fail("T037_NATIVE_SCM_ABI_INVALID",
+                      "QueryServiceStatusEx InfoLevel/SERVICE_STATUS_PROCESS ABI is unsupported")
             if not self._advapi.QueryServiceStatusEx(service, self.SC_STATUS_PROCESS_INFO,
                     C.byref(status), C.sizeof(status), C.byref(returned)):
                 self._winerr("QueryServiceStatusEx")
@@ -1487,7 +1504,10 @@ class CtypesWindowsPolicyApi:
             "flags": int(filter_row.flags),
             "filter_id": int(filter_row.filterId),
             "action_type": action_type,
-            "action_callout_key": self._guid(filter_row.calloutKey) if callout else None,
+            # FWPM_FILTER0 does not flatten FWPM_ACTION0 into _anonymous_, so the
+            # callout GUID lives in the FWPM_ACTION0 union reached through .action.
+            "action_callout_key": self._guid(filter_row.action.calloutKey)
+                                    if callout else None,
             "context": ("provider-context:" + str(self._guid(filter_row.providerContextKey))
                         if int(filter_row.flags) & self.FWP_FILTER_FLAG_HAS_PROVIDER_CONTEXT
                         else {"raw_context": int(filter_row.rawContext)}),

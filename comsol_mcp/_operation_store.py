@@ -1261,7 +1261,7 @@ class OperationStore:
                     sequence = baseline.get("mutation_sequence")
                     if (not isinstance(sequence, dict)
                             or set(sequence) != {"schema", "phase", "plan_sha256", "steps"}
-                            or sequence.get("schema") not in {"comsol-mcp.host-control-mutation-sequence/2", "comsol-mcp.host-control-mutation-sequence/3", "comsol-mcp.host-control-mutation-sequence/4", "comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6"}
+                            or sequence.get("schema") not in {"comsol-mcp.host-control-mutation-sequence/2", "comsol-mcp.host-control-mutation-sequence/3", "comsol-mcp.host-control-mutation-sequence/4", "comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6", "comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8"}
                             or sequence.get("phase") != row["phase"]
                             or sequence.get("plan_sha256") != row["plan_sha256"]
                             or not isinstance(sequence.get("steps"), list)
@@ -1280,6 +1280,12 @@ class OperationStore:
                     if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/6":
                         from ._windows_appcontainer import validate_restore_journal_leaf
                         validate_restore_journal_leaf(baseline, dict(row))
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/7":
+                        from ._windows_loopback_exemption import validate_journal_leaf as validate_loopback_leaf
+                        validate_loopback_leaf(baseline, dict(row))
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/8":
+                        from ._windows_loopback_exemption import validate_restore_journal_leaf
+                        validate_restore_journal_leaf(baseline, dict(row))
                     step_fields = {"step_index", "action_id", "resource_kind", "resource_key",
                                    "identity_sha256", "dependency_sha256", "expected_resource_sha256"}
                     expected_phase = str(row["phase"])
@@ -1291,7 +1297,7 @@ class OperationStore:
                         if (not isinstance(step, dict) or set(step) != step_fields
                                 or step.get("step_index") != index or type(step.get("step_index")) is not int
                                 or not isinstance(step.get("action_id"), str) or not step["action_id"]
-                                or step.get("resource_kind") not in ({"appcontainer_profile"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6"} else {"windows_service"} if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/4" else {"wfp_provider", "wfp_sublayer", "wfp_filter"})
+                                or step.get("resource_kind") not in ({"appcontainer_profile"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6"} else {"windows_service"} if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/4" else {"windows_loopback_exemption"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8"} else {"wfp_provider", "wfp_sublayer", "wfp_filter"})
                                 or not isinstance(step.get("resource_key"), str) or not step["resource_key"]
                                 or any(not isinstance(step.get(key), str)
                                        or re.fullmatch(r"[0-9a-f]{64}", step[key]) is None
@@ -1331,6 +1337,10 @@ class OperationStore:
                         allowed_orders = [["appcontainer_profile"]] if expected_phase == "APPLY" else []
                     if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/6":
                         allowed_orders = [["appcontainer_profile"]] if expected_phase == "RESTORE" else []
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/7":
+                        allowed_orders = [["windows_loopback_exemption"]] if expected_phase == "APPLY" else []
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/8":
+                        allowed_orders = [["windows_loopback_exemption"]] if expected_phase == "RESTORE" else []
                     if step_kinds not in allowed_orders:
                         raise ResourcePolicyError("HOST_CONTROL_JOURNAL_CORRUPT",
                                                   "V2 plan must use the exact provider/sublayer/filter dependency order")

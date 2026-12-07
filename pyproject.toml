@@ -54,6 +54,7 @@ include = ["comsol_mcp*"]
 [tool.pytest.ini_options]
 markers = [
   "comsol_server: requires a live COMSOL Multiphysics Server",
+  "integration: runs a composed offline MCP/control-daemon path end to end, no live COMSOL Server",
 ]
 addopts = "-m 'not comsol_server'"
 testpaths = ["tests"]

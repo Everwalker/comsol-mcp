@@ -4,6 +4,7 @@ import ctypes as C
 import hashlib
 import json
 import struct
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -847,3 +848,60 @@ def test_scm_broker_uses_launcher_without_claiming_child_appcontainer_or_job_pro
     bad=native.WindowsNativePolicyAdapter(api=_FakeApi(service=wrong)).observe(
         _profile(),current_host_fingerprint=FP,process_observer=_FakeProcessObserver([row,row]))
     assert 'SCM_BINARY_IMAGE_OR_ARGV_MISMATCH' in bad.reasons
+
+
+CALLOUT = "{50000000-0000-0000-0000-000000000005}"
+
+
+def _guid_struct(text: str) -> native.GUID:
+    return native.GUID.from_buffer_copy(uuid.UUID(text.strip("{}")).bytes_le)
+
+
+def _native_filter_row(action_type: int) -> native.FWPM_FILTER0:
+    """One actual FWPM_FILTER0 exactly as FwpmFilterEnum0 hands it to the reader."""
+    row = native.FWPM_FILTER0()
+    row.filterKey = _guid_struct(FILTER)
+    row.layerKey = _guid_struct(LAYER)
+    row.subLayerKey = _guid_struct(SUBLAYER)
+    row.flags = 0
+    row.filterId = 100
+    row.rawContext = 7
+    row.action.type = action_type
+    row.action.calloutKey = _guid_struct(CALLOUT)
+    return row
+
+
+def _decoded_filter_row(filter_row: native.FWPM_FILTER0, monkeypatch) -> dict:
+    monkeypatch.setattr(native.CtypesWindowsPolicyApi, "_wfp_security_sha",
+                        lambda _self, _engine, _kind, _key: "3" * 64)
+    api = object.__new__(native.CtypesWindowsPolicyApi)
+    return native.CtypesWindowsPolicyApi._filter_row(api, None, filter_row)
+
+
+@pytest.mark.parametrize("action_type",
+                         sorted(native.CtypesWindowsPolicyApi.FWP_ACTION_CALLOUT_TYPES),
+                         ids=["unknown", "terminating", "inspection"])
+def test_native_filter_row_reads_callout_guid_from_the_nested_action_union(monkeypatch, action_type):
+    """FWPM_FILTER0 keeps FWPM_ACTION0 nested, so calloutKey is only reachable via .action."""
+    row = _native_filter_row(action_type)
+    assert isinstance(row, native.FWPM_FILTER0)
+    assert isinstance(row.action, native.FWPM_ACTION0)
+    assert "action" not in native.FWPM_FILTER0._anonymous_
+    assert row.action.type == action_type in native.CtypesWindowsPolicyApi.FWP_ACTION_CALLOUT_TYPES
+    decoded = _decoded_filter_row(row, monkeypatch)
+    assert decoded["action_type"] == action_type
+    assert decoded["action_callout_key"] == CALLOUT
+    assert decoded["filter_key"] == FILTER
+    assert decoded["layer_key"] == LAYER
+    assert decoded["sublayer_key"] == SUBLAYER
+    assert decoded["provider_key"] is None
+    assert decoded["conditions"] == []
+    assert decoded["context"] == {"raw_context": 7}
+    assert decoded["has_provider_context"] is False
+
+
+def test_native_filter_row_keeps_a_populated_callout_union_unused_for_permit_action(monkeypatch):
+    row = _native_filter_row(native.CtypesWindowsPolicyApi.FWP_ACTION_PERMIT)
+    decoded = _decoded_filter_row(row, monkeypatch)
+    assert decoded["action_type"] == native.CtypesWindowsPolicyApi.FWP_ACTION_PERMIT
+    assert decoded["action_callout_key"] is None

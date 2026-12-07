@@ -8,9 +8,12 @@ import ast
 import functools
 import importlib.util
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -202,25 +205,73 @@ def test_plan_declares_the_operations_each_static_gate_probes():
     assert license_ops["static_license_ops_availability"] == ("runtime.license_inspect", "runtime.capabilities")
 
 
+# The driver gives every run a private home for its control token, control-daemon state and
+# docs index.  Its default is derived from the run-dir *name* only
+# (ROOT/.g3-private/phase4-acceptance/<run-dir name>/<label>/mcp-home), so this case always
+# reused the same repository-level home: the daemon the previous run orphaned was still
+# registered there, so the next run attached to that previous run's control plane instead of
+# starting its own, and a daemon left wedged in that home stalls the run behind it.  The
+# driver's own teardown (tools/phase4_run_mcp.py:2521-2548) does name that daemon, but it
+# reaches for ``signal.SIGKILL`` in a module that never imports ``signal``; the NameError is
+# swallowed by the surrounding ``except Exception``, so the daemon is orphaned
+# deterministically.  Binding the home under ``tmp_path`` keeps it per-run, and the reap below
+# owns whatever the run left behind.
+OFFLINE_PRIVATE_HOME = "offline-mcp-home"
+
+
+def _reap_run_control_daemon(private_home: Path) -> None:
+    """SIGTERM the control daemon this run's private home recorded, and wait for it to exit.
+
+    The recorded pid is signalled only while it still matches the recorded process start
+    epoch, so a recycled pid is never touched.  Imported lazily: this module's static tests
+    must stay collectable without the optional MCP SDK installed.
+    """
+    endpoint = private_home / "control-private" / "control.json"
+    if not endpoint.is_file():
+        return
+    recorded = json.loads(endpoint.read_text(encoding="utf-8"))
+    pid, epoch = recorded.get("pid"), recorded.get("process_start_epoch_ms")
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return
+    from comsol_mcp._control_client import _alive
+    if not _alive(pid, epoch):
+        return
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 15.0
+    while _alive(pid, epoch) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid, epoch), f"the run-owned control daemon {pid} survived SIGTERM"
+
+
 @pytest.mark.integration
 def test_phase4_offline_protocol_case_produces_evidence(tmp_path):
     """One bounded offline case against the real MCP stdio entrypoint (no COMSOL Server)."""
     run_dir = tmp_path / "offline"
+    private_home = tmp_path / OFFLINE_PRIVATE_HOME
     reply = subprocess.run(
-        [sys.executable, str(DRIVER), "--only", "GUARD_T038", "--run-dir", str(run_dir)],
+        [sys.executable, str(DRIVER), "--only", "GUARD_T038", "--run-dir", str(run_dir),
+         "--private-home", str(private_home)],
         cwd=ROOT, capture_output=True, text=True, timeout=900,
     )
-    assert reply.returncode in {0, 3, 4}, reply.stdout + reply.stderr
-    index = json.loads((run_dir / "index.json").read_text(encoding="utf-8"))
-    assert [case["case_id"] for case in index["cases"]] == ["GUARD_T038"]
-    case = index["cases"][0]
-    assert case["case_id"] == "GUARD_T038"
-    assert case["status"] in {"PASS", "BLOCKED", "NOT_RUN"}
-    assert case["subcases"], "the protocol guard recorded no subcase"
-    for artifact in ("environment.json", "transcript.json", "summary.md", "SHA256SUMS"):
-        assert (run_dir / artifact).is_file(), artifact
-    for artifact in ("environment.json", "requests.json", "results.json", "assertions.json"):
-        assert (run_dir / "cases" / "GUARD_T038" / artifact).is_file(), artifact
-    # The evidence tree must not leak the caller's absolute home path.
-    for path in run_dir.rglob("*.json"):
-        assert str(Path.home()) not in path.read_text(encoding="utf-8"), path
+    try:
+        assert reply.returncode in {0, 3, 4}, reply.stdout + reply.stderr
+        index = json.loads((run_dir / "index.json").read_text(encoding="utf-8"))
+        assert [case["case_id"] for case in index["cases"]] == ["GUARD_T038"]
+        case = index["cases"][0]
+        assert case["case_id"] == "GUARD_T038"
+        assert case["status"] in {"PASS", "BLOCKED", "NOT_RUN"}
+        assert case["subcases"], "the protocol guard recorded no subcase"
+        for artifact in ("environment.json", "transcript.json", "summary.md", "SHA256SUMS"):
+            assert (run_dir / artifact).is_file(), artifact
+        for artifact in ("environment.json", "requests.json", "results.json", "assertions.json"):
+            assert (run_dir / "cases" / "GUARD_T038" / artifact).is_file(), artifact
+        # The run must have bound the per-run home handed to it, not the shared
+        # repository-level default it used to fall back on.
+        assertions = json.loads((run_dir / "cases" / "GUARD_T038"
+                                 / "assertions.json").read_text(encoding="utf-8"))
+        assert assertions["case"]["assertions"]["initialize"]["caller_owned_private_home"] is True
+        # The evidence tree must not leak the caller's absolute home path.
+        for path in run_dir.rglob("*.json"):
+            assert str(Path.home()) not in path.read_text(encoding="utf-8"), path
+    finally:
+        _reap_run_control_daemon(private_home)

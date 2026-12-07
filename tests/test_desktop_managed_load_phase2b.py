@@ -7,6 +7,7 @@ import threading
 import time
 import os
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import pytest
 
@@ -109,15 +110,19 @@ class Harness:
         self.root = root.resolve()
         self.adapter = FixtureDesktopAdapter()
         default = ExecutionService(SessionLedger("default", "server-default", permissions={"inspect", "host_control"}), self, project_root=self.root)
-        self.daemon = ControlDaemon(root / "daemon", service=default, desktop_adapter=self.adapter)
+        # Positive migration fixtures opt in at daemon startup as well as in
+        # the target session ledger; the host ceiling is an independent gate.
+        with patch.dict(os.environ, {"COMSOL_MCP_HOST_CONTROL": "1"}):
+            self.daemon = ControlDaemon(root / "daemon", service=default, desktop_adapter=self.adapter)
         self.adapter.store = self.daemon.store
         self.adapter.models["WINDOW:1"] = DesktopModelObservation(
             "STANDALONE", standalone_model_id="standalone-1", fingerprint="source-fingerprint", dirty=True)
         self.worker = SoftwareWorker()
         self.service = ExecutionService(SessionLedger("target", "server-b", permissions={"inspect", "project_write", "host_control"}),
                                         self.worker, project_root=self.root)
-        self.backend = ManagedBackend(root / "target", self.daemon.store, service=self.service,
-                                      worker=self.worker, project_root=self.root)
+        with patch.dict(os.environ, {"COMSOL_MCP_HOST_CONTROL": "1"}):
+            self.backend = ManagedBackend(root / "target", self.daemon.store, service=self.service,
+                                          worker=self.worker, project_root=self.root)
         self.backend.worker_identity = {"runtime_id": "fixture", "worker_instance_id": "worker-b", "connection_epoch": 1,
                                         "server_instance_id": "server-b", "server_ownership": "shared",
                                         "observed_peer": {"address": "127.0.0.1", "port": 2040}}
@@ -543,7 +548,14 @@ def test_same_key_replay_checks_current_readiness_without_rpc(harness, monkeypat
         harness.daemon.store.update_job(job["job_id"], "SUCCEEDED", {"desktop_copy_load": None})
     trace = list(harness.worker.trace)
     replay = harness.migrate()
-    assert not replay["success"] and replay["data"]["parent_persisted_status"] == "SUCCEEDED"
+    assert not replay["success"]
+    if bad in {"retired_context", "missing_context"}:
+        # A replay must establish current session authority before disclosing
+        # the stored result or its readiness diagnostics.
+        assert replay["error"]["code"] == "PERMISSION_REQUIRED"
+        assert "parent_persisted_status" not in replay["data"]
+    else:
+        assert replay["data"]["parent_persisted_status"] == "SUCCEEDED"
     assert harness.daemon.store.get_operation(job["operation_id"])["status"] == "SUCCEEDED"
     assert harness.worker.trace == trace
 

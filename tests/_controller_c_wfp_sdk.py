@@ -174,7 +174,7 @@ class CatalogSdk:
         if buffer is None:return 0
         assert capacity==4;C.cast(buffer,C.POINTER(n.DWORD))[0]=3;return 1
     def QueryServiceStatusEx(self,service,kind,out,size,used):
-        assert size==36
+        assert kind==0;assert size==36
         row=C.cast(out,C.POINTER(n.DWORD));row[0]=16;row[1]=4;row[7]=os.getpid()
         C.cast(used,C.POINTER(n.DWORD))[0]=36;return 1
     def QueryServiceObjectSecurity(self,service,flags,buffer,capacity,used):

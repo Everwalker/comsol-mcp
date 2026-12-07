@@ -305,3 +305,47 @@ def test_exception_text_failure_retains_same_original_children(original_graph,mo
         for child in children:
             if child.poll() is None:child.terminate();child.wait(5)
         thread.join(3)
+
+
+def test_monitor_survives_repeated_wall_clock_failures_and_publishes_unknown(tmp_path, monkeypatch):
+    """A wall-clock fault must leave comsol-cached-control alive and health UNKNOWN."""
+    class CountingHealthWorker:
+        """Minimal Worker stand-in recording every monitor health RPC."""
+
+        def __init__(self):
+            self.calls = 0
+
+        def health(self, *, timeout_s):
+            self.calls += 1
+            return {"connected": True, "generation": 1}
+
+    (tmp_path / "project").mkdir()
+    worker = CountingHealthWorker()
+    daemon = ControlDaemon(tmp_path / "control", project_root=tmp_path / "project", worker=worker)
+    unhandled = []
+    monkeypatch.setattr(threading, "excepthook",
+                        lambda report: unhandled.append((report.thread, report.exc_type, report.exc_value)))
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not isinstance(daemon.worker_health.get("observed_at"), float):
+            time.sleep(.05)
+        assert isinstance(daemon.worker_health.get("observed_at"), float), \
+            "monitor never produced one clock-stamped health observation"
+
+        def broken_clock():
+            raise OSError('wall clock unavailable')
+
+        monkeypatch.setattr(time, "time", broken_clock)
+        attempts_before_fault = worker.calls
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and worker.calls < attempts_before_fault + 2:
+            time.sleep(.05)
+        assert worker.calls >= attempts_before_fault + 2, \
+            "monitor stopped observing Worker health after the first clock failure"
+        assert daemon.monitor.is_alive()
+        assert daemon.worker_health == {"status": "UNKNOWN", "observed_at": None}
+        assert not [row for row in unhandled if row[0] is daemon.monitor]
+    finally:
+        monkeypatch.undo()
+        daemon.close()
+    assert not daemon.monitor.is_alive()

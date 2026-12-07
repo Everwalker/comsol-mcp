@@ -27,7 +27,9 @@ from _coverage_route_index import (  # noqa: E402
     stdio_tool_names, string_constant_index, symbol_spans,
 )
 
-CANDIDATE = "6644db82b0d06fe9a30c5849f65cd9cd9dde95f2"
+# Default tracks the candidate pinned by the committed ledgers as of the 26fbae2a
+# rebind.  After any freeze rebind, pass the new candidate explicitly.
+CANDIDATE = "740bff92590f1489c975cf2be1667c5818bd427d"
 
 CATALOG_PATH = "comsol_mcp/data/g2/02_ACTION_CATALOG.json"
 COVERAGE_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE.json"

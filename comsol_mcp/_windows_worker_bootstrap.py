@@ -21,8 +21,8 @@ RECIPE_SCHEMA = "comsol-mcp.windows-prepared-launch-recipe/1"
 MANIFEST_SCHEMA = "comsol-mcp.windows-prepared-launch-manifest/1"
 MANIFEST_REFERENCE_SCHEMA = "comsol-mcp.windows-prepared-launch-manifest-reference/1"
 WORKER_SOURCE = "python312/tools/Lib/site-packages/comsol_mcp/worker_java/PersistentComsolWorker.java"
-WORKER_SOURCE_SIZE = 201581
-WORKER_SOURCE_SHA256 = "ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e"
+WORKER_SOURCE_SIZE = 212911
+WORKER_SOURCE_SHA256 = "40b9947f9e04b528d635148d7e447e34196a9fc4e4c224fef007bf7f69a34a94"
 COMPILER = "jdk11/bin/javac.exe"
 JAVA = "jdk11/bin/java.exe"
 VENDOR_PREFIX = "prepared/vendor/"
@@ -583,20 +583,29 @@ def load_protected_manifest(raw: bytes, *, path: str, profile_sha256: str,
         raise ValueError("prepared compiler environment is not closed")
     windows_root = _manifest_absolute(env["SystemRoot"])
     system_root = ntpath.join(windows_root, "System32")
-    expected_env = {"SystemRoot": windows_root, "WINDIR": windows_root,
-        "SystemDrive": ntpath.splitdrive(windows_root)[0],
-        "PATH": ";".join((ntpath.join(prefix, "jdk11", "bin"),
-            ntpath.join(prefix, "prepared", "vendor", *ntpath.dirname(server_image).split("/")[-2:]),
-            system_root, windows_root)),
-        "JAVA_HOME": ntpath.join(prefix, "jdk11"),
-        "TEMP": ntpath.join(prefix, *COMPILER_TEMP.split("/")),
-        "TMP": ntpath.join(prefix, *COMPILER_TEMP.split("/"))}
+    jdk_bin = ntpath.join(prefix, "jdk11", "bin")
     # The Server executable's directory is the exact ordered vendor PATH source.
-    expected_env["PATH"] = ";".join((ntpath.join(prefix, "jdk11", "bin"),
-        ntpath.dirname(ntpath.join(prefix, *server_image.split("/"))), system_root, windows_root))
+    vendor_bin = ntpath.dirname(ntpath.join(prefix, *server_image.split("/")))
+    # GetSystemWindowsDirectoryW and GetSystemDirectoryW can report the same OS
+    # roots with differing directory case (for example C:\Windows\System32 under
+    # C:\WINDOWS), so the PATH System32 and Windows-directory entries are matched
+    # case-insensitively. SystemRoot/WINDIR stay exact to the recorded value, and
+    # every other bound plus the recorded environment digest remain exact.
+    path_segments = env["PATH"].split(";") if type(env["PATH"]) is str else []
+    environment_matches = (
+        env["SystemRoot"] == windows_root and env["WINDIR"] == windows_root
+        and env["SystemDrive"] == ntpath.splitdrive(windows_root)[0]
+        and env["JAVA_HOME"] == ntpath.join(prefix, "jdk11")
+        and env["TEMP"] == ntpath.join(prefix, *COMPILER_TEMP.split("/"))
+        and env["TMP"] == ntpath.join(prefix, *COMPILER_TEMP.split("/"))
+        and len(path_segments) == 4
+        and path_segments[0] == jdk_bin and path_segments[1] == vendor_bin
+        and ntpath.normcase(path_segments[2]) == ntpath.normcase(system_root)
+        and ntpath.normcase(path_segments[3]) == ntpath.normcase(windows_root))
     if (compiler["executable"] != expected_argv[0] or compiler["argv"] != expected_argv
             or compiler["cwd"] != ntpath.join(prefix, *INSTALLER_CWD.split("/"))
-            or env != expected_env or compiler["argv_sha256"] != hashlib.sha256(b.canonical(expected_argv)).hexdigest()
+            or not environment_matches
+            or compiler["argv_sha256"] != hashlib.sha256(b.canonical(expected_argv)).hexdigest()
             or compiler["environment_sha256"] != hashlib.sha256(b.canonical(env)).hexdigest()
             or compiler["worker_source_sha256"] != WORKER_SOURCE_SHA256
             or compiler["ordered_classpath_sha256"] != hashlib.sha256(b.canonical(cp_rows)).hexdigest()

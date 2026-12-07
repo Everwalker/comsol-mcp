@@ -921,11 +921,12 @@ class TestWorkerAllowListReality:
 
     @staticmethod
     def _worker_methods() -> set[str]:
-        source = open(
+        with open(
             os.path.join(os.path.dirname(__file__), "..", "comsol_mcp", "worker_java",
                          "PersistentComsolWorker.java"),
             encoding="utf-8",
-        ).read()
+        ) as stream:
+            source = stream.read()
         block = source.split("private static final Set<String> METHODS", 1)[1]
         block = block.split("private static final Set<String> MODEL_UTIL", 1)[0]
         return set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"', block))

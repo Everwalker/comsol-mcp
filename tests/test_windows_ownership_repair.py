@@ -60,6 +60,9 @@ def test_all_ancillary_production_cleanup_failures_preserve_same_created_child_h
         with pytest.raises(OwnedServerError):launcher.stop(error.handle)
         assert calls==before and process is api._retained_children[id(process)] and not process._closed
         assert api._native_owned_registry.unresolved()  # Unknown original primary close still fences cleanup.
+        # Only release the test-owned log stream after observing the retained
+        # fake native child and its unresolved owner.
+        error.handle.log_handle.close()
         return
     stopped=launcher.stop(error.handle)
     assert stopped['exit_confirmed'] and process._closed

@@ -29,6 +29,8 @@ from typing import Any, Callable, Mapping, Sequence
 from ._execution_contract import ExecutionContractError
 from ._windows_sid import is_canonical_sid
 
+_NATIVE_WINDOWS = sys.platform == "win32"
+
 PROFILE_SCHEMA = "comsol-mcp.windows-t037-profile/1"
 PROFILE_SCHEMA_V2 = "comsol-mcp.windows-t037-profile/2"
 PROFILE_SCHEMA_V3 = "comsol-mcp.windows-t037-profile/3"
@@ -457,7 +459,8 @@ def load_trusted_profile(path: str | os.PathLike[str], *,
                     or not ntpath.isabs(os.fspath(manifest_path))):
                 _refuse(ERROR_PROFILE_INVALID, "prepared manifest path is not canonical")
             try:
-                raw_manifest = read_private_bootstrap(manifest_path)
+                raw_manifest = read_private_bootstrap(manifest_path,
+                    allowed_readonly_sid=profile.service_sid)
                 launch = load_protected_manifest(raw_manifest, path=os.fspath(manifest_path),
                     profile_sha256=profile.source_sha256,
                     server_image_sha256=profile.server_image_sha256,
@@ -1578,7 +1581,7 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
         "_original_times", "_original_profile", "_original_factory", "_original_job",
         "_original_role", "_parent_binding", "_image_api", "_image_entry", "_image_binding", "_outputs", "_owner",
         "_creation_parameters", "_creation_parameter_digests", "_connected_b_observer", "_launch_inputs", "_birth_preparation",
-        "_resume_attempt"})
+        "_resume_attempt", "_desktop_owner", "_creation_flags_pin"})
 
     def __setattr__(self, name, value):
         if name in self._FIXED and hasattr(self, name):
@@ -1587,7 +1590,7 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
 
     def __init__(self, api, process_info, args, job, *, profile, role, session_factory,
                  parent, image_api, image_entry, call_storage, create_arguments,
-                 launch_inputs=None, birth_preparation=None, seal):
+                 launch_inputs=None, birth_preparation=None, desktop=None, seal):
         if seal is not _NATIVE_SUSPENDED_CHILD_SEAL:
             _refuse(ERROR_POLICY_UNVERIFIED, "retained child requires native call storage")
         from ._windows_owned_resources import registry_for, handle_closer
@@ -1603,6 +1606,7 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
         self._original_job, self._original_role = job, role
         self._launch_inputs = launch_inputs
         self._birth_preparation = birth_preparation
+        self._desktop_owner = desktop
         if getattr(profile, "prepared_launch", None) is not None and (launch_inputs is None
                 or launch_inputs.factory is not session_factory or launch_inputs.profile is not profile
                 or launch_inputs.role != role):
@@ -1629,6 +1633,9 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
         self._ownership_lock = __import__('threading').RLock()
         self._launch_profile_sha256, self._launch_role, self._resume_epoch = profile.sha256, role, 0
         self._creation_parameters = (create_arguments[1], tuple(args), call_storage[2].value)
+        if type(create_arguments[6]) is not int:
+            _refuse(ERROR_POLICY_UNVERIFIED, "original CreateProcess creation flags must be an exact integer")
+        self._creation_flags_pin = create_arguments[6]
         from types import MappingProxyType
         self._creation_parameter_digests = MappingProxyType({
             "classification": "ACTUAL_CREATEPROCESS_PARAMETERS_NOT_REMOTE_READBACK",
@@ -1640,6 +1647,12 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
         if not hasattr(api, "_retained_children"):
             api._retained_children = {}
         api._retained_children[id(self)] = self  # Before any possibly effective SDK call.
+        if desktop is not None:
+            # The private station/desktop survives exactly until this child's
+            # confirmed-exit close_owned settles it; the bind runs only after
+            # retained-children registration so construction failures leave a
+            # simple unbound owner for the launch cleanup path.
+            desktop.bind_child(self)
 
     def _check_original(self, *, allow_unknown=False):
         from ._windows_owned_resources import registry_for
@@ -1681,6 +1694,25 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
                 or adapter is not self._image_api or image.closer is not closer
                 or image.handle != handle or image.value != value or image.mode != mode or image.label != label):
             _refuse("NATIVE_CHILD_OWNER_UNKNOWN", "original pinned image acquisition changed")
+        desktop = self._desktop_owner
+        if desktop is not None and (desktop._child is not self or desktop.api is not self._api
+                or desktop.state not in {"BOUND", "SETTLED"}):
+            _refuse("NATIVE_CHILD_OWNER_UNKNOWN", "original private desktop ownership binding changed")
+        if desktop is not None:
+            # The pinned 'station\\desktop' text, the STARTUPINFOEX field and the
+            # lpStartupInfo pointer actually handed to CreateProcessAsUserW are
+            # part of this child's original storage.  This runs before every
+            # original CreateProcess dispatch, later native check and Resume, so
+            # the storage cannot drift into a different desktop undetected.
+            from ._windows_t037_desktop import pinned_lp_desktop_drift
+            drift = pinned_lp_desktop_drift(self._api, self, desktop)
+            if drift is not None:
+                _refuse("NATIVE_CHILD_OWNER_UNKNOWN", "original pinned lpDesktop storage changed: " + drift)
+        if (type(self._create_arguments[6]) is not int
+                or self._create_arguments[6] != self._creation_flags_pin
+                or self._creation_flags_pin & (self._api.CREATE_NEW_CONSOLE | self._api.CREATE_NO_WINDOW)):
+            _refuse("NATIVE_CHILD_OWNER_UNKNOWN",
+                    "original CreateProcess creation flags changed or contain a forbidden console flag")
         for name, (entry, closer, value, label) in self._entry_bindings.items():
             if getattr(self, "_" + name + "_entry") is not entry:
                 _refuse("NATIVE_CHILD_OWNER_UNKNOWN", "original child acquisition entry was replaced")
@@ -1703,6 +1735,9 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
     def create_original(self):
         if self._birth_preparation is not None:
             self._birth_preparation.require_child(self)
+        # _check_original already seals the pinned lpDesktop text, its
+        # STARTUPINFOEX field and the lpStartupInfo pointer that is about to be
+        # handed to CreateProcessAsUserW, so no dispatch can bypass them.
         self._check_original()
         if self._call_entered or self._closed:
             _refuse("NATIVE_CHILD_CREATION_UNKNOWN", "original CreateProcess call cannot be repeated")
@@ -1934,6 +1969,12 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
                 self._release_entry(self._thread_entry)
                 self._thread_handle = None
             self._release_entry(self._process_entry)
+            if self._desktop_owner is not None:
+                # Exit is confirmed and both child handles are released, so the
+                # private desktop may go: CloseDesktop then CloseWindowStation,
+                # each exactly once; an unconfirmed release fences the entries
+                # UNKNOWN and leaves this close incomplete instead of silent.
+                self._desktop_owner.settle_owned()
             try:
                 getattr(self._api, "_g2_session_launch_owners", {}).pop(id(self), None)
                 getattr(self._api, "_retained_children", {}).pop(id(self), None)
@@ -1975,6 +2016,8 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
     CREATE_NEW_PROCESS_GROUP = 0x00000200
     EXTENDED_STARTUPINFO_PRESENT = 0x00080000
     CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    CREATE_NEW_CONSOLE = 0x00000010
+    CREATE_NO_WINDOW = 0x08000000
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY = 0x0002000E
@@ -2041,6 +2084,10 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             C.c_void_p, C.c_void_p, W.BOOL, W.DWORD, C.c_void_p, W.LPCWSTR,
             C.c_void_p, C.c_void_p]
         self.a.CreateProcessAsUserW.restype = W.BOOL
+        # A native launch api must own the full private-desktop export set or
+        # it cannot be constructed at all; see _windows_t037_desktop.
+        from ._windows_t037_desktop import bind_user32_desktop_exports
+        bind_user32_desktop_exports(self)
 
     def system_roots(self):
         """Use one bounded call per shared-root reader; never ambient environment."""
@@ -2225,6 +2272,8 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
         require_no_preparation(self)
         from ._windows_job_limits import require_configured_job
         require_configured_job(self, job, profile)
+        if _NATIVE_WINDOWS and getattr(self, "u", None) is None:
+            _refuse(ERROR_POLICY_UNVERIFIED, "Windows AppContainer launch requires the private desktop API")
         if session_factory is not None and (
                 type(session_factory) is not T037SessionProcessFactory
                 or session_factory._api is not self or session_factory.profile is not profile
@@ -2268,6 +2317,9 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
         flags_option = options.get("creationflags", 0)
         if type(flags_option) is not int or flags_option & ~self.CREATE_NEW_PROCESS_GROUP:
             _refuse(ERROR_UNSUPPORTED, "T037 launch creation flags are outside its reviewed subset")
+        if type(flags_option) is int and flags_option & (self.CREATE_NEW_CONSOLE | self.CREATE_NO_WINDOW):
+            _refuse(ERROR_UNSUPPORTED,
+                    "T037 launch forbids CREATE_NEW_CONSOLE/CREATE_NO_WINDOW with a pinned private desktop")
         executable = options.get("executable") or command[0]
         if not isinstance(executable, str) or not executable:
             _refuse(ERROR_PROFILE_INVALID, "T037 lpApplicationName is missing")
@@ -2292,6 +2344,7 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
         image_verified = False
         launch_release_failures = []
         success_owner = None
+        desktop_owner = None
 
         def resume_unknown_handoff(error, *, stage, entry=None, owner=None, pending=None):
             from ._windows_t037_resume import mark_original_resume_ownership_unknown
@@ -2379,6 +2432,15 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             own(self,attribute_pointer,self.k.DeleteProcThreadAttributeList,mode="VOID",label="attribute_list",
                 keepalive=(attr_storage,security_caps,handles_array))
 
+            # A native launch api always pins one private Session-0 window
+            # station/desktop for its child: the native constructor binds
+            # user32 or cannot exist, so only explicit software fixtures
+            # (no user32 leaf) keep the historical NULL-lpDesktop path.
+            desktop_owner = None
+            if getattr(self, "u", None) is not None:
+                from ._windows_t037_desktop import create_private_session0_desktop
+                desktop_owner = create_private_session0_desktop(self, profile)
+
             class STARTUPINFOW(C.Structure):
                 _fields_ = [("cb", W.DWORD), ("lpReserved", W.LPWSTR), ("lpDesktop", W.LPWSTR),
                     ("lpTitle", W.LPWSTR), ("dwX", W.DWORD), ("dwY", W.DWORD),
@@ -2399,6 +2461,8 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             startup.StartupInfo.hStdOutput = stdio_map["stdout"]
             startup.StartupInfo.hStdError = stdio_map["stderr"]
             startup.lpAttributeList = attribute_pointer
+            if desktop_owner is not None:
+                desktop_owner.apply_lp_desktop(startup)
             environment = self._environment_buffer(options.get("env"))
             cwd = options.get("cwd")
             if cwd is not None and (not isinstance(cwd, str) or not ntpath.isabs(cwd)
@@ -2409,6 +2473,8 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
                      | self.CREATE_UNICODE_ENVIRONMENT | flags_option)
             if options.get("start_new_session", False):
                 flags |= self.CREATE_NEW_PROCESS_GROUP
+            if flags & (self.CREATE_NEW_CONSOLE | self.CREATE_NO_WINDOW):
+                _refuse(ERROR_POLICY_UNVERIFIED, "composed T037 creation flags contain a forbidden console flag")
             process_info = PROCESS_INFORMATION()
             from ._windows_t037_child import pin_native_parent
             native_parent = pin_native_parent(self)
@@ -2419,11 +2485,11 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
                 session_factory=session_factory, parent=native_parent, image_api=image_api,
                 image_entry=image_entry,
                 call_storage=(process_info, startup, command_line, environment, primary_token,
-                              attr_storage, security_caps, handles_array, preparation),
+                              attr_storage, security_caps, handles_array, preparation, desktop_owner),
                 create_arguments=(primary_token, image_path, command_line, None, None, True, flags,
                     C.cast(environment, C.c_void_p) if environment is not None else None,
                     cwd, C.byref(startup), C.byref(process_info)),
-                launch_inputs=launch_inputs, birth_preparation=preparation,
+                launch_inputs=launch_inputs, birth_preparation=preparation, desktop=desktop_owner,
                 seal=_NATIVE_SUSPENDED_CHILD_SEAL)
             preparation.bind_child(retained_child)
             if session_factory is not None and profile.wrapper_schema == PROFILE_SCHEMA_V4:
@@ -2432,6 +2498,9 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             created = retained_child.create_original()
             process_handle, thread_handle = retained_child._handle, retained_child._thread_handle
             self._check(created, "CreateProcessAsUserW(STARTUPINFOEX/SecurityCapabilities)")
+            if desktop_owner is not None:
+                from ._windows_t037_desktop import require_pinned_lp_desktop
+                require_pinned_lp_desktop(self, retained_child, desktop_owner)
             require_configured_job(self, job, profile)
             self._check(self.k.AssignProcessToJobObject(job, process_handle), "AssignProcessToJobObject(shared session job)")
 
@@ -2624,9 +2693,19 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
                 # Keep exact original process/thread acquisitions under their one
                 # child owner. Ancillary scope cleanup cannot release a live child.
                 child_entries = (retained_child._process_entry, retained_child._thread_entry) if retained_child is not None else ()
+                # A handed-off private station/desktop is not exempted from the
+                # final registry ownership: it is released by the bound child's
+                # confirmed-exit close_owned. It may only skip this same-launch
+                # sweep while that child is still live/unknown, exactly like the
+                # child's own process/thread entries; the factory close still
+                # refuses while these entries stay unresolved.
+                desktop_handed_off = (desktop_owner is not None and desktop_owner.child_bound
+                                      and retained_child is not None and not retained_child._closed)
                 for entry in reversed(registry.unresolved()):
                     if (entry.seq > launch_scope.seq and entry.thread_id == launch_scope.thread_id
-                            and not any(entry is original for original in child_entries)):
+                            and not any(entry is original for original in child_entries)
+                            and not (desktop_handed_off and any(entry is handed
+                                      for handed in desktop_owner.native_entries()))):
                         try:
                             entry.release_owned(registry.owner)
                         except BaseException as error:
@@ -2639,6 +2718,12 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
                             release_failures.append((entry.label, error))
                 if native_parent is not None:
                     release("native_parent", native_parent.close)
+                if desktop_owner is not None and not desktop_handed_off:
+                    # Unbound-child launch failure: the same CloseDesktop then
+                    # CloseWindowStation order; an unconfirmed release stays in
+                    # _retained_launch_cleanup and blocks factory close like
+                    # other ancillary ownership that cannot be reconciled.
+                    release("private_desktop", desktop_owner.settle_owned)
                 if retained_child is not None and hasattr(retained_child, "_connected_b_observer"):
                     from ._windows_t037_b_observation import settle_original_child_b
                     release("connected_B", settle_original_child_b, retained_child, pending_error)

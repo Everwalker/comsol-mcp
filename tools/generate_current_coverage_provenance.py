@@ -14,6 +14,14 @@ an explicit list of current-generation files, and every ``comsol_mcp/**`` or
 rule means a regeneration cannot lose sight of a file the candidate touched,
 including files the commit adds.
 
+A third rule closes the multi-commit gap: the roster also carries every
+.py/.java source or test module present in the candidate tree itself, listed
+from git ls-tree by name and screened against the protected-name patterns
+before any blob or worktree file is touched. At a freeze candidate this
+guarantees zero missed source or test modules, including files that earlier
+waves committed and the candidate commit did not re-touch.  Non-module data
+files join the roster only through the second rule.
+
 This is a pure source view: it makes no route, execution, native, Windows, or
 acceptance claim, and it never changes an acceptance status.
 """
@@ -23,7 +31,9 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import os
 import pathlib
+import stat
 import subprocess
 import sys
 
@@ -93,6 +103,11 @@ GENERATED_LEDGER_PATHS = (
 #: changes them, so newly added product or test files are tracked automatically.
 CANDIDATE_DELTA_PREFIXES = ("comsol_mcp/", "tests/")
 
+#: Module suffixes the candidate-tree scan adds to the roster.  Fixtures, data
+#: files and archives join only when the candidate commit itself touched them, so
+#: the roster binds source/test modules instead of hashing every tree entry.
+CANDIDATE_TREE_SUFFIXES = (".py", ".java")
+
 
 def candidate_changed_paths(root: pathlib.Path, commit: str) -> list[str]:
     """Every ``comsol_mcp/**`` or ``tests/**`` path the candidate commit touched."""
@@ -108,6 +123,72 @@ def candidate_changed_paths(root: pathlib.Path, commit: str) -> list[str]:
     )
 
 
+
+def candidate_tree_paths(root: pathlib.Path, commit: str) -> list[str]:
+    """Every .py/.java source or test module under comsol_mcp/** or tests/**.
+
+    Names come from git ls-tree only, so no directory entry is listed or
+    statted from the worktree, and protected names are filtered by name
+    before any blob read happens.  Non-module data files are left to the
+    candidate-delta rule: they are not source and are not hashed here.
+    """
+
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), "ls-tree", "-r", "-z",
+         "--name-only", commit, "--", *CANDIDATE_DELTA_PREFIXES],
+        check=True, capture_output=True, text=True,
+    )
+    return sorted(
+        path for path in completed.stdout.split(chr(0))
+        if path and path.startswith(CANDIDATE_DELTA_PREFIXES)
+        and not is_protected(path) and path.endswith(CANDIDATE_TREE_SUFFIXES)
+    )
+
+
+def ledger_path_rejection(path: object) -> str:
+    """Return why a ledger-supplied path must never be opened, or "" when safe.
+
+    A prior ledger is data, not trusted input.  Before any blob read, worktree
+    stat or hash, the name must be a plain repo-relative path with no escape
+    component, and it must not match a protected-name pattern.
+    """
+
+    if not isinstance(path, str) or not path:
+        return "not_a_relative_path"
+    if path.startswith("/") or (len(path) > 1 and path[1] == ":"):
+        return "not_a_relative_path"
+    if chr(92) in path or path.split("/")[0].endswith(":"):
+        return "not_a_relative_path"
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return "path_escape"
+    if is_protected(path):
+        return "protected_name"
+    return ""
+
+
+def worktree_entry_state(root: pathlib.Path, relpath: str) -> str:
+    """Classify a worktree entry using lstat only, never following a symlink.
+
+    The relpath argument must already have passed ledger_path_rejection.
+    """
+
+    parts = relpath.split("/")
+    current = root
+    final = None
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            final = os.lstat(current)
+        except OSError:
+            return "MISSING"
+        if stat.S_ISLNK(final.st_mode):
+            return "SYMLINK"
+        if index < len(parts) - 1 and not stat.S_ISDIR(final.st_mode):
+            return "ANCESTOR_NOT_A_DIRECTORY"
+    return ("REGULAR" if final is not None and stat.S_ISREG(final.st_mode)
+            else "NOT_A_REGULAR_FILE")
+
+
 #: Contracts whose current hash must equal a value the frozen audit pinned.
 EXPECTED_CONTRACT_HASHES = {
     "docs/new_session_continuation_20261126/RELEASE_DOD.md":
@@ -118,8 +199,13 @@ EXPECTED_CONTRACT_HASHES = {
         "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
     CATALOG_PATH: "696a8f063c6603b08f3a90a19cb1e1a53f25f234b1f3255bc3abb462af39bb3d",
     COVERAGE_PATH: PINNED_CURRENT_COVERAGE_SHA256,
+    # The Java worker contract pin is the hash the frozen audit recorded for the
+    # freeze candidate Java worker source, and it is never re-derived here.
+    # Regenerating at an older candidate (740bff92, 26fbae2a) therefore fails
+    # closed on this entry; a preview run that substitutes the pin for such an
+    # old candidate is an explicit old-candidate override, never freeze evidence.
     "comsol_mcp/worker_java/PersistentComsolWorker.java":
-        "ec14d8f504ce15570e9ba97a139ae365d7fdab4ff72b82903c7fdc66607f4f5e",
+        "40b9947f9e04b528d635148d7e447e34196a9fc4e4c224fef007bf7f69a34a94",
 }
 
 
@@ -146,9 +232,11 @@ def historical_baseline(root: pathlib.Path, prior_provenance: dict) -> dict:
     }
 
 
-def tracked_roster(prior_provenance: dict, candidate_paths: list[str]) -> list[str]:
+def tracked_roster(prior_provenance: dict, candidate_paths: list[str],
+                   tree_paths: list[str]) -> list[str]:
     historical = [path for path in prior_provenance["source_hashes"] if path != HISTORICAL_NONPRODUCT_FINGERPRINT]
-    roster = sorted(set(historical) | set(ADDITIONAL_TRACKED_PATHS) | set(candidate_paths))
+    roster = sorted(set(historical) | set(ADDITIONAL_TRACKED_PATHS)
+                    | set(candidate_paths) | set(tree_paths))
     # The candidate delta legitimately repeats historical paths; only an explicitly
     # listed addition that was already historical is a mistake worth stopping on.
     duplicates = set(historical) & set(ADDITIONAL_TRACKED_PATHS)
@@ -272,16 +360,38 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
         raise SystemExit("action catalog operation count mismatch")
 
     candidate_changes = candidate_changed_paths(root, commit)
-    roster = tracked_roster(prior, candidate_changes)
+    tree_paths = candidate_tree_paths(root, commit)
+    # Worktree source/test modules that are not in the index cannot be bound to any
+    # commit, so they are absent from a commit-bound ledger by construction.  The
+    # names come from a scoped ``git ls-files --others`` listing: no unknown directory
+    # is walked and no protected name is stat'ed or read.
+    untracked_completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), "ls-files", "--others",
+         "--exclude-standard", "-z", "--", *CANDIDATE_DELTA_PREFIXES],
+        check=True, capture_output=True, text=True,
+    )
+    untracked = sorted(
+        path for path in untracked_completed.stdout.split(chr(0))
+        if path and path.startswith(CANDIDATE_DELTA_PREFIXES)
+        and not is_protected(path) and path.endswith(CANDIDATE_TREE_SUFFIXES)
+    )
+    roster = tracked_roster(prior, candidate_changes, tree_paths)
+    # The roster also inherits names from the prior ledger record, so every name
+    # is screened before any blob read, worktree stat or hash happens.
+    rejected = sorted(path for path in roster if ledger_path_rejection(path))
+    if rejected:
+        raise SystemExit("roster path rejected before any read: " + ", ".join(rejected))
     rows = []
     mismatches = []
     for path in roster:
         blob = candidate.blob(path)
         if blob is None:
             raise SystemExit("tracked path absent at candidate: " + path)
+        state = worktree_entry_state(root, path)
+        if state != "REGULAR":
+            raise SystemExit(
+                f"tracked worktree entry is not a plain file: {path} ({state})")
         worktree = root / path
-        if not worktree.exists():
-            raise SystemExit("tracked path absent in worktree: " + path)
         worktree_digest = sha256_file(worktree)
         candidate_digest = sha256_bytes(blob)
         status = "MATCHES_CANDIDATE_BLOB" if worktree_digest == candidate_digest else "WORKTREE_DIFFERS_FROM_CANDIDATE"
@@ -402,6 +512,22 @@ def generate(root: pathlib.Path, commit: str) -> tuple[dict, bytes]:
                 "These are the comsol_mcp/** and tests/** paths that the pinned "
                 "candidate commit itself changed or added. Every one of them is carried "
                 "in tracked_source_hashes, so a regeneration cannot lose a candidate edit."),
+            "candidate_tree_comsol_tests_paths": len(tree_paths),
+            "candidate_tree_scan_note": (
+                "The roster also carries every .py or .java source or test module "
+                "that exists in the candidate tree under comsol_mcp/** or tests/**. "
+                "Protected-name paths are excluded by name before anything is read. "
+                "A source or test module committed at or before the candidate can "
+                "therefore be absent from this ledger only if it is protected; "
+                "non-module data files join only when the candidate commit itself "
+                "touched them."),
+            "untracked_candidate_prefix_source_files": untracked,
+            "untracked_candidate_prefix_source_file_count": len(untracked),
+            "untracked_source_note": (
+                "Worktree source or test modules under comsol_mcp/** or tests/** that "
+                "are not in the git index cannot be bound to any commit, so they are "
+                "absent from this ledger by construction.  The freeze commit must "
+                "include them; this field makes that silence visible."),
         },
         "recorded_pointer_rescan": pointer_scan,
         "scope": (
@@ -442,6 +568,8 @@ def main() -> None:
             payload["roster_delta"]["all_candidate_commit_changes_tracked"],
         "worktree_hash_mismatch_count": payload["candidate"]["worktree_hash_mismatch_count"],
         "generated_ledger_paths": payload["candidate"]["generated_ledger_paths"],
+        "untracked_candidate_prefix_source_file_count":
+            payload["roster_delta"]["untracked_candidate_prefix_source_file_count"],
         "pointer_status_counts": payload["recorded_pointer_rescan"]["pointer_status_counts"],
     }, sort_keys=True))
 

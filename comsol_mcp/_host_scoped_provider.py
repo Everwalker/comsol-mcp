@@ -35,10 +35,24 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _QUALIFIED_CLASS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _TARGET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+# Canonical NT SERVICE SID text: identifier authority 5, subauthority 80 plus
+# exactly five additional uint32 subauthorities, without leading zeros.
+_CANONICAL_SERVICE_SID_TEXT = re.compile(r"^S-1-5-80(?:-(?:0|[1-9][0-9]{0,9})){5}$")
 _GRANT_ACTIONS = frozenset({"model.close", "artifact.publish", "session.stop",
                             "host.change.apply", "host.change.restore"})
 _MODEL_REF_KEYS = frozenset({"schema_version", "session_id", "server_instance_id", "model_tag", "generation"})
 MANAGED_STOP_SCOPE_SCHEMA = "comsol-mcp-managed-stop-scope/1"
+
+
+def _canonical_service_sid_text(value: object) -> bool:
+    """Validate canonical NT SERVICE ``S-1-5-80-...`` SID text only.
+
+    This recognizes the text grammar and uint32 subauthority bounds; it never
+    proves a principal exists, is trusted, or owns anything.
+    """
+    if not isinstance(value, str) or not _CANONICAL_SERVICE_SID_TEXT.fullmatch(value):
+        return False
+    return all(int(part) < 2 ** 32 for part in value.split("-")[4:])
 
 # macOS SDK sys/mount.h defines MNT_IGNORE_OWNERSHIP as 0x00200000.  The
 # Darwin statfs ABI is checked below before interpreting f_flags; statvfs
@@ -358,15 +372,28 @@ def _assert_posix_owner_and_mount(fd: int, info: os.stat_result, field: str) -> 
 
 
 def verify_private_path_security(value: str | os.PathLike[str], *, directory: bool,
-                                 expected_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                                 expected_identity: Mapping[str, Any] | None = None,
+                                 allowed_readonly_sid: str | None = None) -> dict[str, Any]:
     """Verify one private provider path using the host OS ownership semantics.
 
     Callers must retain their own pinned handle when later operations depend on
     this result; this function reopens and validates the current named object.
+    ``allowed_readonly_sid`` optionally admits one canonical NT SERVICE SID
+    holding a read-only Allow ACE on the Windows manifest path. That SID is
+    never an owner-trusted or daemon identity and applies only to the Windows
+    ordinary-file route, including its pinned ancestor checks.
     """
+    if allowed_readonly_sid is not None and not _canonical_service_sid_text(allowed_readonly_sid):
+        raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "allowed read-only SID must be canonical NT SERVICE S-1-5-80 text")
     path = _safe_absolute(os.fspath(value), "host-scoped private path")
     if os.name == "nt":
+        if allowed_readonly_sid is not None:
+            return _verify_windows_private_path(path, directory=directory,
+                                                expected_identity=expected_identity,
+                                                allowed_readonly_sid=allowed_readonly_sid)
         return _verify_windows_private_path(path, directory=directory, expected_identity=expected_identity)
+    if allowed_readonly_sid is not None:
+        raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "read-only service SID admission requires the Windows ACL verifier")
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     if directory:
         flags |= getattr(os, "O_DIRECTORY", 0)
@@ -480,7 +507,8 @@ from ._windows_host_preflight_owner import serialized_original_preflight
 
 @serialized_original_preflight
 def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_owner: bool,
-                            daemon_sid, trusted_sids, pinned_ancestor_traversal: bool = False) -> tuple[str, str]:
+                            daemon_sid, trusted_sids, pinned_ancestor_traversal: bool = False,
+                            allowed_readonly_sid: str | None = None) -> tuple[str, str]:
     """Read and validate an object DACL through its already pinned handle."""
     C = ctypes
     from ctypes import wintypes
@@ -513,6 +541,7 @@ def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_own
     dacl = C.c_void_p()
     descriptor = C.c_void_p()
     ancestor_sid = C.c_void_p()
+    allowed_sid = C.c_void_p()
     if pinned_ancestor_traversal and (not directory or require_daemon_owner):
         raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "pinned ancestor traversal role requires a directory before the private root")
     # SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION=1,
@@ -522,6 +551,14 @@ def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_own
     actual_owner = hold_original(api)
     primary = None
     try:
+        if allowed_readonly_sid is not None:
+            if not _canonical_service_sid_text(allowed_readonly_sid):
+                raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "allowed read-only SID must be canonical NT SERVICE S-1-5-80 text")
+            advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, C.POINTER(C.c_void_p)]
+            advapi.ConvertStringSidToSidW.restype = wintypes.BOOL
+            if not scalar(actual_owner.allocation_call('ConvertStringSidToSidW', advapi, allowed_sid,
+                          allowed_readonly_sid, C.byref(allowed_sid), family='local'), 'BOOL') or not allowed_sid.value:
+                raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "allowed read-only service SID could not be constructed")
         status = scalar(actual_owner.allocation_call('GetSecurityInfo', advapi, descriptor,
                           handle, 1, 1 | 4, C.byref(owner), None, C.byref(dacl), None,
                           C.byref(descriptor), family='local', keepalive=(owner, dacl)), 'DWORD')
@@ -580,14 +617,18 @@ def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_own
             sid_size = scalar(advapi.GetLengthSid(sid), 'DWORD')
             if ace_size != 8 + sid_size:
                 raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows DACL ACE length is noncanonical")
-            ace_policy_rows.append({"type": ace_type, "flags": ace_flags,
-                                    "sid_trusted": any(scalar(advapi.EqualSid(sid, trusted), 'BOOL') for trusted in trusted_sids),
-                                    "access_mask": int.from_bytes(C.string_at(ace, 8)[4:8], "little")})
+            ace_row = {"type": ace_type, "flags": ace_flags,
+                       "sid_trusted": any(scalar(advapi.EqualSid(sid, trusted), 'BOOL') for trusted in trusted_sids),
+                       "access_mask": int.from_bytes(C.string_at(ace, 8)[4:8], "little")}
+            if allowed_sid.value:
+                ace_row["sid_allowed_readonly"] = bool(scalar(advapi.EqualSid(sid, allowed_sid), 'BOOL'))
+            ace_policy_rows.append(ace_row)
         _validate_windows_acl_policy(owner_trusted=owner_trusted, owner_is_daemon=owner_is_daemon,
                                      require_daemon_owner=require_daemon_owner,
                                      dacl_present=bool(present.value and dacl.value),
                                      ace_rows=ace_policy_rows, pinned_ancestor_traversal=pinned_ancestor_traversal,
-                                     owner_is_trustedinstaller=owner_is_trustedinstaller)
+                                     owner_is_trustedinstaller=owner_is_trustedinstaller,
+                                     allowed_readonly_present=bool(allowed_sid.value))
         descriptor_size = scalar(advapi.GetSecurityDescriptorLength(descriptor), 'DWORD')
         if descriptor_size <= 0 or descriptor_size > 1024 * 1024:
             raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows security descriptor size is outside bounds")
@@ -604,6 +645,8 @@ def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_own
             actual_owner.release(descriptor, family='local', primary=primary)
         if ancestor_sid.value:
             actual_owner.release(ancestor_sid, family='local', primary=primary)
+        if allowed_sid.value:
+            actual_owner.release(allowed_sid, family='local', primary=primary)
         if primary is None and not actual_owner.entries():
             actual_owner.reconcile()
 
@@ -611,7 +654,8 @@ def _win32_descriptor_digest(api, handle, *, directory: bool, require_daemon_own
 def _validate_windows_acl_policy(*, owner_trusted: bool, owner_is_daemon: bool,
                                  require_daemon_owner: bool, dacl_present: bool,
                                  ace_rows: list[Mapping[str, Any]], pinned_ancestor_traversal: bool = False,
-                                 owner_is_trustedinstaller: bool = False) -> None:
+                                 owner_is_trustedinstaller: bool = False,
+                                 allowed_readonly_present: bool = False) -> None:
     """Pure policy gate for Windows ACL parsing; it does not emulate Win32."""
     if pinned_ancestor_traversal and require_daemon_owner:
         raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "pinned ancestor traversal cannot grant private ownership")
@@ -625,6 +669,19 @@ def _validate_windows_acl_policy(*, owner_trusted: bool, owner_is_daemon: bool,
         ace_type, ace_flags = row.get("type"), row.get("flags")
         if type(ace_type) is not int or ace_type not in (0, 1) or type(ace_flags) is not int or ace_flags & ~0x1F:
             raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows DACL contains an unsupported ACE type or flags")
+        if ace_type == 0 and allowed_readonly_present and row.get("sid_allowed_readonly") is True:
+            # Enforce the bounded service-SID mask on every pinned component,
+            # even if it also happens to match an otherwise trusted SID. The
+            # ordinary ancestor rule below permits child creation, so it must
+            # never bypass this narrower service-specific check.
+            mask = row.get("access_mask")
+            if type(mask) is not int or not 0 <= mask <= 0xFFFFFFFF:
+                raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows service SID read-only ACE mask is absent or malformed")
+            if mask & ~0x1200A9:
+                raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows service SID read-only ACE grants mutation or unknown access")
+            if ace_flags & 0x08 and not ace_flags & 0x03:
+                raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows service SID inherit-only ACE lacks an inheritance target")
+            continue
         if ace_type == 0 and row.get("sid_trusted") is not True:
             if not pinned_ancestor_traversal:
                 raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows DACL grants access to an untrusted SID")
@@ -764,10 +821,18 @@ def _verify_windows_private_path(path: Path, *, directory: bool,
                                  expected_identity: Mapping[str, Any] | None,
                                  _retained_callback=None, _original_owner_callback=None,
                                  _internal_stdio_observer=None, _identity_mode=None,
-                                 _control_callback=None, _control_access=None) -> dict[str, Any]:
+                                 _control_callback=None, _control_access=None,
+                                 allowed_readonly_sid: str | None = None) -> dict[str, Any]:
     if (_control_access is not None and _control_access is not _CONTROL_PRIVACY_ACCESS
             or _control_callback is not None and _control_access is not _CONTROL_PRIVACY_ACCESS):
         raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "invalid private control continuation")
+    if allowed_readonly_sid is not None:
+        if not _canonical_service_sid_text(allowed_readonly_sid):
+            raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "allowed read-only SID must be canonical NT SERVICE S-1-5-80 text")
+        if (directory or _identity_mode is not None or _control_callback is not None
+                or _control_access is not None or _retained_callback is not None
+                or _internal_stdio_observer is not None):
+            raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "read-only service SID admission applies only to the plain ordinary-file private path route")
     if (_identity_mode is not None and (_identity_mode is not _HOST_CONTROL_FULL_IDENTITY
             or _retained_callback is not None
             or (_control_access is not _CONTROL_PRIVACY_ACCESS
@@ -800,7 +865,9 @@ def _verify_windows_private_path(path: Path, *, directory: bool,
                                                      _retained_callback=_retained_callback,
                                                      _internal_stdio_observer=_internal_stdio_observer,
                                                      _identity_mode=_identity_mode,
-                                                     _control_callback=_control_callback)
+                                                     _control_callback=_control_callback,
+                                                     **({"allowed_readonly_sid": allowed_readonly_sid}
+                                                        if allowed_readonly_sid is not None else {}))
         except BaseException as error:
             primary = error
             actual_owner.remember(error)
@@ -840,7 +907,7 @@ def _windows_original_full_getter(api, *, _retain_outputs=False):
 
 def _verify_windows_private_path_owned(api, path, *, directory, expected_identity, _retained_callback=None,
                                       _internal_stdio_observer=None, _identity_mode=None,
-                                      _control_callback=None):
+                                      _control_callback=None, allowed_readonly_sid: str | None = None):
     from ._windows_parameter_publish import PublishError
     persistent_acls, expected_volume = _windows_volume_has_persistent_acls(api, path)
     if not persistent_acls:
@@ -867,7 +934,9 @@ def _verify_windows_private_path_owned(api, path, *, directory, expected_identit
             digest, owner = _win32_descriptor_digest(api, handle, directory=is_directory,
                                                       require_daemon_owner=index == len(handles) - 1,
                                                       daemon_sid=daemon_sid, trusted_sids=trusted_sids,
-                                                      **({"pinned_ancestor_traversal": True} if index < len(handles) - 1 else {}))
+                                                      **({"pinned_ancestor_traversal": True} if index < len(handles) - 1 else {}),
+                                                      **({"allowed_readonly_sid": allowed_readonly_sid}
+                                                         if allowed_readonly_sid is not None else {}))
             if full_getter is not None:
                 original_full.append(full_getter(handle, directory=is_directory))
             identity_pair = original_full[-1][0] if full_identity else (int(volume), int(file_index))
@@ -887,7 +956,9 @@ def _verify_windows_private_path_owned(api, path, *, directory, expected_identit
                 digest, owner = _win32_descriptor_digest(api, handle, directory=is_directory,
                                                           require_daemon_owner=index == len(second) - 1,
                                                           daemon_sid=daemon_sid, trusted_sids=trusted_sids,
-                                                          **({"pinned_ancestor_traversal": True} if index < len(second) - 1 else {}))
+                                                          **({"pinned_ancestor_traversal": True} if index < len(second) - 1 else {}),
+                                                          **({"allowed_readonly_sid": allowed_readonly_sid}
+                                                             if allowed_readonly_sid is not None else {}))
                 if full_getter is not None:
                     second_full.append(full_getter(handle, directory=is_directory))
                 identity_pair = second_full[-1][0] if full_identity else (int(volume), int(file_index))

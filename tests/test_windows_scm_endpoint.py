@@ -177,6 +177,7 @@ class SDK:
         if buffer is None:self.last_error=122;return 0
         m.SidInfo.from_buffer(buffer).sid_type=1 if self.fault=='sid_unrestricted' else 3;return 1
     def status(self,service,level,buffer,size,used):
+        assert level==0
         row=C.cast(buffer,C.POINTER(m.Status)).contents;row.service_type=16
         row.state=1 if self.fault=='service_stopped' else 4
         row.process_id=1235 if self.fault=='service_pid' else 1234
@@ -682,3 +683,29 @@ def test_deny_ace_cannot_cancel_a_forbidden_allow_in_target_state(sdk,monkeypatc
     result,requests=_normal_wait_dispatch(sdk,monkeypatch)
     assert result['data']['status']=='NOT_SUBMITTED' and not requests
     assert not m._ROOTS
+
+
+@pytest.mark.parametrize('winerror',[0,5,122],ids=['success-code','access-denied','insufficient-buffer'])
+def test_false_bool_read_carries_the_recorded_winerror_into_attach_error(sdk,winerror):
+    """_Owner.bool must not collapse a FALSE SDK return to a bare code.
+
+    GetLastError() is recorded by _Call.run in the same call scope, so the only
+    first-hand reason the SDK gave for the refusal survives to the caller.
+    """
+    def refused(handle,flags,buffer,length):
+        sdk.last_error=winerror
+        return 0
+    sdk.exports['QueryFullProcessImageNameW']=sdk.function('QueryFullProcessImageNameW',refused)
+    with pytest.raises(m.AttachError) as exc:verify(sdk)
+    assert exc.value.code=='READ_REFUSED' and exc.value.winerror==winerror
+    assert str(exc.value)==('Explicit SCM attach-only source verification refused '
+                            '(READ_REFUSED, winerror '+str(winerror)+').')
+    assert sdk.secret not in str(exc.value)
+    assert sdk.calls.count('QueryFullProcessImageNameW')==1
+
+
+def test_winerror_stays_absent_for_refusals_without_a_recorded_sdk_error(sdk):
+    sdk.endpoint['port']=0
+    with pytest.raises(m.AttachError) as exc:verify(sdk)
+    assert exc.value.winerror is None
+    assert str(exc.value)=='Explicit SCM attach-only source verification refused ('+exc.value.code+').'

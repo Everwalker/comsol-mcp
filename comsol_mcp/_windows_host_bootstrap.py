@@ -15,6 +15,7 @@ import ctypes as C
 from dataclasses import dataclass
 import hashlib
 import io
+from itertools import chain
 import json
 import ntpath
 import os
@@ -34,6 +35,9 @@ MAX_FILE = 2 * 1024**3
 MAX_ARCHIVE = 256 * 1024**2
 MAX_SD = 65536
 MAX_SCM_BUFFER = 8192
+# Owned nodes are snapshotted in chunks this size, so one pin close records chunk
+# references and one changed handle slot re-draws a single chunk.
+NODE_BINDING_CHUNK = 64
 SY = "S-1-5-18"
 BA = "S-1-5-32-544"
 PRIVILEGES = ("SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege",
@@ -488,6 +492,7 @@ class _Call:
         self.raw_result, self.scalar, self.error = None, None, None
         self.state = "NOT_INVOKED"
         owner.calls.append(self)
+        owner._registered_calls.add(self)
 
     @property
     def state(self):
@@ -575,6 +580,9 @@ class _Handle:
         self.close_call, self.closed = None, False
         self.state = "PENDING"
         owner.handles.append(self)
+        owner._registered_handles.add(self)
+        if parent is not None:
+            owner._children_by_parent.setdefault(parent, []).append(self)
 
     @property
     def state(self):
@@ -611,7 +619,7 @@ class _Handle:
             fail("CLOSER_DRIFT", "original closer binding changed")
         if self.closed:
             return
-        if any(h.parent is self and not h.closed for h in self.owner.handles):
+        if any(not child.closed for child in self.owner._children_by_parent.get(self, ())):
             fail("CHILD_RETAINED", "parent handle still has an unresolved original child")
         arg = self.arg()
         if self.close_call is not None and self.close_call.state == "KNOWN_FAILURE" and retry_known:
@@ -640,6 +648,12 @@ class _Owner:
         # SDK call, and _Call/_Handle state writes all pass through
         # _transition_call/_transition_handle, so the index stays exact.
         self._uncertain_calls, self._uncertain_handles = set(), set()
+        # Membership and the parent/child edge are indexed for the same reason: an
+        # eligibility check must not rescan the append-only audit history. _Call and
+        # _Handle compare by identity, so set/dict keys answer exactly what `x in list`
+        # answered, and every entry is registered by the constructor that appends it.
+        self._registered_calls, self._registered_handles = set(), set()
+        self._children_by_parent = {}
 
     def checkpoint(self, event, original):
         self.log.append((event, original))
@@ -729,7 +743,12 @@ class _Node:
 
 @dataclass(frozen=True)
 class _PinClose:
-    """In-process pre-dispatch references for one pre-destructive pin close."""
+    """In-process pre-dispatch references for one pre-destructive pin close.
+
+    ``nodes`` holds the same per-node handle-binding rows the whole-map copy made,
+    stored as fixed-size chunks, and ``nodes_len`` is their total row count. A pin
+    close then costs chunk references instead of one row per owned node.
+    """
     phase: str
     node: _Node
     role: str
@@ -742,6 +761,10 @@ class _PinClose:
     calls_len: int
     handles_len: int
     nodes: tuple
+    nodes_len: int
+
+
+_MISSING_BINDING_ROW = (None,) * 6
 
 
 class Bootstrap:
@@ -762,6 +785,9 @@ class Bootstrap:
         self.handoff_started = False
         self._pin_close = None
         self._pin_close_ack = None
+        self._binding_order = None
+        self._binding_chunk_of = {}
+        self._binding_chunks = []
         self._restore_phase = None
         self.children_state = "NEVER_STARTED"
         self._installer_compiler_state = "NEVER_STARTED"
@@ -1095,7 +1121,8 @@ class Bootstrap:
                           else handle.opened.mode == "BOOL" and handle.opened.scalar != 0
                           and handle.slot is not None and handle.slot.value == handle.original_value)
         if (type(handle) is not _Handle or handle.owner is not self.owner
-                or handle not in self.owner.handles or handle.opened not in self.owner.calls
+                or handle not in self.owner._registered_handles
+                or handle.opened not in self.owner._registered_calls
                 or handle.opened.owner is not self.owner or handle.opened.state != "SUCCEEDED"
                 or not scalar_matches):
             fail("ORIGINAL_HANDLE", "only the actual original SDK acquisition is eligible")
@@ -1144,6 +1171,45 @@ class Bootstrap:
         if self.backend.fresh_image(node.path, node.image.directory) != node.image:
             fail("TREE_DRIFT", "fresh fileID/bytes/raw SD differ from original created postimage")
 
+    def _binding_row(self, key, node):
+        return (key, node, node.handle, node.bridge_handle, node.runtime_handle,
+                node.delete_handle)
+
+    def _binding_chunk_rows(self, start):
+        rows = []
+        for key in self._binding_order[start:start + NODE_BINDING_CHUNK]:
+            node = self.nodes.get(key)
+            # A node taken out of the map keeps its position but can never match a
+            # recorded row, so an acknowledgement against that pass just refuses.
+            rows.append(_MISSING_BINDING_ROW if node is None else self._binding_row(key, node))
+        return tuple(rows)
+
+    def _node_binding_snapshot(self):
+        """Exact per-node handle bindings, in chunks that one node can re-draw.
+
+        ``_close_pin`` runs per node, so a whole-map copy there made the handoff
+        and restore passes quadratic in owned nodes. The recorded rows are the same
+        rows in the same order as that copy; only their storage is chunked, so a
+        close costs chunk references and a changed handle slot re-draws the one
+        chunk holding that node. If the node map itself changed since this pass
+        began, the cache is rebuilt from the live map, which is what the old copy
+        did on every close. ``_known_pin_close`` still rebuilds and compares every
+        live row, so the accepted bindings are unchanged.
+        """
+        if self._binding_order is None or len(self.nodes) != len(self._binding_order):
+            self._binding_order = tuple(self.nodes)
+            self._binding_chunk_of = {key: index // NODE_BINDING_CHUNK
+                                      for index, key in enumerate(self._binding_order)}
+            self._binding_chunks = [self._binding_chunk_rows(start) for start
+                                    in range(0, len(self._binding_order), NODE_BINDING_CHUNK)]
+        return tuple(self._binding_chunks)
+
+    def _refresh_node_binding(self, node):
+        """Re-draw only the chunk that holds this node after one of its slots changes."""
+        index = self._binding_chunk_of.get(node.relative)
+        if index is not None:
+            self._binding_chunks[index] = self._binding_chunk_rows(index * NODE_BINDING_CHUNK)
+
     def _close_pin(self, node, role, phase):
         if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
             # This node's binding plus the materialized manifest files are both
@@ -1155,10 +1221,10 @@ class Bootstrap:
         self._pin_close_ack = None
         # owner.calls/owner.handles are append-only, so their lengths plus the
         # exact recorded call object identify the same history as a copy did.
+        snapshot = self._node_binding_snapshot()
         self._pin_close = _PinClose(phase, node, role, handle, handle.opened, handle.argument,
             handle.original_value, handle.closer, handle.opened.args, len(self.owner.calls),
-            len(self.owner.handles), tuple((key, n, n.handle, n.bridge_handle, n.runtime_handle,
-                                           n.delete_handle) for key, n in self.nodes.items()))
+            len(self.owner.handles), snapshot, len(self._binding_order))
         handle.close()  # original _Handle/_Call cache and original native closer only
         self._pin_close = None
 
@@ -1176,10 +1242,12 @@ class Bootstrap:
         if node.handle is None or node.handle.closed or node.image is None or node.image.directory:
             fail("COMPILER_INPUT_HANDOFF", "only an open original regular-file writer can hand off")
         node.bridge_handle = self.backend.bridge_node(node.path, False)
+        self._refresh_node_binding(node)
         self._compare_node(node)
         node.compiler_readonly_swapped = True
         node.handle.close()
         node.runtime_handle = self.backend.runtime_node(node.path, False)
+        self._refresh_node_binding(node)
         self._compare_node(node)  # runtime pin preserves identity across the confirmed writer close
         node.bridge_handle.close()
         self._compare_node(node)
@@ -1224,10 +1292,10 @@ class Bootstrap:
             if (self._pin_close_ack is None or self._pin_close_ack[0] is not f
                     or self._pin_close_ack[1] is not c or self._pin_close_ack[2] != c.scalar):
                 return False
-        current = tuple((key, n, n.handle, n.bridge_handle, n.runtime_handle, n.delete_handle)
-                        for key, n in self.nodes.items())
-        if (len(current) != len(f.nodes) or any(a[0] != z[0] or any(x is not y for x, y in zip(a[1:], z[1:]))
-                                             for a, z in zip(current, f.nodes))
+        current = tuple(self._binding_row(key, n) for key, n in self.nodes.items())
+        if (len(current) != f.nodes_len
+                or any(a[0] != z[0] or any(x is not y for x, y in zip(a[1:], z[1:]))
+                       for a, z in zip(current, chain.from_iterable(f.nodes)))
                 or getattr(f.node, f.role) is not h):
             return False
         # No second unresolved release, even when a separate BOOL failure is known.
@@ -1263,12 +1331,14 @@ class Bootstrap:
                     self._compare_node(node)
                     continue
                 node.bridge_handle = self.backend.bridge_node(node.path, node.image.directory)
+                self._refresh_node_binding(node)
                 self._compare_node(node)
                 self._close_pin(node, "handle", "handoff")
                 self._compare_node(node)  # bridge preserves identity across confirmed writer close
                 if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
                     self._configuration.compare_manifest_node(node)
                 node.runtime_handle = self.backend.runtime_node(node.path, node.image.directory)
+                self._refresh_node_binding(node)
                 self._compare_node(node)
                 self._close_pin(node, "bridge_handle", "handoff")
                 self._compare_node(node)
@@ -1324,13 +1394,16 @@ class Bootstrap:
             self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
         elif not self.backend.service_absent(self.manager, self.intent.service_name):
             fail("SERVICE_DRIFT", "unowned service exists; never adopt by name")
+        # One pass indexes every owned child, so a directory check costs its own
+        # child count rather than re-walking the whole owned namespace.
+        children = {}
+        for owned in self.nodes.values():
+            children.setdefault(ntpath.dirname(owned.path), set()).add(ntpath.basename(owned.path))
         for relative, node in self.nodes.items():
             self._compare_node(node)
-            if node.image.directory:
-                expected = {ntpath.basename(n.path) for n in self.nodes.values()
-                            if ntpath.dirname(n.path) == node.path}
-                if self.backend.names(node.path) != expected:
-                    fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
+            if (node.image.directory
+                    and self.backend.names(node.path) != children.get(node.path, set())):
+                fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
 
     def restore(self):
         acknowledged_phase = self._acknowledged_pin_close()
@@ -1355,6 +1428,7 @@ class Bootstrap:
                 for node in self.nodes.values():
                     if node.handle.closed and not resuming:
                         node.delete_handle = self.backend.restore_node(node.path, node.image.directory)
+                        self._refresh_node_binding(node)
                         self._compare_node(node)
                 self._compare()  # all new DELETE pins bound before any destructive call
                 self._restore_phase = "PRE_DESTRUCTIVE_CLOSE"
@@ -1371,13 +1445,17 @@ class Bootstrap:
                 if not self.backend.service_absent(self.manager, self.intent.service_name):
                     fail("SERVICE_DELETE_PENDING", "marked service is not confirmed absent; retain tree")
             removed = set()
+            # parent path -> {child path: child basename}; a directory check then costs
+            # only its own children, where it used to rescan every owned node.
+            children = {}
+            for owned in self.nodes.values():
+                children.setdefault(ntpath.dirname(owned.path), {})[owned.path] = ntpath.basename(owned.path)
             for node in sorted(self.nodes.values(), key=lambda n: (len(n.path), n.path), reverse=True):
                 self._compare_node(node)
-                if node.image.directory:
-                    expected = {ntpath.basename(n.path) for n in self.nodes.values()
-                                if ntpath.dirname(n.path) == node.path and n.path not in removed}
-                    if self.backend.names(node.path) != expected:
-                        fail("EXTRA_CHILDREN", "unexpected children appeared during restore; preserve them")
+                if node.image.directory and self.backend.names(node.path) != {
+                        name for path, name in children.get(node.path, {}).items()
+                        if path not in removed}:
+                    fail("EXTRA_CHILDREN", "unexpected children appeared during restore; preserve them")
                 handle = node.delete_handle if node.handle.closed else node.handle
                 self.backend.delete_node(handle)
                 handle.close()

@@ -334,6 +334,108 @@ def test_original_manifest_writer_registers_fixed_sources_outputs_and_role_direc
         100 + list(intent.prepared_launch.directories).index(prepared.WORKER_CWD))]
     assert loaded.generated_classes[0]["path"] == class_output
 
+def _writer_manifest_with_os_roots(windows_root, system_root):
+    """Build a real manifest_document whose compiler environment was produced from
+    the Win32 system-root queries reporting the given (possibly case-variant) roots.
+
+    GetSystemWindowsDirectoryW and GetSystemDirectoryW are the installer's only
+    source for SystemRoot and the PATH System32/Windows-directory entries, so the
+    environment handed to manifest_document is exactly what compiler_environment
+    derives from those two return values.
+    """
+    document, _sources = v3_plan()
+    intent = b.parse_plan(b.canonical(document))
+
+    class Image:
+        def __init__(self, size, sha256, identity, raw_sd, directory=False):
+            self.size, self.sha256, self.identity, self.raw_sd = size, sha256, identity, raw_sd
+            self.directory, self.attributes, self.links = directory, 0, 1
+
+    source_sd, target_sd = b"SOURCE ACL FIXTURE", b"TARGET ACL FIXTURE"
+    original_sources, original_nodes = {}, {}
+    for index, item in enumerate(intent.files, 10):
+        image = Image(item.size, item.sha256, (1, index), source_sd)
+        original_sources[item.path] = (object(), image)
+        original_nodes[item.path] = NS(image=Image(item.size, item.sha256, (2, index), target_sd))
+    for index, relative in enumerate(intent.prepared_launch.directories, 100):
+        if relative in {prepared.SERVER_CWD, prepared.WORKER_CWD}:
+            original_nodes[relative] = NS(image=Image(0, "", (3, index), target_sd, directory=True))
+
+    vendor_sources = {"bin/win64/comsol.exe": SERVER_SOURCE,
+        "bin/win64/server.xml": CONFIG_SOURCE, "bin/win64/version.txt": VERSION_SOURCE,
+        "plugins/COMSOL.jar": CLASSPATH_SOURCE,
+        "ext/graphicsmagick/win64/CORE_RL_magick_.dll": b"IMAGE DLL FIXTURE"}
+    target_facts = {}
+    for index, row in enumerate(intent.prepared_launch.vendor_files, 200):
+        target_raw = (prepared.loopback_server_config(CONFIG_SOURCE) if row.role == "server_config"
+            else {"bin/win64/comsol.exe": SERVER_SOURCE, "bin/win64/version.txt": VERSION_SOURCE,
+                  "plugins/COMSOL.jar": CLASSPATH_SOURCE,
+                  "ext/graphicsmagick/win64/CORE_RL_magick_.dll": b"IMAGE DLL FIXTURE"}[row.source])
+        target_facts[row.target] = {
+            "target_size": len(target_raw), "target_sha256": b.digest(target_raw),
+            "target_file_id": ["4", str(index)], "source_file_id": ["1", str(index)],
+            "source_security_sha256": b.digest(source_sd), "target_security_sha256": b.digest(target_sd),
+            "source_path": ntpath.join(intent.prepared_launch.vendor_source_root, *row.source.split("/")),
+            "copy_equal": target_raw == vendor_sources[row.source],
+            "fixed_transform": "webbridge-loopback-v1" if row.role == "server_config" else None}
+
+    class_output = prepared.OUTPUT_DIR + "/comsol_mcp/worker_java/PersistentComsolWorker.class"
+    class_image = Image(16, "9" * 64, (5, 6), target_sd)
+    output_row = {"path": class_output, "size": class_image.size, "sha256": class_image.sha256,
+        "file_id": [str(value) for value in class_image.identity],
+        "security_sha256": b.digest(class_image.raw_sd)}
+    original_nodes[class_output] = NS(image=class_image)
+    compiler = copy.deepcopy(_protected_manifest_document()["compiler"])
+    compiler["generated_files"] = [output_row]
+    compiler["environment"] = prepared.compiler_environment(
+        intent.prepared_launch, intent.prefix, windows_root, system_root)
+    compiler["environment_sha256"] = b.digest(b.canonical(compiler["environment"]))
+    config_rows = [(path, b"PROFILE SOURCE FIXTURE" if index == 0 else f"CONFIG {index}".encode())
+                   for index, path in enumerate(config.CONFIG_PATHS)]
+    profile_hash = b.digest(config_rows[0][1])
+    doc = prepared.manifest_document(plan_sha256=intent.sha256, recipe=intent.prepared_launch,
+        prefix=intent.prefix, profile_sha256=profile_hash, config_files=config_rows,
+        compiler_record=compiler, outputs=[(class_output, NS(image=class_image))],
+        vendor_target_facts=target_facts,
+        original=NS(intent=intent, sources=original_sources, nodes=original_nodes))
+    return doc, intent, profile_hash, compiler
+
+
+def test_manifest_load_tolerates_case_variant_os_roots_and_rejects_path_outside_system32():
+    # GetSystemWindowsDirectoryW -> C:\WINDOWS and GetSystemDirectoryW ->
+    # C:\Windows\System32 is a real Windows casing drift the loader must accept.
+    windows_root, system_root = r"C:\WINDOWS", r"C:\Windows\System32"
+    document, intent, profile_hash, compiler = _writer_manifest_with_os_roots(windows_root, system_root)
+
+    env = compiler["environment"]
+    assert env["SystemRoot"] == windows_root and env["WINDIR"] == windows_root
+    path_segments = env["PATH"].split(";")
+    assert path_segments[2] == system_root and path_segments[3] == windows_root
+    assert path_segments[2] != ntpath.join(windows_root, "System32")
+
+    def load(document_value):
+        return prepared.load_protected_manifest(b.canonical(document_value),
+            path=ntpath.join(PREFIX, *prepared.MANIFEST_PATH.split("/")), profile_sha256=profile_hash,
+            server_image_sha256=next(row.sha256 for row in intent.prepared_launch.vendor_files
+                                     if row.role == "server_image"),
+            worker_image_sha256=next(item.sha256 for item in intent.files if item.path == prepared.JAVA))
+
+    assert load(document).installation_prefix == intent.prefix
+
+    # A PATH entry outside the OS System32 directory is refused even when the
+    # recorded environment digest is recomputed over the tampered environment.
+    for position, substitute in ((2, r"C:\Windows\System33"), (2, r"C:\Program Files\jdk11\bin"),
+                                 (3, r"C:\Winnt")):
+        tampered = copy.deepcopy(document)
+        tampered_env = dict(tampered["compiler"]["environment"])
+        segments = tampered_env["PATH"].split(";")
+        segments[position] = substitute
+        tampered_env["PATH"] = ";".join(segments)
+        tampered["compiler"]["environment"] = tampered_env
+        tampered["compiler"]["environment_sha256"] = b.digest(b.canonical(tampered_env))
+        with pytest.raises(ValueError, match="fixed process/input contract"):
+            load(tampered)
+
 def _test_bootstrap(intent):
     owner = NS(handles=[], check=lambda: None, checkpoint=lambda *_args: None)
     backend = NS(owner=owner)
@@ -1085,12 +1187,25 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
     kernel = NS(**{name: api_function(name) for name in kernel_names})
     advapi = NS(**{name: api_function(name) for name in (
         "DuplicateTokenEx", "CreateRestrictedToken", "LookupPrivilegeNameW",
-        "ConvertStringSidToSidW", "CreateProcessAsUserW")})
+        "ConvertStringSidToSidW", "CreateProcessAsUserW",
+        # The native launch api binds the private-desktop SDDL converter on advapi32.
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW")})
+    user32 = NS(**{name: api_function(name) for name in (
+        "GetProcessWindowStation", "CreateWindowStationW", "SetProcessWindowStation",
+        "CreateDesktopW", "CloseWindowStation", "CloseDesktop")})
+    dll_loads = []
+
+    def fake_win_dll(name, **options):
+        dll_loads.append((name, options.get("use_last_error")))
+        if name != "user32":
+            raise AssertionError(f"native launch api constructor loaded unexpected DLL {name!r}")
+        return user32
 
     def bind_readonly_fixture(api):
         api.C, api.W, api.k, api.a = C, windows_types, kernel, advapi
 
     monkeypatch.setattr(t037._Win32ReadOnlyApi, "__init__", bind_readonly_fixture)
+    monkeypatch.setattr(C, "WinDLL", fake_win_dll, raising=False)
     api = object.__new__(t037._Win32LaunchApi)
     api.__init__()
 
@@ -1126,6 +1241,30 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
         windows_types.LPWSTR, C.c_void_p, C.c_void_p, windows_types.BOOL, windows_types.DWORD,
         C.c_void_p, windows_types.LPCWSTR, C.c_void_p, C.c_void_p]
     assert api.a.CreateProcessAsUserW.restype is windows_types.BOOL
+    assert api.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes == [
+        windows_types.LPCWSTR, windows_types.DWORD, C.POINTER(C.c_void_p),
+        C.POINTER(windows_types.DWORD)]
+    assert api.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype is windows_types.BOOL
+
+    # A constructed native launch api owns the whole private-desktop user32 leaf:
+    # exactly one user32 load happened, and every station/desktop export is bound.
+    assert dll_loads == [("user32", True)]
+    expected_user32 = {
+        "GetProcessWindowStation": ([], windows_types.HANDLE),
+        "CreateWindowStationW": ([windows_types.LPCWSTR, windows_types.DWORD, windows_types.DWORD,
+                                  C.c_void_p], windows_types.HANDLE),
+        "SetProcessWindowStation": ([windows_types.HANDLE], windows_types.BOOL),
+        # HDESK CreateDesktopW(LPCWSTR, LPCWSTR, DEVMODEW*, DWORD, ACCESS_MASK,
+        # LPSECURITY_ATTRIBUTES): six arguments, the two reserved pointers are NULL.
+        "CreateDesktopW": ([windows_types.LPCWSTR, windows_types.LPCWSTR, C.c_void_p,
+                            windows_types.DWORD, windows_types.DWORD, C.c_void_p], windows_types.HANDLE),
+        "CloseWindowStation": ([windows_types.HANDLE], windows_types.BOOL),
+        "CloseDesktop": ([windows_types.HANDLE], windows_types.BOOL),
+    }
+    for name, (arguments, result) in expected_user32.items():
+        function = getattr(api.u, name)
+        assert function.argtypes == arguments and function.restype is result
+    assert len(api.u.CreateDesktopW.argtypes) == 6
 
     def windows_root(buffer, capacity):
         assert capacity == 32768

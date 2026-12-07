@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from unittest.mock import patch
 
 import pytest
 from mcp.server.fastmcp import FastMCP
@@ -166,16 +168,17 @@ def test_seven_host_control_actions_require_exact_host_grant_without_claims(tmp_
 
 
 def test_durable_bind_refusal_is_a_replayed_failure_not_unknown(tmp_path):
-    service = _service(tmp_path)
-    service.ledger.permissions.add("host_control")
-    daemon = ControlDaemon(tmp_path / "daemon", service=service, desktop_adapter=AvailableWindowAdapter())
+    import json
+
+    daemon, _service_value, ref = _desktop_read_fixture(tmp_path)
+    daemon.desktop.adapter = AvailableWindowAdapter()
     try:
         status = daemon.dispatch({"operation": "desktop.status", "arguments": {"project_id": "p"}, "execution": {}})
         token = status["data"]["windows"][0]["window_ref"]
         request = {
             "operation": "desktop.bind",
             "arguments": {"project_id": "p", "idempotency_key": "bind-1", "window_ref": token,
-                          "model_ref": "catalog-model-ref"},
+                          "model_ref": json.dumps(ref)},
             "execution": {},
         }
         first = daemon.dispatch(request)
@@ -186,7 +189,9 @@ def test_durable_bind_refusal_is_a_replayed_failure_not_unknown(tmp_path):
         assert first == replay
         assert _operation_count(daemon) == 1
 
-        conflict = {**request, "arguments": {**request["arguments"], "model_ref": "different-ref"}}
+        other_status = daemon.dispatch({"operation": "desktop.status", "arguments": {"project_id": "p"}})
+        other_token = other_status["data"]["windows"][0]["window_ref"]
+        conflict = {**request, "arguments": {**request["arguments"], "window_ref": other_token}}
         rejected = daemon.dispatch(conflict)
         assert rejected["success"] is False
         assert rejected["error"]["code"] == "IDEMPOTENCY_CONFLICT"
@@ -239,7 +244,9 @@ def _desktop_read_fixture(tmp_path):
     service=_service(tmp_path)
     service.ledger.permissions.add('host_control')
     ref=service.bind_model('m')['execution']['model_ref']
-    daemon=ControlDaemon(tmp_path/'daemon',service=service,project_root=tmp_path.parent)
+    # The legacy service grant alone must not enlarge the startup ceiling.
+    with patch.dict(os.environ, {"COMSOL_MCP_HOST_CONTROL": "1"}):
+        daemon=ControlDaemon(tmp_path/'daemon',service=service,project_root=tmp_path.parent)
     daemon.backend.endpoint_key='127.0.0.1:2036'
     daemon.backend._bind_model_project(ref,'p')
     daemon.store.put_metadata('revisions',daemon.backend._model_project_key(ref),{'model_ref':ref,'project_id':'p','revision':0})
@@ -327,12 +334,12 @@ def test_control_daemon_save_copy_publishes_only_under_running_migration_claim(t
 
     daemon, _service_value, _ref = _desktop_read_fixture(tmp_path)
     daemon.project_authority.authorize_operation = lambda project, permission: (
-        {"workspace": str(tmp_path)} if project == "p" and permission == "project_write" else
+        {"workspace": str(tmp_path)} if project == "p" and permission in {"project_write", "host_control"} else
         (_ for _ in ()).throw(RuntimeError("scope denied")))
 
     def begin_claim(key, destination):
         arguments = {"project_id": "p", "idempotency_key": key, "window_ref": "software-only",
-                     "target_session_id": "target", "save_policy": {
+                     "target_session_id": _service_value.ledger.session_id, "save_policy": {
                          "mode": "save_copy", "destination_path": str(destination), "overwrite": False,
                      }}
         record, _reused = daemon.store.begin(
@@ -346,7 +353,8 @@ def test_control_daemon_save_copy_publishes_only_under_running_migration_claim(t
         )
         daemon.desktop._active_operations.add(context.operation_id)
         scope = {"operation": context.operation, "arguments_json": json.dumps(arguments, sort_keys=True),
-                 "hash": context.request_hash}
+                 "hash": context.request_hash,
+                 "session_capture": daemon._desktop_capture_backend("p", _service_value.ledger.session_id)}
         return context, scope
 
     try:
@@ -786,6 +794,65 @@ def test_control_daemon_capture_registers_exact_window_bytes_in_project_artifact
         assert published.read_bytes() == image
         assert record["provenance"]["capture_scope"] == "target_window"
         assert record["provenance"]["target_model_ref"] == ref
+    finally:
+        daemon.close()
+
+
+def test_capture_publication_refuses_replaced_project_root(tmp_path, monkeypatch):
+    """A capture may not publish into a workspace replaced after admission."""
+    import hashlib
+    import json
+    from comsol_mcp import _artifact_store
+    from comsol_mcp._desktop_service import DesktopModelObservation
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    original_workspace = tmp_path / "original-workspace"
+    daemon, service, ref = _desktop_read_fixture(tmp_path)
+    daemon.project_authority.authorize_operation = lambda project, permission: (
+        {"project_id": "p", "workspace": str(workspace)} if project == "p" else
+        (_ for _ in ()).throw(RuntimeError("foreign project")))
+    service.ledger.model_ownership[ref["model_tag"]] = "mcp_owned"
+    image = _synthetic_png_1x1()
+    adapter = AvailableWindowAdapter()
+    adapter.observe_model = lambda _identity: DesktopModelObservation(
+        "SERVER", "127.0.0.1:2036", ref["model_tag"], fingerprint="f" * 64)
+    adapter.capture = lambda identity, region: {
+        "verified": True, "region": region, "scope": "target_window", "format": "PNG",
+        "width": 1, "height": 1, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(),
+        "image_bytes": image, "target_identity_fingerprint": identity.fingerprint(),
+        "profile_id": "software-fixture-only",
+    }
+    daemon.desktop.adapter = adapter
+    real_publish = _artifact_store.publish_parameter_table_bytes_no_clobber
+    swapped = []
+
+    def replace_before_publish(*args, **kwargs):
+        workspace.rename(original_workspace)
+        replacement.rename(workspace)
+        swapped.append(True)
+        return real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(_artifact_store, "publish_parameter_table_bytes_no_clobber", replace_before_publish)
+    try:
+        status = daemon.dispatch({"operation": "desktop.status", "arguments": {"project_id": "p"}})
+        window_ref = status["data"]["windows"][0]["window_ref"]
+        bound = daemon.dispatch({"operation": "desktop.bind", "arguments": {
+            "project_id": "p", "idempotency_key": "capture-root-bind", "window_ref": window_ref,
+            "model_ref": json.dumps(ref),
+        }})
+        assert bound["success"] is True, bound
+        result = daemon.dispatch({"operation": "desktop.capture", "arguments": {
+            "project_id": "p", "idempotency_key": "capture-root-swap", "window_ref": window_ref,
+            "region": "window",
+        }})
+        assert swapped == [True]
+        assert result["success"] is False and result["execution"]["status"] == "UNKNOWN"
+        assert result["error"]["safe_retry"] is False
+        assert daemon.store.get_metadata("artifacts", hashlib.sha256(image).hexdigest()) is None
+        assert list(workspace.iterdir()) == []
     finally:
         daemon.close()
 

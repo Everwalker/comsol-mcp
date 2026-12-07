@@ -15,6 +15,7 @@ import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -104,14 +105,17 @@ def _run_case(case, root, store, binding, monkeypatch):
         from comsol_mcp._managed_backend import ManagedBackend
         ref = ModelRef("session-test", "server-test", "m", 1)
         ledger = SimpleNamespace(session_id="session-test", _state_for=lambda _: SimpleNamespace(dirty=False),
-                                 model_ownership={"m": "mcp_owned"})
+                                 model_ownership={"m": "mcp_owned"},
+                                 permissions={"project_write", "host_control"})
         service = SimpleNamespace(ledger=ledger)
-        backend = ManagedBackend(root.parent / "desktop-backend-home", store, service=service,
-                                 registry={}, project_root=root)
+        with patch.dict(os.environ, {"COMSOL_MCP_HOST_CONTROL": "1"}):
+            backend = ManagedBackend(root.parent / "desktop-backend-home", store, service=service,
+                                     registry={}, project_root=root)
         backend.endpoint_key = ENDPOINT
         backend.model_project_binding = lambda _: {"attribution": "PROJECT_BOUND", "project_id": PROJECT}
         authority = ProjectAuthority(store, workspace_root=root.parent,
-            permission_provider=lambda: {"project_write"}, grant_ceiling={"project_write"})
+            permission_provider=lambda: {"project_write", "host_control"},
+            grant_ceiling={"project_write", "host_control"})
         authority.admitted = None
         authority.authorize_operation = lambda project_id, permission: {
             "project_id": project_id, "workspace": str(root)}
@@ -125,9 +129,13 @@ def _run_case(case, root, store, binding, monkeypatch):
         authority.bind_project_workspace = bind
         daemon = SimpleNamespace(
             store=store, project_authority=authority,
+            _default_backend=backend,
             _desktop_parent_claim=lambda _: {"operation": "desktop.capture", "metadata": {"project_id": PROJECT}},
             _desktop_capture_backend=lambda *_: {"service": service, "backend": backend},
+            _desktop_pinned_capture_current=lambda *_: True,
         )
+        daemon._desktop_host_grants = ControlDaemon._desktop_host_grants.__get__(daemon, SimpleNamespace)
+        daemon._desktop_publish_authorization = ControlDaemon._desktop_publish_authorization.__get__(daemon, SimpleNamespace)
         value = {"image_bytes": PAYLOAD, "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
                  "model_ref": ref.as_dict(), "width": 1, "height": 1,
                  "target_identity_fingerprint": "target", "window_identity_fingerprint": "target",

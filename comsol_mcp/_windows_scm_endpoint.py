@@ -34,9 +34,10 @@ WAIT_TIMEOUT = 258
 
 
 class AttachError(RuntimeError):
-    def __init__(self, code='SCM_ATTACH_REFUSED', *, owner=None):
-        super().__init__('Explicit SCM attach-only source verification refused (' + code + ').')
-        self.code, self.owner = code, owner
+    def __init__(self, code='SCM_ATTACH_REFUSED', *, owner=None, winerror=None):
+        detail = code if winerror is None else code + ', winerror ' + str(winerror)
+        super().__init__('Explicit SCM attach-only source verification refused (' + detail + ').')
+        self.code, self.owner, self.winerror = code, owner, winerror
 
 
 def _bad(code):
@@ -297,9 +298,12 @@ class _Owner:
         return value, call
 
     def bool(self, name, *args):
-        value, _ = self.call(name,*args)
+        value, call = self.call(name,*args)
         if not value:
-            _bad('READ_REFUSED')
+            # GetLastError() was already recorded by _Call.run in the same call
+            # scope; it is the only first-hand reason the SDK gave for the FALSE
+            # return, so carry it instead of collapsing the refusal to a bare code.
+            raise AttachError('READ_REFUSED', winerror=call.error)
 
     def returned(self, name, closer, *args):
         resource = _Resource(self, closer)
@@ -645,7 +649,8 @@ def _verify(locator,api):
                 if not owner.retired:owner.finish()
             except BaseException:
                 pass  # exact owner/resources remain rooted; no retries
-            raise AttachError(getattr(error,'code','SOURCE_UNKNOWN'),owner=owner) from None
+            raise AttachError(getattr(error,'code','SOURCE_UNKNOWN'),owner=owner,
+                              winerror=getattr(error,'winerror',None)) from None
 
 
 def _native_api():

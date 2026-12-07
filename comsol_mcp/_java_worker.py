@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +32,10 @@ from ._platform_process import process_identity
 from ._platform_win_fs import private_mkdir
 from ._lock_coordination import check_legacy_lock, lock_root, prepare_lock_root
 from ._execution_contract import ExecutionContractError
+from ._worker_ipc import (WORKER_TRANSPORT_LOOPBACK_TCP,
+                          WORKER_TRANSPORT_NAMED_PIPE, WindowsNamedPipeServer,
+                          WorkerIpcPlan, build_host_auth_proof_line, derive_worker_ipc_plan,
+                          validate_requested_worker_transport, verify_worker_auth_challenge)
 
 
 _UNCORRELATED_PROTOCOL_REJECTIONS = frozenset({
@@ -1458,10 +1462,20 @@ class JavaWorkerPaths:
     project_root: Path | None = None
     global_lock_root: Path | None = None
     platform_name: str | None = None
+    # ``platform_name`` says which platform the Worker process is launched on;
+    # ``host_platform`` says which OS runs this host process and would therefore
+    # own a host-side pipe endpoint.  They agree in production and differ only in
+    # a software-only check that names a foreign launch target.
+    host_platform: str | None = None
 
     @property
     def is_windows(self) -> bool:
         return (self.platform_name or os.name) == "nt"
+
+    @property
+    def native_host(self) -> str:
+        """Platform of the process that owns this Worker's IPC endpoint."""
+        return self.host_platform or os.name
 
     def executable(self, name: str) -> Path:
         """Resolve an external JDK executable for the current host platform."""
@@ -1625,8 +1639,13 @@ class PersistentJavaWorker:
 
     def __init__(self, paths: JavaWorkerPaths, *, state_dir: Path | None = None,
                  on_request_event: Callable[[dict[str, Any]], None] | None = None,
-                 process_factory: Callable[..., Any] | None = None) -> None:
+                 process_factory: Callable[..., Any] | None = None,
+                 worker_transport: str | None = None) -> None:
         from ._windows_t037 import T037SessionProcessFactory
+        # Reversing the Worker<->Host dial changes who learns the Worker secret,
+        # so an explicit request is only ever honoured as an exact literal.  The
+        # automatic choice is derived from the profile in start(), never here.
+        self._worker_transport_requested = validate_requested_worker_transport(worker_transport)
         if process_factory is not None and not callable(process_factory):
             raise JavaWorkerError("Worker process factory must be callable")
         is_t037 = isinstance(process_factory, T037SessionProcessFactory)
@@ -1665,6 +1684,10 @@ class PersistentJavaWorker:
         self._retirement_unknown: tuple[Any, JavaWorkerError] | None = None
         self._fixed_process = None
         self._fixed_launch_owner = None
+        self._ipc_plan = None
+        self._birth_ipc_plan = None
+        self._pipe_transport: Any = None
+        self._worker_instance_id: str | None = None
 
     @property
     def generation(self) -> int:
@@ -1676,6 +1699,10 @@ class PersistentJavaWorker:
     def endpoint(self) -> tuple[str, int]:
         if getattr(self, "_startup_unknown", None) is not None:
             raise self._startup_unknown
+        if getattr(self, "_pipe_transport", None) is not None:
+            # A reverse-dial Worker never bound a loopback listener, so no TCP
+            # endpoint may be reported or dialled for it.
+            raise JavaWorkerError("named-pipe Worker has no loopback TCP endpoint")
         if self._port is None:
             raise JavaWorkerError("worker is not started")
         try:
@@ -1724,14 +1751,52 @@ class PersistentJavaWorker:
                     raise JavaWorkerError("T037 Worker requires the original installer prepared-launch manifest")
                 self._process_factory.read_launch_os_roots()
             intent = _t037_network_intent(self._process_factory)
+            if (intent is None and getattr(self, "_worker_transport_requested", None)
+                    == WORKER_TRANSPORT_NAMED_PIPE):
+                # An explicit named_pipe request without a T037 session profile
+                # can never be honoured: there is no AppContainer SID and no
+                # host-owned pipe name to bind, so the request fails closed here
+                # -- before any javac run, pipe instance, or Worker child exists
+                # -- instead of silently falling back to the legacy TCP
+                # direction.  A default with no explicit transport request keeps
+                # the legacy behavior untouched.
+                raise JavaWorkerError("an explicit named_pipe Worker transport"
+                                      " requires the T037 session profile;"
+                                      " this request cannot be honoured")
+            if self._process is not None and self._process.poll() is None:
+                if intent is not None:
+                    # A repeat start may only re-observe the transport this child was
+                    # born with.  Re-deriving the plan here would mint a fresh random
+                    # pipe name above the one the host still owns, and a healthy
+                    # reverse-dial Worker keeps _port None by design, so _port alone
+                    # cannot prove the binding.
+                    self._verify_retained_ipc_plan()
+                return self.health(timeout_s=1.0)
+            self._ipc_plan = None
+            if getattr(self, "_pipe_transport", None) is not None:
+                # This birth child is gone, but its host-side transport still
+                # owns the pipe name.  A new birth may only claim that name
+                # after the previous ownership is confirmed released; an
+                # unconfirmed release propagates instead of stacking a second
+                # claim whose only "conflict" would be our own instance.
+                self._pipe_transport.close()
+                self._pipe_transport = None
             if intent is not None:
                 expected = T037SessionProcessFactory.network_endpoint(self._process_factory, "worker")
                 self._network_intent = intent
                 self._expected_endpoint = (expected.address, expected.port)
-            if self._process is not None and self._process.poll() is None:
-                if intent is not None and (self._port is None or self._generation is None):
-                    raise self._retain_startup_unknown()
-                return self.health(timeout_s=1.0)
+                # A profile that confines the Worker in an AppContainer cannot be
+                # dialled by the host on loopback, so the plan reverses the dial
+                # direction onto a host-owned named pipe.  The session network
+                # policy and its Worker-listen-port deny stay unchanged.  The
+                # selection is derived here instead of requested per caller, so no
+                # producer can silently keep the unreachable TCP direction.
+                self._ipc_plan = derive_worker_ipc_plan(
+                    self._process_factory.profile, self._process_factory.session_id,
+                    platform_name=self.paths.platform_name or sys.platform,
+                    requested_transport=getattr(self, "_worker_transport_requested", None),
+                    native_host=self.paths.native_host)
+                self._birth_ipc_plan = self._ipc_plan
             endpoint = self.state_dir / "worker_endpoint.json"
             if intent is not None and (endpoint.exists() or endpoint.is_symlink()):
                 raise JavaWorkerError("T037 startup cannot adopt or overwrite an existing Worker endpoint")
@@ -1787,6 +1852,22 @@ class PersistentJavaWorker:
             existing = self._attach_existing(endpoint, expected_source_sha256=source_sha256) if intent is None else None
             if existing is not None:
                 return existing
+            if self._ipc_plan is not None and self._ipc_plan.transport == WORKER_TRANSPORT_NAMED_PIPE:
+                # The Worker writes its secret to whoever owns the pipe name, so
+                # the host must claim that name exclusively, before the child is
+                # born.  A failed claim refuses the birth rather than dial one.
+                transport = WindowsNamedPipeServer(self._ipc_plan)
+                try:
+                    transport.arm()
+                except BaseException:
+                    try:
+                        transport.close()
+                    except BaseException:
+                        pass
+                    raise
+                self._pipe_transport = transport
+            else:
+                self._pipe_transport = None
             launch_inputs = None
             if prepared_manifest is not None:
                 from ._windows_t037_launch_inputs import build_worker_inputs, verify_role_cwd
@@ -1805,7 +1886,7 @@ class PersistentJavaWorker:
                     state_dir=self.state_dir, temp_dir=temp_dir, preferences=self.paths.private_prefs,
                     endpoint=expected, server_lock_root=self.paths.resolved_global_lock_root,
                     generation=self._next_generation, token=self._token, classpath=classpath_entries,
-                    stdio=(subprocess.DEVNULL, subprocess.DEVNULL, log))
+                    stdio=(subprocess.DEVNULL, subprocess.DEVNULL, log), ipc_plan=self._ipc_plan)
                 if os.path.normcase(os.path.normpath(verify_role_cwd(prepared_manifest, "worker"))) != os.path.normcase(
                         os.path.normpath(launch_inputs.cwd)):
                     log.close()
@@ -1867,6 +1948,16 @@ class PersistentJavaWorker:
                     raise unknown from exc
                 if intent is not None and self._fixed_process is not None:
                     raise self._retain_startup_unknown() from exc
+                if self._process is None and self._pipe_transport is not None:
+                    # No Worker was born, so the armed instance is released rather
+                    # than left holding the pipe name; a failed release keeps the
+                    # transport object inspectable through its registry.
+                    try:
+                        self._pipe_transport.close()
+                    except Exception:
+                        pass
+                    else:
+                        self._pipe_transport = None
                 raise
             finally:
                 pending_failure = sys.exc_info()[1]
@@ -1897,17 +1988,63 @@ class PersistentJavaWorker:
                     time.sleep(0.02 if admission_owner is None else admission_owner.before_effect("Worker_ready_wait", 0.02))
                 if ready is None:
                     raise JavaWorkerTimeout("worker did not publish a ready endpoint; do not assume it stopped")
-                if intent is not None:
-                    self._validate_fixed_ready(ready)
-                self._port, self._generation, self._token = int(ready["port"]), int(ready["generation"]), str(ready["token"])
+                pipe_mode = self._ipc_plan is not None and self._ipc_plan.transport == WORKER_TRANSPORT_NAMED_PIPE
+                if pipe_mode:
+                    self._validate_fixed_pipe_ready(ready)
+                    self._generation = int(ready["generation"])
+                    self._port = None
+                else:
+                    if intent is not None:
+                        self._validate_fixed_ready(ready)
+                    self._port, self._generation, self._token = int(ready["port"]), int(ready["generation"]), str(ready["token"])
                 self._write_endpoint({**ready, "classpath_sha256": classpath_hash, "jar_count": jar_count,
                                       "server_lock_root": str(self.paths.resolved_global_lock_root),
                                       "worker_source_sha256": source_sha256, "state": "STARTED"})
+                if pipe_mode:
+                    # Readiness requires the retained Worker to prove token
+                    # possession on the pipe, without exposing the token.
+                    self._admit_worker_channel(timeout_s=max(0.05, deadline - time.monotonic()))
                 return self.health(timeout_s=(1.0 if admission_owner is None else admission_owner.before_effect("Worker_ready_health", 1.0)))
             except Exception as exc:
                 if intent is not None:
                     raise self._retain_startup_unknown() from exc
                 raise
+
+    def _verify_retained_ipc_plan(self) -> None:
+        """Re-prove the live child's birth-time transport before replaying health().
+
+        A repeat start must not overwrite the plan claimed at birth.  The
+        reverse-dial Worker intentionally keeps _port None, so the binding is
+        proven by the retained plan object, the pipe transport owning exactly that
+        object, and the plan still matching the current profile and session.  A
+        missing or ownership-inconsistent binding stays UNKNOWN with the original
+        child retained; a plan that contradicts the profile or session is refused
+        closed without any re-birth, re-arm, or state rewrite.
+        """
+        plan = self._ipc_plan
+        transport = self._pipe_transport
+        if type(plan) is not WorkerIpcPlan:
+            raise self._retain_startup_unknown()
+        # The birth witness pins the exact plan object this instance claimed at
+        # Worker creation; a self-consistent replacement pair still mismatches it.
+        if self._birth_ipc_plan is None or plan is not self._birth_ipc_plan:
+            raise self._retain_startup_unknown()
+        pipe_mode = plan.transport == WORKER_TRANSPORT_NAMED_PIPE
+        if pipe_mode:
+            if transport is None or transport.plan is not plan:
+                raise self._retain_startup_unknown()
+        elif transport is not None:
+            raise self._retain_startup_unknown()
+        if self._generation is None or (not pipe_mode and self._port is None):
+            raise self._retain_startup_unknown()
+        current = derive_worker_ipc_plan(
+            self._process_factory.profile, self._process_factory.session_id,
+            platform_name=self.paths.platform_name or sys.platform,
+            pipe_label=plan.pipe_label,
+            requested_transport=getattr(self, "_worker_transport_requested", None),
+            native_host=self.paths.native_host)
+        if current != plan:
+            raise JavaWorkerError("Worker transport plan differs from its original launch binding")
 
     def _retain_startup_unknown(self) -> JavaWorkerError:
         """Keep the original child; no port adoption, retry or automatic kill."""
@@ -1967,6 +2104,95 @@ class PersistentJavaWorker:
                 or _birth_identity(pid, process_identity) != (birth, started)):
             raise JavaWorkerError("Worker process identity changed during listener observation")
         self._listener_identity = (pid, birth, started, listeners)
+
+    def _validate_fixed_pipe_ready(self, ready: Mapping[str, Any]) -> None:
+        """Bind the pipe ready record to the original child; no TCP listener exists."""
+        from ._session_server import _birth_identity
+        plan = self._ipc_plan
+        pid = getattr(self._process, "pid", None)
+        if (type(ready) is not dict
+                or set(ready) != {"type", "transport", "pipe", "pid", "process_start_epoch_ms",
+                                  "generation", "instance_id"}
+                or ready.get("type") != "ready" or plan is None or self._pipe_transport is None
+                or plan.transport != WORKER_TRANSPORT_NAMED_PIPE or type(pid) is not int or pid <= 0
+                or ready.get("transport") != WORKER_TRANSPORT_NAMED_PIPE
+                or ready.get("pipe") != plan.pipe_name or "host" in ready or "port" in ready
+                or type(ready.get("pid")) is not int or ready["pid"] != pid
+                or type(ready.get("generation")) is not int or ready["generation"] != self._next_generation
+                or type(ready.get("process_start_epoch_ms")) is not int
+                or type(ready.get("instance_id")) is not str or not ready["instance_id"]):
+            raise JavaWorkerError("Worker pipe ready record differs from the fixed T037 launch binding")
+        original_started = self._fixed_owner_birth()
+        birth, started = _birth_identity(pid, process_identity)
+        if ready["process_start_epoch_ms"] != started or started != original_started:
+            raise JavaWorkerError("Worker ready process birth differs from the original child")
+        if (self._fixed_owner_birth() != original_started
+                or _birth_identity(pid, process_identity) != (birth, started)):
+            raise JavaWorkerError("Worker process identity changed during pipe admit observation")
+        self._worker_instance_id = ready["instance_id"]
+        self._listener_identity = (pid, birth, started, WORKER_TRANSPORT_NAMED_PIPE)
+
+    def _open_worker_channel(self, timeout_s: float | None) -> Any:
+        """Admit one Worker dial and prove its PID before anything is written."""
+        transport = getattr(self, "_pipe_transport", None)
+        if transport is None or self._ipc_plan is None:
+            raise JavaWorkerError("named pipe Worker has no host pipe transport")
+        expected_pid = getattr(self._process, "pid", None)
+        if type(expected_pid) is not int or expected_pid <= 0:
+            raise JavaWorkerError("named pipe Worker has no retained child PID")
+        limit = 5.0 if timeout_s is None else timeout_s
+        # One absolute deadline covers admission and the exchange together: time
+        # spent waiting for the admit shortens the remaining channel budget
+        # instead of resetting it to a fresh limit.
+        deadline = time.monotonic() + limit
+        channel = transport.open(timeout_s=limit, expected_client_pid=expected_pid)
+        channel.set_deadline(deadline)
+        return channel
+
+    def _authenticate_worker_channel(self, channel: Any) -> None:
+        """Authenticate both endpoints without sending the token over the pipe."""
+        def refuse_peer(message: str, cause: Exception | None = None) -> None:
+            error = JavaWorkerError(message, reply={
+                "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                "transport_stage": "peer_identity", "reason": "pipe_peer_identity_unverified"})
+            self._latch_operation_unknown(error)
+            raise error from cause
+
+        def observed_birth() -> int:
+            try:
+                return self._fixed_owner_birth()
+            except Exception as error:
+                refuse_peer("Worker pipe birth cannot be re-observed", error)
+
+        expected_pid = getattr(self._process, "pid", None)
+        instance_id = getattr(self, "_worker_instance_id", None)
+        identity = getattr(self, "_listener_identity", None)
+        if (type(expected_pid) is not int or channel.client_pid != expected_pid
+                or type(instance_id) is not str or not instance_id
+                or type(identity) is not tuple or len(identity) != 4
+                or identity[0] != expected_pid or identity[3] != WORKER_TRANSPORT_NAMED_PIPE):
+            refuse_peer("Worker pipe peer is not the retained original child")
+        original_started = observed_birth()
+        if original_started != identity[2]:
+            refuse_peer("Worker pipe birth differs from the retained child")
+        challenge = verify_worker_auth_challenge(
+            channel.readline(), token=self._token, expected_instance_id=instance_id,
+            expected_worker_pid=expected_pid)
+        generation = challenge["generation"]
+        if generation != self._generation:
+            self._sync_generation({"generation": generation})
+        if (observed_birth() != original_started or self._listener_identity is not identity
+                or getattr(self._process, "pid", None) != expected_pid
+                or channel.client_pid != expected_pid):
+            refuse_peer("Worker pipe identity changed during authentication")
+        channel.write(build_host_auth_proof_line(self._token, **challenge))
+        channel.flush()
+
+    def _admit_worker_channel(self, *, timeout_s: float) -> None:
+        """One bounded admit used for the post-ready liveness/identity proof."""
+        channel = self._open_worker_channel(timeout_s)
+        with channel:
+            self._authenticate_worker_channel(channel)
 
     def _write_endpoint(self, state: Mapping[str, Any]) -> None:
         if self.state_dir is None:
@@ -2035,9 +2261,16 @@ class PersistentJavaWorker:
         self._raise_if_operation_unknown()
         if getattr(self, "_startup_unknown", None) is not None:
             raise self._startup_unknown
-        self.endpoint  # Re-derive a T037 port from its original factory before any RPC.
-        if self._port is None:
-            raise JavaWorkerError("worker is not started")
+        pipe_mode = getattr(self, "_pipe_transport", None) is not None
+        if pipe_mode:
+            # A pipe Worker has no fixed TCP endpoint; its identity is re-proven
+            # at every admit from the retained child instead.
+            if getattr(self, "_generation", None) is None:
+                raise JavaWorkerError("worker is not started")
+        else:
+            self.endpoint  # Re-derive a T037 port from its original factory before any RPC.
+            if self._port is None:
+                raise JavaWorkerError("worker is not started")
         request_id = data.get("request_id")
         submitted_type = data.get("type")
         if request_id is not None and isinstance(submitted_type, str) and submitted_type not in ("health", "status"):
@@ -2049,28 +2282,47 @@ class PersistentJavaWorker:
         source_operation_dispatched = False
         request_frame: bytes | None = None
         try:
-            conn = socket.create_connection(("127.0.0.1", self._port), timeout=5.0 if timeout_s is None else timeout_s)
+            channel = (self._open_worker_channel(timeout_s) if pipe_mode else
+                       socket.create_connection(("127.0.0.1", self._port),
+                                                timeout=5.0 if timeout_s is None else timeout_s))
             transport_stage = "connection_setup"
-            with conn:
-                conn.settimeout(timeout_s)
-                stream = conn.makefile("rwb")
+            with ExitStack() as lanes:
+                # The TCP makefile view must close deterministically before its
+                # socket on every exit path; the named-pipe channel is one object
+                # and is entered exactly once.
+                lanes.enter_context(channel)
+                if pipe_mode:
+                    stream = channel
+                else:
+                    channel.settimeout(timeout_s)
+                    stream = channel.makefile("rwb")
+                    close_stream = getattr(stream, "close", None)
+                    if callable(close_stream):
+                        # Registered after the socket, so the buffered makefile
+                        # view closes (and flushes) before the socket goes away
+                        # on every exit path.  A makefile view without a close
+                        # callable keeps the lifetime its socket already owns.
+                        lanes.callback(close_stream)
                 transport_stage = "authentication"
-                stream.write((json.dumps({"token": self._token}) + "\n").encode()); stream.flush()
-                auth = json.loads(stream.readline())
-                if (not isinstance(auth, dict) or set(auth) != {"ok", "type", "generation"}
-                        or auth.get("ok") is not True or auth.get("type") != "authenticated"
-                        or type(auth.get("generation")) is not int or auth["generation"] < 1
-                        or _structured_worker_unknown(auth)):
-                    if require_source_binding:
-                        error = _unknown_worker_transport_error(
-                            data, stage=transport_stage, reason="authentication_rejected",
-                        )
-                    else:
-                        error = JavaWorkerError("Worker authentication acknowledgement is unresolved", reply={
-                            "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
-                            "request_id": request_id, "transport_stage": transport_stage, "reason": "authentication_rejected"})
-                    self._latch_operation_unknown(error)
-                    raise error
+                if pipe_mode:
+                    self._authenticate_worker_channel(channel)
+                else:
+                    stream.write((json.dumps({"token": self._token}) + "\n").encode()); stream.flush()
+                    auth = json.loads(stream.readline())
+                    if (not isinstance(auth, dict) or set(auth) != {"ok", "type", "generation"}
+                            or auth.get("ok") is not True or auth.get("type") != "authenticated"
+                            or type(auth.get("generation")) is not int or auth["generation"] < 1
+                            or _structured_worker_unknown(auth)):
+                        if require_source_binding:
+                            error = _unknown_worker_transport_error(
+                                data, stage=transport_stage, reason="authentication_rejected",
+                            )
+                        else:
+                            error = JavaWorkerError("Worker authentication acknowledgement is unresolved", reply={
+                                "status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                                "request_id": request_id, "transport_stage": transport_stage, "reason": "authentication_rejected"})
+                        self._latch_operation_unknown(error)
+                        raise error
                 if require_source_binding:
                     probe = {"type": "source_binding_capabilities", "request_id": f"bind-{uuid.uuid4().hex}"}
                     transport_stage = "source_binding_probe_write"
@@ -2225,6 +2477,23 @@ class PersistentJavaWorker:
             public_error = JavaWorkerError(
                 "Worker protocol error; request state is UNKNOWN", reply=diagnostic,
             )
+            self._latch_operation_unknown(public_error)
+            del exc
+            _raise_without_exception_context(public_error)
+        except ExecutionContractError as exc:
+            # A bounded-frame or peer-identity refusal from the IPC transport.
+            # Once a request frame may have reached the Worker, the state stays
+            # UNKNOWN and is never replayed.
+            diagnostic = {"status": "UNKNOWN", "execution_state_unknown": True, "safe_retry": False,
+                          "request_id": request_id, "type": data.get("type"),
+                          "reason": "transport_refusal", "transport_stage": transport_stage,
+                          "code": exc.code, "cause_type": type(exc).__name__}
+            if source_operation_dispatched:
+                diagnostic["source_operation_dispatched"] = True
+            if request_id:
+                self._known_requests.setdefault(str(request_id), dict(diagnostic))
+            public_error = JavaWorkerError(
+                "Worker transport refused the exchange; request state is UNKNOWN", reply=diagnostic)
             self._latch_operation_unknown(public_error)
             del exc
             _raise_without_exception_context(public_error)
@@ -2723,7 +2992,16 @@ class PersistentJavaWorker:
         if endpoint.is_file():
             try: endpoint_data = json.loads(endpoint.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError): pass
-        return {"host": endpoint_data.get("host", "127.0.0.1"), "port": endpoint_data.get("port", self._port),
+        pipe_mode = getattr(self, "_pipe_transport", None) is not None
+        transport = endpoint_data.get("transport",
+                                      WORKER_TRANSPORT_NAMED_PIPE if pipe_mode
+                                      else WORKER_TRANSPORT_LOOPBACK_TCP)
+        return {"host": None if transport == WORKER_TRANSPORT_NAMED_PIPE
+                else endpoint_data.get("host", "127.0.0.1"),
+                "port": None if transport == WORKER_TRANSPORT_NAMED_PIPE
+                else endpoint_data.get("port", self._port),
+                "transport": transport,
+                "pipe": endpoint_data.get("pipe") if transport == WORKER_TRANSPORT_NAMED_PIPE else None,
                 "pid": endpoint_data.get("pid"), "generation": health.get("generation"),
                 "instance_id": health.get("instance_id", endpoint_data.get("instance_id", "")),
                 "connected": health.get("connected", False), "server": health.get("server", "")}
@@ -3150,6 +3428,14 @@ class PersistentJavaWorker:
             self._fixed_process = self._fixed_launch_owner = None
             self._startup_unknown = None
             self._retirement_unknown = None
+            if getattr(self, "_pipe_transport", None) is not None:
+                # Each admitted instance is released with its own channel; this
+                # closes the name and refuses to drop an unconfirmed handle.
+                self._pipe_transport.close()
+                self._pipe_transport = None
+            self._ipc_plan = None
+            self._birth_ipc_plan = None
+            self._worker_instance_id = None
 
 
 def _require_d2_remote(worker: PersistentJavaWorker, node: Any) -> "RemoteJava":

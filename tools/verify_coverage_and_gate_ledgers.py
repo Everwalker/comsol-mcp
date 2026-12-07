@@ -16,17 +16,23 @@ import argparse
 import ast
 import collections
 import json
+import os
 import pathlib
+import stat
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from _coverage_route_index import (  # noqa: E402
-    CandidateSource, sha256_bytes, sha256_file, stdio_tool_names,
+    CandidateSource, is_protected, sha256_bytes, sha256_file, stdio_tool_names,
     symbol_spans, nested_symbol_spans,
 )
 
-CANDIDATE = "6644db82b0d06fe9a30c5849f65cd9cd9dde95f2"
+# Old-candidate default: 740bff92 is the commit the three committed ledgers pin
+# after the 26fbae2a rebind, so running with the default re-verifies that older
+# candidate and is never freeze evidence.  A freeze verification must pass the new
+# candidate commit as the positional candidate argument.
+CANDIDATE = "740bff92590f1489c975cf2be1667c5818bd427d"
 MAP_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json"
 PROVENANCE_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json"
 GATES_PATH = "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json"
@@ -85,17 +91,136 @@ def candidate_changed_paths(source: CandidateSource) -> list[str]:
         check=True, capture_output=True, text=True,
     )
     return sorted(path for path in completed.stdout.split()
-                  if path.startswith(("comsol_mcp/", "tests/")))
+                  if path.startswith(("comsol_mcp/", "tests/")) and not is_protected(path))
+
+
+def candidate_tree_paths(source: CandidateSource) -> list[str]:
+    # Every comsol_mcp/** or tests/** path present in the candidate tree, listed
+    # from git ls-tree.  Protected names are filtered by name before anything
+    # is read, so no protected blob or worktree entry is ever touched.
+
+    import subprocess
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(source.root), "ls-tree", "-r", "-z",
+         "--name-only", source.commit, "--", "comsol_mcp/", "tests/"],
+        check=True, capture_output=True, text=True,
+    )
+    return sorted(path for path in completed.stdout.split(chr(0))
+                  if path and not is_protected(path))
+
+
+def ledger_path_rejection(path: object) -> str:
+    """Return why a ledger-supplied path must never be opened, or "" when safe.
+
+    The provenance artifact is data, not trusted input.  Before any blob read,
+    worktree stat or hash, the name must be a plain repo-relative path with no
+    escape component, and it must not match a protected-name pattern.
+    """
+
+    if not isinstance(path, str) or not path:
+        return "not_a_relative_path"
+    if path.startswith("/") or (len(path) > 1 and path[1] == ":"):
+        return "not_a_relative_path"
+    if chr(92) in path or path.split("/")[0].endswith(":"):
+        return "not_a_relative_path"
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return "path_escape"
+    if is_protected(path):
+        return "protected_name"
+    return ""
+
+
+def worktree_entry_state(root: pathlib.Path, relpath: str) -> str:
+    """Classify a worktree entry using lstat only, never following a symlink.
+
+    The relpath argument must already have passed ledger_path_rejection.
+    """
+
+    parts = relpath.split("/")
+    current = root
+    final = None
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            final = os.lstat(current)
+        except OSError:
+            return "MISSING"
+        if stat.S_ISLNK(final.st_mode):
+            return "SYMLINK"
+        if index < len(parts) - 1 and not stat.S_ISDIR(final.st_mode):
+            return "ANCESTOR_NOT_A_DIRECTORY"
+    return ("REGULAR" if final is not None and stat.S_ISREG(final.st_mode)
+            else "NOT_A_REGULAR_FILE")
+
+
+def live_drift_observation(root: pathlib.Path, provenance: dict, check: Checker) -> dict:
+    """Re-hash the worktree copies now, so stale provenance cannot hide new edits.
+
+    Ledger names are untrusted input: each is screened for protected names and
+    path escapes before anything is opened, and every entry is inspected with
+    lstat so a symlinked component is rejected rather than followed.  This scan
+    records check failures, so the emitted summary must be built only after it
+    has run.
+    """
+
+    live_drift: list[str] = []
+    rejected_entries: list[str] = []
+    for row in provenance["tracked_source_hashes"]:
+        path = row.get("path")
+        reason = ledger_path_rejection(path)
+        if reason:
+            check.check(False, "live_drift_scan_path_rejected", repr(path) + ": " + reason)
+            continue
+        if path in GENERATED_LEDGER_PATHS:
+            continue
+        state = worktree_entry_state(root, path)
+        if state == "MISSING":
+            live_drift.append(path)
+        elif state != "REGULAR":
+            check.check(False, "live_drift_scan_entry_not_a_plain_file",
+                        path + ": " + state)
+            rejected_entries.append(path)
+        elif sha256_file(root / path) != row.get("candidate_sha256"):
+            live_drift.append(path)
+    return {
+        "path_count": len(live_drift),
+        "paths": live_drift,
+        "rejected_entry_count": len(rejected_entries),
+        "rejected_entries": rejected_entries,
+        "note": "Re-hashed at verification time using lstat only; protected names, "
+                "path escapes and symlinked entries are rejected rather than read. "
+                "Drift stays an observation because other workers may hold "
+                "uncommitted edits, but an entry that is not a plain file fails.",
+    }
+
+
+def checker_results(check: Checker) -> dict:
+    """The check tally as of this call, so build it after every check has run."""
+
+    return {
+        "checks_passed": sum(check.counts.values()),
+        "check_kind_counts": dict(sorted(check.counts.items())),
+        "failure_count": len(check.failures),
+        "failures": check.failures[:40],
+    }
 
 
 def verify_tracked_hashes(source: CandidateSource, provenance: dict, check: Checker) -> None:
     """Every tracked source hash must equal the pinned candidate blob, exactly once."""
 
     seen = set()
+    safe_rows = []
     for row in provenance["tracked_source_hashes"]:
-        path = row["path"]
+        path = row.get("path")
+        reason = ledger_path_rejection(path)
+        if reason:
+            # A legacy ledger name must never reach git, the worktree or a hash.
+            check.check(False, "provenance_tracked_path_rejected",
+                        repr(path) + ": " + reason)
+            continue
         check.check(path not in seen, "provenance_tracked_path_listed_once", path)
         seen.add(path)
+        safe_rows.append(row)
         blob = source.blob(path)
         check.check(blob is not None, "provenance_tracked_path_exists_at_candidate", path)
         if blob is None:
@@ -116,23 +241,29 @@ def verify_tracked_hashes(source: CandidateSource, provenance: dict, check: Chec
     ledger_paths = set(provenance["candidate"]["generated_ledger_paths"])
     check.check(ledger_paths == set(GENERATED_LEDGER_PATHS),
                 "provenance_generated_ledger_paths_match", str(sorted(ledger_paths)))
-    source_drift = [row["path"] for row in provenance["tracked_source_hashes"]
+    source_drift = [row["path"] for row in safe_rows
                     if row["worktree_status"] not in ("MATCHES_CANDIDATE_BLOB",
                                                       "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY")]
     check.check(provenance["candidate"]["worktree_hash_mismatch_count"] == len(source_drift),
                 "provenance_source_drift_count_consistent", str(source_drift))
-    for row in provenance["tracked_source_hashes"]:
+    for row in safe_rows:
         if row["path"] in ledger_paths:
             check.check(row["worktree_sha256"] is None,
                         "generated_ledger_records_no_self_worktree_hash", row["path"])
     zero_hash_mismatch = all(row["candidate_sha256"] == sha256_bytes(source.blob(row["path"]))
-                             for row in provenance["tracked_source_hashes"])
+                             for row in safe_rows)
     check.check(zero_hash_mismatch, "zero_candidate_hash_mismatches_across_tracked_roster")
     # Every product or test file the candidate itself touched must appear in the
     # roster, otherwise the ledger would be silent about a candidate edit.
-    tracked = {row["path"] for row in provenance["tracked_source_hashes"]}
+    tracked = {row["path"] for row in safe_rows}
     for path in candidate_changed_paths(source):
         check.check(path in tracked, "provenance_tracks_candidate_commit_change", path)
+    # A multi-commit range can add source or test files the single candidate
+    # commit never re-touched, so the roster must cover the whole candidate tree
+    # under comsol_mcp/ and tests/ for those file types.
+    for path in candidate_tree_paths(source):
+        if path.endswith((".py", ".java")):
+            check.check(path in tracked, "provenance_tracks_candidate_tree_source_file", path)
 
 
 def verify_contract_hashes(source: CandidateSource, ledger: dict, provenance: dict,
@@ -594,14 +725,17 @@ def main() -> int:
              "worktree_hash_mismatch_count": provenance["candidate"]["worktree_hash_mismatch_count"],
              "worktree_drift_paths": provenance["candidate"]["worktree_drift_paths"]}
 
+    # The live scan can record failures (a symlinked or escaping ledger entry is
+    # a defect), so it runs before the tally is frozen into the summary.  Building
+    # the tally first would report failure_count 0 while still exiting 1.
+    live_observation = live_drift_observation(root, provenance, check)
+
     summary = {
         "candidate_commit": commit,
         "candidate_tree": source.tree,
-        "checks_passed": sum(check.counts.values()),
-        "check_kind_counts": dict(sorted(check.counts.items())),
-        "failure_count": len(check.failures),
-        "failures": check.failures[:40],
+        **checker_results(check),
         "worktree_drift_observation": drift,
+        "live_worktree_drift_observation": live_observation,
     }
     if args.sha256_table:
         rows = []

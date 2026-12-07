@@ -1904,7 +1904,7 @@ def build_host_change_plan(profile: HostResourceProfile, *,
     allowed_kinds = {"service_account", "appcontainer_profile", "file_acl",
                      "network_rule", "hard_quota", "launch_policy", "windows_acl",
                      "wfp_provider", "wfp_sublayer", "wfp_filter",
-                     "windows_service"}
+                    "windows_service", "windows_loopback_exemption"}
     actions: list[dict[str, Any]] = []
     seen: set[str] = set()
     for raw in change_manifest:
@@ -2148,6 +2148,10 @@ def _validate_desired_resource(kind: str, desired: Mapping[str, Any],
                 or desired["service_sid"].casefold() != policy.service_sid.casefold()
                 or desired["service_sid_type"] != policy.service_sid_type):
             raise ValueError("windows_service desired state differs from trusted profile identity")
+    elif kind == "windows_loopback_exemption":
+        from ._windows_loopback_exemption import validate_desired as validate_loopback_desired
+        validate_loopback_desired(desired, profile)
+        return
 
 
 def validate_host_change_plan(plan: Any) -> dict[str, Any]:
@@ -2240,7 +2244,7 @@ def validate_host_change_plan(plan: Any) -> dict[str, Any]:
         if (action.get("operation") not in {"CREATE", "UPDATE"}
                 or action.get("resource_kind") not in {"service_account", "appcontainer_profile", "file_acl",
                     "network_rule", "hard_quota", "launch_policy", "windows_acl", "wfp_provider",
-                    "wfp_sublayer", "wfp_filter", "windows_service"}
+                    "wfp_sublayer", "wfp_filter", "windows_service", "windows_loopback_exemption"}
                 or not isinstance(action.get("desired"), Mapping)):
             _fail("HOST_PLAN_INVALID", "host plan action kind/operation/desired state is malformed")
         try:

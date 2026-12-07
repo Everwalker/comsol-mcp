@@ -44,6 +44,7 @@ class SDK:
         assert level==5;value=2 if self.fault=='sid_bits' else self.sid_type
         return self.reply(b,size,out,value.to_bytes(4,'little'))
     def status(self,h,kind,out,size,returned):
+        assert kind==0
         row=C.cast(out,C.POINTER(scm.Status)).contents;row.service_type=self.service_type;row.state=4;row.process_id=self.pid
         C.cast(returned,C.POINTER(C.c_uint32))[0]=C.sizeof(scm.Status)
         if self.fault=='status_false':return 0
@@ -167,6 +168,79 @@ def test_actual_query_size_requires_true_insufficient_buffer_and_bounded_extent(
     with pytest.raises(Exception):scm.observe(api,'ComsolHost')
     assert not owner.registry(api).unresolved()
     assert not any(isinstance(c,tuple) and c[0]=='change' for c in sdk.calls)
+
+
+@pytest.mark.parametrize('tampered',[1,-1,None,True,'0',0.0])
+def test_actual_ScmInfoLevel_abi_guard_refuses_before_the_sdk_call(monkeypatch,tampered):
+    """`observe_service` pins InfoLevel 0, so a drifted class constant cannot reach the SDK."""
+    sdk=SDK();api=actual(monkeypatch,sdk);reader=api.api
+    sdk.a.QueryServiceStatusEx=Function(lambda *args:pytest.fail('tampered InfoLevel reached QueryServiceStatusEx'))
+    monkeypatch.setattr(native.CtypesWindowsPolicyApi,'SC_STATUS_PROCESS_INFO',tampered)
+    with pytest.raises(native.NativePolicyError) as failed:reader.observe_service('ComsolHost')
+    assert failed.value.code=='T037_NATIVE_SCM_ABI_INVALID'
+    assert not owner.registry(reader).unresolved()
+
+
+def test_actual_ScmInfoLevel_zero_and_cbSize_reach_the_sdk_unchanged(monkeypatch):
+    """The un-tampered call site still passes the documented InfoLevel 0 with cbSize 36."""
+    sdk=SDK();api=actual(monkeypatch,sdk);reader=api.api
+    seen=[]
+    def status(handle,level,out,size,returned):
+        seen.append((level,size));C.cast(returned,C.POINTER(C.c_uint32))[0]=size
+        return 0
+    sdk.a.QueryServiceStatusEx=Function(status)
+    with pytest.raises(native.NativePolicyError) as failed:reader.observe_service('ComsolHost')
+    assert seen==[(0,36)],"the InfoLevel/cbSize pair handed to QueryServiceStatusEx drifted"
+    assert failed.value.code=='T037_NATIVE_SCM_QUERY_FAILED'
+    assert failed.value.details.get('winerror')==122
+    assert not owner.registry(reader).unresolved()
+
+
+@pytest.mark.parametrize('second_returned,outcome',[(1372,'accepted'),(40,'abi_refused'),
+                                                   (0,'query_refused'),(1433,'query_refused')])
+def test_actual_second_config_query_short_success_is_bounded_by_size_guards(monkeypatch,second_returned,outcome):
+    """The size query asked for 1432 bytes; the successful second call reports
+    only 1372 while the stale last error is still ERROR_MORE_DATA (122).
+    Exact equality treated that as T037_NATIVE_SCM_QUERY_FAILED/winerror=122,
+    so the range gate must accept a payload inside the owned allocation and
+    leave truncation to the QUERY_SERVICE_CONFIGW header-size guard."""
+    sdk=SDK();original=sdk.config
+    def config(h,b,size,out):
+        result=original(h,b,size,out)
+        C.cast(out,C.POINTER(C.c_uint32))[0]=1432 if b is None else second_returned
+        return result
+    sdk.a.QueryServiceConfigW.callback=config
+    def convert(pointer,out):
+        storage=C.create_unicode_buffer('S-1-5-80-1001');sdk.keep.append(storage)
+        C.cast(out,C.POINTER(C.c_void_p))[0]=C.addressof(storage);return 1
+    sdk.a.ConvertSidToStringSidW=Function(convert)
+    api=actual(monkeypatch,sdk);reader=api.api
+    if outcome=='accepted':
+        observed=reader.observe_service('ComsolHost')
+        assert observed['service_name']=='ComsolHost'
+        assert observed['service_binary_image_path']==sdk.image_path
+        assert observed['service_start_name']==sdk.account
+    else:
+        with pytest.raises(native.NativePolicyError) as failed:reader.observe_service('ComsolHost')
+        assert failed.value.code==('T037_NATIVE_SCM_ABI_INVALID' if outcome=='abi_refused'
+                                  else 'T037_NATIVE_SCM_QUERY_FAILED')
+    assert not owner.registry(reader).unresolved()
+
+
+def test_actual_second_sid_query_short_success_is_refused_by_extent_guard(monkeypatch):
+    """QueryServiceConfig2W(ServiceSidInfo) succeeds while reporting only 2 of
+    the 4 queried bytes; the range gate lets the call pass, so the exact
+    SERVICE_SID_INFO extent guard must be what refuses the payload."""
+    sdk=SDK();original=sdk.sid
+    def sid(h,level,b,size,out):
+        result=original(h,level,b,size,out)
+        C.cast(out,C.POINTER(C.c_uint32))[0]=4 if b is None else 2
+        return result
+    sdk.a.QueryServiceConfig2W.callback=sid
+    api=actual(monkeypatch,sdk);reader=api.api
+    with pytest.raises(native.NativePolicyError) as failed:reader.observe_service('ComsolHost')
+    assert failed.value.code=='T037_NATIVE_SCM_ABI_INVALID'
+    assert not owner.registry(reader).unresolved()
 
 
 def test_actual_direct_HANDLE_sdk_io_missing_return_keeps_owner_unreconciled(monkeypatch):

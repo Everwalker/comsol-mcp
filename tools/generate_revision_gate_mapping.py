@@ -29,6 +29,7 @@ import collections
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -36,6 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _coverage_route_index import (  # noqa: E402
     CandidateSource,
     package_def_index,
+    is_protected,
     sha256_bytes,
     test_functions,
 )
@@ -57,7 +59,7 @@ OV_PEER = "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories"
 CRITERIA = (
     {"id": "R38-1", "criterion_text": None,
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:18",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:18",
                                "quote": "R38-1 through R38-8"}],
      "tokens": []},
     {"id": "R38-2", "criterion_text": "Same-tag entity replacement must preserve the "
@@ -90,13 +92,13 @@ CRITERIA = (
     {"id": "R38-6", "criterion_text": "Reviewer 38 P1 conditional about implicit "
      "G3 result source selection; the criterion text is not in any local record.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-03/fix14_6e_completion.md:18",
+                               "ref": OV_PEER + "/events/2026/12/03/fix14_6e_completion.md:18",
                                "quote": "Exact Reviewer 38 Finding to Fix (R38-6) ... P1 conditional"}],
      "tokens": []},
     {"id": "R38-7", "criterion_text": "Worker handle leases must be released through "
      "the real PersistentJavaWorker proxy path, generation-fenced.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-03/java_handle_lease_implementation.md:4",
+                               "ref": OV_PEER + "/events/2026/12/03/java_handle_lease_implementation.md:4",
                                "quote": "Implement R38-7 Python side ONLY comsol_mcp/_java_worker.py. "
                                        "Add release_handles generation-fenced helper"},
                               {"kind": "TEST_MODULE_DOCSTRING",
@@ -106,14 +108,14 @@ CRITERIA = (
      "tokens": ["release_handles"]},
     {"id": "R38-8", "criterion_text": None,
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:18",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:18",
                                "quote": "R38-1 through R38-8"}],
      "tokens": []},
     {"id": "R39-1", "criterion_text": "Worker-side conditional removal plus "
      "``_model_ops`` conditional cleanup and ``_domain_outcome`` witness recognition "
      "must fail closed without claiming verified removal.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:20",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:20",
                                "quote": "R39-1: 14.7A g2_remove_if_same_entity + _model_ops.py "
                                        "conditional cleanup + _domain_outcome.py witness recognition"}],
      "tokens": ["g2_remove_if_same_entity"]},
@@ -121,7 +123,7 @@ CRITERIA = (
      "sites, covering multiline calls, quoting, expression receivers, keyword arguments, "
      "bound helpers, and negative controls.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:21",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:21",
                                "quote": "R39-2: Package-wide AST scanner in tests/test_java_worker.py"},
                               {"kind": "OPENVIKING_MEMORY",
                                "ref": OV_PEER + "/entities/project/comsol_fix_14_7c.md:20",
@@ -131,7 +133,7 @@ CRITERIA = (
     {"id": "R39-3", "criterion_text": "Batch dataset/solution identity anchoring across "
      "``evaluate_expressions`` and ``get_core_metrics`` for none/max/min/avg/integral.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:22",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:22",
                                "quote": "R39-3: Batch dataset/solution identity anchoring across "
                                        "evaluate_expressions and get_core_metrics"}],
      "tokens": ["solution_binding", "dataset_binding", "evaluate_expressions", "get_core_metrics"],
@@ -140,7 +142,7 @@ CRITERIA = (
     {"id": "R39-4", "criterion_text": "Distinct reopen feature-identity and cleanup error "
      "codes, with EXECUTION_STATE_UNKNOWN and safe_retry=False when conditional removal state is unknown.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:23",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:23",
                                "quote": "R39-4: Distinct reopen feature-identity/cleanup error codes "
                                        "(_gate_a_reopen.py)"}],
      "tokens": ["EvaluationFeatureIdentityError", "safe_retry"], "token_scope": "comsol_mcp/_gate_a_reopen.py"},
@@ -148,7 +150,7 @@ CRITERIA = (
      "must preserve the live read witness through ledger freeze and error synthesis and block "
      "dependent writes.",
      "criterion_provenance": [{"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:24",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:24",
                                "quote": "R39-5: ExecutionService.execute_legacy inspect callback "
                                        "preserving live read_witness"},
                               {"kind": "OPENVIKING_MEMORY",
@@ -162,7 +164,7 @@ CRITERIA = (
                                "ref": OV_PEER + "/entities/project/comsol_fix_14_7c.md:9",
                                "quote": "R39-6 fix"},
                               {"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_audit_started.md:25",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_audit_started.md:25",
                                "quote": "R39-6: tools/run_w21_stage_native.py bounded temporary receipt "
                                        "+ no-replace publication + .stopped cleanup"}],
      "tokens": ["isolation_receipt", "_mark_isolation_receipt_stopped"], "token_scope": "tools/run_w21_stage_native.py"},
@@ -257,7 +259,7 @@ CRITERIA = (
     {"id": "R42-3", "criterion_text": "Dirty/frozen state is durably emitted and a persistence "
      "failure stays UNKNOWN.",
      "criterion_provenance": [{"kind": "AUDIT_RECORD",
-                               "ref": AUDIT_DIR + "/java_ast_review.md:35",
+                               "ref": AUDIT_DIR + "/evidence/java_ast_review.md:35",
                                "quote": "R42-3 (dirty state is durably emitted; persistence failure remains UNKNOWN)"}],
      "tokens": []},
     {"id": "R42-4", "criterion_text": "Check remote cleanup-exclusion proof before creating a "
@@ -266,7 +268,7 @@ CRITERIA = (
                                "ref": OV_PEER + "/entities/project/comsol_fix_14_7_int.md:24",
                                "quote": "R42-4 checks remote cleanup-exclusion proof before creating a "
                                        "temporary numerical feature and rechecks it before cleanup"},
-                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/java_ast_review.md:35",
+                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/evidence/java_ast_review.md:35",
                                "quote": "R42-4 (_model_ops.py: owned-server exclusion is checked before "
                                        "create and again before cleanup)"}],
      "tokens": ["REMOTE_EXCLUSION_UNPROVEN"]},
@@ -282,14 +284,14 @@ CRITERIA = (
                                "ref": OV_PEER + "/entities/project/comsol_fix_14_7_int.md:25",
                                "quote": "R42-6 rejects non-empty domains or boundaries with aggregate=\"none\" "
                                        "in metric validation, expression batches, and _evaluate_aggregate"},
-                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/java_ast_review.md:35",
+                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/evidence/java_ast_review.md:35",
                                "quote": "R42-6 (_tools_params.py: selections with aggregate none are rejected "
                                        "before temporary-node creation)"}],
      "tokens": ["_evaluate_aggregate", 'aggregate": "none']},
     {"id": "R42-7", "criterion_text": "The dispatch scanner must not keep a stale finite-value "
      "inventory: tuple/list unpacking and scope-local helper shadowing must stay visible.",
      "criterion_provenance": [{"kind": "TEST_DOCSTRING",
-                               "ref": "tests/test_java_worker.py:2467",
+                               "ref": "tests/test_java_worker.py:2466",
                                "quote": "it would hide a shadowed dispatch helper (R42-7)."}],
      "tokens": ["dispatched_engine_method_scan"], "test_name_patterns": ["dispatched_engine_method_scan"]},
     {"id": "R43-1", "criterion_text": "In the Desktop binding flow a Worker read with unknown "
@@ -314,20 +316,20 @@ CRITERIA = (
      "(FAILED, not latched UNKNOWN) across the Java Worker, JavaWorker decode, and the "
      "coordinator, while a post-invocation UNKNOWN still latches.",
      "criterion_provenance": [{"kind": "SOURCE_MARKER",
-                               "ref": "comsol_mcp/worker_java/PersistentComsolWorker.java:566",
+                               "ref": "comsol_mcp/worker_java/PersistentComsolWorker.java:758",
                                "quote": "R44-1: a pre-invocation Worker gate refusal dispatched nothing, so the"},
                               {"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/java_worker_gate_audit.md:4",
+                               "ref": OV_PEER + "/events/2026/12/04/java_worker_gate_audit.md:4",
                                "quote": "Your subtask is independent R44-1: Java Worker pre-invocation gating "
                                        "vs post-invocation reflection, Java-to-Python chain"}],
      "tokens": ["WorkerGateRejection", "_pre_invocation_allowlist_refusal"]},
     {"id": "R44-2", "criterion_text": None,
      "criterion_provenance": [{"kind": "AUDIT_RECORD",
-                               "ref": AUDIT_DIR + "/java_ast_review.md:34",
+                               "ref": AUDIT_DIR + "/evidence/java_ast_review.md:34",
                                "quote": "R44-2: No explicit source marker/acceptance criterion or in-scope "
                                        "test name located."},
                               {"kind": "OPENVIKING_EVENT",
-                               "ref": OV_PEER + "/events/2026-12-04/comsol_fix_wave_14_review.md:1",
+                               "ref": OV_PEER + "/events/2026/12/04/comsol_fix_wave_14_review.md:2",
                                "quote": "desktop.bind returned safe_retry=true for a determinate ownership "
                                        "refusal despite zero Worker calls (Reviewer 44 summary; identifier not "
                                        "stated in the record)"}],
@@ -344,7 +346,7 @@ CRITERIA = (
      )},
     {"id": "R45-1", "criterion_text": None,
      "criterion_provenance": [{"kind": "AUDIT_RECORD",
-                               "ref": AUDIT_DIR + "/java_ast_review.md:32",
+                               "ref": AUDIT_DIR + "/evidence/java_ast_review.md:32",
                                "quote": "R45-1: No explicit source marker or acceptance criterion located."},
                               {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/prompt.txt:18",
                                "quote": "AST gate/dispatch scan verifying R47-1/2/3, R46-1, R45-1, R44-1/2, R38-R43"}],
@@ -352,9 +354,9 @@ CRITERIA = (
     {"id": "R46-1", "criterion_text": "An allow-list refusal claim is accepted only with the "
      "complete pre-invocation proof; a malformed or partial claim latches UNKNOWN.",
      "criterion_provenance": [{"kind": "SOURCE_MARKER",
-                               "ref": "comsol_mcp/_java_worker.py:3579",
+                               "ref": "comsol_mcp/_java_worker.py:3866",
                                "quote": "def _incomplete_allowlist_refusal(reply: Any) -> bool:"},
-                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/java_ast_review.md:31",
+                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/evidence/java_ast_review.md:31",
                                "quote": "_java_worker.py::_incomplete_allowlist_refusal recognizes claims by "
                                        "code/marker and requires the full refusal proof"},
                               {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/final_audit_report.md:62",
@@ -367,7 +369,7 @@ CRITERIA = (
                                "ref": OV_PEER + "/entities/project/comsol_reviewer_48.md:12",
                                "quote": "R47-1: ... contradictory outer refusal markers fail closed to UNKNOWN, "
                                        "latch and persist, and block subsequent dispatch"},
-                              {"kind": "SOURCE_MARKER", "ref": "comsol_mcp/_java_worker.py:3546",
+                              {"kind": "SOURCE_MARKER", "ref": "comsol_mcp/_java_worker.py:3833",
                                "quote": "R47-1: the positive markers may be nested"}],
      "tokens": ["_pre_invocation_allowlist_refusal"]},
     {"id": "R47-2", "criterion_text": "A raw failure reply decoded directly by ``_decode_reply`` "
@@ -377,7 +379,7 @@ CRITERIA = (
                                "ref": OV_PEER + "/entities/project/comsol_reviewer_48.md:13",
                                "quote": "R47-2: raw Worker TCP replies decoded directly produced latched "
                                        "UNKNOWN; active handle leases were quarantined"},
-                              {"kind": "SOURCE_MARKER", "ref": "comsol_mcp/_java_worker.py:3632",
+                              {"kind": "SOURCE_MARKER", "ref": "comsol_mcp/_java_worker.py:3919",
                                "quote": "R47-2: a raw failure reply can reach the decoder without ever having"}],
      "tokens": ["_decode_reply"]},
     {"id": "R47-3", "criterion_text": "Managed-backend refusal mapping and malformed-envelope "
@@ -385,7 +387,7 @@ CRITERIA = (
      "criterion_provenance": [{"kind": "OPENVIKING_MEMORY",
                                "ref": OV_PEER + "/entities/project/comsol_reviewer_48.md:13",
                                "quote": "R47-3 managed-backend refusal and malformed-envelope UNKNOWN tests passed"},
-                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/java_ast_review.md:30",
+                              {"kind": "AUDIT_RECORD", "ref": AUDIT_DIR + "/evidence/java_ast_review.md:30",
                                "quote": "R47-3: No explicit source marker or acceptance criterion located in "
                                        "the candidate package."}],
      "tokens": ["_invoke_g2_model", "_incomplete_allowlist_refusal", "_decode_reply"],
@@ -417,20 +419,25 @@ AUDIT_RECORDED_RUN_SOURCE = AUDIT_DIR + "/final_audit_report.md:62"
 
 
 def candidate_paths(source: CandidateSource) -> list[str]:
-    paths: list[str] = []
-    for scope in SEARCH_SCOPES:
-        tree = source.root / scope
-        for path in sorted(tree.rglob("*")):
-            if path.suffix not in (".py", ".java") or not path.is_file():
-                continue
-            rel = str(path.relative_to(source.root))
-            if source.blob(rel) is not None:
-                paths.append(rel)
-    return paths
+    # Every .py/.java path inside the search scopes at the candidate, listed
+    # from git ls-tree of the candidate only.  No worktree directory entry is
+    # listed or statted, and protected names are filtered by name before any
+    # blob read happens.
+
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(source.root), "ls-tree", "-r", "-z",
+         "--name-only", source.commit, "--", *SEARCH_SCOPES],
+        check=True, capture_output=True, text=True,
+    )
+    return sorted(
+        path for path in completed.stdout.split(chr(0))
+        if path.endswith((".py", ".java")) and not is_protected(path)
+    )
 
 
 def package_modules(source: CandidateSource) -> list[str]:
-    return sorted(p.name[:-3] for p in (source.root / "comsol_mcp").glob("*.py"))
+    return sorted(p[len("comsol_mcp/"):-len(".py")] for p in candidate_paths(source)
+                  if p.startswith("comsol_mcp/") and p.endswith(".py"))
 
 
 def mapping_for(criterion: dict, source: CandidateSource, blob_lines: dict,

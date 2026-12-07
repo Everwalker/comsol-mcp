@@ -268,6 +268,72 @@ def test_v2_raw_approval_and_existing_installer_context_roundtrip_are_exact():
     with pytest.raises(context.ContextError):context._intent(intent,pretty)
 
 
+def test_staged_image_hash_must_match_even_when_the_finite_target_agrees():
+    doc, _, _ = recipe_doc()
+    trusted = doc['provisioning']['templates'][m.CONFIG_PATHS[0]]
+    image = next(row for row in trusted['host_resource_profile']['launch_images'] if row['role'] == 'launcher')
+    target = next(row for row in trusted['finite_targets']['files'] if row['roles'] == ['launcher_image'])
+    image['image_sha256'] = target['content_sha256'] = '0' * 64
+    with pytest.raises(b.BootstrapError) as error:
+        b.parse_plan(b.canonical(doc))
+    assert error.value.code == 'CONFIG_IMAGE'
+
+
+def test_external_image_is_pinned_and_rechecked_against_its_approved_digest():
+    doc, source, server = recipe_doc()
+    trusted = doc['provisioning']['templates'][m.CONFIG_PATHS[0]]
+    image = next(row for row in trusted['host_resource_profile']['launch_images'] if row['role'] == 'server')
+    target = next(row for row in trusted['finite_targets']['files'] if row['roles'] == ['server_image'])
+    image['image_sha256'] = target['content_sha256'] = '0' * 64
+    backend = ConfigWindows(source, server)
+    original = b.Bootstrap(b.parse_plan(b.canonical(doc)), backend, seal=b._TEST_SEAL)
+    with pytest.raises(b.BootstrapError) as error:
+        original.prepare()
+    assert error.value.code == 'CONFIG_EXTERNAL_TARGET'
+    assert backend.tree == backend.original and backend.service is None
+
+
+@pytest.mark.parametrize('mutation', [None, 'missing', 'wrong_path', 'wrong_role', 'wrong_digest'])
+def test_unstaged_owned_image_requires_exact_prepared_vendor_target_and_digest(mutation):
+    relative = 'prepared/vendor/bin/win64/comsol.exe'
+    path = ntpath.join(PREFIX, *relative.split('/'))
+    image = NS(role='server', path=path, image_sha256='a' * 64)
+    target = NS(kind='file', path=path, content_sha256=image.image_sha256)
+    row = NS(target=relative, role='server_image', sha256=image.image_sha256)
+    if mutation == 'missing':
+        rows = ()
+    else:
+        if mutation == 'wrong_path': row.target = 'prepared/vendor/bin/win64/other.exe'
+        elif mutation == 'wrong_role': row.role = 'runtime'
+        elif mutation == 'wrong_digest': row.sha256 = 'b' * 64
+        rows = (row,)
+    kwargs = dict(prefix=PREFIX, staged={}, protected={'server_image': target},
+                  prepared_launch=NS(vendor_files=rows))
+    if mutation is None:
+        m._validate_image_material(image, **kwargs)
+    else:
+        with pytest.raises(b.BootstrapError) as error:
+            m._validate_image_material(image, **kwargs)
+        assert error.value.code == 'CONFIG_IMAGE'
+
+
+@pytest.mark.parametrize('wrong_digest', [False, True])
+def test_external_image_and_prepared_copy_of_same_source_must_agree(wrong_digest):
+    path = r'C:\COMSOL\bin\win64\comsol.exe'
+    image = NS(role='server', path=path, image_sha256='a' * 64)
+    target = NS(kind='file', path=path, content_sha256=image.image_sha256)
+    row = NS(role='server_image', source='bin/win64/comsol.exe',
+             target='prepared/vendor/bin/win64/comsol.exe', sha256=('b' if wrong_digest else 'a') * 64)
+    kwargs = dict(prefix=PREFIX, staged={}, protected={'server_image': target},
+                  prepared_launch=NS(vendor_source_root=r'C:\COMSOL', vendor_files=(row,)))
+    if wrong_digest:
+        with pytest.raises(b.BootstrapError) as error:
+            m._validate_image_material(image, **kwargs)
+        assert error.value.code == 'CONFIG_IMAGE'
+    else:
+        m._validate_image_material(image, **kwargs)
+
+
 def test_all_four_flags_quote_spaces_and_cannot_accept_a_shell_style_command():
     doc,_,_=recipe_doc();prefix=r'C:\Protected Area\ComsolMCP_fixture'
     def rep(value):

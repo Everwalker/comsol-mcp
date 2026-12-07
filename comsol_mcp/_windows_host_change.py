@@ -7,6 +7,12 @@ compatible. Explicit complete four-layer groups use sequence V3 with the same
 per-resource journal and exact reverse restore. Public MCP routing is unchanged. Plans containing
 any other action/resource kind are refused before authorization consumption or
 native mutation. A committed intent is never automatically replayed.
+The windows_loopback_exemption leaf captures the complete live exemption list
+(every SID and Attributes value) into the durable admission baseline before any
+Set effect, restores that exact baseline on receipt-bound restore, re-reads the
+live list immediately before each Set so a foreign change aborts the effect
+instead of being overwritten, and still recovers the baseline when a post-Set
+readback check fails.
 """
 from __future__ import annotations
 
@@ -176,6 +182,9 @@ def _normalize_supported_actions(plan: Any, trusted_profile: Any) -> tuple[dict[
     from ._windows_service_sid import is_leaf, normalize
     if is_leaf(payload["change_manifest"]):
         return payload, (normalize(payload, trusted_profile),)
+    from . import _windows_loopback_exemption as loopback
+    if loopback.is_leaf(payload["change_manifest"]):
+        return payload, (loopback.normalize(payload, trusted_profile),)
     from ._windows_filter_group import is_group, normalize_actions
     if is_group(payload["change_manifest"]):
         actions = normalize_actions(payload, trusted_profile, plan.sha256)
@@ -1049,6 +1058,9 @@ class WindowsHostChangeExecutor:
         from ._windows_service_sid import is_leaf, apply
         if is_leaf(plan.as_dict()["change_manifest"]):
             return apply(self, plan, approval)
+        from . import _windows_loopback_exemption as loopback
+        if loopback.is_leaf(plan.as_dict()["change_manifest"]):
+            return loopback.apply(self, plan, approval)
         payload, actions, baseline, use_v2 = self._preflight_sequence(plan)
         if use_v2:
             return self._apply_sequence(plan, actions, baseline, approval=approval)
@@ -1118,6 +1130,10 @@ class WindowsHostChangeExecutor:
         from ._windows_service_sid import is_leaf, restore
         if is_leaf(plan.as_dict()["change_manifest"]):
             return restore(self, plan, receipt, approval=approval, authorization_ref=authorization_ref)
+        from . import _windows_loopback_exemption as loopback
+        if loopback.is_leaf(plan.as_dict()["change_manifest"]):
+            return loopback.restore(self, plan, receipt, approval=approval,
+                                    authorization_ref=authorization_ref)
         _payload, actions = _normalize_supported_actions(plan, self.profile)
         use_v2 = len(actions) > 1 or actions[0]["resource_kind"] != "wfp_filter"
         if use_v2:

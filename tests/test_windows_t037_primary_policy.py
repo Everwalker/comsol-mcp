@@ -47,6 +47,11 @@ def test_fixed_windows_target_abi_stride_offsets_and_real_api_binding(monkeypatc
     class DLL:
         def __getattr__(self,n):
             value=Export();setattr(self,n,value);return value
+    user32=DLL()
+    def load_user32(name, **options):
+        assert name=='user32' and options=={'use_last_error':True}
+        return user32
+    monkeypatch.setattr(C,'WinDLL',load_user32,raising=False)
     def initialize(api):
         api.C=C;api.W=SimpleNamespace(HANDLE=e.PTR,DWORD=e.U32,BOOL=e.I32,WORD=C.c_uint16,
             BYTE=C.c_uint8,UINT=e.U32,LPCWSTR=C.c_wchar_p,LPWSTR=C.c_wchar_p)
@@ -57,6 +62,8 @@ def test_fixed_windows_target_abi_stride_offsets_and_real_api_binding(monkeypatc
     assert api.a.CreateRestrictedToken.argtypes==[e.PTR,e.U32,e.U32,C.POINTER(p.SID_AND_ATTRIBUTES),
         e.U32,C.POINTER(p.LUID_AND_ATTRIBUTES),e.U32,C.POINTER(p.SID_AND_ATTRIBUTES),C.POINTER(e.PTR)]
     assert len(api.a.CreateRestrictedToken.argtypes)==9
+    assert api.u is user32
+    assert len(api.u.CreateDesktopW.argtypes)==6
 
 
 @pytest.mark.parametrize('mode',['preserve','deny_only','optional_app','optional_all','absent_privilege',

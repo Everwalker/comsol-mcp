@@ -6,6 +6,7 @@ All SDK, file, transport and vendor operations run outside Gate/issuer/Store loc
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import hashlib
 import ipaddress
 import ntpath
@@ -24,9 +25,23 @@ _SEAL=object()
 _RUNS={}
 _STAGES={}
 _LIVE={}
+_LOOPBACK_READ_BUDGET=4096  # same finite bound as the live C's current-policy reads
+_LOOPBACK_UNBOUND=object()
+_LOOPBACK_READER_CREATION=threading.Lock()
 
 
 def fail(message): q._fail('T037_QUALIFICATION_UNVERIFIED',message)
+
+
+def loopback_state_is_observable():
+    # Whether this host can hold a machine-wide loopback exemption at all. The
+    # exemption is AppContainer state and the original exemption API refuses to bind
+    # its firewallapi surface off Windows (_windows_loopback_exemption
+    # .FirewallapiLoopbackApi), so a live C here can only re-observe that state on a
+    # host where it exists. This is the same boundary the Worker transport decision
+    # uses: a Windows launch modelled on another OS keeps its software emulation, while
+    # a real Windows host always has to answer for the exemption.
+    return os.name == "nt"
 
 
 class OriginalOsStage:
@@ -445,6 +460,35 @@ class OriginalQualificationRun:
             self.first_error=error;self.state='UNKNOWN';raise self.operation.unknown(error)
 
 
+class OriginalLoopbackReader:
+    """One retained native loopback reader/holder per live C.
+
+    The live C creates at most one of these and reuses it for every re-observation,
+    so the original firewallapi binding is established once and stays bound to this
+    holder. The holder is identity-bound: its owner live C, the original operation,
+    that operation's live-C pointer as recorded at creation, and once bound, its
+    original native API object. A replaced holder, a rebound operation, a
+    superseded live C, a flipped software_only flag or a swapped native API is a
+    tampering of the original holder and refuses before Firewallapi is constructed
+    or read; on Windows a software reader is never substituted for the native one.
+    Every read attempt is charged under the holder's own gate before the native API
+    is constructed or called, so a failed binding or a failed read still consumes
+    budget and no attempt is free, and the per-qualification cap refuses before any
+    API access. The bound API and every native array it returns are retained for the
+    process lifetime and never CoTaskMemFree'd or freed by an unverified HeapFree;
+    the cap bounds this live C's retained reader growth over one qualification.
+    """
+
+    def __init__(self, live_c):
+        self.owner = live_c
+        self.bound_operation = live_c.operation
+        self.bound_live_c = getattr(live_c.operation, "live_c", _LOOPBACK_UNBOUND)
+        self.software_only = False
+        self._loopback_native_api = None
+        self.bound_native_api = None
+        self._read_gate = threading.Lock()
+
+
 class OriginalLiveC:
     def __init__(self,run,*,seal):
         if seal is not _SEAL or _RUNS.get(id(run.operation)) is not run: fail('original complete coordinator required')
@@ -456,6 +500,8 @@ class OriginalLiveC:
         self.source_sha256=self.profile.source_sha256;self.profile_sha256=self.profile.sha256
         self.policy_sha256=q.recipes.digest(run.stages[1].owned_policy)
         self.current_policy_reads=[];self.validation_error=None
+        self.loopback_observation=None
+        self.loopback_reader=None;self._original_loopback_reader=None;self.live_loopback_reads=0
 
     def check(self,*,runtime_id=None,live=True):
         op=self.operation;e=op.enrollment;r=self.run
@@ -520,9 +566,245 @@ class OriginalLiveC:
             errors=registry.drain(scope)
             if errors:raise errors[0][1]
             if registry.unresolved():fail('original current policy reader retirement unverified')
+            # Same first-error discipline as the WFP re-observation above: a drift in
+            # the exemption state poisons this C instead of returning a stale one.
+            self._check_owned_loopback()
         except BaseException as error:
             self.validation_error=error
             raise
+
+    def _retained_loopback_reader(self):
+        # One holder per live C, created at most once under the module creation
+        # lock; every later use must still be the same holder bound to this same
+        # original live C, its operation and its recorded live-C pointer.
+        reader = getattr(self, "loopback_reader", None)
+        if reader is None:
+            with _LOOPBACK_READER_CREATION:
+                reader = getattr(self, "loopback_reader", None)
+                if reader is None:
+                    if getattr(self, "_original_loopback_reader", None) is not None:
+                        fail('the retained live C loopback reader was replaced')
+                    if not hasattr(self, "live_loopback_reads"):
+                        self.live_loopback_reads = 0
+                    reader = OriginalLoopbackReader(self)
+                    self.loopback_reader = reader
+                    self._original_loopback_reader = reader
+            return reader
+        if (type(reader) is not OriginalLoopbackReader
+                or reader is not getattr(self, "_original_loopback_reader", None)):
+            fail('the retained live C loopback reader was replaced')
+        if (reader.owner is not self
+                or reader.bound_operation is not self.operation
+                or getattr(self.operation, "live_c", _LOOPBACK_UNBOUND) is not reader.bound_live_c
+                or reader.software_only
+                or (reader.bound_native_api is not None
+                    and reader._loopback_native_api is not reader.bound_native_api)):
+            fail('the retained live C loopback reader is no longer bound to this original live C')
+        return reader
+
+    def _charge_loopback_read(self, reader):
+        # The bookkeeping and the one-time native bind sit inside one atomic gate
+        # at the native boundary: the attempt is charged before Firewallapi is
+        # constructed, so a failed binding or read is still a charged attempt and
+        # the exhausted cap refuses before any API access. The bound native API
+        # stays the one this holder first bound.
+        from ._windows_loopback_exemption import LoopbackApiError, config_bridge
+        with reader._read_gate:
+            if self.live_loopback_reads >= _LOOPBACK_READ_BUDGET:
+                fail('finite live C loopback read budget exhausted')
+            self.live_loopback_reads += 1
+            try:
+                bridge = config_bridge(reader)
+            except (LoopbackApiError, ExecutionContractError):
+                fail('the live loopback exemption configuration cannot be re-read')
+            if reader.bound_native_api is None:
+                reader.bound_native_api = reader._loopback_native_api
+            elif reader._loopback_native_api is not reader.bound_native_api:
+                fail('the retained live C loopback reader is no longer bound to its original native API')
+        return bridge
+
+    @staticmethod
+    def _loopback_leaf_effect(row):
+        # 'OPEN' put the exemption in place and 'CLOSED' took it back out, each only for
+        # a terminal successful admission in its terminal admission state. Anything else
+        # -- running, UNKNOWN, RECOVERY_REQUIRED, or a successful row whose admission did
+        # not reach its terminal state -- is an effect this check cannot bound at all: an
+        # unverified setter stays free to change the machine-wide list after this read.
+        terminal = "APPLIED" if row["phase"] == "APPLY" else "RESTORED"
+        if row["status"] == "SUCCEEDED":
+            if row["state"] != terminal:
+                fail('a successful loopback exemption admission is not in its terminal state')
+            return "OPEN" if row["phase"] == "APPLY" else "CLOSED"
+        return "UNRESOLVED"
+
+    def _durable_loopback_leaf(self,store,host_profile_sha):
+        # The loopback exemption lineage this profile currently stands on. Every relevant
+        # admission is read, in order and with its real operation status, and the whole
+        # lineage must be understood. An apply opens the lineage and a restore closes
+        # exactly the apply its own stored source_plan_sha256/source_receipt_sha256 names,
+        # so a further apply opens a new lineage and an authorized apply/restore/re-apply
+        # cycle keeps qualifying on the apply that is still open. Pairing by row order
+        # instead of that binding would let a restore of an older apply be read as if it
+        # had closed the current one, so the source binding is verified field by field and
+        # the apply receipt it names is recomputed from the journaled body.
+        # Any unresolved admission refuses live C even when a later admission already
+        # succeeded: a later readback proves the list at that later moment, not that the
+        # earlier setter stopped touching it, and no reconciliation record in this journal
+        # can prove an unresolved setter terminal. Two overlapping applies, a restore with
+        # nothing to close, and a restore bound to some other apply all refuse too, and an
+        # older successful apply is never used as a fallback. The SCM bootstrap sequence
+        # admits this leaf as its own host.change.apply operation, so nothing here takes a
+        # caller-supplied digest.
+        with store.lock:
+            rows = store.db.execute(
+                "SELECT o.operation_id,o.operation,o.status,o.result,a.admission_id,a.job_id,"
+                "a.plan_sha256,a.profile_sha256,a.phase,a.state,a.source_plan_sha256,"
+                "a.source_receipt_sha256,a.baseline_json,a.baseline_sha256 "
+                "FROM host_control_admissions a JOIN operations o ON o.operation_id=a.operation_id "
+                "WHERE o.operation IN ('host.change.apply','host.change.restore') "
+                "AND a.profile_sha256=? ORDER BY a.rowid", (host_profile_sha,)).fetchall()
+        leaves = []
+        for row in rows:
+            try:
+                baseline = json.loads(row["baseline_json"])
+            except (TypeError, ValueError):
+                fail('durable host control record bound to this profile is malformed')
+            if not isinstance(baseline, dict) or "loopback_leaf_schema" not in baseline: continue
+            leaves.append(dict(row))
+        if not leaves:
+            fail('no durable loopback exemption leaf is bound to this profile')
+        active = None  # (apply row, its receipt identity) while one apply stays open
+        for row in leaves:
+            effect = self._loopback_leaf_effect(row)
+            if effect == "UNRESOLVED":
+                fail('a durable loopback exemption admission for this profile is unresolved;'
+                     ' nothing proves its setter stopped changing the live list')
+            if effect == "OPEN":
+                if active is not None:
+                    fail('two durable loopback exemption applies are both active for this profile')
+                try:
+                    applied = json.loads(row["result"])
+                    receipt_sha = applied["receipt_sha256"]
+                except (TypeError, ValueError, KeyError, IndexError):
+                    fail('a durable loopback exemption apply record is malformed')
+                if not isinstance(receipt_sha, str) or len(receipt_sha) != 64:
+                    fail('a durable loopback exemption apply record carries no receipt identity')
+                active = (row, receipt_sha)
+                continue
+            if active is None:
+                fail('a durable loopback exemption restore has no matching apply for this profile')
+            if (row["source_plan_sha256"] != active[0]["plan_sha256"]
+                    or row["source_receipt_sha256"] != active[1]):
+                fail('a durable loopback exemption restore does not bind the apply that is active')
+            active = None
+        if active is None:
+            fail('no active durable loopback exemption apply is bound to this profile')
+        active, approved_receipt_sha256 = active
+        try:
+            result = json.loads(active["result"])
+        except (TypeError, ValueError):
+            fail('the active durable loopback exemption apply record is malformed')
+        baseline_document = json.loads(active["baseline_json"])
+        return active, baseline_document, result, approved_receipt_sha256
+
+    def _check_owned_loopback(self):
+        # Re-observe the machine-wide loopback exemption against the approved state.
+        # The network stage proved an AppContainer-to-host loopback echo, which is only
+        # possible while this profile AppContainer SID sits in the exemption list, and
+        # the Worker connect to the Server loopback depends on it for the whole live
+        # lifetime. A reverse-dial named pipe carries no loopback traffic, so it neither
+        # restores nor proves that state: an earlier echo cannot stand in for the present
+        # list. The approved postimage is taken from the durable loopback leaf apply
+        # journal and re-verified field by field, then the live list is re-read through
+        # the original exemption API. Any missing, ambiguous, unverifiable or drifted
+        # state refuses this C. On a host that cannot hold an exemption at all there is
+        # no such state to re-observe, so the gap is recorded as not applicable; that is
+        # a stated absence of proof, and on a Windows host this same check is mandatory
+        # and refuses on every drift.
+        from ._windows_loopback_exemption import (APPLY_NO_OP_STATE, MODE_ADD_TARGET,
+                                                  MODE_NO_OP_PREEXISTING, RECEIPT_SCHEMA,
+                                                  LoopbackApiError,
+                                                  config_sha, digest, target_entry,
+                                                  validate_entries, validate_journal_leaf)
+        if not loopback_state_is_observable():
+            self.loopback_observation = {"state": "NOT_APPLICABLE_NON_WINDOWS_HOST",
+                                         "host_os": os.name}
+            return
+        reader = self._retained_loopback_reader()
+        daemon = self.operation.enrollment.daemon
+        store = getattr(daemon, "store", None)
+        host_profile = self.profile.host_resource_profile
+        if store is None or not hasattr(store, "db"):
+            fail('live C requires the original operation store to bind the loopback leaf')
+        target = target_entry(self.profile)
+        row, baseline, result, approved_receipt_sha256 = self._durable_loopback_leaf(
+            store, host_profile.sha256)
+        if (row["phase"] != "APPLY" or row["state"] != "APPLIED"
+                or row["profile_sha256"] != host_profile.sha256):
+            fail('the durable loopback leaf no longer binds this profile in its applied state')
+        validate_journal_leaf(baseline, {"phase": row["phase"], "plan_sha256": row["plan_sha256"],
+                                         "operation_id": row["operation_id"], "job_id": row["job_id"],
+                                         "admission_id": row["admission_id"]})
+        baseline_document = baseline["loopback_baseline"]
+        entries = validate_entries(baseline_document["entries"])
+        if (digest(baseline) != row["baseline_sha256"]
+                or baseline_document["baseline_sha256"] != config_sha(entries)
+                or baseline["loopback_target"] != target
+                or digest({"target": baseline["loopback_target"],
+                           "baseline": baseline_document}) != baseline["dependency_sha256"]):
+            fail('the durable loopback leaf journal no longer binds this profile target exactly')
+        binding = baseline.get("current_binding") or {}
+        if (binding.get("host_id") != host_profile.host_id
+                or binding.get("service_token_sid") != host_profile.windows_isolation.service_logon_sid):
+            fail('the durable loopback leaf is bound to a different host or service scope')
+        mode = baseline.get("loopback_apply_mode", MODE_ADD_TARGET)
+        if mode not in (MODE_ADD_TARGET, MODE_NO_OP_PREEXISTING):
+            fail('the durable loopback leaf apply mode is not supported')
+        desired = entries if mode == MODE_NO_OP_PREEXISTING else entries + [target]
+        if (result.get("profile_sha256") != host_profile.sha256
+                or result.get("plan_sha256") != row["plan_sha256"]
+                or result.get("loopback_postimage_state") != "EXACT_LIST_VERIFIED"
+                or result.get("host_change_state") != (APPLY_NO_OP_STATE
+                                                       if mode == MODE_NO_OP_PREEXISTING
+                                                       else "APPLIED_EXACT_LIST_READBACK_VERIFIED")):
+            fail('the durable loopback apply result no longer binds the exact verified postimage')
+        actions = (result.get("applied_receipt") or {}).get("actions")
+        if (not isinstance(actions, (list, tuple)) or len(actions) != 1
+                or not isinstance(actions[0], dict)
+                or actions[0].get("resource_kind") != "windows_loopback_exemption"
+                or actions[0].get("created_resource_sha256") != config_sha(desired)
+                or actions[0].get("prior_resource_sha256") != config_sha(entries)):
+            fail('the durable loopback receipt differs from the journaled baseline plus target')
+        # The restore lineage of this lineage's apply is identified by this receipt digest,
+        # so the digest is recomputed here from the journaled receipt body instead of
+        # trusting the stored number: a restore cannot bind a fabricated apply identity.
+        applied_receipt = result["applied_receipt"]
+        if (applied_receipt.get("schema") != RECEIPT_SCHEMA
+                or applied_receipt.get("plan_sha256") != row["plan_sha256"]
+                or applied_receipt.get("host_id") != host_profile.host_id
+                or applied_receipt.get("platform") != "windows"):
+            fail('the durable loopback receipt body no longer binds this plan and host')
+        if (digest({"schema": RECEIPT_SCHEMA, "plan_sha256": row["plan_sha256"],
+                    "host_id": host_profile.host_id, "platform": "windows",
+                    "actions": [dict(item) for item in actions]}) != approved_receipt_sha256
+                or result.get("receipt_sha256") != approved_receipt_sha256):
+            fail('the durable loopback apply receipt is not the digest its restore lineage names')
+        approved = actions[0]["created_resource_sha256"]
+        # config_bridge binds the retained holder's original firewallapi reader; a
+        # software-only reader is never substituted here, because an unverifiable
+        # read refuses and every attempt was charged before the API.
+        bridge = self._charge_loopback_read(reader)
+        try:
+            live = validate_entries(bridge.read())
+        except (LoopbackApiError, ExecutionContractError) as error:
+            fail('the live loopback exemption configuration cannot be re-read')
+        current = config_sha(live)
+        if current != approved:
+            fail('live loopback configuration drifted from the approved postimage')
+        self.loopback_observation = {"state": "MATCHED", "config_sha256": current,
+            "entry_count": len(live), "admission_id": row["admission_id"],
+            "apply_mode": mode, "host_profile_sha256": host_profile.sha256,
+            "apply_receipt_sha256": approved_receipt_sha256}
 
 
 def require_live_c(daemon,*,runtime_id=None,live=True):

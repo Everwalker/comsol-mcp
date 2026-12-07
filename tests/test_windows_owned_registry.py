@@ -64,6 +64,9 @@ def test_prechild_original_returns_are_owned_before_any_subsequent_validation(mo
         before=list(attempts)
         with pytest.raises(OwnedServerError):launcher.stop(captured.value.handle)
         assert attempts==before and api._retained_children[id(child)] is child and not child._closed
+        # This is an inert test child; retire only the test-owned log stream
+        # after checking that the uncertain native owner remains retained.
+        captured.value.handle.log_handle.close()
         return
     assert not captured.value.uncertain and captured.value.handle is None and 'CREATE_SUSPENDED' not in events
     entries=_ancillary_entries(api);assert len(entries)==1 and entries[0].state=='UNKNOWN'

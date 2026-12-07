@@ -1717,17 +1717,14 @@ def test_existing_connected_b_full_factory_refusal_regression(monkeypatch, tmp_p
 def test_existing_suspended_ownership_refusal_cleanup_regression(monkeypatch, tmp_path):
     from tests import test_windows_suspended_ownership as original
     node = original.test_actual_production_launch_gate_refuses_resume_and_confirms_exact_cleanup
-    results = []
     for acl_fail in (False, True):
         result = node(monkeypatch, acl_fail)
-        results.append({"acl_fail": acl_fail, "return_value": result})
         _TEST_AUDIT.append({"kind": "delegated_original_regression_node",
                             "node": "tests.test_windows_suspended_ownership::" + node.__name__,
                             "co_filename": node.__code__.co_filename,
                             "co_name": node.__code__.co_name,
                             "parameter": acl_fail,
                             "return_value": result})
-    return tuple(results)
 
 
 def test_existing_prepared_launch_manifest_regression(monkeypatch, tmp_path):

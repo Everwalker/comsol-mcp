@@ -156,9 +156,11 @@ def bind_directory_security_sdk(monkeypatch, env, *, fault=None):
             scope.setattr(provider, 'ctypes', C)
             install(scope, sdk)
             yield sdk
-    def verify(path, *, directory=False, expected_identity=None):
+    def verify(path, *, directory=False, expected_identity=None, allowed_readonly_sid=None):
         if not directory or str(path) != env.profile.workspace_root:
-            return original(path, directory=directory, expected_identity=expected_identity)
+            allowance = {'allowed_readonly_sid': allowed_readonly_sid} if allowed_readonly_sid is not None else {}
+            return original(path, directory=directory, expected_identity=expected_identity, **allowance)
+        assert allowed_readonly_sid is None
         with exports():
             return provider._verify_windows_private_path(env.Path(path), directory=True,
                                                        expected_identity=expected_identity)

@@ -601,7 +601,7 @@ class DesktopCoordinator:
             return ("READ",)
         if operation == "desktop.shell_execute":
             return ("HOST_CONTROL", "TRUSTED_CODE")
-        if operation == "desktop.capture":
+        if operation in {"desktop.capture", "desktop.migrate_standalone"}:
             return ("HOST_CONTROL", "PROJECT_WRITE")
         return ("HOST_CONTROL",)
 
@@ -692,7 +692,7 @@ class DesktopCoordinator:
 
         def mark_effect() -> None:
             nonlocal effects_started
-            self._mark_effect(record["operation_id"])
+            self._authorize_effect_and_mark(operation, args["project_id"], record["operation_id"])
             effects_started = True
 
         try:
@@ -807,9 +807,9 @@ class DesktopCoordinator:
             project_id=project_id,
         )
         lease = self._get_lease(token)
-        # Reject a stale or reused OS handle before consulting managed model
-        # state or performing any other request-specific callback.
+        # Reject a stale or reused OS handle, then reauthorize this operation.
         self._revalidate(lease)
+        self._authorize_effect(operation, project_id)
         sessions: list[str] = []
         if operation == "desktop.migrate_standalone":
             sessions.append(str(args["target_session_id"]))
@@ -1373,6 +1373,41 @@ class DesktopCoordinator:
             "model_ref_id": model_ref_id,
         }, None, context, mutating=False)
         return self._snapshot_from_response(value)
+
+    def _authorize_effect(self, operation: str, project_id: str) -> None:
+        """Recheck every authority this operation requires, without marking.
+
+        An admission grant can be revoked, a session retired or replaced, or the
+        project policy changed while the durable claim waits or runs. This runs
+        immediately before a managed inspect or an adapter/engine effect, so a
+        refusal lands before that effect starts. A callback exception, a False
+        or non-True return, or any other failure is no authorization.
+
+        ``dispatch`` calls the same authority check for every routed operation
+        before it touches the idempotency store, including a replay of a key that
+        already owns a durable claim: a revoked grant, retired session, or
+        replaced runtime must deny before any stored capture, action, shell, or
+        migration outcome is disclosed. There is deliberately no pre-admission
+        "claim already exists" shortcut, which would also race with the later
+        durable ``begin`` and could admit a fresh claim unchecked.
+        """
+        for permission in self._permissions(operation):
+            try:
+                granted = self.authorize(project_id, permission) is True
+            except Exception:
+                granted = False
+            if not granted:
+                raise DesktopOperationError(
+                    "PERMISSION_REQUIRED",
+                    f"{permission} permission is required for the {operation} effect",
+                    category=BLOCKED_PERMISSION, safe_retry=True,
+                )
+
+    def _authorize_effect_and_mark(self, operation: str, project_id: str,
+                                   operation_id: str) -> None:
+        """Reauthorize, then record that this operation started its effect."""
+        self._authorize_effect(operation, project_id)
+        self._mark_effect(operation_id)
 
     def _engine_call(self, operation: str, arguments: Mapping[str, Any], model_ref: ModelRef | None,
                      context: DesktopDispatchContext, *, mutating: bool) -> Mapping[str, Any]:

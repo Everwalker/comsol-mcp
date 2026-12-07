@@ -31,6 +31,7 @@ from comsol_mcp._host_scoped_provider import (
     _assert_posix_owner_and_mount,
     _validate_windows_acl_policy,
     _verify_windows_private_path,
+    _canonical_service_sid_text,
 )
 
 
@@ -925,3 +926,384 @@ def test_control_daemon_serve_reads_host_provider_config_from_environment(tmp_pa
     monkeypatch.setenv("COMSOL_MCP_HOST_PROVIDER_CONFIG", str(config))
     daemon_module.serve(tmp_path / "serve-home-from-env")
     assert observed["config"] == str(config)
+
+
+_SERVICE_SID = "S-1-5-80-1234567890-2345678901-3456789012-4000000000-1000000000"
+_SERVICE_READ_EXECUTE = 0x1200A9
+
+
+def _service_sid_binary() -> bytes:
+    parts = _SERVICE_SID.split("-")[3:]
+    return bytes((1, len(parts), 0, 0, 0, 0, 0, 5)) + b"".join(
+        int(part).to_bytes(4, "little") for part in parts)
+
+
+def test_canonical_service_sid_text_accepts_only_the_service_class():
+    assert _canonical_service_sid_text(_SERVICE_SID)
+    assert _canonical_service_sid_text(
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") is True
+    for rejected in (
+        "S-1-5-18",
+        "S-1-5-32-544",
+        "",
+        "S-1-5-80-",
+        "S-1-5-80-1-2-3-4",
+        "S-1-5-80-1-2-3-4-5-6",
+        "S-1-5-80-0123456789-2345678901-3456789012-4000000000-1000000000",
+        "S-1-5-80-1234567890-2345678901-3456789012-4294967296-1000000000",
+        "S-1-5-80-1234567890-2345678901-3456789012-4000000000-10000000000",
+        "s-1-5-80-1234567890-2345678901-3456789012-4000000000-1000000000",
+        "S-1-15-80-1-2-3-4-5",
+        None,
+        12345,
+    ):
+        assert _canonical_service_sid_text(rejected) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="non-Windows rejection route for the Windows-only allowance")
+def test_service_sid_admission_requires_canonical_text_and_windows(tmp_path):
+    private = _private_dir(tmp_path / "manifest-dir")
+    leaf = private / "launch-manifest.json"
+    leaf.write_text("{}", encoding="utf-8")
+    os.chmod(leaf, 0o600)
+    with pytest.raises(ExecutionContractError) as invalid_text:
+        verify_private_path_security(leaf, directory=False, allowed_readonly_sid="S-1-5-18")
+    assert invalid_text.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    with pytest.raises(ExecutionContractError) as non_windows:
+        verify_private_path_security(leaf, directory=False, allowed_readonly_sid=_SERVICE_SID)
+    assert non_windows.value.code == "HOST_PROVIDER_UNSUPPORTED"
+
+
+def test_windows_private_path_service_sid_gate_is_fail_closed():
+    # Software-only negative controls: the gate runs before any Windows API
+    # import, so no Win32 path, token or DACL is emulated here.
+    with pytest.raises(ExecutionContractError) as invalid_text:
+        _verify_windows_private_path(Path("C:/host/private/config"), directory=False,
+                                     expected_identity=None, allowed_readonly_sid="S-1-5-80-1")
+    assert invalid_text.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    with pytest.raises(ExecutionContractError) as directory_route:
+        _verify_windows_private_path(Path("C:/host/private"), directory=True,
+                                     expected_identity=None, allowed_readonly_sid=_SERVICE_SID)
+    assert directory_route.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    with pytest.raises(ExecutionContractError) as retained_route:
+        _verify_windows_private_path(Path("C:/host/private/config"), directory=False,
+                                     expected_identity=None, allowed_readonly_sid=_SERVICE_SID,
+                                     _retained_callback=lambda *_args: b"")
+    assert retained_route.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+
+
+@pytest.mark.parametrize(("mask", "refuse"), [
+    (_SERVICE_READ_EXECUTE, False),
+    (0x120089, False),
+    (0x1200A0, False),
+    (0x20, False),
+    (0, False),
+    (_SERVICE_READ_EXECUTE | 0x2, True),         # FILE_WRITE_DATA
+    (_SERVICE_READ_EXECUTE | 0x4, True),         # FILE_APPEND_DATA
+    (_SERVICE_READ_EXECUTE | 0x10, True),        # FILE_WRITE_EA
+    (_SERVICE_READ_EXECUTE | 0x40, True),        # FILE_DELETE_CHILD
+    (_SERVICE_READ_EXECUTE | 0x10000, True),     # DELETE
+    (_SERVICE_READ_EXECUTE | 0x40000, True),     # WRITE_DAC
+    (_SERVICE_READ_EXECUTE | 0x80000, True),     # WRITE_OWNER
+    (_SERVICE_READ_EXECUTE | 0x02000000, True),  # MAXIMUM_ALLOWED
+    (_SERVICE_READ_EXECUTE | 0x40000000, True),  # GENERIC_WRITE
+    (_SERVICE_READ_EXECUTE | 0x10000000, True),  # GENERIC_ALL
+    (0xFFFFFFFF, True),
+])
+def test_windows_acl_policy_service_sid_row_is_read_only_bounded(mask, refuse):
+    # SOFTWARE reducer fixture only; no Windows kernel, ACL or token behavior.
+    policy = dict(owner_trusted=True, owner_is_daemon=True, require_daemon_owner=True,
+                  dacl_present=True, allowed_readonly_present=True,
+                  ace_rows=[{"type": 0, "flags": 0x03, "sid_trusted": False,
+                             "sid_allowed_readonly": True, "access_mask": mask}])
+    if refuse:
+        with pytest.raises(ExecutionContractError) as refusal:
+            _validate_windows_acl_policy(**policy)
+        assert refusal.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    else:
+        _validate_windows_acl_policy(**policy)
+
+
+def test_windows_acl_policy_service_sid_requires_exact_match_and_admission():
+    # SOFTWARE reducer fixture only.
+    base = dict(owner_trusted=True, owner_is_daemon=True, require_daemon_owner=True,
+                dacl_present=True)
+    row = {"type": 0, "flags": 0, "sid_trusted": False, "sid_allowed_readonly": True,
+           "access_mask": _SERVICE_READ_EXECUTE}
+    # Default None unchanged: without admission the same row is an untrusted SID.
+    with pytest.raises(ExecutionContractError) as no_admission:
+        _validate_windows_acl_policy(**base, ace_rows=[dict(row)])
+    assert no_admission.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    # Admission enabled but this ACE belongs to another, untrusted SID.
+    with pytest.raises(ExecutionContractError) as foreign_sid:
+        _validate_windows_acl_policy(**base, allowed_readonly_present=True,
+                                     ace_rows=[{"type": 0, "flags": 0, "sid_trusted": False,
+                                                "access_mask": _SERVICE_READ_EXECUTE}])
+    assert foreign_sid.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    # The service SID is never owner-trusted and never the daemon owner.
+    with pytest.raises(ExecutionContractError) as owner_bypass:
+        _validate_windows_acl_policy(owner_trusted=False, owner_is_daemon=False,
+                                     require_daemon_owner=True, dacl_present=True,
+                                     ace_rows=[dict(row)], allowed_readonly_present=True)
+    assert owner_bypass.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+
+
+@pytest.mark.parametrize(
+    ("case", "ace_mask", "ace_sid_is_service", "owner_is_service", "should_refuse"),
+    [
+        ("read-execute-admitted", 0x1200A9, True, False, False),
+        ("file-write-data", 0x1200AB, True, False, True),
+        ("generic-write", 0x5200A9, True, False, True),
+        ("delete", 0x1300A9, True, False, True),
+        ("untrusted-other-sid", 0x1200A9, False, False, True),
+        ("owner-bypass", 0x1200A9, True, True, True),
+    ],
+)
+def test_windows_descriptor_digest_admits_exact_service_sid_read_only_ace(
+    monkeypatch, case, ace_mask, ace_sid_is_service, owner_is_service, should_refuse
+):
+    """Exercise the real digest path through a function-level ABI shim.
+
+    SOFTWARE evidence only: the shim validates text conversion, exact-SID
+    EqualSid matching, mask policy and original-owner cleanup without claiming
+    Windows kernel, token, ACL or filesystem behavior.
+    """
+    import ctypes as C
+    from ctypes import wintypes
+    import comsol_mcp._host_scoped_provider as provider_module
+
+    monkeypatch.setattr(wintypes, "DWORD", C.c_uint32, raising=False)
+    monkeypatch.setattr(wintypes, "BOOL", C.c_int32, raising=False)
+
+    def sid(rid):
+        return bytes((1, 1, 0, 0, 0, 0, 0, 5)) + int(rid).to_bytes(4, "little")
+
+    service_bytes = _service_sid_binary()
+    daemon_bytes = sid(1001)
+    owner_bytes = service_bytes if owner_is_service else daemon_bytes
+    ace_sid_bytes = service_bytes if ace_sid_is_service else sid(3003)
+    daemon_buffer = C.create_string_buffer(daemon_bytes)
+    owner_buffer = C.create_string_buffer(owner_bytes)
+    service_buffer = C.create_string_buffer(service_bytes)
+    ace_sid_buffer = C.create_string_buffer(ace_sid_bytes)
+    ace_size = 8 + len(ace_sid_bytes)
+    ace_bytes = bytes((0, 0)) + ace_size.to_bytes(2, "little") + ace_mask.to_bytes(4, "little") + ace_sid_bytes
+    acl_bytes = bytes(8) + ace_bytes
+    acl_buffer = C.create_string_buffer(acl_bytes)
+    descriptor_buffer = C.create_string_buffer(b"SDDLTEST")
+
+    class Function:
+        def __init__(self, callback):
+            self.callback = callback
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            result = self.callback(*args)
+            return int(result) if type(result) is bool else result
+
+    def address(pointer):
+        if isinstance(pointer, int):
+            return pointer
+        if isinstance(pointer, C.c_void_p):
+            return int(pointer.value or 0)
+        return int(C.cast(pointer, C.c_void_p).value or 0)
+
+    def sid_length(pointer):
+        data = C.string_at(address(pointer), 8)
+        return 8 + data[1] * 4
+
+    class Advapi:
+        def __init__(self):
+            self.GetSecurityInfo = Function(self._get_security_info)
+            self.GetSecurityDescriptorDacl = Function(self._get_dacl)
+            self.GetSecurityDescriptorLength = Function(lambda _desc: len(b"SDDLTEST"))
+            self.GetAclInformation = Function(self._get_acl_info)
+            self.GetAce = Function(self._get_ace)
+            self.ConvertStringSidToSidW = Function(self._convert_service_sid)
+            self.IsValidSid = Function(lambda value: address(value) in {
+                C.addressof(owner_buffer), C.addressof(ace_sid_buffer),
+                C.addressof(acl_buffer) + 16,
+            })
+            self.GetLengthSid = Function(sid_length)
+            self.EqualSid = Function(lambda left, right: C.string_at(address(left), sid_length(left))
+                                     == C.string_at(address(right), sid_length(right)))
+
+        def _convert_service_sid(self, text, out_ptr):
+            assert text == _SERVICE_SID
+            C.cast(out_ptr, C.POINTER(C.c_void_p)).contents.value = C.addressof(service_buffer)
+            return 1
+
+        def _get_security_info(self, *args):
+            # Win32 signature: owner, group, DACL, SACL, security descriptor.
+            C.cast(args[3], C.POINTER(C.c_void_p)).contents.value = C.addressof(owner_buffer)
+            C.cast(args[5], C.POINTER(C.c_void_p)).contents.value = C.addressof(acl_buffer)
+            C.cast(args[7], C.POINTER(C.c_void_p)).contents.value = C.addressof(descriptor_buffer)
+            return 0
+
+        def _get_dacl(self, _descriptor, present_ptr, dacl_ptr, defaulted_ptr):
+            C.cast(present_ptr, C.POINTER(wintypes.BOOL)).contents.value = 1
+            C.cast(dacl_ptr, C.POINTER(C.c_void_p)).contents.value = C.addressof(acl_buffer)
+            C.cast(defaulted_ptr, C.POINTER(wintypes.BOOL)).contents.value = 0
+            return 1
+
+        def _get_acl_info(self, _acl, size_info_ptr, _size, _kind):
+            class AclSizeInfo(C.Structure):
+                _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD),
+                            ("AclBytesFree", wintypes.DWORD)]
+            out = C.cast(size_info_ptr, C.POINTER(AclSizeInfo)).contents
+            out.AceCount = 1
+            out.AclBytesInUse = len(acl_bytes)
+            out.AclBytesFree = 0
+            return 1
+
+        def _get_ace(self, _acl, index, ace_ptr):
+            assert index == 0
+            C.cast(ace_ptr, C.POINTER(C.c_void_p)).contents.value = C.addressof(acl_buffer) + 8
+            return 1
+
+    class Kernel:
+        def __init__(self):
+            self.freed = []
+            self.LocalFree = Function(self._local_free)
+
+        def _local_free(self, pointer):
+            self.freed.append(address(pointer))
+            return None
+
+    advapi = Advapi()
+    kernel = Kernel()
+    class Api:
+        k = kernel
+
+    monkeypatch.setattr(provider_module.ctypes, "WinDLL",
+                        lambda name, **_kwargs: advapi if name == "advapi32" else kernel,
+                        raising=False)
+    daemon_sid = C.c_void_p(C.addressof(daemon_buffer))
+    digest_kwargs = dict(directory=False, require_daemon_owner=True, daemon_sid=daemon_sid,
+                         trusted_sids=[daemon_sid], allowed_readonly_sid=_SERVICE_SID)
+    if should_refuse:
+        with pytest.raises(ExecutionContractError) as refusal:
+            provider_module._win32_descriptor_digest(Api(), C.c_void_p(0x1234), **digest_kwargs)
+        assert refusal.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    else:
+        digest, owner_name = provider_module._win32_descriptor_digest(Api(), C.c_void_p(0x1234), **digest_kwargs)
+        assert len(digest) == 64 and owner_name == "daemon"
+    # The converted service SID is released through the original owner on both
+    # the accepted and refused paths, after the security descriptor.
+    assert kernel.freed == [C.addressof(descriptor_buffer), C.addressof(service_buffer)]
+
+
+def test_windows_verifier_threads_service_sid_to_all_path_digest_calls(monkeypatch):
+    # Software-only mock ABI seam; checks both ancestor and leaf SID handling.
+    import comsol_mcp._host_scoped_provider as provider_module
+    import comsol_mcp._windows_parameter_publish as windows_publish
+
+    class Handle:
+        def __init__(self, identity, label):
+            self.identity, self.label = identity, label
+            self.value = id(self)
+
+    class Kernel:
+        def __init__(self):
+            self.closed_tokens = []
+            self.freed = []
+            self.labels = {}
+            self.close_calls = []
+
+        def CloseHandle(self, handle):
+            value = getattr(handle, "value", handle)
+            label = self.labels.get(value)
+            if label is None:
+                self.closed_tokens.append(value)
+            else:
+                self.close_calls.append(label)
+            return 1
+
+        def LocalFree(self, handle):
+            self.freed.append(getattr(handle, "value", handle))
+            return None
+
+    class FakeApi:
+        def __init__(self):
+            self.k = Kernel()
+            self.close_calls = self.k.close_calls
+            self.opens = 0
+
+        def open_security_path(self, _path, *, directory):
+            self.opens += 1
+            return _owned_metadata_fixture_path(self, [Handle((7, 11), "root-" + str(self.opens)),
+                                                       Handle((7, 22), "leaf-" + str(self.opens))])
+
+        def info(self, handle, *, directory):
+            return handle.identity, 0
+
+        def close(self, handle):
+            self.close_calls.append(handle.label)
+
+    keepalive = []
+
+    def run_once(allowed_sid):
+        api = FakeApi()
+        keepalive.append(api)
+        observed = []
+        monkeypatch.setattr(windows_publish, "_API", lambda: api)
+        monkeypatch.setattr(provider_module, "_windows_volume_has_persistent_acls",
+                            lambda _api, _path: (True, 7))
+        monkeypatch.setattr(provider_module, "_windows_security_context",
+                            _owned_metadata_fixture_context)
+
+        def record(_api, handle, **kwargs):
+            observed.append((handle.label, dict(kwargs)))
+            return ("a" * 64, "daemon")
+
+        monkeypatch.setattr(provider_module, "_win32_descriptor_digest", record)
+        if allowed_sid is None:
+            evidence = _verify_windows_private_path(Path("C:/host/private/config"), directory=False,
+                                                    expected_identity=None)
+        else:
+            evidence = _verify_windows_private_path(Path("C:/host/private/config"), directory=False,
+                                                    expected_identity=None,
+                                                    allowed_readonly_sid=allowed_sid)
+        return observed, evidence
+
+    observed, evidence = run_once(_SERVICE_SID)
+    assert evidence["identity"]["inode"] == 22
+    leaf_calls = [kwargs for _label, kwargs in observed if "pinned_ancestor_traversal" not in kwargs]
+    ancestor_calls = [kwargs for _label, kwargs in observed
+                      if kwargs.get("pinned_ancestor_traversal") is True]
+    assert leaf_calls and ancestor_calls
+    assert all(kwargs.get("allowed_readonly_sid") == _SERVICE_SID for kwargs in leaf_calls)
+    assert all(kwargs.get("allowed_readonly_sid") == _SERVICE_SID for kwargs in ancestor_calls)
+
+    # Default None leaves every existing digest call signature unchanged.
+    observed, evidence = run_once(None)
+    assert evidence["identity"]["inode"] == 22
+    assert len(observed) == 4
+    assert all("allowed_readonly_sid" not in kwargs for _label, kwargs in observed)
+
+
+@pytest.mark.parametrize("ancestor", [False, True])
+@pytest.mark.parametrize("also_trusted", [False, True])
+@pytest.mark.parametrize("mask", [0x1200A9, 0x1200AB, 0x1200AD])
+def test_service_sid_mask_is_bounded_even_on_pinned_ancestors(ancestor, also_trusted, mask):
+    row = {"type": 0, "flags": 3, "sid_trusted": also_trusted,
+           "sid_allowed_readonly": True, "access_mask": mask}
+    kwargs = dict(owner_trusted=True, owner_is_daemon=True, require_daemon_owner=not ancestor,
+                  dacl_present=True, ace_rows=[row], pinned_ancestor_traversal=ancestor,
+                  allowed_readonly_present=True)
+    if mask == 0x1200A9:
+        _validate_windows_acl_policy(**kwargs)
+    else:
+        with pytest.raises(ExecutionContractError) as error:
+            _validate_windows_acl_policy(**kwargs)
+        assert error.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+
+
+def test_service_sid_inherit_only_ace_requires_an_inheritance_target():
+    row = {"type": 0, "flags": 8, "sid_trusted": False,
+           "sid_allowed_readonly": True, "access_mask": _SERVICE_READ_EXECUTE}
+    with pytest.raises(ExecutionContractError) as error:
+        _validate_windows_acl_policy(owner_trusted=True, owner_is_daemon=True,
+            require_daemon_owner=True, dacl_present=True, ace_rows=[row], allowed_readonly_present=True)
+    assert error.value.code == "HOST_PROVIDER_CONFIG_INVALID"

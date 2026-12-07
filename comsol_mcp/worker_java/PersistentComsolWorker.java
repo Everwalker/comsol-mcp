@@ -38,11 +38,13 @@ import java.nio.file.attribute.UserPrincipalLookupService;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
@@ -50,6 +52,8 @@ import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import javax.tools.SimpleJavaFileObject;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.BlockTree;
@@ -69,10 +73,16 @@ import javax.lang.model.element.TypeElement;
  * A deliberately small, persistent, local-only COMSOL API worker.
  *
  * <p>The protocol is newline-delimited JSON. It is internal to comsol-mcp,
- * authenticated before every request, and deliberately has no external MCP
- * exposure. One executor owns every ModelUtil/Model invocation. The socket
- * serving health/status never enters the engine, so it remains responsive when
- * a solve is running.</p>
+ * and deliberately has no external MCP exposure. Over TCP the host proves the
+ * shared token once per connection. Over the reverse-dial named pipe a
+ * same-SID process can own an instance of the pipe name, so every session
+ * instead runs a mutual fresh-challenge handshake: this Worker sends a fresh
+ * 256-bit nonce with a domain-separated HMAC-SHA256 proof of token
+ * possession, and it dispatches nothing until it has verified, in constant
+ * time, the Host's distinct proof bound to that exact nonce. The token never
+ * crosses the pipe. One executor owns every ModelUtil/Model invocation. The
+ * socket serving health/status never enters the engine, so it remains
+ * responsive when a solve is running.</p>
  */
 public final class PersistentComsolWorker {
   private static final int PUBLIC_METADATA_INTERFACE_LIMIT = 1024;
@@ -89,6 +99,31 @@ public final class PersistentComsolWorker {
   private static final int MAX_SOURCE_BASE64_CHARS = ((MAX_SOURCE_BYTES + 2) / 3) * 4;
   private static final java.util.regex.Pattern SOURCE_NAME = java.util.regex.Pattern.compile("[^/\\\\]+\\.java", java.util.regex.Pattern.CASE_INSENSITIVE);
   private static final int MAX_REQUEST_LINE_CHARS = 8 * 1024 * 1024;
+  // Reverse-dial IPC: the host owns the byte-mode named pipe and the Worker dials it.
+  private static final String WORKER_PIPE_TRANSPORT = "named_pipe";
+  // Mutual fresh-challenge authentication for every reverse-dial session. The
+  // shared token never crosses the pipe: each side proves possession with a
+  // domain-separated HMAC-SHA256 over exactly the encoding produced by
+  // authCanonicalBase(), which mirrors comsol_mcp/_worker_ipc.py byte for
+  // byte. The Worker verifies the Host proof before dispatching any request.
+  private static final String WORKER_AUTH_CHALLENGE_TYPE = "worker_auth_challenge";
+  private static final String HOST_AUTH_PROOF_TYPE = "host_auth_proof";
+  private static final String AUTH_CANONICAL_DOMAIN = "comsol-mcp-w15-pipe-auth/v1";
+  private static final int AUTH_PROTOCOL_VERSION = 1;
+  private static final int AUTH_NONCE_BYTES = 32;
+  private static final int AUTH_MAX_RESPONSE_LINE_CHARS = 4096;
+  private static final java.util.regex.Pattern AUTH_HEX64 =
+      java.util.regex.Pattern.compile("[0-9a-f]{64}");
+  private static final Set<String> HOST_PROOF_FIELDS = Set.of(
+      "type", "v", "generation", "instance_id", "worker_pid", "nonce", "host_proof");
+  private static final SecureRandom AUTH_RANDOM = new SecureRandom();
+  // Re-dial pacing.  The host owns the pipe name and offers one free instance at
+  // a time, so this only bounds how fast this Worker asks again; the host admit
+  // deadline is seconds, so 50 ms never delays an admitted RPC.
+  private static final long WORKER_PIPE_DIAL_RETRY_MS = 50L;
+  // Concurrent reverse-dial sessions.  The host holds at most MAX_PIPE_INSTANCES
+  // owned instances, so this stays strictly below that bound.
+  private static final int MAX_PIPE_SESSIONS = 4;
   private static final String D2_COMSOL_VERSION = "6.4.0.293";
   private static final String D2_VERSION_COMPONENT = "(?:0|[1-9][0-9]*)";
   private static final java.util.regex.Pattern D2_CANONICAL_VERSION = java.util.regex.Pattern.compile(
@@ -268,6 +303,8 @@ public final class PersistentComsolWorker {
   private final String token;
   private final String instanceId = UUID.randomUUID().toString();
   private final ServerSocket server;
+  // Non-null only in reverse-dial mode, where no loopback listener is created.
+  private final String pipePath;
   private final Path serverLockRoot;
   private FileChannel serverLockChannel;
   private FileLock serverLock;
@@ -278,6 +315,8 @@ public final class PersistentComsolWorker {
   private final ExecutorService sockets = Executors.newCachedThreadPool(r -> {
     Thread t = new Thread(r, "comsol-worker-control"); t.setDaemon(true); return t;
   });
+  // Reverse-dial sessions currently open; bounded by MAX_PIPE_SESSIONS.
+  private final AtomicInteger pipeSessions = new AtomicInteger();
   private final Map<String, Object> handles = new ConcurrentHashMap<>();
   // Intern only Model roots by Java object identity. Tags can be removed and
   // reused for a different Model, so a tag-keyed cache would return stale roots.
@@ -301,12 +340,23 @@ public final class PersistentComsolWorker {
   private volatile String serverIdentity = "";
 
   private PersistentComsolWorker(String token, int port, long initialGeneration, Path serverLockRoot) throws IOException {
+    this(token, port, initialGeneration, serverLockRoot, null);
+  }
+
+  /** pipePath selects the reverse-dial transport; null keeps the fixed loopback listener. */
+  private PersistentComsolWorker(String token, int port, long initialGeneration, Path serverLockRoot,
+                                 String pipePath) throws IOException {
     this.token = token;
     this.generation = new AtomicLong(initialGeneration);
     this.serverLockRoot = serverLockRoot;
     this.codeRoot = Files.createTempDirectory("comsol-mcp-java-code-");
-    this.server = new ServerSocket();
-    this.server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+    this.pipePath = pipePath;
+    if (pipePath == null) {
+      this.server = new ServerSocket();
+      this.server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+    } else {
+      this.server = null;
+    }
   }
 
   public static void main(String[] args) throws Exception {
@@ -320,7 +370,10 @@ public final class PersistentComsolWorker {
     if (endpointFile == null) throw new IllegalArgumentException("--endpoint-file is required");
     String lockRoot = options.get("server-lock-root");
     if (lockRoot == null) throw new IllegalArgumentException("--server-lock-root is required");
-    PersistentComsolWorker worker = new PersistentComsolWorker(token, port, generation, Paths.get(lockRoot));
+    String pipe = options.get("pipe");
+    if (pipe != null && (pipe.isEmpty() || pipe.indexOf('\u0000') >= 0 || pipe.length() > 256))
+      throw new IllegalArgumentException("--pipe requires one bounded pipe or channel path");
+    PersistentComsolWorker worker = new PersistentComsolWorker(token, port, generation, Paths.get(lockRoot), pipe);
     worker.publishEndpoint(Paths.get(endpointFile));
     worker.serve();
   }
@@ -338,9 +391,20 @@ public final class PersistentComsolWorker {
     Path temporary = endpoint.resolveSibling(endpoint.getFileName().toString() + ".tmp");
     long processStartEpochMs = ProcessHandle.current().info().startInstant()
         .map(instant -> instant.toEpochMilli()).orElse(-1L);
-    String data = Json.write(map("type", "ready", "host", server.getInetAddress().getHostAddress(), "port", server.getLocalPort(),
-        "pid", ProcessHandle.current().pid(), "process_start_epoch_ms", processStartEpochMs,
-        "generation", generation.get(), "instance_id", instanceId, "token", token));
+    // Pipe mode never writes the token into the ready record: this file lives
+    // in Worker state that the AppContainer SID can read, and same-SID
+    // processes may read state this Worker owns. The host already holds the
+    // sealed token, binds this record to the retained child by PID and birth,
+    // and every session proves token possession by fresh-challenge HMAC
+    // instead. TCP mode keeps its historical record unchanged.
+    Map<String, Object> ready = server == null
+        ? map("type", "ready", "transport", WORKER_PIPE_TRANSPORT, "pipe", pipePath,
+            "pid", ProcessHandle.current().pid(), "process_start_epoch_ms", processStartEpochMs,
+            "generation", generation.get(), "instance_id", instanceId)
+        : map("type", "ready", "host", server.getInetAddress().getHostAddress(), "port", server.getLocalPort(),
+            "pid", ProcessHandle.current().pid(), "process_start_epoch_ms", processStartEpochMs,
+            "generation", generation.get(), "instance_id", instanceId, "token", token);
+    String data = Json.write(ready);
     Files.write(temporary, (data + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
     try { Files.setPosixFilePermissions(temporary, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)); }
     catch (UnsupportedOperationException ignored) { }
@@ -354,6 +418,7 @@ public final class PersistentComsolWorker {
   }
 
   private void serve() throws IOException {
+    if (pipePath != null) { servePipe(); return; }
     while (!server.isClosed()) {
       try { Socket socket = server.accept(); sockets.submit(() -> serveSocket(socket)); }
       catch (RejectedExecutionException ignored) { break; }
@@ -375,6 +440,133 @@ public final class PersistentComsolWorker {
     } catch (IOException | UncheckedIOException ignored) {
       // The controller may time out while the engine continues. That must not interrupt engine work.
     }
+  }
+  /** Reverse-dial transport: the host owns the pipe and admits one connection per request. */
+  private void servePipe() {
+    Path path = Paths.get(pipePath);
+    while (!Thread.currentThread().isInterrupted()) {
+      // One session per admitted instance, and a bounded number of them at once.
+      // A request that keeps the serial engine busy must not occupy the only
+      // channel, because health and status are answered on their own session.
+      int open = pipeSessions.get();
+      if (open >= MAX_PIPE_SESSIONS || !pipeSessions.compareAndSet(open, open + 1)) {
+        // The slot is taken before the channel is opened, so a submitted task
+        // that has not started yet still counts.  Nothing is dialed while the
+        // bound is full, which also keeps the host from facing a connection it
+        // would have to discard.
+        try { Thread.sleep(WORKER_PIPE_DIAL_RETRY_MS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+        continue;
+      }
+      FileChannel admitted;
+      try {
+        admitted = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE);
+      } catch (IOException unavailable) {
+        // No host instance is available yet, or an earlier exchange ended. Give
+        // the reserved slot back and keep dialing; only the owner process
+        // terminates this Worker.
+        pipeSessions.decrementAndGet();
+        try { Thread.sleep(WORKER_PIPE_DIAL_RETRY_MS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+        continue;
+      }
+      final FileChannel session = admitted;
+      try {
+        sockets.submit(() -> {
+          try { servePipeSession(session); }
+          finally { pipeSessions.decrementAndGet(); }
+        });
+      } catch (RejectedExecutionException rejected) {
+        pipeSessions.decrementAndGet();
+        try { session.close(); } catch (IOException ignoredClose) { }
+        return;
+      }
+      // Paced so a host that keeps offering instances cannot turn the re-dial
+      // loop into a spin while several sessions are already running.
+      try { Thread.sleep(WORKER_PIPE_DIAL_RETRY_MS); }
+      catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+    }
+  }
+  private void servePipeSession(FileChannel channel) {
+    try (FileChannel owned = channel;
+         BufferedReader reader = new BufferedReader(
+             new InputStreamReader(java.nio.channels.Channels.newInputStream(channel), StandardCharsets.UTF_8));
+         BufferedWriter writer = new BufferedWriter(
+             new OutputStreamWriter(java.nio.channels.Channels.newOutputStream(channel), StandardCharsets.UTF_8))) {
+      // Fresh 256-bit challenge for this connection only.  This side proves
+      // possession first but never sends the token: a same-SID process can
+      // own another instance of the pipe name, so an HMAC over the shared
+      // canonical encoding is the only thing worth presenting to an unknown
+      // peer, and the Host re-derives the same value on its side.
+      byte[] nonceBytes = new byte[AUTH_NONCE_BYTES];
+      AUTH_RANDOM.nextBytes(nonceBytes);
+      String nonce = hexLower(nonceBytes);
+      long workerPid = ProcessHandle.current().pid();
+      long sessionGeneration = generation.get();
+      String proof = hmacSha256Hex(token,
+          authCanonicalBase("worker-challenge", sessionGeneration, instanceId, workerPid, nonce));
+      reply(writer, map("type", WORKER_AUTH_CHALLENGE_TYPE, "v", AUTH_PROTOCOL_VERSION,
+          "generation", sessionGeneration, "instance_id", instanceId, "worker_pid", workerPid,
+          "nonce", nonce, "proof", proof));
+      String line = readBoundedLine(reader);
+      if (line == null || line.length() > AUTH_MAX_RESPONSE_LINE_CHARS) return;
+      Map<String, Object> response;
+      try { response = object(line); } catch (RuntimeException malformed) { return; }
+      // Nothing is dispatched before this check: it proves the peer holds the
+      // token for exactly this fresh challenge, so a reflected proof, a
+      // proof replayed from an earlier session, and a same-SID impostor all
+      // close the session before any request can be answered.
+      if (!hostProofAccepted(response, sessionGeneration, workerPid, nonce)) return;
+      while ((line = readBoundedLine(reader)) != null) {
+        try { reply(writer, dispatch(object(line))); }
+        catch (Throwable t) { reply(writer, failure("WORKER_PROTOCOL_ERROR", t, false)); }
+      }
+    } catch (IOException | UncheckedIOException ignored) {
+      // The host closes each instance after its reply; engine work continues.
+    }
+  }
+  /** Exact-field, constant-time check of the Host proof for this session's nonce. */
+  private boolean hostProofAccepted(Map<String,Object> response, long expectedGeneration,
+                                    long workerPid, String nonce) {
+    if (!response.keySet().equals(HOST_PROOF_FIELDS)) return false;
+    if (!HOST_AUTH_PROOF_TYPE.equals(string(response.get("type")))) return false;
+    if (!(response.get("v") instanceof Long)
+            || ((Long) response.get("v")).longValue() != AUTH_PROTOCOL_VERSION) return false;
+    if (!(response.get("generation") instanceof Long)
+            || ((Long) response.get("generation")).longValue() != expectedGeneration) return false;
+    if (!(response.get("worker_pid") instanceof Long)
+            || ((Long) response.get("worker_pid")).longValue() != workerPid) return false;
+    if (!instanceId.equals(string(response.get("instance_id")))) return false;
+    if (!nonce.equals(string(response.get("nonce")))) return false;
+    String given = string(response.get("host_proof"));
+    if (!AUTH_HEX64.matcher(given).matches()) return false;
+    String expected = hmacSha256Hex(token,
+        authCanonicalBase("host-proof", expectedGeneration, instanceId, workerPid, nonce));
+    return constantTimeEquals(expected, given);
+  }
+  /** The shared canonical encoding; byte-identical to comsol_mcp/_worker_ipc.py. */
+  private static String authCanonicalBase(String kind, long generation, String instanceId,
+                                          long workerPid, String nonce) {
+    return AUTH_CANONICAL_DOMAIN + "\n" + kind + "\nv=" + AUTH_PROTOCOL_VERSION
+        + "\ngeneration=" + generation + "\ninstance_id=" + instanceId
+        + "\nworker_pid=" + workerPid + "\nnonce=" + nonce + "\n";
+  }
+  private static String hmacSha256Hex(String secret, String canonical) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+      return hexLower(mac.doFinal(canonical.getBytes(StandardCharsets.UTF_8)));
+    } catch (GeneralSecurityException failure) {
+      throw new IllegalStateException("HmacSHA256 is unavailable in this JVM", failure);
+    }
+  }
+  private static String hexLower(byte[] value) {
+    StringBuilder out = new StringBuilder(value.length * 2);
+    for (byte item : value) {
+      out.append(Character.forDigit((item >> 4) & 0xF, 16));
+      out.append(Character.forDigit(item & 0xF, 16));
+    }
+    return out.toString();
   }
   private static String readBoundedLine(BufferedReader reader) throws IOException {
     StringBuilder line = new StringBuilder();

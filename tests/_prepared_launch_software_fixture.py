@@ -321,7 +321,11 @@ class PreparedEnvironment:
         self.monkeypatch.setattr(C,'get_last_error',lambda:0,raising=False)
         self.monkeypatch.setattr(C,'WinError',lambda code=0:OSError(code,'SOFTWARE Win32 error'),raising=False)
         original=provider.verify_private_path_security
-        def protection(path,*,directory=False,expected_identity=None):
+        def protection(path,*,directory=False,expected_identity=None,allowed_readonly_sid=None):
+            if allowed_readonly_sid is not None:
+                assert not directory and allowed_readonly_sid == self.profile.service_sid
+                assert ntpath.normcase(os.fspath(path)) == ntpath.normcase(
+                    self.installer.intent.destination(prepared.MANIFEST_PATH))
             if not ntpath.splitdrive(os.fspath(path))[0]:
                 return original(path,directory=directory,expected_identity=expected_identity)
             reader=targets.NativeTargetReader()
