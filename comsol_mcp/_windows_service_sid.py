@@ -179,7 +179,7 @@ def apply(executor,plan,approval):
     if subject['sid_type']==3:fail('HOST_CHANGE_SCM_ALREADY_CONFIGURED','service SID already restricted; no new applied receipt')
     check_backup(actual,executor.profile,action,subject)
     baseline=_baseline(action,current,subject,actual,phase='APPLY',plan_sha=plan.sha256)
-    admission=executor._admit(phase='APPLY',plan_sha256=plan.sha256,approval=approval,baseline=baseline)
+    admission=executor._admit(phase='APPLY',plan_sha256=plan.sha256,approval=approval,baseline=baseline,plan=plan)
     try:
         executor._start(admission)
         intent={'step_index':0,'action_id':action['action_id'],'resource_kind':'windows_service','resource_key':action['resource_key'],
@@ -240,7 +240,8 @@ def restore(executor,plan,receipt,*,approval=None,authorization_ref=None):
     if authorization_ref is not None:approval=resources.HostChangeApproval(restore_sha,authorization_ref)
     baseline=_baseline(action,current,subject,actual,phase='RESTORE',plan_sha=restore_sha,expected=digest(subject))
     admission=executor._admit(phase='RESTORE',plan_sha256=restore_sha,approval=approval,baseline=baseline,
-                              source_plan_sha256=plan.sha256,source_receipt_sha256=receipt.receipt_sha256)
+                              source_plan_sha256=plan.sha256,source_receipt_sha256=receipt.receipt_sha256,
+                              plan=plan)
     try:
         executor._start(admission)
         intent={'step_index':0,'action_id':action['action_id'],'resource_kind':'windows_service','resource_key':action['resource_key'],

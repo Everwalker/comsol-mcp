@@ -1049,6 +1049,12 @@ class ControlDaemon:
             authority=self.project_authority, provider=provider,
             profile=profile.host_resource_profile,
             profile_source_sha256=profile.source_sha256,
+            # The issuer keeps checking the literal apply scope first. Only the
+            # exact wrapper this daemon loaded from its trusted startup path can
+            # supply the sealed prepared Bootstrap material that the managed
+            # qualification fallback needs, so the issuer verifies this object
+            # and its source digest before it will use it at all.
+            trusted_profile_wrapper=profile,
         )
 
     def _submit_scm_host_control(self, runtime, *, phase, plan, authorization_ref, receipt=None):

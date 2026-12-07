@@ -164,7 +164,8 @@ def apply(executor, plan, approval):
                     'steps': [{'step_index': 0, 'action_id': action['action_id'], 'resource_kind': 'appcontainer_profile',
                                'resource_key': action['resource_key'], 'identity_sha256': action['desired_identity_sha256'],
                                'dependency_sha256': dep, 'expected_resource_sha256': None}]}}
-    admission = executor._admit(phase='APPLY', plan_sha256=plan.sha256, approval=approval, baseline=baseline)
+    admission = executor._admit(phase='APPLY', plan_sha256=plan.sha256, approval=approval, baseline=baseline,
+                                plan=plan)
     profile_effect = None
     try:
         executor._start(admission)
@@ -302,11 +303,21 @@ def restore(executor, plan, receipt, *, approval=None, authorization_ref=None):
     project = executor.authority.authorize_operation(
         selection.request.project_id, 'host_control')
     from ._w26_os_resources import _path_key
-    if (_path_key(project.get('workspace', ''), 'windows')
-            != _path_key(executor.profile.root.path, 'windows')
-            or executor.provider.verify_scope(
-                executor.profile.project_id, 'host.change.restore',
-                scope, ref) is not True):
+    root_bound = (_path_key(project.get('workspace', ''), 'windows')
+                  == _path_key(executor.profile.root.path, 'windows'))
+    authorized = root_bound and executor.provider.verify_scope(
+        executor.profile.project_id, 'host.change.restore', scope, ref) is True
+    if root_bound and not authorized:
+        # The qualification fallback is rebuilt by the executor from its own
+        # trusted profile load origin and this exact original plan, and the
+        # same one-use reference must match the pinned provider grant. A
+        # workspace/root binding failure is never cured by a grant.
+        fallback = executor._managed_qualification_scope(
+            plan, phase='RESTORE', plan_sha256=selection.restore_sha256,
+            source_plan_sha256=selection.plan_sha256)
+        authorized = fallback is not None and executor.provider.verify_scope(
+            executor.profile.project_id, 'host.change.restore', fallback, ref) is True
+    if not authorized:
         fail('HOST_CONTROL_AUTHORIZATION_REQUIRED',
              'the existing host provider rejected the exact AppContainer RESTORE scope')
     executor.provider._assert_stable()
@@ -408,6 +419,7 @@ def restore(executor, plan, receipt, *, approval=None, authorization_ref=None):
             approval=approval, baseline=baseline,
             source_plan_sha256=selection.plan_sha256,
             source_receipt_sha256=selection.receipt_sha256,
+            plan=plan,
         )
         executor._start(admission)
         intent = {

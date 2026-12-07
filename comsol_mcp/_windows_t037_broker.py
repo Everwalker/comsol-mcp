@@ -516,7 +516,7 @@ class WindowsT037HostControlIssuer:
     """
 
     def __init__(self, *, authority: Any, provider: Any, profile: Any,
-                 profile_source_sha256: str):
+                 profile_source_sha256: str, trusted_profile_wrapper: Any = None):
         from ._host_scoped_provider import HostScopedProvider
         from ._project_authority import ProjectAuthority
         from ._w26_os_resources import HostResourceProfile
@@ -531,8 +531,63 @@ class WindowsT037HostControlIssuer:
         if (not isinstance(profile_source_sha256, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", profile_source_sha256)):
             _fail("HOST_CONTROL_PROFILE_BINDING_INVALID", "issuer requires the exact trusted startup profile digest")
+        if trusted_profile_wrapper is not None:
+            # Only the exact V2 wrapper the daemon loaded from its trusted
+            # startup path can carry the prepared Bootstrap material used by
+            # the managed qualification fallback; a copy or foreign wrapper is
+            # refused and the literal apply scope stays the only route.
+            from ._windows_t037 import WindowsT037ProfileV2
+            if (type(trusted_profile_wrapper) is not WindowsT037ProfileV2
+                    or trusted_profile_wrapper.host_resource_profile is not profile
+                    or trusted_profile_wrapper.source_sha256 != profile_source_sha256):
+                _fail("HOST_CONTROL_ISSUER_TRUSTED_COMPONENT_REQUIRED",
+                      "issuer profile wrapper differs from the exact loaded profile and source digest")
         self.authority, self.provider, self.profile = authority, provider, profile
         self.profile_source_sha256 = profile_source_sha256
+        self.trusted_profile_wrapper = trusted_profile_wrapper
+
+    def _managed_qualification_apply_scope(self, plan: Any) -> dict[str, Any] | None:
+        """Recompute the closed managed Apply qualification scope, or return None.
+
+        Nothing here is caller supplied: the host/resource-profile identity and
+        the protected prepared manifest come from the wrapper the daemon loaded
+        at startup, and the typed qualification intent is the single operator
+        entry of this exact plan. Any missing, extra or mismatched material
+        yields None, so an otherwise valid literal apply grant is untouched.
+        """
+        from . import _w26_os_resources as resources
+        from . import _windows_t037_qualification_recipe as recipes
+        from ._host_scoped_provider import MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA
+        from ._windows_worker_bootstrap import PreparedLaunchManifest, _MANIFEST_SEAL
+        wrapper = self.trusted_profile_wrapper
+        if wrapper is None:
+            return None
+        launch = wrapper.prepared_launch
+        if (type(launch) is not PreparedLaunchManifest or launch._seal is not _MANIFEST_SEAL
+                or launch.service_profile_sha256 != wrapper.source_sha256):
+            return None
+        try:
+            payload = resources.validate_host_change_plan(plan)
+            # Exactly one closed qualification intent may ride a qualification
+            # grant; any extra operator input keeps the literal route only.
+            if set(payload["operator_inputs"]) != {recipes.KEY}:
+                return None
+            recipe = recipes.from_plan(plan)
+            if recipe is None:
+                return None
+            recipe.require_manifest(launch)
+        except (ExecutionContractError, resources.ResourcePolicyError, ValueError):
+            return None
+        qualification = recipe.as_dict()
+        qualification.pop("prepared_manifest_sha256")
+        qualification["bootstrap_plan_sha256"] = launch.plan_sha256
+        return {"schema": MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, "platform": "windows",
+                "ownership_mode": "originalManagedLifetime",
+                "host_source": {"t037_source_sha256": self.profile_source_sha256,
+                                "host_resource_profile_sha256": self.profile.sha256,
+                                "host_id": self.profile.host_id},
+                "root": self.profile.root.as_dict(),
+                "qualification": qualification, "phase": "APPLY"}
 
     def issue(self, runtime: ScmServiceRuntime, *, phase: str, plan: Any,
               authorization_ref: str, receipt: Any = None) -> InternalHostControlRequest:
@@ -573,8 +628,19 @@ class WindowsT037HostControlIssuer:
                      "profile_sha256": self.profile.sha256, "plan_sha256": plan.sha256,
                      "phase": "APPLY", "source_plan_sha256": None,
                      "source_receipt_sha256": None}
-            if self.provider.verify_scope(self.profile.project_id, "host.change.apply",
-                                          scope, authorization_ref) is not True:
+            authorized = self.provider.verify_scope(
+                self.profile.project_id, "host.change.apply", scope, authorization_ref) is True
+            if not authorized:
+                # Only after the exact literal apply scope was refused does the
+                # issuer ask the same pinned provider about the managed
+                # qualification scope for the same one-use reference. The
+                # executor/store admission re-derives and re-verifies this
+                # independently; this route check never carries a scope.
+                qualification = self._managed_qualification_apply_scope(plan)
+                authorized = qualification is not None and self.provider.verify_scope(
+                    self.profile.project_id, "host.change.apply", qualification,
+                    authorization_ref) is True
+            if not authorized:
                 _fail("HOST_CONTROL_AUTHORIZATION_REQUIRED",
                       "trusted scoped provider did not authorize this exact apply plan")
             approval = resources.HostChangeApproval(plan.sha256, authorization_ref)

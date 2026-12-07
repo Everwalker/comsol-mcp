@@ -264,19 +264,35 @@ def _spawn_owned_sleep_root(child_count=1, *, monkeypatch=None):
         if process.poll() is None:
             process.terminate()  # The retained root's signal handler TERM+waits every owned child.
             process.wait(timeout=5)
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         raise
 
 
 def _stop_owned_sleep_root(process):
-    if process.poll() is None:
-        try:
-            assert process.stdin is not None
-            process.stdin.write("stop\n")
-            process.stdin.flush()
-        except (BrokenPipeError, OSError):
-            if process.poll() is None:
-                process.terminate()  # Its handler TERM+waits every child before exiting.
+    try:
+        if process.poll() is None:
+            try:
+                assert process.stdin is not None
+                process.stdin.write("stop\n")
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                if process.poll() is None:
+                    process.terminate()  # Its handler TERM+waits every child before exiting.
         process.wait(timeout=5)
+    finally:
+        # The root's three pipes are fixture-owned; close them after the wait
+        # regardless of exit state so no unclosed-file warning leaks into pytest.
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
 
 def _synthetic_no_such_error(message, pid):

@@ -735,14 +735,82 @@ class WindowsHostChangeExecutor:
             _error("HOST_CHANGE_GROUP_BYTES_UNSUPPORTED", "whole baseline exceeds the original bounded plan budget")
         return payload, actions, baseline, True
 
+    def _managed_qualification_scope(self, plan: Any, *, phase: str, plan_sha256: str,
+                                     source_plan_sha256: str | None) -> dict[str, Any] | None:
+        """Recompute the closed managed-qualification scope from this executor alone.
+
+        Only the native executor built by the trusted startup profile loader can
+        answer this: nothing is caller supplied, the B/R/H identity comes from the
+        exact wrapper that loader returned, and the typed intent comes from the
+        single closed qualification entry of the original plan being admitted,
+        late-bound to that wrapper's own protected prepared manifest. Every
+        missing, extra or mismatched piece yields None, which leaves the unchanged
+        literal host-change scope as the only admitted route; a wrong
+        qualification is then simply refused by the pinned provider.
+        """
+        from . import _windows_t037_qualification_recipe as recipes
+        if (self.software_only or type(plan) is not resources.HostChangePlan
+                or phase not in {"APPLY", "RESTORE"}):
+            return None
+        try:
+            payload = resources.validate_host_change_plan(plan)
+            # Exactly one closed qualification intent may ride a qualification
+            # grant; any extra operator input keeps the literal route only.
+            if set(payload["operator_inputs"]) != {recipes.KEY}:
+                return None
+            recipe = recipes.from_plan(plan)
+            if recipe is None:
+                return None
+            # The qualification intent must be phase-exactly bound to the plan
+            # this admission is for: an Apply admits only its own plan and names
+            # no source plan, while a Restore names the original Apply plan only
+            # through the source plan its own admission records. A digest that
+            # crosses phases yields None, so the literal scope stays the route.
+            if phase == "APPLY":
+                if plan.sha256 != plan_sha256 or source_plan_sha256 is not None:
+                    return None
+            elif plan.sha256 != source_plan_sha256:
+                return None
+            origin = self._trusted_profile_load_origin
+            if type(origin) is not _TrustedProfileLoadOrigin:
+                return None
+            wrapper = origin.profile_wrapper
+            if (not origin.matches(wrapper, origin.profile_path)
+                    or wrapper.host_resource_profile is not self.profile
+                    or wrapper.prepared_launch is None):
+                return None
+            recipe.require_manifest(wrapper.prepared_launch)
+        except (ExecutionContractError, resources.ResourcePolicyError):
+            return None
+        from ._host_scoped_provider import (
+            MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA,
+            MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA,
+        )
+        qualification = recipe.as_dict()
+        qualification.pop("prepared_manifest_sha256")
+        qualification["bootstrap_plan_sha256"] = wrapper.prepared_launch.plan_sha256
+        return {
+            "schema": (MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if phase == "APPLY"
+                       else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA),
+            "platform": "windows", "ownership_mode": "originalManagedLifetime",
+            "host_source": {"t037_source_sha256": wrapper.source_sha256,
+                            "host_resource_profile_sha256": self.profile.sha256,
+                            "host_id": self.profile.host_id},
+            "root": self.profile.root.as_dict(),
+            "qualification": qualification, "phase": phase,
+        }
+
     def _admit(self, *, phase: str, plan_sha256: str, approval: resources.HostChangeApproval,
                baseline: dict[str, Any], source_plan_sha256: str | None = None,
-               source_receipt_sha256: str | None = None) -> _ExecutionAdmission:
+               source_receipt_sha256: str | None = None,
+               plan: Any = None) -> _ExecutionAdmission:
         if (not isinstance(approval, resources.HostChangeApproval)
                 or approval.plan_sha256 != plan_sha256
                 or not isinstance(approval.authorization_ref, str)
                 or not approval.authorization_ref):
             _error("HOST_CHANGE_APPROVAL_MISMATCH", "authorization must bind the exact apply/restore plan fingerprint")
+        fallback_scope = self._managed_qualification_scope(
+            plan, phase=phase, plan_sha256=plan_sha256, source_plan_sha256=source_plan_sha256)
         try:
             operation, admission = self.store.begin_host_control_operation(
                 authority=self.authority, provider=self.provider, profile=self.profile,
@@ -750,6 +818,7 @@ class WindowsHostChangeExecutor:
                 authorization_ref=approval.authorization_ref, baseline=baseline,
                 source_plan_sha256=source_plan_sha256,
                 source_receipt_sha256=source_receipt_sha256,
+                fallback_scope=fallback_scope,
             )
         except resources.ResourcePolicyError as exc:
             if exc.code in {"HOST_CONTROL_ADMISSION_READBACK_UNKNOWN",
@@ -859,7 +928,7 @@ class WindowsHostChangeExecutor:
                         baseline: Mapping[str, Any], *,
                         approval: resources.HostChangeApproval) -> resources.AppliedHostChangeReceipt:
         admission = self._admit(phase="APPLY", plan_sha256=plan.sha256,
-                                approval=approval, baseline=dict(baseline))
+                                approval=approval, baseline=dict(baseline), plan=plan)
         created: dict[str, dict[str, Any]] = {}
         active_index: int | None = None
         active_action: Mapping[str, Any] = actions[0]
@@ -991,7 +1060,8 @@ class WindowsHostChangeExecutor:
         baseline["current_binding"] = current
         admission = self._admit(
             phase="RESTORE", plan_sha256=restore_sha, approval=approval, baseline=baseline,
-            source_plan_sha256=plan.sha256, source_receipt_sha256=receipt.receipt_sha256)
+            source_plan_sha256=plan.sha256, source_receipt_sha256=receipt.receipt_sha256,
+            plan=plan)
         ordered = tuple(reversed(actions))
         active_index: int | None = None
         active_action: Mapping[str, Any] = ordered[0]
@@ -1066,7 +1136,7 @@ class WindowsHostChangeExecutor:
             return self._apply_sequence(plan, actions, baseline, approval=approval)
         action = actions[0]
         admission = self._admit(phase="APPLY", plan_sha256=plan.sha256,
-                                approval=approval, baseline=baseline)
+                                approval=approval, baseline=baseline, plan=plan)
         try:
             self._start(admission)
             intent = {"action_id": action["action_id"], "filter_key": action["filter_key"],
@@ -1174,7 +1244,7 @@ class WindowsHostChangeExecutor:
         admission = self._admit(phase="RESTORE", plan_sha256=restore_plan_sha,
                                 approval=approval, baseline=baseline,
                                 source_plan_sha256=plan.sha256,
-                                source_receipt_sha256=receipt.receipt_sha256)
+                                source_receipt_sha256=receipt.receipt_sha256, plan=plan)
         try:
             self._start(admission)
             intent = {"action_id": action["action_id"], "filter_key": action["filter_key"],

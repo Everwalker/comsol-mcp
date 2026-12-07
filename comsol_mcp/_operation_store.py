@@ -624,6 +624,7 @@ class OperationStore:
         baseline: dict[str, Any],
         source_plan_sha256: str | None = None,
         source_receipt_sha256: str | None = None,
+        fallback_scope: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Atomically authorize and admit one internal host-control operation.
 
@@ -632,8 +633,15 @@ class OperationStore:
         trusted scoped provider is checked under the same SQLite write lock
         that consumes the one-use authorization-reference digest and stores
         the exact host/profile/root/plan binding plus its observed baseline.
+        An optional recomputed qualification scope is only a second provider
+        question for the same authorization reference: it must name this exact
+        profile, project root and host, and the durable admission still
+        journals the literal plan/receipt-bound scope.
         """
         from ._host_scoped_provider import HostScopedProvider, scope_sha256
+        from ._host_scoped_provider import (
+            MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA,
+        )
         from ._project_authority import ProjectAuthority
         from ._w26_os_resources import (
             HostResourceProfile, ResourcePolicyError, _path_key,
@@ -738,7 +746,35 @@ class OperationStore:
                     if _path_key(project.get("workspace", ""), "windows") != _path_key(root_path, "windows"):
                         raise ResourcePolicyError("HOST_CONTROL_ROOT_AUTHORITY_MISMATCH",
                                                   "profile root differs from the authorized project workspace")
-                    if provider.verify_scope(profile.project_id, action, scope, authorization_ref) is not True:
+                    authorized = provider.verify_scope(
+                        profile.project_id, action, scope, authorization_ref) is True
+                    if not authorized and fallback_scope is not None:
+                        # The recomputed scope is only ever a second provider
+                        # question after the exact literal scope was refused, and
+                        # only when it already names this admitted profile, project
+                        # root and host. It consumes the same one-use reference
+                        # under this same lock, and the journalled scope_digest
+                        # above stays the literal plan/receipt-bound scope.
+                        host_source = (fallback_scope.get("host_source")
+                                       if isinstance(fallback_scope, dict) else None)
+                        qualification_schema = (
+                            MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if phase == "APPLY"
+                            else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA)
+                        if (type(fallback_scope) is not dict
+                                or fallback_scope.get("schema") != qualification_schema
+                                or fallback_scope.get("phase") != phase
+                                or fallback_scope.get("root") != root_identity
+                                or not isinstance(host_source, dict)
+                                or host_source.get("host_id") != profile.host_id
+                                or host_source.get("host_resource_profile_sha256") != profile.sha256):
+                            raise ResourcePolicyError(
+                                "HOST_CONTROL_AUTHORIZATION_REQUIRED",
+                                "host mutation qualification fallback differs from the admitted "
+                                "profile/root/host binding",
+                            )
+                        authorized = provider.verify_scope(
+                            profile.project_id, action, fallback_scope, authorization_ref) is True
+                    if not authorized:
                         raise ResourcePolicyError("HOST_CONTROL_AUTHORIZATION_REQUIRED",
                                                   "the pinned host provider rejected this exact host mutation scope")
                     replay = self.db.execute(

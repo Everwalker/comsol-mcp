@@ -42,6 +42,17 @@ _GRANT_ACTIONS = frozenset({"model.close", "artifact.publish", "session.stop",
                             "host.change.apply", "host.change.restore"})
 _MODEL_REF_KEYS = frozenset({"schema_version", "session_id", "server_instance_id", "model_tag", "generation"})
 MANAGED_STOP_SCOPE_SCHEMA = "comsol-mcp-managed-stop-scope/1"
+# Closed qualification scope schemas: one for the host.change.apply grant and
+# one for the host.change.restore grant. Each binds exactly the original
+# managed installation's host source, actual project root and typed
+# qualification recipe including its original Bootstrap plan digest. Runtime
+# plan and receipt digests deliberately do not appear here because they do
+# not exist when the scoped provider configuration is materialized. The
+# Only the exact schema that corresponds to this action selects these closed
+# forms; a missing, foreign or cross-phase schema keeps the literal host.change
+# scope normalization below unchanged.
+MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA = "comsol-mcp-managed-qualification-apply-scope/1"
+MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA = "comsol-mcp-managed-qualification-restore-scope/1"
 
 
 def _canonical_service_sid_text(value: object) -> bool:
@@ -273,6 +284,71 @@ def _normalize_scope(project_id: str, action: str, scope: Mapping[str, Any]) -> 
                     "host_id": host_source["host_id"],
                 }}
     if action in {"host.change.apply", "host.change.restore"}:
+        qualification_schema = (MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if action == "host.change.apply"
+                                else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA)
+        # Only the one managed qualification schema corresponding to this exact
+        # action selects the typed branch; a missing, foreign or cross-phase
+        # schema stays in the unchanged seven-key literal validation below.
+        if isinstance(scope, Mapping) and scope.get("schema") == qualification_schema:
+            from ._windows_t037_qualification_recipe import (
+                CONTROLS, ROLES, SCHEMA as RECIPE_SCHEMA,
+                _ID as RECIPE_ID, _VERSION as RECIPE_VERSION)
+            required = {"schema", "platform", "ownership_mode", "host_source", "root",
+                        "qualification", "phase"}
+            phase = "APPLY" if action == "host.change.apply" else "RESTORE"
+            qualification = scope.get("qualification")
+            root = scope.get("root")
+            host_source = scope.get("host_source")
+            roles = qualification.get("vendor_roles") if isinstance(qualification, Mapping) else None
+            controls = qualification.get("os_controls") if isinstance(qualification, Mapping) else None
+            bootstrap = qualification.get("bootstrap_plan_sha256") if isinstance(qualification, Mapping) else None
+            if (set(scope) != required
+                    or scope.get("platform") != "windows"
+                    or scope.get("ownership_mode") != "originalManagedLifetime"
+                    or scope.get("phase") != phase
+                    or not isinstance(qualification, Mapping)
+                    or set(qualification) != {"schema", "runtime_id", "comsol_version",
+                                             "vendor_roles", "os_controls", "bootstrap_plan_sha256"}
+                    or type(qualification.get("schema")) is not str
+                    or qualification["schema"] != RECIPE_SCHEMA
+                    or type(qualification.get("runtime_id")) is not str
+                    or not RECIPE_ID.fullmatch(qualification["runtime_id"])
+                    or type(qualification.get("comsol_version")) is not str
+                    or not RECIPE_VERSION.fullmatch(qualification["comsol_version"])
+                    or type(roles) is not list or not roles
+                    or roles != [role for role in ROLES if role in roles]
+                    or type(controls) is not list or controls != list(CONTROLS)
+                    # The two containers must be exact lists and every element an exact str:
+                    # QualificationRecipe already rejects subclass containers, and a subclass
+                    # str element must not smuggle an overridden __eq__ into the role check.
+                    or any(type(role) is not str for role in roles)
+                    or any(type(control) is not str for control in controls)
+                    or type(bootstrap) is not str or not _SHA256.fullmatch(bootstrap)
+                    or not isinstance(root, Mapping) or set(root) != {"path", "volume_id", "file_id", "owner_id"}
+                    or any(not isinstance(root.get(key), str) or not root[key] or len(root[key]) > 4096
+                           or any(ord(char) < 32 for char in root[key])
+                           for key in ("path", "volume_id", "file_id", "owner_id"))
+                    or not isinstance(host_source, Mapping)
+                    or set(host_source) != {"t037_source_sha256", "host_resource_profile_sha256", "host_id"}
+                    or not isinstance(host_source.get("t037_source_sha256"), str)
+                    or not _SHA256.fullmatch(host_source["t037_source_sha256"])
+                    or not isinstance(host_source.get("host_resource_profile_sha256"), str)
+                    or not _SHA256.fullmatch(host_source["host_resource_profile_sha256"])
+                    or not isinstance(host_source.get("host_id"), str)
+                    or not _IDENTIFIER.fullmatch(host_source["host_id"])):
+                raise ExecutionContractError(
+                    "AUTHORIZATION_SCOPE_INVALID",
+                    "host.change qualification scope is malformed or outside the Windows original-owner class")
+            return {"schema": qualification_schema, "platform": "windows",
+                    "ownership_mode": "originalManagedLifetime",
+                    "host_source": {key: host_source[key] for key in
+                        ("t037_source_sha256", "host_resource_profile_sha256", "host_id")},
+                    "root": dict(root),
+                    "qualification": {"schema": RECIPE_SCHEMA, "runtime_id": qualification["runtime_id"],
+                        "comsol_version": qualification["comsol_version"],
+                        "vendor_roles": list(roles), "os_controls": list(controls),
+                        "bootstrap_plan_sha256": bootstrap},
+                    "phase": phase}
         required = {"root", "host_id", "profile_sha256", "plan_sha256", "phase",
                     "source_plan_sha256", "source_receipt_sha256"}
         if not isinstance(scope, Mapping) or set(scope) != required:

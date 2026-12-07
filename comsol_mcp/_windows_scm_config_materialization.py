@@ -19,6 +19,8 @@ from . import _windows_scm_config_native as native
 SCHEMA = "comsol-mcp.windows-scm-config-recipe/3"
 SCHEMA_V4 = "comsol-mcp.windows-scm-config-recipe/4"
 STOP_GRANT_SCHEMA = "comsol-mcp.windows-original-managed-stop-grant/1"
+QUALIFICATION_GRANT_SCHEMA = "comsol-mcp.windows-original-managed-qualification-grant/1"
+QUALIFICATION_ACTIONS = {"host.change.apply": "APPLY", "host.change.restore": "RESTORE"}
 CONFIG_PATHS = ("profiles/trusted-profile.json", "profiles/host-provider.json",
                 "profiles/memory-resource.json", "profiles/disk-resource.json")
 SLOT = "$bootstrap"
@@ -142,6 +144,8 @@ def _typed_stop_grant(recipe, document, project_id):
         marker = row['scope_sha256']
         if type(marker) is not dict:
             continue  # Existing literal grants keep their existing rules.
+        if marker.get('schema') == QUALIFICATION_GRANT_SCHEMA:
+            continue  # _typed_qualification_grants owns that separate closed marker kind.
         b._fields(marker, {'schema','platform','ownership_mode','source','runtime_id'})
         runtime = marker['runtime_id']
         b._fields(runtime, {'id','class'})
@@ -163,7 +167,9 @@ def _typed_stop_grant(recipe, document, project_id):
     def audit(value, trail=()):
         if type(value) is dict:
             schema = value.get('schema')
-            if ((type(schema) is str and schema.startswith('comsol-mcp.windows-original-managed-stop-grant'))
+            if type(schema) is str and schema == QUALIFICATION_GRANT_SCHEMA:
+                pass  # The separate qualification audit owns that marker kind.
+            elif ((type(schema) is str and schema.startswith('comsol-mcp.windows-original-managed-stop-grant'))
                     or value.get('source') == 'FINAL_TRUSTED_PROFILE') and trail != permitted:
                 b.fail('CONFIG_STOP_GRANT', 'Stop marker outside its one approved scope position')
             for key, child in value.items(): audit(child, (*trail, key))
@@ -173,13 +179,88 @@ def _typed_stop_grant(recipe, document, project_id):
     return selected
 
 
-def _provider_intent(document, *, typed_stop=None):
+def _typed_qualification_grants(recipe, document, project_id):
+    """Closed recipe/4 qualification authoring selector; mints no scope digest.
+
+    Returns the (apply, restore) grant-row indexes, either or both None. Only
+    the exact five-field qualification marker is accepted, and only in its own
+    approved provider-grant positions; the phase is never marker supplied, it
+    is derived from each row's action. The marker's closed qualification
+    intent carries exactly the five recipe-intent fields; the Bootstrap plan
+    digest is never author supplied and is late-bound by compile() alone from
+    the original plan bytes being applied, together with the actual B/R/H and
+    the observed root. Like the Stop grant, a typed row must not share one
+    (project, action, authorization reference) with another approved grant,
+    and this audit coexists with the Stop audit.
+    """
+    if recipe['schema'] != SCHEMA_V4:
+        return None, None
+    from . import _host_scoped_provider as p
+    from . import _windows_t037_qualification_recipe as recipes
+    b._fields(document, {'schema', 'destinations', 'grants'})
+    grants = document['grants']
+    if type(grants) is not list or len(grants) > p.MAX_GRANTS:
+        b.fail('CONFIG_QUALIFICATION_GRANT', 'bounded approved grant rows required')
+    apply_row = restore_row = None
+    for index, row in enumerate(grants):
+        b._fields(row, {'project_id','action','authorization_ref_sha256','scope_sha256','expires_at_utc'})
+        marker = row['scope_sha256']
+        if type(marker) is not dict or marker.get('schema') != QUALIFICATION_GRANT_SCHEMA:
+            continue  # Literal and Stop-marked rows keep their own existing rules.
+        b._fields(marker, {'schema','platform','ownership_mode','source','qualification'})
+        qualification = marker['qualification']
+        b._fields(qualification, {'schema','runtime_id','comsol_version','vendor_roles','os_controls'})
+        roles, controls = qualification['vendor_roles'], qualification['os_controls']
+        if (marker['platform'] != 'windows' or marker['ownership_mode'] != 'originalManagedLifetime'
+                or marker['source'] != 'FINAL_TRUSTED_PROFILE' or row['project_id'] != project_id
+                or row['action'] not in QUALIFICATION_ACTIONS):
+            b.fail('CONFIG_QUALIFICATION_GRANT', 'one exact original-managed qualification authoring row required')
+        if (type(qualification['schema']) is not str or qualification['schema'] != recipes.SCHEMA
+                or type(qualification['runtime_id']) is not str
+                or not recipes._ID.fullmatch(qualification['runtime_id'])
+                or type(qualification['comsol_version']) is not str
+                or not recipes._VERSION.fullmatch(qualification['comsol_version'])
+                or type(roles) is not list or not roles
+                or roles != [role for role in recipes.ROLES if role in roles]
+                or type(controls) is not list or controls != list(recipes.CONTROLS)):
+            b.fail('CONFIG_QUALIFICATION_GRANT', 'qualification recipe intent differs from the closed contract')
+        if row['action'] == 'host.change.apply':
+            if apply_row is not None:
+                b.fail('CONFIG_QUALIFICATION_GRANT', 'one exact Apply qualification authoring row required')
+            apply_row = index
+        else:
+            if restore_row is not None:
+                b.fail('CONFIG_QUALIFICATION_GRANT', 'one exact Restore qualification authoring row required')
+            restore_row = index
+    for index in (apply_row, restore_row):
+        if index is None:
+            continue
+        row = grants[index]
+        identity = tuple(row[k] for k in ('project_id','action','authorization_ref_sha256'))
+        if any(i != index and tuple(other[k] for k in ('project_id','action','authorization_ref_sha256')) == identity
+               for i, other in enumerate(grants)):
+            b.fail('CONFIG_QUALIFICATION_GRANT', 'typed row conflicts with another approved grant')
+    permitted = {('templates', CONFIG_PATHS[1], 'grants', index, 'scope_sha256')
+                 for index in (apply_row, restore_row) if index is not None}
+    def audit(value, trail=()):
+        if type(value) is dict:
+            if value.get('schema') == QUALIFICATION_GRANT_SCHEMA and trail not in permitted:
+                b.fail('CONFIG_QUALIFICATION_GRANT', 'qualification marker outside its approved scope positions')
+            for key, child in value.items(): audit(child, (*trail, key))
+        elif type(value) is list:
+            for i, child in enumerate(value): audit(child, (*trail, i))
+    audit(recipe)
+    return apply_row, restore_row
+
+
+def _provider_intent(document, *, typed_stop=None, typed_qualification=(None, None)):
     """Filesystem-independent portion only; normal provider load remains required.
 
     Reuse production action/bound constants. Sink ownership/identity and grant
     expiry are rechecked by the unchanged real loader, never certified here.
     """
     from . import _host_scoped_provider as p
+    typed = {index for index in (typed_stop, *typed_qualification) if index is not None}
     b._fields(document, {"schema", "destinations", "grants"})
     if document["schema"] != p.CONFIG_SCHEMA:
         b.fail("CONFIG_PROVIDER", "existing provider schema required")
@@ -205,7 +286,7 @@ def _provider_intent(document, *, typed_stop=None):
                 or type(row["action"]) is not str or row["action"] not in p._GRANT_ACTIONS):
             b.fail("CONFIG_PROVIDER", "only published, operator-approved grant actions supported")
         b._hex(row["authorization_ref_sha256"])
-        if index != typed_stop:
+        if index not in typed:
             b._hex(row["scope_sha256"])
         expiry = row["expires_at_utc"]
         try:
@@ -215,7 +296,7 @@ def _provider_intent(document, *, typed_stop=None):
         except (TypeError, ValueError) as exc:
             raise b.BootstrapError("CONFIG_PROVIDER", "canonical bounded approved expiry required") from exc
         # The marker is checked as intent, never replaced by a provisional hash.
-        scope_key = b.canonical(row['scope_sha256']) if index == typed_stop else row['scope_sha256']
+        scope_key = b.canonical(row['scope_sha256']) if index in typed else row['scope_sha256']
         key = (row['project_id'], row['action'], row['authorization_ref_sha256'], scope_key)
         if key in seen:
             b.fail("CONFIG_PROVIDER", "duplicate grant")
@@ -351,7 +432,8 @@ def _validate_documents(documents, *, recipe, prefix, name, files, argv, root, f
             expected = recipe["labels"]["directory" if target.kind == "directory" else "file"]
             if target.mandatory_label != tuple(expected[k] for k in ("rid", "mask", "flags")):
                 b.fail("CONFIG_LABEL", "finite target LABEL differs from approved node LABEL")
-    _provider_intent(provider, typed_stop=_typed_stop_grant(recipe, provider, host.project_id))
+    _provider_intent(provider, typed_stop=_typed_stop_grant(recipe, provider, host.project_id),
+                     typed_qualification=_typed_qualification_grants(recipe, provider, host.project_id))
     parsed_memory = parse_memory_profile_document(memory, actual_host_id=recipe["host"]["machine_fingerprint_sha256"],
         actual_platform="windows", source_sha256=b.digest(b.canonical(memory)))
     parsed_disk = _disk_intent(disk, hostname=recipe["host"]["hostname"], root=root, final=final)
@@ -409,8 +491,9 @@ def validate_recipe(recipe, *, prefix, service_name, files, argv, prepared_launc
             native.label_bytes(policy)
         templates = recipe["templates"]
         b._fields(templates, CONFIG_PATHS)
-        # Only these slots and recipe/4's closed Stop marker are sanctioned;
-        # no general templating, callback or incoming resolved source facts.
+        # Only these slots and recipe/4's closed Stop and qualification markers
+        # are sanctioned; no general templating, callback or incoming resolved
+        # source facts.
         host = templates[CONFIG_PATHS[0]]["host_resource_profile"]
         policy = host["windows_isolation"]
         required = ((policy, "service_sid", "service_sid"), (host, "root", "project_root"),
@@ -946,6 +1029,29 @@ class _Configuration:
                     host_source=dict(t037_source_sha256=profile.source_sha256,
                         host_resource_profile_sha256=host.sha256, host_id=host.host_id))
                 row['scope_sha256'] = p.scope_sha256(host.project_id, 'session.stop', scope)
+            from . import _host_scoped_provider as p
+            # Each qualification marker becomes one exact typed provider scope
+            # over the SAME frozen B, the actual observed root and the original
+            # Bootstrap plan bytes being applied. Runtime host-change plan and
+            # receipt digests are deliberately absent: they do not exist here,
+            # and no provisional hash is ever emitted.
+            for index, action in zip(_typed_qualification_grants(self.recipe, provider, host.project_id),
+                                     ('host.change.apply', 'host.change.restore')):
+                if index is None:
+                    continue
+                row = provider['grants'][index]
+                marker = row['scope_sha256']
+                scope = dict(
+                    schema=(p.MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if action == 'host.change.apply'
+                            else p.MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA),
+                    platform='windows', ownership_mode='originalManagedLifetime',
+                    host_source=dict(t037_source_sha256=profile.source_sha256,
+                        host_resource_profile_sha256=host.sha256, host_id=host.host_id),
+                    root=dict(root),
+                    qualification={**marker['qualification'],
+                                   'bootstrap_plan_sha256': self.original.intent.sha256},
+                    phase=QUALIFICATION_ACTIONS[action])
+                row['scope_sha256'] = p.scope_sha256(host.project_id, action, scope)
             _provider_intent(provider)  # Final normal provider schema: literal hashes only.
             frozen = ((CONFIG_PATHS[0], trusted_raw), *(
                 (path, b.canonical(documents[path])) for path in CONFIG_PATHS[1:]))

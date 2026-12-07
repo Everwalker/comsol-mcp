@@ -601,7 +601,8 @@ def apply(executor: Any, plan: Any, approval: Any) -> Any:
     validate_journal_leaf(baseline, {"phase": "APPLY", "plan_sha256": plan.sha256,
                                      "operation_id": "apply-candidate", "job_id": "apply-candidate-job",
                                      "admission_id": "apply-candidate-admission"})
-    admission = executor._admit(phase="APPLY", plan_sha256=plan.sha256, approval=approval, baseline=baseline)
+    admission = executor._admit(phase="APPLY", plan_sha256=plan.sha256, approval=approval, baseline=baseline,
+                                plan=plan)
     write_attempted = False
     compensated = False
     try:
@@ -863,7 +864,7 @@ def restore(executor: Any, plan: Any, receipt: Any, *, approval: Any = None,
         "job_id": "restore-candidate-job", "admission_id": "restore-candidate-admission"})
     admission = executor._admit(phase="RESTORE", plan_sha256=restore_sha, approval=approval,
                                 baseline=baseline, source_plan_sha256=plan.sha256,
-                                source_receipt_sha256=receipt.receipt_sha256)
+                                source_receipt_sha256=receipt.receipt_sha256, plan=plan)
     intent = {"step_index": 0, "action_id": action["action_id"],
               "resource_kind": "windows_loopback_exemption", "resource_key": action["resource_key"],
               "expected_resource_sha256": expected_post_sha,

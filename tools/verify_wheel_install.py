@@ -8,8 +8,22 @@ Protected-name policy (W15F):
 
 * archive member names are listed (zip central directory); member bytes are
   read only for dist-info METADATA, never for a protected name;
-* a member is protected when its lowercased name contains "license" or ends in
-  .pem, .lic, .key, .p12 or .pfx;
+* a member is protected when its lowercased, backslash-normalized name
+  contains "licenseinfo" or "unknown_frozen", has any path segment ending in
+  .pem, .lic, .key, .p12, .pfx, .crt or .srl, has a base name containing
+  "license" (every LICENSE* member included), carries a ".." traversal
+  segment, or carries "license" in any path segment. The single packaging
+  exception is a relative module path under an adjacent "packaging" /
+  "licenses" segment pair ending in .py/.pyc/.pyi; any safe descendant below
+  the pair qualifies, including standard __pycache__ bytecode. A segment
+  ending in a protected suffix anywhere (for example a private.pem ancestor
+  directory), a ".." segment, or a license-bearing segment outside the pair
+  disqualifies the exception. Every explicit deny is evaluated before that
+  exception, so packaging/licenses/LICENSE.py, licenseinfo.py,
+  UNKNOWN_FROZEN/file.py, a nested secret.pem, evil/licenses/x.py,
+  licenses/x.py, private.pem/packaging/licenses/x.py and
+  packaging/licenses/../other.py stay protected in any case and in any path
+  style;
 * any wheel that carries a protected member is never extracted (no pip
   install, no manual unzip). It is instead injected as a zip path on
   PYTHONPATH, where zipimport and importlib.metadata can see it without
@@ -24,7 +38,10 @@ Protected-name policy (W15F):
   pip-vendored certifi cacert.pem;
 * the probe interpreter installs a Python audit hook before importing the
   application, and fails closed if any open() of a protected name or any
-  network/TLS/certificate-store access is attempted. These guards sit at the
+  network/TLS/certificate-store access is attempted. Opens of certificate
+  suffixes (.pem, .crt, .srl, .key) are recorded in cert_or_store_open and are
+  now also refused outright, because .crt and .srl are protected suffixes.
+  These guards sit at the
   Python boundary: they observe Python-level open() and zipfile member reads,
   not file access performed by native code below that boundary. An empty guard
   report is therefore evidence about the Python-level access paths taken during
@@ -74,27 +91,85 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-PROTECTED_MEMBER_SUFFIXES = (".pem", ".lic", ".key", ".p12", ".pfx")
-PROTECTED_MEMBER_SUBSTRINGS = ("license",)
+# Single canonical copy of the protected-name decision.  This text is exec'd
+# here and injected verbatim into both probe interpreters, so the screening
+# this process applies to wheel members and run trees and the blocking guards
+# inside the probes are literally the same code and cannot drift apart.
+NAME_RULES = r'''
+STRONG_PROTECTED_SUBSTRINGS = ("licenseinfo", "unknown_frozen")
+PROTECTED_MEMBER_SUFFIXES = (".pem", ".lic", ".key", ".p12", ".pfx", ".crt", ".srl")
+LICENSE_PACKAGING_PY_SUFFIXES = (".py", ".pyc", ".pyi")
+
+
+def name_is_protected(value) -> bool:
+    """True when this name must never be opened, read, hashed or extracted.
+
+    Backslashes are path separators too, so a Windows-style
+    site-packages path to the same module normalizes to the same decision.
+    The order is load-bearing: every explicit deny is evaluated before the
+    single packaging exception, so the exception can never whitelist an
+    explicitly protected name such as packaging/licenses/LICENSE.py,
+    licenseinfo.py, UNKNOWN_FROZEN/file.py or a nested secret.pem, in any
+    case, in any path style, or under a site-packages/absolute path.
+
+    1. "licenseinfo" or "unknown_frozen" anywhere in the name;
+    2. any path segment ending in a key/certificate suffix (.pem, .lic,
+       .key, .p12, .pfx, .crt, .srl), so a private.pem ancestor directory is
+       refused even when the final file is a .py module;
+    3. a ".." path segment: traversal can never be whitelisted;
+    4. a base name containing "license" (LICENSE, LICENSE.txt, LICENSE.py);
+    5. the only exception: a relative module path under an adjacent
+       "packaging" / "licenses" segment pair, ending in .py/.pyc/.pyi. Any
+       safe descendant below the pair qualifies, including standard
+       __pycache__ bytecode. A license-bearing segment outside the pair (a
+       LICENSE directory higher up, or a licenses_notes/ descendant)
+       disqualifies the exception;
+    6. any other name with "license" in a path segment stays protected,
+       which is what keeps evil/licenses/x.py, licenses/x.py and
+       /some/LICENSE/... blocked.
+    """
+    lowered = str(value).lower().replace("\\", "/")
+    if any(part in lowered for part in STRONG_PROTECTED_SUBSTRINGS):
+        return True
+    segments = lowered.split("/")
+    if any(seg.endswith(PROTECTED_MEMBER_SUFFIXES) for seg in segments):
+        return True
+    if ".." in segments:
+        return True
+    if "license" in segments[-1]:
+        return True
+    if segments[-1].endswith(LICENSE_PACKAGING_PY_SUFFIXES):
+        for j in range(1, len(segments)):
+            if segments[j] == "licenses" and segments[j - 1] == "packaging":
+                # a license-bearing segment outside the pair disqualifies the
+                # exception, so /some/LICENSE/packaging/licenses/_spdx.py and
+                # packaging/licenses/licenses_notes/x.py stay denied
+                outside = [seg for i, seg in enumerate(segments)
+                           if i not in (j - 1, j)]
+                if not any("license" in seg for seg in outside):
+                    return False
+    return "license" in lowered
+'''
+
+_NAME_RULES_NAMESPACE: dict = {}
+exec(compile(NAME_RULES, "verify_wheel_install.NAME_RULES", "exec"),
+     _NAME_RULES_NAMESPACE)
+STRONG_PROTECTED_SUBSTRINGS = _NAME_RULES_NAMESPACE["STRONG_PROTECTED_SUBSTRINGS"]
+PROTECTED_MEMBER_SUFFIXES = _NAME_RULES_NAMESPACE["PROTECTED_MEMBER_SUFFIXES"]
+LICENSE_PACKAGING_PY_SUFFIXES = _NAME_RULES_NAMESPACE["LICENSE_PACKAGING_PY_SUFFIXES"]
+member_is_protected = _NAME_RULES_NAMESPACE["name_is_protected"]
 
 # The checkout-level rule is narrower than the archive-member rule: the
 # protected source-tree entries are the licenseinfo.ini evidence files and the
-# TLS test fixtures. The root LICENSE file is a normal packaging input, so it is
+# TLS fixtures, and every key/certificate-suffixed entry now counts, .crt and
+# .srl included. The root LICENSE file is a normal packaging input, so it is
 # staged; if the build back end then writes a license member into the wheel, the
 # broad member rule stops that wheel from ever being extracted.
 # UNKNOWN_FROZEN is refused by name, before any is_dir/is_file/stat call, so a
 # protected checkout entry is never touched while walking the packaging inputs.
 PROTECTED_SOURCE_SUBSTRINGS = ("licenseinfo", "unknown_frozen")
-PROTECTED_MEMBER_SUBSTRINGS_ALL = PROTECTED_MEMBER_SUBSTRINGS + ("unknown_frozen",)
 # Byte-code caches are not packaging inputs and are never entered or stat'ed.
 CACHE_DIR_NAMES = ("__pycache__",)
-
-
-def member_is_protected(name: str) -> bool:
-    lowered = name.lower()
-    return any(part in lowered for part in PROTECTED_MEMBER_SUBSTRINGS_ALL) or any(
-        lowered.endswith(suffix) for suffix in PROTECTED_MEMBER_SUFFIXES
-    )
 
 
 def source_is_protected(name: str) -> bool:
@@ -312,13 +387,8 @@ import sys
 
 GUARD = {"protected_open": [], "cert_or_store_open": [], "net_or_tls": [],
          "protected_zip_member_read": []}
-PROBE_PROTECTED_SUFFIXES = (".pem", ".lic", ".key", ".p12", ".pfx")
 
-
-def probe_protected_path(value) -> bool:
-    name = str(value).lower()
-    return ("license" in name or "unknown_frozen" in name
-            or name.endswith(PROBE_PROTECTED_SUFFIXES))
+__NAME_RULES__
 
 
 def audit_hook(event, args):
@@ -327,7 +397,7 @@ def audit_hook(event, args):
         low = path.lower()
         if low.endswith((".pem", ".crt", ".srl", ".key")):
             GUARD["cert_or_store_open"].append(path)
-        if probe_protected_path(path):
+        if name_is_protected(path):
             GUARD["protected_open"].append(path)
             raise RuntimeError("blocked open of protected name: " + path)
     elif event in ("urllib.Request", "http.client.connect", "socket.connect",
@@ -361,7 +431,7 @@ _ZIP_ORIG = {
 
 def _zip_block(kind, name):
     target = name if isinstance(name, str) else getattr(name, "orig_filename", name)
-    if probe_protected_path(target):
+    if name_is_protected(target):
         GUARD["protected_zip_member_read"].append(kind + ":" + str(target))
         raise RuntimeError("blocked protected zip member " + kind + ": " + str(target))
 
@@ -516,19 +586,14 @@ import json
 import sys
 
 VIOLATIONS = []
-ENTRY_PROTECTED_SUFFIXES = (".pem", ".lic", ".key", ".p12", ".pfx", ".crt", ".srl")
 
-
-def entry_protected_name(value) -> bool:
-    low = str(value).lower()
-    return (any(part in low for part in ("license", "unknown_frozen"))
-            or low.endswith(ENTRY_PROTECTED_SUFFIXES))
+__NAME_RULES__
 
 
 def entry_audit_hook(event, args):
     if event == "open":
         path = str(args[0]) if args else ""
-        if entry_protected_name(path):
+        if name_is_protected(path):
             VIOLATIONS.append("open:" + path)
             raise RuntimeError("blocked open of protected name: " + path)
     elif event in ("urllib.Request", "http.client.connect", "socket.connect",
@@ -556,7 +621,7 @@ _ENTRY_ZIP_ORIG = {
 
 def _entry_zip_block(kind, name):
     target = name if isinstance(name, str) else getattr(name, "orig_filename", name)
-    if entry_protected_name(target):
+    if name_is_protected(target):
         VIOLATIONS.append("zip_" + kind + ":" + str(target))
         raise RuntimeError("blocked protected zip member " + kind + ": " + str(target))
 
@@ -920,7 +985,8 @@ def main() -> int:
     if probes_run:
         probe = run_dir / "probe_import.py"
         probe.write_text(PROBE.replace("__ROOT_EXTRAS__",
-                                       json.dumps(sorted(root_extras))))
+                                       json.dumps(sorted(root_extras)))
+                         .replace("__NAME_RULES__", NAME_RULES))
         env["PYTHONPATH"] = os.pathsep.join(zip_paths)
         ident = run([str(py), str(probe)], cwd=run_dir, env=env)
     else:
@@ -967,7 +1033,7 @@ def main() -> int:
     import_limitations = []
     if probes_run:
         entry_probe = run_dir / "probe_entry_points.py"
-        entry_probe.write_text(PROBE_ENTRY)
+        entry_probe.write_text(PROBE_ENTRY.replace("__NAME_RULES__", NAME_RULES))
         entry = run([str(py), str(entry_probe)], cwd=run_dir, env=env)
     else:
         entry = {"cmd": "not run", "exit_code": None, "stdout": "", "stderr": ""}
