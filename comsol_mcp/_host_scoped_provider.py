@@ -53,6 +53,8 @@ MANAGED_STOP_SCOPE_SCHEMA = "comsol-mcp-managed-stop-scope/1"
 # scope normalization below unchanged.
 MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA = "comsol-mcp-managed-qualification-apply-scope/1"
 MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA = "comsol-mcp-managed-qualification-restore-scope/1"
+MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA = "comsol-mcp-managed-loopback-apply-scope/1"
+MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA = "comsol-mcp-managed-loopback-restore-scope/1"
 
 
 def _canonical_service_sid_text(value: object) -> bool:
@@ -284,6 +286,38 @@ def _normalize_scope(project_id: str, action: str, scope: Mapping[str, Any]) -> 
                     "host_id": host_source["host_id"],
                 }}
     if action in {"host.change.apply", "host.change.restore"}:
+        loopback_schema = (MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA if action == "host.change.apply"
+                           else MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA)
+        if isinstance(scope, Mapping) and scope.get("schema") == loopback_schema:
+            from ._windows_sid import is_canonical_sid
+            root, host_source, loopback = scope.get("root"), scope.get("host_source"), scope.get("loopback")
+            phase = "APPLY" if action == "host.change.apply" else "RESTORE"
+            sid = loopback.get("appcontainer_sid") if isinstance(loopback, Mapping) else None
+            if (set(scope) != {"schema", "platform", "ownership_mode", "host_source", "root", "loopback", "phase"}
+                    or scope.get("platform") != "windows"
+                    or scope.get("ownership_mode") != "originalManagedLifetime"
+                    or scope.get("phase") != phase
+                    or not isinstance(root, Mapping) or set(root) != {"path", "volume_id", "file_id", "owner_id"}
+                    or any(not isinstance(root.get(key), str) or not root[key] or len(root[key]) > 4096
+                           or any(ord(char) < 32 for char in root[key])
+                           for key in ("path", "volume_id", "file_id", "owner_id"))
+                    or not isinstance(host_source, Mapping)
+                    or set(host_source) != {"t037_source_sha256", "host_resource_profile_sha256", "host_id"}
+                    or any(not isinstance(host_source.get(key), str) or not _SHA256.fullmatch(host_source[key])
+                           for key in ("t037_source_sha256", "host_resource_profile_sha256"))
+                    or not isinstance(host_source.get("host_id"), str)
+                    or not _IDENTIFIER.fullmatch(host_source["host_id"])
+                    or not isinstance(loopback, Mapping)
+                    or set(loopback) != {"bootstrap_plan_sha256", "appcontainer_sid"}
+                    or not isinstance(loopback.get("bootstrap_plan_sha256"), str)
+                    or not _SHA256.fullmatch(loopback["bootstrap_plan_sha256"])
+                    or not is_canonical_sid(sid)
+                    or not (sid.startswith("S-1-15-2-") or _canonical_service_sid_text(sid))):
+                raise ExecutionContractError("AUTHORIZATION_SCOPE_INVALID",
+                                             "host.change loopback scope is malformed")
+            return {"schema": loopback_schema, "platform": "windows",
+                    "ownership_mode": "originalManagedLifetime", "host_source": dict(host_source),
+                    "root": dict(root), "loopback": dict(loopback), "phase": phase}
         qualification_schema = (MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if action == "host.change.apply"
                                 else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA)
         # Only the one managed qualification schema corresponding to this exact

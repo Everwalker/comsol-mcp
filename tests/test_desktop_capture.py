@@ -4,12 +4,43 @@ from __future__ import annotations
 import hashlib
 import multiprocessing
 from pathlib import Path
+import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from comsol_mcp import _desktop_capture as capture
 from comsol_mcp._desktop_service import WindowIdentity
+
+
+def test_observe_hwnd_uses_kernel32_helper_when_pywin32_has_no_image_query(monkeypatch):
+    from comsol_mcp import _desktop_windows
+
+    process = object()
+    identity_handle = object()
+    closed = []
+    win32process = SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: (1, 42))
+    monkeypatch.setattr(_desktop_windows, '_query_full_process_image_name_via_kernel32',
+                        lambda handle: r'C:\COMSOL\comsol.exe' if handle is process else None)
+    modules = {
+        'win32api': SimpleNamespace(OpenProcess=lambda *args: process,
+            GetFileVersionInfo=lambda *args: {'ProductVersionMS': 6 << 16 | 4,
+                                               'ProductVersionLS': 293}, CloseHandle=closed.append),
+        'win32con': SimpleNamespace(PROCESS_QUERY_LIMITED_INFORMATION=1, TOKEN_QUERY=2),
+        'win32gui': SimpleNamespace(IsWindow=lambda hwnd: True),
+        'win32process': win32process,
+        'win32security': SimpleNamespace(OpenProcessToken=lambda *args: identity_handle,
+            GetTokenInformation=lambda *args: (object(),), TokenUser=object(),
+            ConvertSidToStringSid=lambda sid: 'S-1-5-21-test'),
+        'win32ts': SimpleNamespace(),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(capture, 'observe_process_birth_and_session', lambda *args: ('filetime:123', 4))
+    observed = capture._observe_hwnd(42)
+    assert observed.process_id == 42 and observed.comsol_version == '6.4.0.293'
+    assert closed == [identity_handle, process]
 
 
 def _identity() -> WindowIdentity:

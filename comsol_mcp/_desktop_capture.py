@@ -367,6 +367,7 @@ def _observe_hwnd(hwnd: int) -> WindowIdentity:
     import win32process
     import win32security
     import win32ts
+    from ._desktop_windows import _query_full_process_image_name
 
     if not win32gui.IsWindow(hwnd):
         raise WindowCaptureError("WINDOW_NOT_FOUND", "target HWND no longer exists")
@@ -377,7 +378,7 @@ def _observe_hwnd(hwnd: int) -> WindowIdentity:
     token = None
     try:
         process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        executable = win32process.QueryFullProcessImageName(process, 0)
+        executable = _query_full_process_image_name(win32process, process)
         basename = executable.replace("/", "\\").rsplit("\\", 1)[-1].lower()
         if not basename.startswith("comsol") or "mphserver" in basename or basename == "comsolmphserver.exe":
             raise WindowCaptureError("WINDOW_IDENTITY_CHANGED", "target process is not a COMSOL Desktop executable")

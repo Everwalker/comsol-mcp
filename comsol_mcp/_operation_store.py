@@ -624,7 +624,7 @@ class OperationStore:
         baseline: dict[str, Any],
         source_plan_sha256: str | None = None,
         source_receipt_sha256: str | None = None,
-        fallback_scope: dict[str, Any] | None = None,
+        fallback_scope: dict[str, Any] | Callable[[], dict[str, Any] | None] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Atomically authorize and admit one internal host-control operation.
 
@@ -633,7 +633,7 @@ class OperationStore:
         trusted scoped provider is checked under the same SQLite write lock
         that consumes the one-use authorization-reference digest and stores
         the exact host/profile/root/plan binding plus its observed baseline.
-        An optional recomputed qualification scope is only a second provider
+        An optional recomputed managed scope is only a second provider
         question for the same authorization reference: it must name this exact
         profile, project root and host, and the durable admission still
         journals the literal plan/receipt-bound scope.
@@ -641,6 +641,7 @@ class OperationStore:
         from ._host_scoped_provider import HostScopedProvider, scope_sha256
         from ._host_scoped_provider import (
             MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA,
+            MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA, MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA,
         )
         from ._project_authority import ProjectAuthority
         from ._w26_os_resources import (
@@ -746,9 +747,13 @@ class OperationStore:
                     if _path_key(project.get("workspace", ""), "windows") != _path_key(root_path, "windows"):
                         raise ResourcePolicyError("HOST_CONTROL_ROOT_AUTHORITY_MISMATCH",
                                                   "profile root differs from the authorized project workspace")
-                    authorized = provider.verify_scope(
-                        profile.project_id, action, scope, authorization_ref) is True
-                    if not authorized and fallback_scope is not None:
+                    literal_result = provider.verify_scope(
+                        profile.project_id, action, scope, authorization_ref)
+                    authorized = literal_result is True
+                    if literal_result is False and fallback_scope is not None:
+                        if callable(fallback_scope):
+                            fallback_scope = fallback_scope()
+                    if literal_result is False and fallback_scope is not None:
                         # The recomputed scope is only ever a second provider
                         # question after the exact literal scope was refused, and
                         # only when it already names this admitted profile, project
@@ -757,11 +762,12 @@ class OperationStore:
                         # above stays the literal plan/receipt-bound scope.
                         host_source = (fallback_scope.get("host_source")
                                        if isinstance(fallback_scope, dict) else None)
-                        qualification_schema = (
-                            MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if phase == "APPLY"
-                            else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA)
+                        permitted_schemas = (
+                            (MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA)
+                            if phase == "APPLY" else
+                            (MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA, MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA))
                         if (type(fallback_scope) is not dict
-                                or fallback_scope.get("schema") != qualification_schema
+                                or fallback_scope.get("schema") not in permitted_schemas
                                 or fallback_scope.get("phase") != phase
                                 or fallback_scope.get("root") != root_identity
                                 or not isinstance(host_source, dict)

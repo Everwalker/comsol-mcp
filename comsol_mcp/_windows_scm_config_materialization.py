@@ -20,6 +20,7 @@ SCHEMA = "comsol-mcp.windows-scm-config-recipe/3"
 SCHEMA_V4 = "comsol-mcp.windows-scm-config-recipe/4"
 STOP_GRANT_SCHEMA = "comsol-mcp.windows-original-managed-stop-grant/1"
 QUALIFICATION_GRANT_SCHEMA = "comsol-mcp.windows-original-managed-qualification-grant/1"
+LOOPBACK_GRANT_SCHEMA = "comsol-mcp.windows-original-managed-loopback-grant/1"
 QUALIFICATION_ACTIONS = {"host.change.apply": "APPLY", "host.change.restore": "RESTORE"}
 CONFIG_PATHS = ("profiles/trusted-profile.json", "profiles/host-provider.json",
                 "profiles/memory-resource.json", "profiles/disk-resource.json")
@@ -144,8 +145,8 @@ def _typed_stop_grant(recipe, document, project_id):
         marker = row['scope_sha256']
         if type(marker) is not dict:
             continue  # Existing literal grants keep their existing rules.
-        if marker.get('schema') == QUALIFICATION_GRANT_SCHEMA:
-            continue  # _typed_qualification_grants owns that separate closed marker kind.
+        if marker.get('schema') in (QUALIFICATION_GRANT_SCHEMA, LOOPBACK_GRANT_SCHEMA):
+            continue  # The respective typed-grant audit owns these markers.
         b._fields(marker, {'schema','platform','ownership_mode','source','runtime_id'})
         runtime = marker['runtime_id']
         b._fields(runtime, {'id','class'})
@@ -167,8 +168,8 @@ def _typed_stop_grant(recipe, document, project_id):
     def audit(value, trail=()):
         if type(value) is dict:
             schema = value.get('schema')
-            if type(schema) is str and schema == QUALIFICATION_GRANT_SCHEMA:
-                pass  # The separate qualification audit owns that marker kind.
+            if type(schema) is str and schema in {QUALIFICATION_GRANT_SCHEMA, LOOPBACK_GRANT_SCHEMA}:
+                pass  # Each separate audit owns its marker kind.
             elif ((type(schema) is str and schema.startswith('comsol-mcp.windows-original-managed-stop-grant'))
                     or value.get('source') == 'FINAL_TRUSTED_PROFILE') and trail != permitted:
                 b.fail('CONFIG_STOP_GRANT', 'Stop marker outside its one approved scope position')
@@ -253,14 +254,59 @@ def _typed_qualification_grants(recipe, document, project_id):
     return apply_row, restore_row
 
 
-def _provider_intent(document, *, typed_stop=None, typed_qualification=(None, None)):
+def _typed_loopback_grants(recipe, document, project_id):
+    """Select only closed loopback markers and reject collisions or misplaced markers."""
+    if recipe['schema'] != SCHEMA_V4:
+        return None, None
+    from . import _host_scoped_provider as p
+    b._fields(document, {'schema', 'destinations', 'grants'})
+    grants = document['grants']
+    if type(grants) is not list or len(grants) > p.MAX_GRANTS:
+        b.fail('CONFIG_LOOPBACK_GRANT', 'bounded approved grant rows required')
+    selected = {'host.change.apply': None, 'host.change.restore': None}
+    for index, row in enumerate(grants):
+        b._fields(row, {'project_id', 'action', 'authorization_ref_sha256', 'scope_sha256', 'expires_at_utc'})
+        marker = row['scope_sha256']
+        if type(marker) is not dict or marker.get('schema') != LOOPBACK_GRANT_SCHEMA:
+            continue
+        b._fields(marker, {'schema', 'platform', 'ownership_mode', 'source'})
+        if (marker['platform'] != 'windows' or marker['ownership_mode'] != 'originalManagedLifetime'
+                or marker['source'] != 'FINAL_TRUSTED_PROFILE' or row['project_id'] != project_id
+                or type(row['action']) is not str or row['action'] not in selected
+                or selected[row['action']] is not None):
+            b.fail('CONFIG_LOOPBACK_GRANT', 'one exact original-managed loopback row per phase required')
+        selected[row['action']] = index
+    for index in selected.values():
+        if index is None:
+            continue
+        identity = tuple(grants[index][k] for k in ('project_id', 'action', 'authorization_ref_sha256'))
+        if any(i != index and tuple(row[k] for k in ('project_id', 'action', 'authorization_ref_sha256')) == identity
+               for i, row in enumerate(grants)):
+            b.fail('CONFIG_LOOPBACK_GRANT', 'typed row conflicts with another approved grant')
+    permitted = {('templates', CONFIG_PATHS[1], 'grants', index, 'scope_sha256')
+                 for index in selected.values() if index is not None}
+    def audit(value, trail=()):
+        if type(value) is dict:
+            if value.get('schema') == LOOPBACK_GRANT_SCHEMA and trail not in permitted:
+                b.fail('CONFIG_LOOPBACK_GRANT', 'loopback marker outside its approved scope positions')
+            for key, child in value.items():
+                audit(child, (*trail, key))
+        elif type(value) is list:
+            for index, child in enumerate(value):
+                audit(child, (*trail, index))
+    audit(recipe)
+    return selected['host.change.apply'], selected['host.change.restore']
+
+
+def _provider_intent(document, *, typed_stop=None, typed_qualification=(None, None),
+                     typed_loopback=(None, None)):
     """Filesystem-independent portion only; normal provider load remains required.
 
     Reuse production action/bound constants. Sink ownership/identity and grant
     expiry are rechecked by the unchanged real loader, never certified here.
     """
     from . import _host_scoped_provider as p
-    typed = {index for index in (typed_stop, *typed_qualification) if index is not None}
+    typed = {index for index in (typed_stop, *typed_qualification, *typed_loopback) if index is not None}
     b._fields(document, {"schema", "destinations", "grants"})
     if document["schema"] != p.CONFIG_SCHEMA:
         b.fail("CONFIG_PROVIDER", "existing provider schema required")
@@ -433,7 +479,8 @@ def _validate_documents(documents, *, recipe, prefix, name, files, argv, root, f
             if target.mandatory_label != tuple(expected[k] for k in ("rid", "mask", "flags")):
                 b.fail("CONFIG_LABEL", "finite target LABEL differs from approved node LABEL")
     _provider_intent(provider, typed_stop=_typed_stop_grant(recipe, provider, host.project_id),
-                     typed_qualification=_typed_qualification_grants(recipe, provider, host.project_id))
+                     typed_qualification=_typed_qualification_grants(recipe, provider, host.project_id),
+                     typed_loopback=_typed_loopback_grants(recipe, provider, host.project_id))
     parsed_memory = parse_memory_profile_document(memory, actual_host_id=recipe["host"]["machine_fingerprint_sha256"],
         actual_platform="windows", source_sha256=b.digest(b.canonical(memory)))
     parsed_disk = _disk_intent(disk, hostname=recipe["host"]["hostname"], root=root, final=final)
@@ -1052,6 +1099,22 @@ class _Configuration:
                                    'bootstrap_plan_sha256': self.original.intent.sha256},
                     phase=QUALIFICATION_ACTIONS[action])
                 row['scope_sha256'] = p.scope_sha256(host.project_id, action, scope)
+            from . import _windows_loopback_exemption as loopback
+            for index, action in zip(_typed_loopback_grants(self.recipe, provider, host.project_id),
+                                     ('host.change.apply', 'host.change.restore')):
+                if index is None:
+                    continue
+                scope = dict(
+                    schema=(p.MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA if action == 'host.change.apply'
+                            else p.MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA),
+                    platform='windows', ownership_mode='originalManagedLifetime',
+                    host_source=dict(t037_source_sha256=profile.source_sha256,
+                        host_resource_profile_sha256=host.sha256, host_id=host.host_id),
+                    root=host.root.as_dict(),
+                    loopback=dict(bootstrap_plan_sha256=self.original.intent.sha256,
+                                  appcontainer_sid=loopback.target_entry(host.windows_isolation)['sid_string']),
+                    phase=QUALIFICATION_ACTIONS[action])
+                provider['grants'][index]['scope_sha256'] = p.scope_sha256(host.project_id, action, scope)
             _provider_intent(provider)  # Final normal provider schema: literal hashes only.
             frozen = ((CONFIG_PATHS[0], trusted_raw), *(
                 (path, b.canonical(documents[path])) for path in CONFIG_PATHS[1:]))

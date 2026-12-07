@@ -547,17 +547,18 @@ class WindowsT037HostControlIssuer:
         self.trusted_profile_wrapper = trusted_profile_wrapper
 
     def _managed_qualification_apply_scope(self, plan: Any) -> dict[str, Any] | None:
-        """Recompute the closed managed Apply qualification scope, or return None.
+        """Recompute a closed managed qualification or loopback Apply scope.
 
         Nothing here is caller supplied: the host/resource-profile identity and
         the protected prepared manifest come from the wrapper the daemon loaded
-        at startup, and the typed qualification intent is the single operator
-        entry of this exact plan. Any missing, extra or mismatched material
-        yields None, so an otherwise valid literal apply grant is untouched.
+        at startup. Qualification requires its sole recipe entry; loopback
+        requires an exclusive matching leaf and no operator inputs. Missing,
+        extra or mismatched material yields None.
         """
         from . import _w26_os_resources as resources
         from . import _windows_t037_qualification_recipe as recipes
-        from ._host_scoped_provider import MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA
+        from ._host_scoped_provider import MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA, MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA
+        from . import _windows_loopback_exemption as loopback
         from ._windows_worker_bootstrap import PreparedLaunchManifest, _MANIFEST_SEAL
         wrapper = self.trusted_profile_wrapper
         if wrapper is None:
@@ -568,26 +569,32 @@ class WindowsT037HostControlIssuer:
             return None
         try:
             payload = resources.validate_host_change_plan(plan)
-            # Exactly one closed qualification intent may ride a qualification
-            # grant; any extra operator input keeps the literal route only.
-            if set(payload["operator_inputs"]) != {recipes.KEY}:
+            inputs = payload["operator_inputs"]
+            if set(inputs) == {recipes.KEY}:
+                recipe = recipes.from_plan(plan)
+                if recipe is None:
+                    return None
+                recipe.require_manifest(launch)
+                qualification = recipe.as_dict()
+                qualification.pop("prepared_manifest_sha256")
+                qualification["bootstrap_plan_sha256"] = launch.plan_sha256
+                schema, detail = MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, {"qualification": qualification}
+            elif not inputs and loopback.is_leaf(payload["change_manifest"]):
+                loopback.normalize(payload, self.profile)
+                sid = loopback.target_entry(self.profile.windows_isolation)["sid_string"]
+                schema, detail = MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA, {
+                    "loopback": {"bootstrap_plan_sha256": launch.plan_sha256, "appcontainer_sid": sid}}
+            else:
                 return None
-            recipe = recipes.from_plan(plan)
-            if recipe is None:
-                return None
-            recipe.require_manifest(launch)
         except (ExecutionContractError, resources.ResourcePolicyError, ValueError):
             return None
-        qualification = recipe.as_dict()
-        qualification.pop("prepared_manifest_sha256")
-        qualification["bootstrap_plan_sha256"] = launch.plan_sha256
-        return {"schema": MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA, "platform": "windows",
+        return {"schema": schema, "platform": "windows",
                 "ownership_mode": "originalManagedLifetime",
                 "host_source": {"t037_source_sha256": self.profile_source_sha256,
                                 "host_resource_profile_sha256": self.profile.sha256,
                                 "host_id": self.profile.host_id},
                 "root": self.profile.root.as_dict(),
-                "qualification": qualification, "phase": "APPLY"}
+                **detail, "phase": "APPLY"}
 
     def issue(self, runtime: ScmServiceRuntime, *, phase: str, plan: Any,
               authorization_ref: str, receipt: Any = None) -> InternalHostControlRequest:
@@ -628,12 +635,13 @@ class WindowsT037HostControlIssuer:
                      "profile_sha256": self.profile.sha256, "plan_sha256": plan.sha256,
                      "phase": "APPLY", "source_plan_sha256": None,
                      "source_receipt_sha256": None}
-            authorized = self.provider.verify_scope(
-                self.profile.project_id, "host.change.apply", scope, authorization_ref) is True
-            if not authorized:
+            literal_result = self.provider.verify_scope(
+                self.profile.project_id, "host.change.apply", scope, authorization_ref)
+            authorized = literal_result is True
+            if literal_result is False:
                 # Only after the exact literal apply scope was refused does the
                 # issuer ask the same pinned provider about the managed
-                # qualification scope for the same one-use reference. The
+                # qualification or loopback scope for the same one-use reference. The
                 # executor/store admission re-derives and re-verifies this
                 # independently; this route check never carries a scope.
                 qualification = self._managed_qualification_apply_scope(plan)

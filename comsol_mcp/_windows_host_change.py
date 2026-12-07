@@ -737,31 +737,24 @@ class WindowsHostChangeExecutor:
 
     def _managed_qualification_scope(self, plan: Any, *, phase: str, plan_sha256: str,
                                      source_plan_sha256: str | None) -> dict[str, Any] | None:
-        """Recompute the closed managed-qualification scope from this executor alone.
+        """Recompute a closed managed qualification or loopback scope from this executor alone.
 
         Only the native executor built by the trusted startup profile loader can
         answer this: nothing is caller supplied, the B/R/H identity comes from the
-        exact wrapper that loader returned, and the typed intent comes from the
-        single closed qualification entry of the original plan being admitted,
-        late-bound to that wrapper's own protected prepared manifest. Every
-        missing, extra or mismatched piece yields None, which leaves the unchanged
-        literal host-change scope as the only admitted route; a wrong
-        qualification is then simply refused by the pinned provider.
+        exact wrapper that loader returned. Qualification requires its one closed
+        recipe; loopback requires an exclusive matching leaf with no operator
+        inputs. Both bind the original protected prepared manifest. Missing,
+        extra or mismatched pieces leave only the literal host-change scope.
         """
         from . import _windows_t037_qualification_recipe as recipes
+        from . import _windows_loopback_exemption as loopback
+        from ._windows_worker_bootstrap import PreparedLaunchManifest, _MANIFEST_SEAL
         if (self.software_only or type(plan) is not resources.HostChangePlan
                 or phase not in {"APPLY", "RESTORE"}):
             return None
         try:
             payload = resources.validate_host_change_plan(plan)
-            # Exactly one closed qualification intent may ride a qualification
-            # grant; any extra operator input keeps the literal route only.
-            if set(payload["operator_inputs"]) != {recipes.KEY}:
-                return None
-            recipe = recipes.from_plan(plan)
-            if recipe is None:
-                return None
-            # The qualification intent must be phase-exactly bound to the plan
+            # The managed intent must be phase-exactly bound to the plan
             # this admission is for: an Apply admits only its own plan and names
             # no source plan, while a Restore names the original Apply plan only
             # through the source plan its own admission records. A digest that
@@ -779,25 +772,53 @@ class WindowsHostChangeExecutor:
                     or wrapper.host_resource_profile is not self.profile
                     or wrapper.prepared_launch is None):
                 return None
-            recipe.require_manifest(wrapper.prepared_launch)
-        except (ExecutionContractError, resources.ResourcePolicyError):
+            launch = wrapper.prepared_launch
+            inputs = payload["operator_inputs"]
+            if set(inputs) == {recipes.KEY}:
+                recipe = recipes.from_plan(plan)
+                if recipe is None:
+                    return None
+                recipe.require_manifest(launch)
+                qualification = recipe.as_dict()
+                qualification.pop("prepared_manifest_sha256")
+                qualification["bootstrap_plan_sha256"] = launch.plan_sha256
+                kind, detail = "qualification", {"qualification": qualification}
+            elif not inputs and loopback.is_leaf(payload["change_manifest"]):
+                if (type(launch) is not PreparedLaunchManifest or launch._seal is not _MANIFEST_SEAL
+                        or launch.service_profile_sha256 != wrapper.source_sha256
+                        or payload["project_id"] != self.profile.project_id
+                        or payload["profile_sha256"] != self.profile.sha256
+                        or payload["profile"] != self.profile.as_dict()
+                        or payload["host"] != {"platform": "windows", "host_id": self.profile.host_id}):
+                    return None
+                loopback.normalize(payload, self.profile)
+                sid = loopback.target_entry(self.profile.windows_isolation)["sid_string"]
+                kind, detail = "loopback", {"loopback": {
+                    "bootstrap_plan_sha256": launch.plan_sha256, "appcontainer_sid": sid}}
+            else:
+                return None
+        except (ExecutionContractError, resources.ResourcePolicyError, ValueError):
             return None
         from ._host_scoped_provider import (
             MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA,
             MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA,
+            MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA,
+            MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA,
         )
-        qualification = recipe.as_dict()
-        qualification.pop("prepared_manifest_sha256")
-        qualification["bootstrap_plan_sha256"] = wrapper.prepared_launch.plan_sha256
+        schemas = {
+            ("qualification", "APPLY"): MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA,
+            ("qualification", "RESTORE"): MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA,
+            ("loopback", "APPLY"): MANAGED_LOOPBACK_APPLY_SCOPE_SCHEMA,
+            ("loopback", "RESTORE"): MANAGED_LOOPBACK_RESTORE_SCOPE_SCHEMA,
+        }
         return {
-            "schema": (MANAGED_QUALIFICATION_APPLY_SCOPE_SCHEMA if phase == "APPLY"
-                       else MANAGED_QUALIFICATION_RESTORE_SCOPE_SCHEMA),
+            "schema": schemas[kind, phase],
             "platform": "windows", "ownership_mode": "originalManagedLifetime",
             "host_source": {"t037_source_sha256": wrapper.source_sha256,
                             "host_resource_profile_sha256": self.profile.sha256,
                             "host_id": self.profile.host_id},
             "root": self.profile.root.as_dict(),
-            "qualification": qualification, "phase": phase,
+            **detail, "phase": phase,
         }
 
     def _admit(self, *, phase: str, plan_sha256: str, approval: resources.HostChangeApproval,
@@ -809,8 +830,9 @@ class WindowsHostChangeExecutor:
                 or not isinstance(approval.authorization_ref, str)
                 or not approval.authorization_ref):
             _error("HOST_CHANGE_APPROVAL_MISMATCH", "authorization must bind the exact apply/restore plan fingerprint")
-        fallback_scope = self._managed_qualification_scope(
-            plan, phase=phase, plan_sha256=plan_sha256, source_plan_sha256=source_plan_sha256)
+        def fallback_scope():
+            return self._managed_qualification_scope(
+                plan, phase=phase, plan_sha256=plan_sha256, source_plan_sha256=source_plan_sha256)
         try:
             operation, admission = self.store.begin_host_control_operation(
                 authority=self.authority, provider=self.provider, profile=self.profile,
