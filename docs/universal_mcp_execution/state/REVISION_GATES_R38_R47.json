@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "740bff92590f1489c975cf2be1667c5818bd427d",
-  "candidate_tree": "a7c47fa6038c76283db6927667818863fc0ca67c",
+  "candidate_commit": "ff6f251b760426b6ff554303de25ba5304662153",
+  "candidate_tree": "6eac2d9d888fd54dc2b0674af20047296fabb1a3",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1220,
+    "files_scanned": 1234,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -122,7 +122,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:18",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:18",
           "quote": "R38-1 through R38-8"
         }
       ],
@@ -191,7 +191,7 @@
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 347,
+              "line": 351,
               "excerpt": "if reply.get(\"type\") == \"g2_remove_if_same_entity\":"
             }
           ]
@@ -313,29 +313,29 @@
         {
           "path": "tests/test_g3_w14.py",
           "test": "test_same_tag_same_type_is_a_tag_conflict",
-          "def_line": 1144,
-          "end_line": 1149,
+          "def_line": 1145,
+          "end_line": 1150,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_conditional_entity_removal_dispatcher_contract",
-          "def_line": 8067,
-          "end_line": 8447,
+          "def_line": 8066,
+          "end_line": 8446,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_remove_if_same_entity_wrapper_payload_timeouts_and_structured_receipts",
-          "def_line": 8467,
-          "end_line": 8495,
+          "def_line": 8466,
+          "end_line": 8494,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_request_worker_handles_quarantines_both_conditional_removal_owners",
-          "def_line": 8747,
-          "end_line": 8775,
+          "def_line": 8746,
+          "end_line": 8774,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -442,12 +442,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1728,
+              "line": 1763,
               "excerpt": "from ._model_ops import _worker_failure_is_unknown"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1732,
+              "line": 1767,
               "excerpt": "if _worker_failure_is_unknown(exc):"
             },
             {
@@ -757,7 +757,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-03/fix14_6e_completion.md:18",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/03/fix14_6e_completion.md:18",
           "quote": "Exact Reviewer 38 Finding to Fix (R38-6) ... P1 conditional"
         }
       ],
@@ -790,7 +790,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-03/java_handle_lease_implementation.md:4",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/03/java_handle_lease_implementation.md:4",
           "quote": "Implement R38-7 Python side ONLY comsol_mcp/_java_worker.py. Add release_handles generation-fenced helper"
         },
         {
@@ -822,8 +822,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "release_handles",
-              "line": 2731,
-              "end_line": 2733,
+              "line": 3009,
+              "end_line": 3011,
               "decorators": []
             }
           ],
@@ -907,50 +907,50 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5529,
+          "end_line": 5553,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_handle_release_command_enforces_generation_bounds_roots_and_active_requests",
-          "def_line": 7379,
-          "end_line": 7687,
+          "def_line": 7378,
+          "end_line": 7686,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_tracks_fresh_nonroot_handles_and_folds_nested_scopes",
-          "def_line": 7843,
-          "end_line": 7867,
+          "def_line": 7842,
+          "end_line": 7866,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_invalid_release_receipt_without_retry",
-          "def_line": 7871,
-          "end_line": 7884,
+          "def_line": 7870,
+          "end_line": 7883,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_release_rpc_timeout_or_unknown_without_retry",
-          "def_line": 7888,
-          "end_line": 7927,
+          "def_line": 7887,
+          "end_line": 7926,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7929,
+          "end_line": 7982,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_keeps_concurrent_thread_leases_separate",
-          "def_line": 7986,
-          "end_line": 8005,
+          "def_line": 7985,
+          "end_line": 8004,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -971,7 +971,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:18",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:18",
           "quote": "R38-1 through R38-8"
         }
       ],
@@ -1004,7 +1004,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:20",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:20",
           "quote": "R39-1: 14.7A g2_remove_if_same_entity + _model_ops.py conditional cleanup + _domain_outcome.py witness recognition"
         }
       ],
@@ -1040,7 +1040,7 @@
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 347,
+              "line": 351,
               "excerpt": "if reply.get(\"type\") == \"g2_remove_if_same_entity\":"
             }
           ]
@@ -1093,22 +1093,22 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_conditional_entity_removal_dispatcher_contract",
-          "def_line": 8067,
-          "end_line": 8447,
+          "def_line": 8066,
+          "end_line": 8446,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_remove_if_same_entity_wrapper_payload_timeouts_and_structured_receipts",
-          "def_line": 8467,
-          "end_line": 8495,
+          "def_line": 8466,
+          "end_line": 8494,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_request_worker_handles_quarantines_both_conditional_removal_owners",
-          "def_line": 8747,
-          "end_line": 8775,
+          "def_line": 8746,
+          "end_line": 8774,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1199,7 +1199,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:21",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:21",
           "quote": "R39-2: Package-wide AST scanner in tests/test_java_worker.py"
         },
         {
@@ -1225,169 +1225,169 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5529,
+          "end_line": 5553,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_literal_call_forms",
-          "def_line": 5579,
-          "end_line": 5581,
+          "def_line": 5578,
+          "end_line": 5580,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_all_bound_attribute_helpers",
-          "def_line": 5604,
-          "end_line": 5606,
+          "def_line": 5603,
+          "end_line": 5605,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_uses_bound_helper_signature",
-          "def_line": 5609,
-          "end_line": 5618,
+          "def_line": 5608,
+          "end_line": 5617,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_ignores_dynamic_bound_operation_name",
-          "def_line": 5621,
-          "end_line": 5624,
+          "def_line": 5620,
+          "end_line": 5623,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_resolves_unallowlisted_dynamic_sources",
-          "def_line": 5653,
-          "end_line": 5659,
+          "def_line": 5652,
+          "end_line": 5658,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_tracks_helper_aliases_and_escapes",
-          "def_line": 5662,
-          "end_line": 5742,
+          "def_line": 5661,
+          "end_line": 5741,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_open_passthrough_and_getattr",
-          "def_line": 5755,
-          "end_line": 5758,
+          "def_line": 5754,
+          "end_line": 5757,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_keep_pre_rebinding_finite_value",
-          "def_line": 5784,
-          "end_line": 5787,
+          "def_line": 5783,
+          "end_line": 5786,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_mutated_dict_aliases",
-          "def_line": 5790,
-          "end_line": 5803,
+          "def_line": 5789,
+          "end_line": 5802,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_mutating_expressions",
-          "def_line": 5820,
-          "end_line": 5841,
+          "def_line": 5819,
+          "end_line": 5840,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_dict_update_aliases",
-          "def_line": 5849,
-          "end_line": 5862,
+          "def_line": 5848,
+          "end_line": 5861,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_known_keyword_update_finite",
-          "def_line": 5865,
-          "end_line": 5878,
+          "def_line": 5864,
+          "end_line": 5877,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_nested_dict_mutation_aliases",
-          "def_line": 5885,
-          "end_line": 5899,
+          "def_line": 5884,
+          "end_line": 5898,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_nested_mutable_aliases",
-          "def_line": 5946,
-          "end_line": 5968,
+          "def_line": 5945,
+          "end_line": 5967,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_read_only_shallow_copy_finite",
-          "def_line": 5971,
-          "end_line": 5983,
+          "def_line": 5970,
+          "end_line": 5982,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_open_mutable_global_tables",
-          "def_line": 6040,
-          "end_line": 6046,
+          "def_line": 6039,
+          "end_line": 6045,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_global_table_writes",
-          "def_line": 6067,
-          "end_line": 6084,
+          "def_line": 6066,
+          "end_line": 6083,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_closed_literal_global_mapping_finite",
-          "def_line": 6087,
-          "end_line": 6103,
+          "def_line": 6086,
+          "end_line": 6102,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_global_scalar_rebinding",
-          "def_line": 6128,
-          "end_line": 6134,
+          "def_line": 6127,
+          "end_line": 6133,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_scalar_rebinding",
-          "def_line": 6142,
-          "end_line": 6161,
+          "def_line": 6141,
+          "end_line": 6160,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_nonlocal_scalar_rebinding",
-          "def_line": 6165,
-          "end_line": 6182,
+          "def_line": 6164,
+          "end_line": 6181,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_treat_fake_get_closures_as_pure",
-          "def_line": 6185,
-          "end_line": 6201,
+          "def_line": 6184,
+          "end_line": 6200,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_proves_dominating_literal_reject_guard",
-          "def_line": 6205,
-          "end_line": 6219,
+          "def_line": 6204,
+          "end_line": 6218,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -1408,7 +1408,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:22",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:22",
           "quote": "R39-3: Batch dataset/solution identity anchoring across evaluate_expressions and get_core_metrics"
         }
       ],
@@ -1668,7 +1668,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:23",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:23",
           "quote": "R39-4: Distinct reopen feature-identity/cleanup error codes (_gate_a_reopen.py)"
         }
       ],
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 347,
+      "test_binding_total": 350,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -1910,7 +1910,7 @@
       "criterion_provenance": [
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:24",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:24",
           "quote": "R39-5: ExecutionService.execute_legacy inspect callback preserving live read_witness"
         },
         {
@@ -1967,12 +1967,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 603,
+              "line": 611,
               "excerpt": "carries the sealed in-process carrier that ``ExecutionService.execute_legacy``"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5466,
+              "line": 5823,
               "excerpt": "reply = service.execute_legacy("
             },
             {
@@ -2181,7 +2181,7 @@
         },
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_audit_started.md:25",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_audit_started.md:25",
           "quote": "R39-6: tools/run_w21_stage_native.py bounded temporary receipt + no-replace publication + .stopped cleanup"
         }
       ],
@@ -3136,22 +3136,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 474,
+              "line": 478,
               "excerpt": "and getattr(active_error, \"code\", None) == \"PRE_DISPATCH_REFUSED\"):"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 706,
+              "line": 710,
               "excerpt": "\"\"\"True only for the explicit PRE_DISPATCH_REFUSED cleanup wrapper marks."
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 714,
+              "line": 718,
               "excerpt": "if getattr(error, \"code\", None) != \"PRE_DISPATCH_REFUSED\":"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 740,
+              "line": 744,
               "excerpt": "PRE_DISPATCH_REFUSED cleanup wrappers. Ambient context and unrelated"
             }
           ]
@@ -3389,27 +3389,27 @@
         {
           "token": "STOPPED",
           "definition_sites": [],
-          "reference_count": 107,
+          "reference_count": 108,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6009,
+              "line": 1124,
+              "excerpt": "\"SCM_BOOTSTRAP_SEQUENCE_STOPPED\","
+            },
+            {
+              "path": "comsol_mcp/_control_daemon.py",
+              "line": 6563,
               "excerpt": "or lifecycle.get(\"state\") in {\"STOPPED\", \"LOST\"}):"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6088,
+              "line": 6642,
               "excerpt": "and lifecycle.get(\"state\") not in {\"STOPPED\", \"LOST\"})"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6452,
+              "line": 7006,
               "excerpt": "project_id=project_id, session_id=session_id, state=\"STOPPED\","
-            },
-            {
-              "path": "comsol_mcp/_control_daemon.py",
-              "line": 6454,
-              "excerpt": "client_state=\"DISCONNECTED\", server_state=\"STOPPED\", server_ownership=\"unknown\","
             }
           ]
         }
@@ -3585,7 +3585,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 35,
+      "test_binding_total": 38,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3657,7 +3657,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 853,
+          "reference_count": 855,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3676,7 +3676,7 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5496,
+              "line": 5853,
               "excerpt": "and reply_data.get(\"execution_state_unknown\") is not True"
             }
           ]
@@ -3853,7 +3853,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 535,
+      "test_binding_total": 549,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -3929,7 +3929,7 @@
       "criterion_provenance": [
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:35",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:35",
           "quote": "R42-3 (dirty state is durably emitted; persistence failure remains UNKNOWN)"
         }
       ],
@@ -3988,7 +3988,7 @@
         },
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:35",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:35",
           "quote": "R42-4 (_model_ops.py: owned-server exclusion is checked before create and again before cleanup)"
         }
       ],
@@ -4151,8 +4151,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "release_handles",
-              "line": 2731,
-              "end_line": 2733,
+              "line": 3009,
+              "end_line": 3011,
               "decorators": []
             }
           ],
@@ -4250,50 +4250,50 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5529,
+          "end_line": 5553,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_handle_release_command_enforces_generation_bounds_roots_and_active_requests",
-          "def_line": 7379,
-          "end_line": 7687,
+          "def_line": 7378,
+          "end_line": 7686,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_tracks_fresh_nonroot_handles_and_folds_nested_scopes",
-          "def_line": 7843,
-          "end_line": 7867,
+          "def_line": 7842,
+          "end_line": 7866,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_invalid_release_receipt_without_retry",
-          "def_line": 7871,
-          "end_line": 7884,
+          "def_line": 7870,
+          "end_line": 7883,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_release_rpc_timeout_or_unknown_without_retry",
-          "def_line": 7888,
-          "end_line": 7927,
+          "def_line": 7887,
+          "end_line": 7926,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7929,
+          "end_line": 7982,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_keeps_concurrent_thread_leases_separate",
-          "def_line": 7986,
-          "end_line": 8005,
+          "def_line": 7985,
+          "end_line": 8004,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -4319,7 +4319,7 @@
         },
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:35",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:35",
           "quote": "R42-6 (_tools_params.py: selections with aggregate none are rejected before temporary-node creation)"
         }
       ],
@@ -4591,7 +4591,7 @@
       "criterion_provenance": [
         {
           "kind": "TEST_DOCSTRING",
-          "ref": "tests/test_java_worker.py:2467",
+          "ref": "tests/test_java_worker.py:2466",
           "quote": "it would hide a shadowed dispatch helper (R42-7)."
         }
       ],
@@ -4600,77 +4600,77 @@
         "test_files": [
           {
             "path": "tests/test_java_worker.py",
-            "line": 2467,
+            "line": 2466,
             "excerpt": "it would hide a shadowed dispatch helper (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 2493,
+            "line": 2492,
             "excerpt": "tell a genuine helper definition from a class or coroutine rebind (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 3469,
+            "line": 3468,
             "excerpt": "# must not keep certifying the previous one (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4245,
+            "line": 4244,
             "excerpt": "# R42-7: no statement anywhere else in prepare may rebind the"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4848,
+            "line": 4847,
             "excerpt": "\"\"\"True only when an import really binds a dispatch helper to this name (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4880,
+            "line": 4879,
             "excerpt": "as closure variables for the functions defined inside them (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4897,
+            "line": 4896,
             "excerpt": "scope in the module, exactly like a module-level assignment (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4921,
+            "line": 4920,
             "excerpt": "all replace the name that way (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5023,
+            "line": 5022,
             "excerpt": "# name no longer refers to the module dispatch helper (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5034,
+            "line": 5033,
             "excerpt": "# that function scope, exactly like an assignment (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5037,
+            "line": 5036,
             "excerpt": "# introducing a local one, so it is not ordinary local shadowing (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5096,
+            "line": 5095,
             "excerpt": "# scope was shadowed by a parameter or local binding; keep it visible (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5117,
+            "line": 5116,
             "excerpt": "# stays shadowed here unless this scope imports the helper again itself (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5305,
+            "line": 5304,
             "excerpt": "# R42-7: a lambda parameter or comprehension target shadows the helper"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5332,
+            "line": 5331,
             "excerpt": "# R42-7: a parameter or local binding shadowed a dispatch helper or known"
           }
         ],
@@ -4688,170 +4688,170 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "<module-level>",
-          "def_line": 2467,
-          "end_line": 2467,
+          "def_line": 2466,
+          "end_line": 2466,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# R42-7: a parameter or local binding shadowed a dispatch helper or known"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5529,
+          "end_line": 5553,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_literal_call_forms",
-          "def_line": 5579,
-          "end_line": 5581,
+          "def_line": 5578,
+          "end_line": 5580,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_all_bound_attribute_helpers",
-          "def_line": 5604,
-          "end_line": 5606,
+          "def_line": 5603,
+          "end_line": 5605,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_uses_bound_helper_signature",
-          "def_line": 5609,
-          "end_line": 5618,
+          "def_line": 5608,
+          "end_line": 5617,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_ignores_dynamic_bound_operation_name",
-          "def_line": 5621,
-          "end_line": 5624,
+          "def_line": 5620,
+          "end_line": 5623,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_resolves_unallowlisted_dynamic_sources",
-          "def_line": 5653,
-          "end_line": 5659,
+          "def_line": 5652,
+          "end_line": 5658,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_tracks_helper_aliases_and_escapes",
-          "def_line": 5662,
-          "end_line": 5742,
+          "def_line": 5661,
+          "end_line": 5741,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_open_passthrough_and_getattr",
-          "def_line": 5755,
-          "end_line": 5758,
+          "def_line": 5754,
+          "end_line": 5757,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_keep_pre_rebinding_finite_value",
-          "def_line": 5784,
-          "end_line": 5787,
+          "def_line": 5783,
+          "end_line": 5786,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_mutated_dict_aliases",
-          "def_line": 5790,
-          "end_line": 5803,
+          "def_line": 5789,
+          "end_line": 5802,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_mutating_expressions",
-          "def_line": 5820,
-          "end_line": 5841,
+          "def_line": 5819,
+          "end_line": 5840,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_dict_update_aliases",
-          "def_line": 5849,
-          "end_line": 5862,
+          "def_line": 5848,
+          "end_line": 5861,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_known_keyword_update_finite",
-          "def_line": 5865,
-          "end_line": 5878,
+          "def_line": 5864,
+          "end_line": 5877,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_nested_dict_mutation_aliases",
-          "def_line": 5885,
-          "end_line": 5899,
+          "def_line": 5884,
+          "end_line": 5898,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_nested_mutable_aliases",
-          "def_line": 5946,
-          "end_line": 5968,
+          "def_line": 5945,
+          "end_line": 5967,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_read_only_shallow_copy_finite",
-          "def_line": 5971,
-          "end_line": 5983,
+          "def_line": 5970,
+          "end_line": 5982,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_open_mutable_global_tables",
-          "def_line": 6040,
-          "end_line": 6046,
+          "def_line": 6039,
+          "end_line": 6045,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_global_table_writes",
-          "def_line": 6067,
-          "end_line": 6084,
+          "def_line": 6066,
+          "end_line": 6083,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_closed_literal_global_mapping_finite",
-          "def_line": 6087,
-          "end_line": 6103,
+          "def_line": 6086,
+          "end_line": 6102,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_global_scalar_rebinding",
-          "def_line": 6128,
-          "end_line": 6134,
+          "def_line": 6127,
+          "end_line": 6133,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_scalar_rebinding",
-          "def_line": 6142,
-          "end_line": 6161,
+          "def_line": 6141,
+          "end_line": 6160,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_nonlocal_scalar_rebinding",
-          "def_line": 6165,
-          "end_line": 6182,
+          "def_line": 6164,
+          "end_line": 6181,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_treat_fake_get_closures_as_pure",
-          "def_line": 6185,
-          "end_line": 6201,
+          "def_line": 6184,
+          "end_line": 6200,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -4893,8 +4893,8 @@
               "path": "comsol_mcp/_desktop_service.py",
               "module": "_desktop_service",
               "symbol": "_determinate_pre_dispatch_refusal_code",
-              "line": 1798,
-              "end_line": 1803,
+              "line": 1833,
+              "end_line": 1838,
               "decorators": []
             }
           ],
@@ -4902,12 +4902,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1390,
+              "line": 1425,
               "excerpt": "_determinate_pre_dispatch_refusal_code(exc),"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1798,
+              "line": 1833,
               "excerpt": "def _determinate_pre_dispatch_refusal_code(exc: BaseException) -> str:"
             }
           ]
@@ -4924,17 +4924,17 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 4961,
+              "line": 5304,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 4997,
+              "line": 5340,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5004,
+              "line": 5347,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -4945,15 +4945,15 @@
         {
           "path": "tests/test_desktop_control_wiring.py",
           "test": "test_desktop_queued_read_propagates_structured_unknown_without_name_error",
-          "def_line": 930,
-          "end_line": 945,
+          "def_line": 997,
+          "end_line": 1012,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_desktop_control_wiring.py",
           "test": "test_desktop_queued_read_maps_deterministic_label_failure_without_name_error",
-          "def_line": 948,
-          "end_line": 958,
+          "def_line": 1015,
+          "end_line": 1025,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5057,20 +5057,13 @@
         {
           "path": "tests/test_t45_desktop_public_route_20261108.py",
           "test": "test_http_seven_keyed_routes_reach_coordinator_gates",
-          "def_line": 142,
-          "end_line": 147,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_t45_desktop_public_route_20261108.py",
-          "test": "test_public_host_control_actions_refuse_forged_or_stale_window_handles",
-          "def_line": 254,
-          "end_line": 277,
+          "def_line": 143,
+          "end_line": 148,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 18,
-      "test_bindings_recorded": 18,
+      "test_binding_total": 17,
+      "test_bindings_recorded": 17,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
       "audit_recorded_software_run": null,
@@ -5095,12 +5088,12 @@
         "test_files": [
           {
             "path": "tests/test_desktop_control_wiring.py",
-            "line": 835,
+            "line": 902,
             "excerpt": "# R43-2: an active or unresolved Worker request makes ExecutionService publish"
           },
           {
             "path": "tests/test_desktop_control_wiring.py",
-            "line": 934,
+            "line": 1001,
             "excerpt": "# R43-2; reaching a typed DesktopOperationError is the regression guard."
           }
         ],
@@ -5123,17 +5116,17 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 4961,
+              "line": 5304,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 4997,
+              "line": 5340,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5004,
+              "line": 5347,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -5144,23 +5137,23 @@
         {
           "path": "tests/test_desktop_control_wiring.py",
           "test": "<module-level>",
-          "def_line": 835,
-          "end_line": 835,
+          "def_line": 902,
+          "end_line": 902,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# R43-2: an active or unresolved Worker request makes ExecutionService publish"
         },
         {
           "path": "tests/test_desktop_control_wiring.py",
           "test": "test_desktop_queued_read_propagates_structured_unknown_without_name_error",
-          "def_line": 930,
-          "end_line": 945,
+          "def_line": 997,
+          "end_line": 1012,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_desktop_control_wiring.py",
           "test": "test_desktop_queued_read_maps_deterministic_label_failure_without_name_error",
-          "def_line": 948,
-          "end_line": 958,
+          "def_line": 1015,
+          "end_line": 1025,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5243,20 +5236,13 @@
         {
           "path": "tests/test_t45_desktop_public_route_20261108.py",
           "test": "test_http_seven_keyed_routes_reach_coordinator_gates",
-          "def_line": 142,
-          "end_line": 147,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_t45_desktop_public_route_20261108.py",
-          "test": "test_public_host_control_actions_refuse_forged_or_stale_window_handles",
-          "def_line": 254,
-          "end_line": 277,
+          "def_line": 143,
+          "end_line": 148,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 16,
-      "test_bindings_recorded": 16,
+      "test_binding_total": 15,
+      "test_bindings_recorded": 15,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
       "audit_recorded_software_run": "R43-2 Desktop UNKNOWN test 5 passed",
@@ -5272,12 +5258,12 @@
       "criterion_provenance": [
         {
           "kind": "SOURCE_MARKER",
-          "ref": "comsol_mcp/worker_java/PersistentComsolWorker.java:566",
+          "ref": "comsol_mcp/worker_java/PersistentComsolWorker.java:758",
           "quote": "R44-1: a pre-invocation Worker gate refusal dispatched nothing, so the"
         },
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/java_worker_gate_audit.md:4",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/java_worker_gate_audit.md:4",
           "quote": "Your subtask is independent R44-1: Java Worker pre-invocation gating vs post-invocation reflection, Java-to-Python chain"
         }
       ],
@@ -5285,22 +5271,22 @@
         "source_and_tool_files": [
           {
             "path": "comsol_mcp/_java_worker.py",
-            "line": 3537,
+            "line": 3823,
             "excerpt": "R44-1: a Worker gate refusal dispatched nothing, so the engine execution"
           },
           {
             "path": "comsol_mcp/_java_worker.py",
-            "line": 3626,
+            "line": 3912,
             "excerpt": "# R44-1: nothing was dispatched, so neither the handle lease nor"
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 566,
+            "line": 758,
             "excerpt": "// R44-1: a pre-invocation Worker gate refusal dispatched nothing, so the"
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 2987,
+            "line": 3179,
             "excerpt": "* Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05)."
           }
         ],
@@ -5317,27 +5303,27 @@
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4664,
+            "line": 4663,
             "excerpt": "# R44-1: the gate now throws the Worker's private pre-invocation"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8779,
+            "line": 8778,
             "excerpt": "# R44-1 (2026-12-05): pre-invocation Worker gate refusals are determinate"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8799,
+            "line": 8798,
             "excerpt": "* R44-1: exercises the production execute() dispatcher and its pre-invocation"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8931,
+            "line": 8930,
             "excerpt": "pytest.skip(\"NOT_RUN: Corretto 11 and COMSOL API jars unavailable for the R44-1 gate harness\")"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8956,
+            "line": 8955,
             "excerpt": "\"\"\"R44-1 must not widen the allow-list to make the refusals disappear.\"\"\""
           }
         ],
@@ -5355,22 +5341,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 572,
+              "line": 764,
               "excerpt": "catch (WorkerGateRejection gate) { state.fail(gateRefusal(gate)); }"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 974,
+              "line": 1166,
               "excerpt": "String method = string(request.get(\"method\")); if (!MODEL_UTIL.contains(method)) throw new WorkerGateRejection(\"MODEL_UTIL_METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1171,
+              "line": 1363,
               "excerpt": "if (!METHODS.contains(method)) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1179,
+              "line": 1371,
               "excerpt": "if (!(target instanceof Physics) || !args.isEmpty()) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             }
           ]
@@ -5382,8 +5368,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_pre_invocation_allowlist_refusal",
-              "line": 3534,
-              "end_line": 3577,
+              "line": 3820,
+              "end_line": 3863,
               "decorators": []
             }
           ],
@@ -5391,22 +5377,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3534,
+              "line": 3820,
               "excerpt": "def _pre_invocation_allowlist_refusal(reply: Any) -> bool:"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3585,
+              "line": 3871,
               "excerpt": "``_pre_invocation_allowlist_refusal`` accepts the whole envelope.  A reply"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3605,
+              "line": 3891,
               "excerpt": "return not _pre_invocation_allowlist_refusal(reply)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3625,
+              "line": 3911,
               "excerpt": "if _pre_invocation_allowlist_refusal(reply):"
             }
           ]
@@ -5453,23 +5439,23 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "<module-level>",
-          "def_line": 4664,
-          "end_line": 4664,
+          "def_line": 4663,
+          "end_line": 4663,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "* R44-1: exercises the production execute() dispatcher and its pre-invocation"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_r44_1_pre_invocation_gate_refusals_are_determinate_and_post_invocation_stays_unknown",
-          "def_line": 8924,
-          "end_line": 8952,
+          "def_line": 8923,
+          "end_line": 8951,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_r44_1_methods_allowlist_stays_closed_and_exactly_252_names",
-          "def_line": 8955,
-          "end_line": 8965,
+          "def_line": 8954,
+          "end_line": 8964,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         }
       ],
@@ -5490,12 +5476,12 @@
       "criterion_provenance": [
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:34",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:34",
           "quote": "R44-2: No explicit source marker/acceptance criterion or in-scope test name located."
         },
         {
           "kind": "OPENVIKING_EVENT",
-          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026-12-04/comsol_fix_wave_14_review.md:1",
+          "ref": "viking://user/dawei/peers/github.com-everwalker-comsol-mcp/memories/events/2026/12/04/comsol_fix_wave_14_review.md:2",
           "quote": "desktop.bind returned safe_retry=true for a determinate ownership refusal despite zero Worker calls (Reviewer 44 summary; identifier not stated in the record)"
         }
       ],
@@ -5516,8 +5502,8 @@
               "path": "comsol_mcp/_desktop_service.py",
               "module": "_desktop_service",
               "symbol": "_determinate_pre_dispatch_refusal_code",
-              "line": 1798,
-              "end_line": 1803,
+              "line": 1833,
+              "end_line": 1838,
               "decorators": []
             }
           ],
@@ -5525,12 +5511,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1390,
+              "line": 1425,
               "excerpt": "_determinate_pre_dispatch_refusal_code(exc),"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1798,
+              "line": 1833,
               "excerpt": "def _determinate_pre_dispatch_refusal_code(exc: BaseException) -> str:"
             }
           ]
@@ -5579,7 +5565,7 @@
       "criterion_provenance": [
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:32",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:32",
           "quote": "R45-1: No explicit source marker or acceptance criterion located."
         },
         {
@@ -5617,12 +5603,12 @@
       "criterion_provenance": [
         {
           "kind": "SOURCE_MARKER",
-          "ref": "comsol_mcp/_java_worker.py:3579",
+          "ref": "comsol_mcp/_java_worker.py:3866",
           "quote": "def _incomplete_allowlist_refusal(reply: Any) -> bool:"
         },
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:31",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:31",
           "quote": "_java_worker.py::_incomplete_allowlist_refusal recognizes claims by code/marker and requires the full refusal proof"
         },
         {
@@ -5635,7 +5621,7 @@
         "source_and_tool_files": [
           {
             "path": "comsol_mcp/_java_worker.py",
-            "line": 3583,
+            "line": 3869,
             "excerpt": "R46-1: a refusal that names an allow-list code, or that asserts a"
           }
         ],
@@ -5685,8 +5671,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_incomplete_allowlist_refusal",
-              "line": 3580,
-              "end_line": 3605,
+              "line": 3866,
+              "end_line": 3891,
               "decorators": []
             }
           ],
@@ -5694,22 +5680,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 617,
+              "line": 621,
               "excerpt": "or _incomplete_allowlist_refusal(reply))"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 647,
+              "line": 651,
               "excerpt": "or _incomplete_allowlist_refusal(reply))"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3580,
+              "line": 3866,
               "excerpt": "def _incomplete_allowlist_refusal(reply: Any) -> bool:"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3611,
+              "line": 3897,
               "excerpt": "or _incomplete_allowlist_refusal(reply)):"
             }
           ]
@@ -5777,7 +5763,7 @@
         },
         {
           "kind": "SOURCE_MARKER",
-          "ref": "comsol_mcp/_java_worker.py:3546",
+          "ref": "comsol_mcp/_java_worker.py:3833",
           "quote": "R47-1: the positive markers may be nested"
         }
       ],
@@ -5785,7 +5771,7 @@
         "source_and_tool_files": [
           {
             "path": "comsol_mcp/_java_worker.py",
-            "line": 3547,
+            "line": 3833,
             "excerpt": "UNKNOWN signal fails closed.  R47-1: the positive markers may be nested"
           }
         ],
@@ -5810,8 +5796,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_pre_invocation_allowlist_refusal",
-              "line": 3534,
-              "end_line": 3577,
+              "line": 3820,
+              "end_line": 3863,
               "decorators": []
             }
           ],
@@ -5819,22 +5805,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3534,
+              "line": 3820,
               "excerpt": "def _pre_invocation_allowlist_refusal(reply: Any) -> bool:"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3585,
+              "line": 3871,
               "excerpt": "``_pre_invocation_allowlist_refusal`` accepts the whole envelope.  A reply"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3605,
+              "line": 3891,
               "excerpt": "return not _pre_invocation_allowlist_refusal(reply)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3625,
+              "line": 3911,
               "excerpt": "if _pre_invocation_allowlist_refusal(reply):"
             }
           ]
@@ -5901,7 +5887,7 @@
         },
         {
           "kind": "SOURCE_MARKER",
-          "ref": "comsol_mcp/_java_worker.py:3632",
+          "ref": "comsol_mcp/_java_worker.py:3919",
           "quote": "R47-2: a raw failure reply can reach the decoder without ever having"
         }
       ],
@@ -5909,7 +5895,7 @@
         "source_and_tool_files": [
           {
             "path": "comsol_mcp/_java_worker.py",
-            "line": 3633,
+            "line": 3919,
             "excerpt": "# R47-2: a raw failure reply can reach the decoder without ever having"
           }
         ],
@@ -5944,8 +5930,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_decode_reply",
-              "line": 3608,
-              "end_line": 3683,
+              "line": 3894,
+              "end_line": 3969,
               "decorators": []
             }
           ],
@@ -5953,22 +5939,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2806,
+              "line": 3084,
               "excerpt": "result = _decode_reply(self.model_snapshot(model_tag, request_id=request_id, rpc_timeout_s=rpc_timeout_s), self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2826,
+              "line": 3104,
               "excerpt": "result = _decode_reply(reply, self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2847,
+              "line": 3125,
               "excerpt": "result = _decode_reply(reply, self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2857,
+              "line": 3135,
               "excerpt": "result = _decode_reply(reply, self)"
             }
           ]
@@ -6065,43 +6051,43 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_successful_reply_requires_result_but_accepts_explicit_null",
-          "def_line": 563,
-          "end_line": 595,
+          "def_line": 562,
+          "end_line": 594,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_submit_latches_missing_result_even_when_transport_is_overridden",
-          "def_line": 598,
-          "end_line": 614,
+          "def_line": 597,
+          "end_line": 613,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_bounded_submit_is_active_and_status_observes_same_request",
-          "def_line": 1058,
-          "end_line": 1087,
+          "def_line": 1057,
+          "end_line": 1086,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_application_result_generation_does_not_change_worker_identity",
-          "def_line": 1259,
-          "end_line": 1278,
+          "def_line": 1258,
+          "end_line": 1277,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7929,
+          "end_line": 7982,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_handles_after_active_or_unresolved_reply",
-          "def_line": 8009,
-          "end_line": 8026,
+          "def_line": 8008,
+          "end_line": 8025,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -6134,7 +6120,7 @@
         },
         {
           "kind": "AUDIT_RECORD",
-          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/java_ast_review.md:30",
+          "ref": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit/evidence/java_ast_review.md:30",
           "quote": "R47-3: No explicit source marker or acceptance criterion located in the candidate package."
         }
       ],
@@ -6186,8 +6172,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_incomplete_allowlist_refusal",
-              "line": 3580,
-              "end_line": 3605,
+              "line": 3866,
+              "end_line": 3891,
               "decorators": []
             }
           ],
@@ -6195,22 +6181,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 617,
+              "line": 621,
               "excerpt": "or _incomplete_allowlist_refusal(reply))"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 647,
+              "line": 651,
               "excerpt": "or _incomplete_allowlist_refusal(reply))"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3580,
+              "line": 3866,
               "excerpt": "def _incomplete_allowlist_refusal(reply: Any) -> bool:"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 3611,
+              "line": 3897,
               "excerpt": "or _incomplete_allowlist_refusal(reply)):"
             }
           ]
@@ -6222,8 +6208,8 @@
               "path": "comsol_mcp/_java_worker.py",
               "module": "_java_worker",
               "symbol": "_decode_reply",
-              "line": 3608,
-              "end_line": 3683,
+              "line": 3894,
+              "end_line": 3969,
               "decorators": []
             }
           ],
@@ -6231,22 +6217,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2806,
+              "line": 3084,
               "excerpt": "result = _decode_reply(self.model_snapshot(model_tag, request_id=request_id, rpc_timeout_s=rpc_timeout_s), self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2826,
+              "line": 3104,
               "excerpt": "result = _decode_reply(reply, self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2847,
+              "line": 3125,
               "excerpt": "result = _decode_reply(reply, self)"
             },
             {
               "path": "comsol_mcp/_java_worker.py",
-              "line": 2857,
+              "line": 3135,
               "excerpt": "result = _decode_reply(reply, self)"
             }
           ]
