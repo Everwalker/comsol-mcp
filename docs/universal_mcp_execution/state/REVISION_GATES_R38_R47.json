@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "bad36dcdb29e371707108de183fab209ee099f9b",
-  "candidate_tree": "bddfabebf8225d509e501e077f2713b66d8cdd07",
+  "candidate_commit": "38c68a8c3fe44394bdd19e491dcf058c05af813d",
+  "candidate_tree": "888bf66e50244e2691ba50f6b471698ae5d4d0c4",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1651,7 +1651,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 136,
+      "test_binding_total": 137,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -1825,57 +1825,57 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_propagates_unknown_from_error_path_health",
-          "def_line": 523,
-          "end_line": 547,
+          "def_line": 525,
+          "end_line": 549,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_fix9a_prepublication_failure_does_not_freeze_session",
-          "def_line": 1783,
-          "end_line": 1814,
+          "def_line": 1785,
+          "end_line": 1816,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_fix8_unknown_exception_preserves_model_evidence_for_recovery",
-          "def_line": 2825,
-          "end_line": 2859,
+          "def_line": 2915,
+          "end_line": 2949,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_read_exception_preserves_bound_evidence_without_inventing_revision_or_replay",
-          "def_line": 2863,
-          "end_line": 2908,
+          "def_line": 2953,
+          "end_line": 2998,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_disconnect_preflight_identity_mismatch_fences_context_and_records_unknown",
-          "def_line": 5283,
-          "end_line": 5311,
+          "def_line": 5373,
+          "end_line": 5401,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_disconnected_health_conflict_is_unknown_without_worker_birth",
-          "def_line": 5314,
-          "end_line": 5352,
+          "def_line": 5404,
+          "end_line": 5442,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_keeps_unknown_health_before_attach",
-          "def_line": 5355,
-          "end_line": 5389,
+          "def_line": 5445,
+          "end_line": 5479,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_credentials_failure_happens_before_any_worker_rpc",
-          "def_line": 5801,
-          "end_line": 5843,
+          "def_line": 5891,
+          "end_line": 5933,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3302,7 +3302,7 @@
           "path": "tests/test_fix13b_nonfinite.py",
           "test": "test_worker_nonfinite_numeric_envelopes_and_setter_unknown",
           "def_line": 159,
-          "end_line": 325,
+          "end_line": 442,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3426,29 +3426,29 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_resolves_abandoned_unknown_stop_from_current_host_quiescence",
-          "def_line": 4537,
-          "end_line": 4592,
+          "def_line": 4627,
+          "end_line": 4682,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_retains_unknown_connect_after_restart_with_exact_host_quiescence",
-          "def_line": 4769,
-          "end_line": 4825,
+          "def_line": 4859,
+          "end_line": 4915,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_abandons_only_exact_interrupted_start_after_complete_host_observation",
-          "def_line": 4998,
-          "end_line": 5049,
+          "def_line": 5088,
+          "end_line": 5139,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_verified_interrupted_start_resolution_survives_restart_and_reopens_admission",
-          "def_line": 5052,
-          "end_line": 5145,
+          "def_line": 5142,
+          "end_line": 5235,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3657,7 +3657,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 855,
+          "reference_count": 857,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3771,89 +3771,89 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_propagates_unknown_from_error_path_health",
-          "def_line": 523,
-          "end_line": 547,
+          "def_line": 525,
+          "end_line": 549,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_does_not_publish_unknown_health_as_connected",
-          "def_line": 550,
-          "end_line": 575,
+          "def_line": 552,
+          "end_line": 577,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_attach_rejects_unknown_connect_identity",
-          "def_line": 579,
-          "end_line": 607,
+          "def_line": 581,
+          "end_line": 609,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_saved_unknown_connect_reply_is_not_terminal_recovery_evidence",
-          "def_line": 611,
-          "end_line": 624,
+          "def_line": 613,
+          "end_line": 626,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_saved_ordinary_result_is_not_mistaken_for_worker_uncertainty",
-          "def_line": 627,
-          "end_line": 638,
+          "def_line": 629,
+          "end_line": 640,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_queries_original_after_saved_unknown_connect_success",
-          "def_line": 641,
-          "end_line": 663,
+          "def_line": 643,
+          "end_line": 665,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_keeps_unknown_when_another_request_is_active",
-          "def_line": 666,
-          "end_line": 688,
+          "def_line": 668,
+          "end_line": 690,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_and_session_recovery_observe_original_worker_status",
-          "def_line": 692,
-          "end_line": 750,
+          "def_line": 694,
+          "end_line": 752,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_public_reconcile_retains_invalid_historical_evidence",
-          "def_line": 755,
-          "end_line": 792,
+          "def_line": 757,
+          "end_line": 794,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_public_reconcile_projects_ordinary_result_without_reading_it_as_protocol_unknown",
-          "def_line": 813,
-          "end_line": 833,
+          "def_line": 815,
+          "end_line": 835,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_refuses_inexact_or_nonquiescent_connect_abandonment",
-          "def_line": 4851,
-          "end_line": 4959,
+          "def_line": 4941,
+          "end_line": 5049,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_disconnect_preflight_identity_mismatch_fences_context_and_records_unknown",
-          "def_line": 5283,
-          "end_line": 5311,
+          "def_line": 5373,
+          "end_line": 5401,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 549,
+      "test_binding_total": 551,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -5281,12 +5281,12 @@
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 758,
+            "line": 761,
             "excerpt": "// R44-1: a pre-invocation Worker gate refusal dispatched nothing, so the"
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 3191,
+            "line": 3233,
             "excerpt": "* Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05)."
           }
         ],
@@ -5341,22 +5341,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 764,
+              "line": 767,
               "excerpt": "catch (WorkerGateRejection gate) { state.fail(gateRefusal(gate)); }"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1166,
+              "line": 1169,
               "excerpt": "String method = string(request.get(\"method\")); if (!MODEL_UTIL.contains(method)) throw new WorkerGateRejection(\"MODEL_UTIL_METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1363,
+              "line": 1366,
               "excerpt": "if (!METHODS.contains(method)) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1371,
+              "line": 1374,
               "excerpt": "if (!(target instanceof Physics) || !args.isEmpty()) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             }
           ]
