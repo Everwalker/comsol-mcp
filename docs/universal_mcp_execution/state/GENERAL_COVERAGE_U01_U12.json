@@ -13175,7 +13175,7 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
-      "line": 1280,
+      "line": 1292,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -13187,11 +13187,11 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      }
     ],
-    "operations_entry_line": 1280,
+    "operations_entry_line": 1292,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -13400,7 +13400,7 @@
     "implementation_site_count": 3,
     "implementation_sites": [
      {
-      "line": 1281,
+      "line": 1293,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -13412,11 +13412,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 1281,
+    "operations_entry_line": 1293,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -15138,7 +15138,7 @@
       "path": "comsol_mcp/_g3_model_delivery.py"
      },
      {
-      "line": 1282,
+      "line": 1294,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -15150,11 +15150,11 @@
       "path": "comsol_mcp/_g3_w15.py"
      }
     ],
-    "operations_entry_line": 1282,
+    "operations_entry_line": 1294,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -16200,7 +16200,7 @@
     "implementation_site_count": 6,
     "implementation_sites": [
      {
-      "line": 1283,
+      "line": 1295,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -16216,11 +16216,11 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      }
     ],
-    "operations_entry_line": 1283,
+    "operations_entry_line": 1295,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -16822,11 +16822,11 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 296,
+      "line": 417,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
-      "line": 296,
+      "line": 417,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -16860,22 +16860,29 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "mesh.feature_create",
-   "regression_test_count": 8,
+   "regression_test_count": 9,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
+     "def_end_line": 522,
      "def_line": 452,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 630,
-     "def_line": 548,
+     "def_end_line": 644,
+     "def_line": 562,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1104,
+     "def_line": 1079,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_clears_then_runs_and_metrics_the_singleton"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -17163,11 +17170,11 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 318,
+      "line": 439,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
-      "line": 318,
+      "line": 439,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -17201,7 +17208,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "mesh.build",
-   "regression_test_count": 20,
+   "regression_test_count": 21,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -17220,17 +17227,24 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
+     "def_end_line": 522,
      "def_line": 452,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 630,
-     "def_line": 548,
+     "def_end_line": 644,
+     "def_line": 562,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1104,
+     "def_line": 1079,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_clears_then_runs_and_metrics_the_singleton"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -17266,13 +17280,6 @@
      "def_line": 1226,
      "test_file": "tests/test_g3_w16.py",
      "test_function": "test_mesh_build_rejects_an_unknown_until_tag"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1242,
-     "def_line": 1232,
-     "test_file": "tests/test_g3_w16.py",
-     "test_function": "test_mesh_build_reports_an_unverifiable_readback_instead_of_claiming_success"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -17513,10 +17520,14 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 4,
+    "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 327,
+      "line": 979,
+      "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
+     },
+     {
+      "line": 448,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -17525,10 +17536,6 @@
      },
      {
       "line": 3571,
-      "path": "comsol_mcp/_g3_w16.py"
-     },
-     {
-      "line": 3603,
       "path": "comsol_mcp/_g3_w16.py"
      }
     ],
@@ -17559,15 +17566,15 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
+     "def_end_line": 522,
      "def_line": 452,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 630,
-     "def_line": 548,
+     "def_end_line": 644,
+     "def_line": 562,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -17648,7 +17655,7 @@
     "implementation_site_count": 3,
     "implementation_sites": [
      {
-      "line": 1284,
+      "line": 1296,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -17660,11 +17667,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 1284,
+    "operations_entry_line": 1296,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -17727,7 +17734,7 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
-      "line": 1285,
+      "line": 1297,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -17739,11 +17746,11 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      }
     ],
-    "operations_entry_line": 1285,
+    "operations_entry_line": 1297,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -17899,8 +17906,8 @@
     "handler": "mesh_convergence_study",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1276,
-     "line": 1194,
+     "end_line": 1288,
+     "line": 1206,
      "module": "_g3_model_domains",
      "path": "comsol_mcp/_g3_model_domains.py",
      "symbol": "mesh_convergence_study"
@@ -17915,11 +17922,11 @@
       "path": "comsol_mcp/_comsol_progress_capture.py"
      },
      {
-      "line": 1286,
+      "line": 1298,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
-      "line": 1241,
+      "line": 1253,
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
@@ -17927,11 +17934,11 @@
       "path": "comsol_mcp/_g3_solver_ops.py"
      }
     ],
-    "operations_entry_line": 1286,
+    "operations_entry_line": 1298,
     "publishing_module": "comsol_mcp/_g3_model_domains.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1287,
-    "table_line": 1279,
+    "table_end_line": 1299,
+    "table_line": 1291,
     "table_symbol": "_g3_model_domains.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -19230,7 +19237,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "study.run",
-   "regression_test_count": 85,
+   "regression_test_count": 90,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -20235,8 +20242,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 1,
+    "implementation_site_count": 2,
     "implementation_sites": [
+     {
+      "line": 520,
+      "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
+     },
      {
       "line": 1467,
       "path": "comsol_mcp/_g3_solver_ops.py"
@@ -20264,7 +20275,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "solver.solution_clear",
-   "regression_test_count": 4,
+   "regression_test_count": 9,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -20273,6 +20284,41 @@
      "def_line": 1609,
      "test_file": "tests/test_g3_domain_outcome.py",
      "test_function": "test_solver_route_unknown_clear_readback_stays_unknown"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1104,
+     "def_line": 1079,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_clears_then_runs_and_metrics_the_singleton"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1126,
+     "def_line": 1114,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_refuses_before_clearing_unprovable_solutions"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1140,
+     "def_line": 1129,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_refuses_explicit_outer_selector_before_clear"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1151,
+     "def_line": 1143,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_stops_when_clear_is_not_verified_empty"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1162,
+     "def_line": 1154,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_wrong_stored_mesh_name_stops_after_run"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -22139,23 +22185,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15450,
+      "line": 15625,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15467,
+      "line": 15642,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15483,
+      "line": 15658,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15450,
+    "operations_entry_line": 15625,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22271,23 +22317,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15451,
+      "line": 15626,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15468,
+      "line": 15643,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15484,
+      "line": 15659,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15451,
+    "operations_entry_line": 15626,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22391,23 +22437,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15452,
+      "line": 15627,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15469,
+      "line": 15644,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15485,
+      "line": 15660,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15452,
+    "operations_entry_line": 15627,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22495,23 +22541,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15453,
+      "line": 15628,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15470,
+      "line": 15645,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15486,
+      "line": 15661,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15453,
+    "operations_entry_line": 15628,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22592,23 +22638,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15454,
+      "line": 15629,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15471,
+      "line": 15646,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15487,
+      "line": 15662,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15454,
+    "operations_entry_line": 15629,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22697,23 +22743,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15455,
+      "line": 15630,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15472,
+      "line": 15647,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15488,
+      "line": 15663,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15455,
+    "operations_entry_line": 15630,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22757,15 +22803,15 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
+     "def_end_line": 522,
      "def_line": 452,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 630,
-     "def_line": 548,
+     "def_end_line": 644,
+     "def_line": 562,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -22855,8 +22901,8 @@
      "decorators": [
       "wraps(_result_evaluate_body)"
      ],
-     "end_line": 11370,
-     "line": 11348,
+     "end_line": 11545,
+     "line": 11521,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_evaluate"
@@ -22875,19 +22921,19 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15456,
+      "line": 15631,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15473,
+      "line": 15648,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15456,
+    "operations_entry_line": 15631,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23021,16 +23067,16 @@
     "handler": "result_at_points",
     "handler_binding": {
      "decorators": [],
-     "end_line": 12278,
-     "line": 12269,
+     "end_line": 12453,
+     "line": 12444,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_at_points"
     },
     "handler_definition_count": 2,
     "handler_duplicate_lines": [
-     11500,
-     12269
+     11675,
+     12444
     ],
     "handler_resolution": "PACKAGE_DEF",
     "implementation_site_count": 17,
@@ -23052,11 +23098,11 @@
       "path": "comsol_mcp/_g3_ops.py"
      }
     ],
-    "operations_entry_line": 15457,
+    "operations_entry_line": 15632,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23281,19 +23327,19 @@
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15458,
+      "line": 15633,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15475,
+      "line": 15650,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15458,
+    "operations_entry_line": 15633,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23381,8 +23427,8 @@
     "handler": "result_numerical_manage",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15012,
-     "line": 14182,
+     "end_line": 15187,
+     "line": 14357,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_numerical_manage"
@@ -23409,11 +23455,11 @@
       "path": "comsol_mcp/_g3_ops.py"
      }
     ],
-    "operations_entry_line": 15459,
+    "operations_entry_line": 15634,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23516,8 +23562,8 @@
     "handler": "result_table_manage",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15220,
-     "line": 15015,
+     "end_line": 15395,
+     "line": 15190,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_table_manage"
@@ -23540,15 +23586,15 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15460,
+      "line": 15635,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15460,
+    "operations_entry_line": 15635,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23641,8 +23687,8 @@
     "handler": "result_field_export",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15258,
-     "line": 15227,
+     "end_line": 15433,
+     "line": 15402,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_field_export"
@@ -23657,23 +23703,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15461,
+      "line": 15636,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15478,
+      "line": 15653,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15494,
+      "line": 15669,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15461,
+    "operations_entry_line": 15636,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15462,
-    "table_line": 15449,
+    "table_end_line": 15637,
+    "table_line": 15624,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -25951,15 +25997,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1056,
+      "line": 1153,
       "path": "comsol_mcp/_g3_metrics.py"
      }
     ],
-    "operations_entry_line": 1056,
+    "operations_entry_line": 1153,
     "publishing_module": "comsol_mcp/_g3_metrics.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1061,
-    "table_line": 1055,
+    "table_end_line": 1158,
+    "table_line": 1152,
     "table_symbol": "_g3_metrics.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -25977,71 +26023,78 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "metric.define",
-   "regression_test_count": 9,
+   "regression_test_count": 12,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 337,
-     "def_line": 302,
+     "def_end_line": 339,
+     "def_line": 304,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_contract_rejects_phase_and_bool_threshold_and_publishes_closed_schema"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 403,
-     "def_line": 340,
+     "def_end_line": 405,
+     "def_line": 342,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_metric_define_evaluate_compare_list_and_tombstone_use_real_sqlite"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 428,
-     "def_line": 406,
+     "def_end_line": 430,
+     "def_line": 408,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_weighted_metric_refuses_when_global_unit_scope_is_not_roi_bound"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 457,
-     "def_line": 431,
+     "def_end_line": 459,
+     "def_line": 433,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_weighted_metric_refuses_when_global_unit_diagnostic_is_unavailable"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
-     "def_line": 460,
+     "def_end_line": 510,
+     "def_line": 462,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_project_scope_and_experiment_case_refs_fail_closed"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 546,
-     "def_line": 511,
+     "def_end_line": 548,
+     "def_line": 513,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_compare_rejects_tampered_observation_bytes_without_engine_rpc"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 583,
-     "def_line": 549,
+     "def_end_line": 585,
+     "def_line": 551,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_compare_rejects_overflow_from_finite_persisted_artifact_values"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 667,
-     "def_line": 625,
+     "def_end_line": 669,
+     "def_line": 627,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_complex_comparison_requires_and_uses_explicit_modulus"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 991,
-     "def_line": 868,
+     "def_end_line": 993,
+     "def_line": 870,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_experiment_run_binds_frozen_metric_versions_to_attempt_solution_and_public_durable_case"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1636,
+     "def_line": 1609,
+     "test_file": "tests/test_g3_metrics.py",
+     "test_function": "test_public_metric_evaluate_accepts_stationary_count_only_without_inventing_axes"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -26096,15 +26149,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1057,
+      "line": 1154,
       "path": "comsol_mcp/_g3_metrics.py"
      }
     ],
-    "operations_entry_line": 1057,
+    "operations_entry_line": 1154,
     "publishing_module": "comsol_mcp/_g3_metrics.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1061,
-    "table_line": 1055,
+    "table_end_line": 1158,
+    "table_line": 1152,
     "table_symbol": "_g3_metrics.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -26127,15 +26180,15 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 403,
-     "def_line": 340,
+     "def_end_line": 405,
+     "def_line": 342,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_metric_define_evaluate_compare_list_and_tombstone_use_real_sqlite"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
-     "def_line": 460,
+     "def_end_line": 510,
+     "def_line": 462,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_project_scope_and_experiment_case_refs_fail_closed"
     }
@@ -26169,8 +26222,8 @@
     "handler": "metric_evaluate",
     "handler_binding": {
      "decorators": [],
-     "end_line": 491,
-     "line": 407,
+     "end_line": 588,
+     "line": 491,
      "module": "_g3_metrics",
      "path": "comsol_mcp/_g3_metrics.py",
      "symbol": "metric_evaluate"
@@ -26193,15 +26246,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 373,
+      "line": 606,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      }
     ],
-    "operations_entry_line": 1058,
+    "operations_entry_line": 1155,
     "publishing_module": "comsol_mcp/_g3_metrics.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1061,
-    "table_line": 1055,
+    "table_end_line": 1158,
+    "table_line": 1152,
     "table_symbol": "_g3_metrics.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -26219,7 +26272,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "metric.evaluate",
-   "regression_test_count": 14,
+   "regression_test_count": 19,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -26238,59 +26291,59 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 630,
-     "def_line": 548,
+     "def_end_line": 644,
+     "def_line": 562,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 403,
-     "def_line": 340,
+     "def_end_line": 1104,
+     "def_line": 1079,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_clears_then_runs_and_metrics_the_singleton"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1162,
+     "def_line": 1154,
+     "test_file": "tests/test_g3_mesh_convergence_executor.py",
+     "test_function": "test_execute_case_stationary_wrong_stored_mesh_name_stops_after_run"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 405,
+     "def_line": 342,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_metric_define_evaluate_compare_list_and_tombstone_use_real_sqlite"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 428,
-     "def_line": 406,
+     "def_end_line": 430,
+     "def_line": 408,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_weighted_metric_refuses_when_global_unit_scope_is_not_roi_bound"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 457,
-     "def_line": 431,
+     "def_end_line": 459,
+     "def_line": 433,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_weighted_metric_refuses_when_global_unit_diagnostic_is_unavailable"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
-     "def_line": 460,
+     "def_end_line": 510,
+     "def_line": 462,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_project_scope_and_experiment_case_refs_fail_closed"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 546,
-     "def_line": 511,
+     "def_end_line": 548,
+     "def_line": 513,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_compare_rejects_tampered_observation_bytes_without_engine_rpc"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 583,
-     "def_line": 549,
-     "test_file": "tests/test_g3_metrics.py",
-     "test_function": "test_metric_compare_rejects_overflow_from_finite_persisted_artifact_values"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 667,
-     "def_line": 625,
-     "test_file": "tests/test_g3_metrics.py",
-     "test_function": "test_metric_complex_comparison_requires_and_uses_explicit_modulus"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -26345,15 +26398,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1059,
+      "line": 1156,
       "path": "comsol_mcp/_g3_metrics.py"
      }
     ],
-    "operations_entry_line": 1059,
+    "operations_entry_line": 1156,
     "publishing_module": "comsol_mcp/_g3_metrics.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1061,
-    "table_line": 1055,
+    "table_end_line": 1158,
+    "table_line": 1152,
     "table_symbol": "_g3_metrics.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -26376,15 +26429,15 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 403,
-     "def_line": 340,
+     "def_end_line": 405,
+     "def_line": 342,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_metric_define_evaluate_compare_list_and_tombstone_use_real_sqlite"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1527,
-     "def_line": 1496,
+     "def_end_line": 1529,
+     "def_line": 1498,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_removed_metric_head_blocks_new_frozen_run_before_attempt_or_solve"
     }
@@ -26417,8 +26470,8 @@
     "handler": "metric_compare",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1052,
-     "line": 957,
+     "end_line": 1149,
+     "line": 1054,
      "module": "_g3_metrics",
      "path": "comsol_mcp/_g3_metrics.py",
      "symbol": "metric_compare"
@@ -26441,15 +26494,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1060,
+      "line": 1157,
       "path": "comsol_mcp/_g3_metrics.py"
      }
     ],
-    "operations_entry_line": 1060,
+    "operations_entry_line": 1157,
     "publishing_module": "comsol_mcp/_g3_metrics.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 1061,
-    "table_line": 1055,
+    "table_end_line": 1158,
+    "table_line": 1152,
     "table_symbol": "_g3_metrics.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -26472,43 +26525,43 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 337,
-     "def_line": 302,
+     "def_end_line": 339,
+     "def_line": 304,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_contract_rejects_phase_and_bool_threshold_and_publishes_closed_schema"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 403,
-     "def_line": 340,
+     "def_end_line": 405,
+     "def_line": 342,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_public_metric_define_evaluate_compare_list_and_tombstone_use_real_sqlite"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 508,
-     "def_line": 460,
+     "def_end_line": 510,
+     "def_line": 462,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_project_scope_and_experiment_case_refs_fail_closed"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 546,
-     "def_line": 511,
+     "def_end_line": 548,
+     "def_line": 513,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_compare_rejects_tampered_observation_bytes_without_engine_rpc"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 583,
-     "def_line": 549,
+     "def_end_line": 585,
+     "def_line": 551,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_compare_rejects_overflow_from_finite_persisted_artifact_values"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 667,
-     "def_line": 625,
+     "def_end_line": 669,
+     "def_line": 627,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_metric_complex_comparison_requires_and_uses_explicit_modulus"
     }
@@ -27645,15 +27698,15 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 991,
-     "def_line": 868,
+     "def_end_line": 993,
+     "def_line": 870,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_experiment_run_binds_frozen_metric_versions_to_attempt_solution_and_public_durable_case"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1527,
-     "def_line": 1496,
+     "def_end_line": 1529,
+     "def_line": 1498,
      "test_file": "tests/test_g3_metrics.py",
      "test_function": "test_removed_metric_head_blocks_new_frozen_run_before_attempt_or_solve"
     },
@@ -44122,11 +44175,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "38c68a8c3fe44394bdd19e491dcf058c05af813d",
+   "candidate_commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "0e065b38340d9e842e0d65b60e58f73c801caf3cdd58f055f540b6b561ed6bce"
+   "sha256": "ad99c2ab52e35ecde93b4c469b936bf4904f6c53e2684469aad0872ecd8267bc"
   },
   "registration_test_sha256": "9f66c2e4905940fee4ac77795cdc195afac4309e06b8a57b0b214aacc716ce84",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44136,10 +44189,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "ef9fff687a8f0ecb0716eab17ee8690a65bd098d513ef46d8af7481b199e05da"
+   "sha256": "07601d07affe477a41c5f2d196cc544a4e33c87b9b44e5d8adb3f962f27be29b"
   },
-  "source_candidate_commit": "38c68a8c3fe44394bdd19e491dcf058c05af813d",
-  "source_candidate_tree": "888bf66e50244e2691ba50f6b471698ae5d4d0c4",
+  "source_candidate_commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
+  "source_candidate_tree": "d8824987821b58d8a1d3b9d30e96b6ca0e7651bb",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
@@ -50639,16 +50692,13 @@
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
-    "audit_quoted_range": [
-     7596,
-     7642
-    ],
-    "audit_range_contains_anchor": true,
+    "audit_quoted_range": null,
+    "audit_range_contains_anchor": false,
     "containing_symbol": "_result_evaluate_body",
     "containing_symbol_span": [
      [
-      7160,
-      11330
+      7195,
+      11503
      ]
     ],
     "cross_read_path": "rms_square_integral",
@@ -50656,7 +50706,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 7635,
+    "raise_code_line": 7694,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
@@ -50665,12 +50715,12 @@
     "containing_symbol": "result_numerical_manage",
     "containing_symbol_span": [
      [
-      14182,
-      15012
+      14357,
+      15187
      ],
      [
-      15445,
-      15445
+      15620,
+      15620
      ]
     ],
     "cross_read_path": "multi_expression_evalpoint",
@@ -50678,7 +50728,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 14727,
+    "raise_code_line": 14902,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    }
   ],
@@ -50700,7 +50750,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.at_points",
-    "operations_table_entry_line": 15457,
+    "operations_table_entry_line": 15632,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Explicit spatial coordinates through an Interp numerical feature.",
     "verified_anchors": [
@@ -50709,8 +50759,8 @@
       "needle": "def result_at_points",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11500,
-       12269
+       11675,
+       12444
       ],
       "verified_count": 2
      },
@@ -50719,7 +50769,7 @@
       "needle": "result_at_points = _lease_public_result(result_at_points)",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15443
+       15618
       ],
       "verified_count": 1
      },
@@ -50728,8 +50778,8 @@
       "needle": "feature_kind=\"Interp\"",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11886,
-       11938
+       12061,
+       12113
       ],
       "verified_count": 2
      },
@@ -50738,7 +50788,7 @@
       "needle": "matching is unavailable for result.at_points",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11551
+       11726
       ],
       "verified_count": 1
      }
@@ -50755,7 +50805,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.evaluate",
-    "operations_table_entry_line": 15456,
+    "operations_table_entry_line": 15631,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Expression arrays, complex transforms and aggregate modes; native Int*/Av* measures for positive-dimensional regions.",
     "verified_anchors": [
@@ -50764,7 +50814,7 @@
       "needle": "def _result_evaluate_body",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       7160
+       7195
       ],
       "verified_count": 1
      },
@@ -50773,7 +50823,7 @@
       "needle": "def result_evaluate",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11348
+       11521
       ],
       "verified_count": 1
      },
@@ -50782,7 +50832,7 @@
       "needle": "result_evaluate = _lease_public_result(result_evaluate)",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15442
+       15617
       ],
       "verified_count": 1
      },
@@ -50791,7 +50841,7 @@
       "needle": "matching is unavailable for this operation",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       7249
+       7285
       ],
       "verified_count": 1
      }
@@ -50804,7 +50854,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.numerical_manage",
-    "operations_table_entry_line": 15459,
+    "operations_table_entry_line": 15634,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "User-visible numerical feature evaluation.",
     "verified_anchors": [
@@ -50813,7 +50863,7 @@
       "needle": "def result_numerical_manage",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       14182
+       14357
       ],
       "verified_count": 1
      },
@@ -50829,7 +50879,7 @@
        6569,
        6597,
        6674,
-       7635
+       7694
       ],
       "verified_count": 9
      }
@@ -50845,7 +50895,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.field_export",
-    "operations_table_entry_line": 15461,
+    "operations_table_entry_line": 15636,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Export path that delegates to result_evaluate.",
     "verified_anchors": [
@@ -50854,7 +50904,7 @@
       "needle": "def result_field_export",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15227
+       15402
       ],
       "verified_count": 1
      },
@@ -50863,8 +50913,8 @@
       "needle": "result_evaluate(",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11348,
-       15254
+       11521,
+       15429
       ],
       "verified_count": 2
      }
@@ -51020,7 +51070,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51188,7 +51238,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51274,7 +51324,7 @@
     "existing_core_test_refs": [],
     "guard_refs": [
      "_g3_results.py:6597",
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51397,7 +51447,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51428,7 +51478,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51495,7 +51545,7 @@
      "_g3_results.py:3866",
      "_g3_results.py:6569",
      "_g3_results.py:6674",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51529,7 +51579,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51652,7 +51702,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51687,8 +51737,8 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:7635",
-     "_g3_results.py:14727"
+     "_g3_results.py:7694",
+     "_g3_results.py:14902"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51746,7 +51796,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51861,7 +51911,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52024,7 +52074,7 @@
     "guard_refs": [
      "_g3_results.py:3728",
      "_g3_results.py:6674",
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52144,7 +52194,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52216,7 +52266,7 @@
      "_g3_results.py:3866",
      "_g3_results.py:6569",
      "_g3_results.py:6597",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52336,7 +52386,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52431,7 +52481,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52492,7 +52542,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52554,7 +52604,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52653,7 +52703,7 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52792,7 +52842,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52896,7 +52946,7 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53011,7 +53061,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53182,7 +53232,7 @@
      "_g3_results.py:3866",
      "_g3_results.py:6569",
      "_g3_results.py:6674",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53256,7 +53306,7 @@
     "guard_refs": [
      "_g3_results.py:3728",
      "_g3_results.py:6674",
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53326,7 +53376,7 @@
      "T059"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53720,7 +53770,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53759,7 +53809,7 @@
     ],
     "guard_refs": [
      "_g3_results.py:6597",
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53874,7 +53924,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7635"
+     "_g3_results.py:7694"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53947,7 +53997,7 @@
      "_g3_results.py:3866",
      "_g3_results.py:6569",
      "_g3_results.py:6674",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -54009,7 +54059,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -54042,7 +54092,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -54102,7 +54152,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -54135,7 +54185,7 @@
      "_g3_results.py:3695",
      "_g3_results.py:3866",
      "_g3_results.py:6569",
-     "_g3_results.py:14727"
+     "_g3_results.py:14902"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {

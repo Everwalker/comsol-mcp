@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "38c68a8c3fe44394bdd19e491dcf058c05af813d",
-    "tree": "888bf66e50244e2691ba50f6b471698ae5d4d0c4",
+    "commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
+    "tree": "d8824987821b58d8a1d3b9d30e96b6ca0e7651bb",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -571,13 +571,13 @@
     },
     {
       "path": "comsol_mcp/_desktop_selector_profile.py",
-      "candidate_sha256": "c29d6a439e3d2fb1e2b0e55b04486335d3ec22c15527e16d3e72ef67855b6c6c",
-      "candidate_bytes": 25648,
-      "worktree_sha256": "c29d6a439e3d2fb1e2b0e55b04486335d3ec22c15527e16d3e72ef67855b6c6c",
-      "worktree_bytes": 25648,
+      "candidate_sha256": "959d635d159e255f516fe2f6b48fe770cb8a153fd1d0be0235c10664b2754aea",
+      "candidate_bytes": 28100,
+      "worktree_sha256": "959d635d159e255f516fe2f6b48fe770cb8a153fd1d0be0235c10664b2754aea",
+      "worktree_bytes": 28100,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "c29d6a439e3d2fb1e2b0e55b04486335d3ec22c15527e16d3e72ef67855b6c6c",
-      "changed_since_historical_baseline": false
+      "changed_since_historical_baseline": true
     },
     {
       "path": "comsol_mcp/_desktop_service.py",
@@ -591,10 +591,10 @@
     },
     {
       "path": "comsol_mcp/_desktop_uia.py",
-      "candidate_sha256": "acda9856131cec82aa319905f83b9944184a30a357bc3982bab58ea8b4ef7a73",
-      "candidate_bytes": 25817,
-      "worktree_sha256": "acda9856131cec82aa319905f83b9944184a30a357bc3982bab58ea8b4ef7a73",
-      "worktree_bytes": 25817,
+      "candidate_sha256": "3ef9358fc0f1f209dce5965c448b5125650cfba775040936598ad86000c52cc2",
+      "candidate_bytes": 30698,
+      "worktree_sha256": "3ef9358fc0f1f209dce5965c448b5125650cfba775040936598ad86000c52cc2",
+      "worktree_bytes": 30698,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -891,23 +891,23 @@
     },
     {
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py",
-      "candidate_sha256": "f9527be6421eb78b7433ce4b33480df034b63ef91b773a16f674d1e5a04b05d6",
-      "candidate_bytes": 49607,
-      "worktree_sha256": "f9527be6421eb78b7433ce4b33480df034b63ef91b773a16f674d1e5a04b05d6",
-      "worktree_bytes": 49607,
+      "candidate_sha256": "56c66ecdd1020b3559c501781f88996a10ab8900833440daefb9a03a0e4e130c",
+      "candidate_bytes": 79364,
+      "worktree_sha256": "56c66ecdd1020b3559c501781f88996a10ab8900833440daefb9a03a0e4e130c",
+      "worktree_bytes": 79364,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "comsol_mcp/_g3_metrics.py",
-      "candidate_sha256": "89e9297c13ac8f42c5260c61e723ffbdb24d3a46858b0d9abf8729ac62241d87",
-      "candidate_bytes": 69281,
-      "worktree_sha256": "89e9297c13ac8f42c5260c61e723ffbdb24d3a46858b0d9abf8729ac62241d87",
-      "worktree_bytes": 69281,
+      "candidate_sha256": "ff9b34a385f5a7ce08524c5c76714edee546dfd5a0bf00242df4ed13dea72588",
+      "candidate_bytes": 76439,
+      "worktree_sha256": "ff9b34a385f5a7ce08524c5c76714edee546dfd5a0bf00242df4ed13dea72588",
+      "worktree_bytes": 76439,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "89e9297c13ac8f42c5260c61e723ffbdb24d3a46858b0d9abf8729ac62241d87",
-      "changed_since_historical_baseline": false
+      "changed_since_historical_baseline": true
     },
     {
       "path": "comsol_mcp/_g3_model_delivery.py",
@@ -921,10 +921,10 @@
     },
     {
       "path": "comsol_mcp/_g3_model_domains.py",
-      "candidate_sha256": "9997d8e59819dc417a4fc1c65cb095a2b09e2b2bc92c08ab86e1f991e1aa7d56",
-      "candidate_bytes": 86321,
-      "worktree_sha256": "9997d8e59819dc417a4fc1c65cb095a2b09e2b2bc92c08ab86e1f991e1aa7d56",
-      "worktree_bytes": 86321,
+      "candidate_sha256": "06efbd13348ead4ff9f84bc4e6c85c75658c7fc8b711ebf53cfc172d16e7df8a",
+      "candidate_bytes": 87145,
+      "worktree_sha256": "06efbd13348ead4ff9f84bc4e6c85c75658c7fc8b711ebf53cfc172d16e7df8a",
+      "worktree_bytes": 87145,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "ea789f9d2e48e1e32254d2f2c346d2c27440bfb6f6e2f8af6a54469172210df8",
       "changed_since_historical_baseline": true
@@ -961,10 +961,10 @@
     },
     {
       "path": "comsol_mcp/_g3_results.py",
-      "candidate_sha256": "20002270dfa01751f0cb0160e3a8f9fcc23ee7d9bde8db462fdd2e44a7b53aa9",
-      "candidate_bytes": 794771,
-      "worktree_sha256": "20002270dfa01751f0cb0160e3a8f9fcc23ee7d9bde8db462fdd2e44a7b53aa9",
-      "worktree_bytes": 794771,
+      "candidate_sha256": "ec9a2a7131c5413a0e7ad13e5977e3f9eb0c87491f908c624a684054fb7199ce",
+      "candidate_bytes": 805328,
+      "worktree_sha256": "ec9a2a7131c5413a0e7ad13e5977e3f9eb0c87491f908c624a684054fb7199ce",
+      "worktree_bytes": 805328,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "f37353ee6419cffc45bb940cdcc0321a714e05727b4a4dbdd0eff520e707706f",
       "changed_since_historical_baseline": true
@@ -1841,10 +1841,10 @@
     },
     {
       "path": "comsol_mcp/_windows_host_bootstrap.py",
-      "candidate_sha256": "852691e109c036fb5613c02a196f381fc73ff03aab13ad1e4ab3d9903ec8ef1e",
-      "candidate_bytes": 129982,
-      "worktree_sha256": "852691e109c036fb5613c02a196f381fc73ff03aab13ad1e4ab3d9903ec8ef1e",
-      "worktree_bytes": 129982,
+      "candidate_sha256": "570c769281541fd6c67a4d7b18845be0f7bca0f55bf20025ba093fdecf1c9186",
+      "candidate_bytes": 134055,
+      "worktree_sha256": "570c769281541fd6c67a4d7b18845be0f7bca0f55bf20025ba093fdecf1c9186",
+      "worktree_bytes": 134055,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2061,10 +2061,10 @@
     },
     {
       "path": "comsol_mcp/_windows_t037.py",
-      "candidate_sha256": "d0101a1d7fd86b73ff7355c0492b1f678526fb819f07e7b2fa1b20f43f64975a",
-      "candidate_bytes": 171503,
-      "worktree_sha256": "d0101a1d7fd86b73ff7355c0492b1f678526fb819f07e7b2fa1b20f43f64975a",
-      "worktree_bytes": 171503,
+      "candidate_sha256": "5a150320cde8bf31bd704022910d271d15ae92ae6cadff09fdac9de5598f6a81",
+      "candidate_bytes": 172595,
+      "worktree_sha256": "5a150320cde8bf31bd704022910d271d15ae92ae6cadff09fdac9de5598f6a81",
+      "worktree_bytes": 172595,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2261,10 +2261,10 @@
     },
     {
       "path": "comsol_mcp/_windows_t037_targets.py",
-      "candidate_sha256": "5b1985a810e4c41f48d0b1df48c8f0924b873fcfa253866044e01303bee09172",
-      "candidate_bytes": 68152,
-      "worktree_sha256": "5b1985a810e4c41f48d0b1df48c8f0924b873fcfa253866044e01303bee09172",
-      "worktree_bytes": 68152,
+      "candidate_sha256": "fe705786388480e8c4ce6f380444687b2ddb8edcd3b46c241f2a42c15c01325d",
+      "candidate_bytes": 68132,
+      "worktree_sha256": "fe705786388480e8c4ce6f380444687b2ddb8edcd3b46c241f2a42c15c01325d",
+      "worktree_bytes": 68132,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2291,9 +2291,9 @@
     },
     {
       "path": "comsol_mcp/_windows_worker_bootstrap.py",
-      "candidate_sha256": "f4561ef4b2af8f03b9ff1cb72c0389b0b897eec54c40ece9bf9c135d723c1ee8",
+      "candidate_sha256": "4ae782225f88da154f32158dd09c73ef9946ac98107d1bf55443160af71892f7",
       "candidate_bytes": 49163,
-      "worktree_sha256": "f4561ef4b2af8f03b9ff1cb72c0389b0b897eec54c40ece9bf9c135d723c1ee8",
+      "worktree_sha256": "4ae782225f88da154f32158dd09c73ef9946ac98107d1bf55443160af71892f7",
       "worktree_bytes": 49163,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
@@ -2633,8 +2633,8 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "48608d02fed7a3f65d910e1b130dfcf4432142f32034cab85f018471db49ff9a",
-      "candidate_bytes": 1726686,
+      "candidate_sha256": "1bb9c60e2aa234d3b3e57c208f71b5ba8fa9d7f7d60dbeb522f16629c33df1eb",
+      "candidate_bytes": 1727221,
       "worktree_sha256": null,
       "worktree_bytes": null,
       "worktree_status": "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY",
@@ -3413,10 +3413,10 @@
     },
     {
       "path": "tests/test_desktop_native_adapters_w25.py",
-      "candidate_sha256": "5332f580db33cad47e75b26e51fb47c07a4ec5fd2fa15a076765380ef9eec652",
-      "candidate_bytes": 56330,
-      "worktree_sha256": "5332f580db33cad47e75b26e51fb47c07a4ec5fd2fa15a076765380ef9eec652",
-      "worktree_bytes": 56330,
+      "candidate_sha256": "8a22d6c4d06da2fbd8f8a77d9ac9ca1ed515abce49ba9e9aee338aecf885a8f6",
+      "candidate_bytes": 56405,
+      "worktree_sha256": "8a22d6c4d06da2fbd8f8a77d9ac9ca1ed515abce49ba9e9aee338aecf885a8f6",
+      "worktree_bytes": 56405,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3437,6 +3437,16 @@
       "candidate_bytes": 12103,
       "worktree_sha256": "8de5a492a737f7d99a62dfad53991babf5aaff91bb1a3220c8b47aaa2292b02d",
       "worktree_bytes": 12103,
+      "worktree_status": "MATCHES_CANDIDATE_BLOB",
+      "historical_pinned_sha256": null,
+      "changed_since_historical_baseline": false
+    },
+    {
+      "path": "tests/test_desktop_uia_wpf_selectors.py",
+      "candidate_sha256": "1151c02b7e284935b05cd7445864590069e7a257da519ba3fecd19bada45702b",
+      "candidate_bytes": 22610,
+      "worktree_sha256": "1151c02b7e284935b05cd7445864590069e7a257da519ba3fecd19bada45702b",
+      "worktree_bytes": 22610,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3573,10 +3583,10 @@
     },
     {
       "path": "tests/test_fix13a_stationary.py",
-      "candidate_sha256": "d811b2855ec30e42282d57c19b00b66d1210b25171a22073053459370de70070",
-      "candidate_bytes": 126086,
-      "worktree_sha256": "d811b2855ec30e42282d57c19b00b66d1210b25171a22073053459370de70070",
-      "worktree_bytes": 126086,
+      "candidate_sha256": "88475875383121ccbacf90183dd79259695662d955c3c1096de770d81339e906",
+      "candidate_bytes": 128776,
+      "worktree_sha256": "88475875383121ccbacf90183dd79259695662d955c3c1096de770d81339e906",
+      "worktree_bytes": 128776,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3963,20 +3973,20 @@
     },
     {
       "path": "tests/test_g3_mesh_convergence_executor.py",
-      "candidate_sha256": "07eca7236b42209ba49ad27943d3a5f490b9825f4d369dc0cb98807abf57e325",
-      "candidate_bytes": 35608,
-      "worktree_sha256": "07eca7236b42209ba49ad27943d3a5f490b9825f4d369dc0cb98807abf57e325",
-      "worktree_bytes": 35608,
+      "candidate_sha256": "c17a6150c14c26e97705ab100ed654daf51191d6b9a857decdbcdaf10fc81b73",
+      "candidate_bytes": 57591,
+      "worktree_sha256": "c17a6150c14c26e97705ab100ed654daf51191d6b9a857decdbcdaf10fc81b73",
+      "worktree_bytes": 57591,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "tests/test_g3_metrics.py",
-      "candidate_sha256": "065d56b86707c46aefe0ef67e905ff0968e81dbe7aae91752baa357a0b1b89a8",
-      "candidate_bytes": 80317,
-      "worktree_sha256": "065d56b86707c46aefe0ef67e905ff0968e81dbe7aae91752baa357a0b1b89a8",
-      "worktree_bytes": 80317,
+      "candidate_sha256": "4f963d5a183a55fd821f690470450e82254422f67b212366dfb1995c0d4262d1",
+      "candidate_bytes": 90385,
+      "worktree_sha256": "4f963d5a183a55fd821f690470450e82254422f67b212366dfb1995c0d4262d1",
+      "worktree_bytes": 90385,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3993,10 +4003,10 @@
     },
     {
       "path": "tests/test_g3_model_domains.py",
-      "candidate_sha256": "ec6dd8d75d8155b5ee18508aa5bbd14c17e1141cd8546196090810e6da56cfe9",
-      "candidate_bytes": 29291,
-      "worktree_sha256": "ec6dd8d75d8155b5ee18508aa5bbd14c17e1141cd8546196090810e6da56cfe9",
-      "worktree_bytes": 29291,
+      "candidate_sha256": "e272e6a60e2fbab5bda5a4f9d862bbce139a4501fb34be996d152c97c8a2a411",
+      "candidate_bytes": 36297,
+      "worktree_sha256": "e272e6a60e2fbab5bda5a4f9d862bbce139a4501fb34be996d152c97c8a2a411",
+      "worktree_bytes": 36297,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -4213,10 +4223,10 @@
     },
     {
       "path": "tests/test_g3_results.py",
-      "candidate_sha256": "67e15fc47fc4d04314d3dc5b855f2b84196906f1d7ec7ed8afb26df436b5a5fe",
-      "candidate_bytes": 237035,
-      "worktree_sha256": "67e15fc47fc4d04314d3dc5b855f2b84196906f1d7ec7ed8afb26df436b5a5fe",
-      "worktree_bytes": 237035,
+      "candidate_sha256": "6a5e5ec04cc4bec624e13ef616ad5afedd4b6751a53b6638a748917d6e606ace",
+      "candidate_bytes": 243802,
+      "worktree_sha256": "6a5e5ec04cc4bec624e13ef616ad5afedd4b6751a53b6638a748917d6e606ace",
+      "worktree_bytes": 243802,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "a1fe81d10cd583584eef37c15b3bbf6b45621b0327b2e91c29b913048ba2058c",
       "changed_since_historical_baseline": true
@@ -5223,10 +5233,10 @@
     },
     {
       "path": "tests/test_t044_r10_stationary_count_only.py",
-      "candidate_sha256": "e5751b0a83acfef53f769dd5c5a3f043745c2693313d2aaeab0e61ebe5a3862c",
-      "candidate_bytes": 20998,
-      "worktree_sha256": "e5751b0a83acfef53f769dd5c5a3f043745c2693313d2aaeab0e61ebe5a3862c",
-      "worktree_bytes": 20998,
+      "candidate_sha256": "1dadbe0670946b8aff021ad90b1bb7fcf94e21d0f36d77569aefd851fe34b8f8",
+      "candidate_bytes": 23524,
+      "worktree_sha256": "1dadbe0670946b8aff021ad90b1bb7fcf94e21d0f36d77569aefd851fe34b8f8",
+      "worktree_bytes": 23524,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -9573,10 +9583,10 @@
     },
     {
       "path": "tests/test_windows_host_bootstrap.py",
-      "candidate_sha256": "9e188d6f04c26695047e488c2092f15f8e73b897ad9fb0808aab6e24c3b23a0d",
-      "candidate_bytes": 117594,
-      "worktree_sha256": "9e188d6f04c26695047e488c2092f15f8e73b897ad9fb0808aab6e24c3b23a0d",
-      "worktree_bytes": 117594,
+      "candidate_sha256": "3d8c4b64abf395b2ae388dcd0f2a8efd0eb23c3807a6d7e84ec55c14de905525",
+      "candidate_bytes": 128736,
+      "worktree_sha256": "3d8c4b64abf395b2ae388dcd0f2a8efd0eb23c3807a6d7e84ec55c14de905525",
+      "worktree_bytes": 128736,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10233,10 +10243,10 @@
     },
     {
       "path": "tests/test_windows_t037.py",
-      "candidate_sha256": "f43f58effba0e08ce74bd7209f7d31acd4555d82e2df82c2f8db0d2e88e69f90",
-      "candidate_bytes": 15392,
-      "worktree_sha256": "f43f58effba0e08ce74bd7209f7d31acd4555d82e2df82c2f8db0d2e88e69f90",
-      "worktree_bytes": 15392,
+      "candidate_sha256": "0546d5066da7d7299f56d889e447bf4f183823140cfd8c0569fab170ee9e1647",
+      "candidate_bytes": 17657,
+      "worktree_sha256": "0546d5066da7d7299f56d889e447bf4f183823140cfd8c0569fab170ee9e1647",
+      "worktree_bytes": 17657,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10443,10 +10453,10 @@
     },
     {
       "path": "tests/test_windows_t037_targets.py",
-      "candidate_sha256": "89563e44c83df71866293689f5177969fef4ddfac2fa04d3df189df00baa9931",
-      "candidate_bytes": 59793,
-      "worktree_sha256": "89563e44c83df71866293689f5177969fef4ddfac2fa04d3df189df00baa9931",
-      "worktree_bytes": 59793,
+      "candidate_sha256": "4b383f2acae3ed6e866f060fd7660cc29d55e97f7d4f0a376b382c50e4f7eccc",
+      "candidate_bytes": 60372,
+      "worktree_sha256": "4b383f2acae3ed6e866f060fd7660cc29d55e97f7d4f0a376b382c50e4f7eccc",
+      "worktree_bytes": 60372,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10642,13 +10652,14 @@
       "changed_since_historical_baseline": false
     }
   ],
-  "tracked_source_count": 1023,
+  "tracked_source_count": 1024,
   "roster_delta": {
     "carried_from_historical_roster": 58,
     "changed_since_historical_baseline": [
       "comsol_mcp/_artifact_store.py",
       "comsol_mcp/_control_daemon.py",
       "comsol_mcp/_desktop_macos.py",
+      "comsol_mcp/_desktop_selector_profile.py",
       "comsol_mcp/_desktop_service.py",
       "comsol_mcp/_desktop_windows.py",
       "comsol_mcp/_g2_checkpoint_diff.py",
@@ -10660,6 +10671,7 @@
       "comsol_mcp/_g2_transactions.py",
       "comsol_mcp/_g3_exports.py",
       "comsol_mcp/_g3_managed_models.py",
+      "comsol_mcp/_g3_metrics.py",
       "comsol_mcp/_g3_model_delivery.py",
       "comsol_mcp/_g3_model_domains.py",
       "comsol_mcp/_g3_ops.py",
@@ -10686,10 +10698,8 @@
     ],
     "unchanged_since_historical_baseline": [
       "comsol_mcp/_desktop_platforms.py",
-      "comsol_mcp/_desktop_selector_profile.py",
       "comsol_mcp/_g2_tools.py",
       "comsol_mcp/_g3_definition_validation.py",
-      "comsol_mcp/_g3_metrics.py",
       "comsol_mcp/_w23_basis_v2_results.py",
       "comsol_mcp/_w23_results.py",
       "docs/comsol_mcp_design_v1/03_ACCEPTANCE.md",
@@ -10955,6 +10965,7 @@
       "tests/test_desktop_native_adapters_w25.py",
       "tests/test_desktop_service.py",
       "tests/test_desktop_sticky_effects_phase2c.py",
+      "tests/test_desktop_uia_wpf_selectors.py",
       "tests/test_desktop_w15e_authorization.py",
       "tests/test_desktop_w15e_windows_identity.py",
       "tests/test_desktop_win32_identity.py",
@@ -11675,21 +11686,32 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_control_daemon.py",
-      "comsol_mcp/_g3_w16.py",
-      "comsol_mcp/_platform_process.py",
-      "comsol_mcp/worker_java/PersistentComsolWorker.java",
-      "tests/test_control_daemon_sessions.py",
-      "tests/test_fix13b_nonfinite.py",
+      "comsol_mcp/_desktop_selector_profile.py",
+      "comsol_mcp/_desktop_uia.py",
+      "comsol_mcp/_g3_mesh_convergence_executor.py",
+      "comsol_mcp/_g3_metrics.py",
+      "comsol_mcp/_g3_model_domains.py",
+      "comsol_mcp/_g3_results.py",
+      "comsol_mcp/_windows_host_bootstrap.py",
+      "comsol_mcp/_windows_t037.py",
+      "comsol_mcp/_windows_t037_targets.py",
+      "comsol_mcp/_windows_worker_bootstrap.py",
+      "tests/test_desktop_native_adapters_w25.py",
+      "tests/test_desktop_uia_wpf_selectors.py",
+      "tests/test_fix13a_stationary.py",
       "tests/test_g3_mesh_convergence_executor.py",
-      "tests/test_g3_w16.py",
-      "tests/test_java_worker.py",
-      "tests/test_platform_process.py"
+      "tests/test_g3_metrics.py",
+      "tests/test_g3_model_domains.py",
+      "tests/test_g3_results.py",
+      "tests/test_t044_r10_stationary_count_only.py",
+      "tests/test_windows_host_bootstrap.py",
+      "tests/test_windows_t037.py",
+      "tests/test_windows_t037_targets.py"
     ],
-    "candidate_commit_changed_path_count": 10,
+    "candidate_commit_changed_path_count": 21,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
-    "candidate_tree_comsol_tests_paths": 1000,
+    "candidate_tree_comsol_tests_paths": 1001,
     "candidate_tree_scan_note": "The roster also carries every .py or .java source or test module that exists in the candidate tree under comsol_mcp/** or tests/**. Protected-name paths are excluded by name before anything is read. A source or test module committed at or before the candidate can therefore be absent from this ledger only if it is protected; non-module data files join only when the candidate commit itself touched them.",
     "untracked_candidate_prefix_source_files": [],
     "untracked_candidate_prefix_source_file_count": 0,
@@ -11698,8 +11720,8 @@
   "recorded_pointer_rescan": {
     "pointer_status_counts": {
       "AMBIGUOUS_AST_SYMBOL": 6,
-      "CURRENT_SPAN_DIFFERS": 2071,
-      "EXACT_AST_SYMBOL": 328,
+      "CURRENT_SPAN_DIFFERS": 2113,
+      "EXACT_AST_SYMBOL": 332,
       "MISSING_AST_SYMBOL": 395
     },
     "unique_pointer_differences": [
@@ -12483,6 +12505,42 @@
         "current_end_line": 1419,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
+          "desktop.migrate_standalone"
+        ]
+      },
+      {
+        "path": "comsol_mcp/_desktop_selector_profile.py",
+        "symbol": "load_selector_profile",
+        "historical_line": 382,
+        "historical_end_line": 390,
+        "current_line": 426,
+        "current_end_line": 434,
+        "resolution": "CURRENT_SPAN_DIFFERS",
+        "operation_ids": [
+          "desktop.bind",
+          "desktop.show_model",
+          "desktop.select_node",
+          "desktop.capture",
+          "desktop.action",
+          "desktop.shell_execute",
+          "desktop.migrate_standalone"
+        ]
+      },
+      {
+        "path": "comsol_mcp/_desktop_selector_profile.py",
+        "symbol": "validate_profile",
+        "historical_line": 281,
+        "historical_end_line": 379,
+        "current_line": 325,
+        "current_end_line": 423,
+        "resolution": "CURRENT_SPAN_DIFFERS",
+        "operation_ids": [
+          "desktop.bind",
+          "desktop.show_model",
+          "desktop.select_node",
+          "desktop.capture",
+          "desktop.action",
+          "desktop.shell_execute",
           "desktop.migrate_standalone"
         ]
       },
@@ -14353,8 +14411,8 @@
         "symbol": "_g3_metrics.OPERATIONS",
         "historical_line": 1056,
         "historical_end_line": null,
-        "current_line": 1055,
-        "current_end_line": 1061,
+        "current_line": 1152,
+        "current_end_line": 1158,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "metric.define"
@@ -14365,8 +14423,8 @@
         "symbol": "_g3_metrics.OPERATIONS",
         "historical_line": 1057,
         "historical_end_line": null,
-        "current_line": 1055,
-        "current_end_line": 1061,
+        "current_line": 1152,
+        "current_end_line": 1158,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "metric.list"
@@ -14377,8 +14435,8 @@
         "symbol": "_g3_metrics.OPERATIONS",
         "historical_line": 1058,
         "historical_end_line": null,
-        "current_line": 1055,
-        "current_end_line": 1061,
+        "current_line": 1152,
+        "current_end_line": 1158,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "metric.evaluate"
@@ -14389,8 +14447,8 @@
         "symbol": "_g3_metrics.OPERATIONS",
         "historical_line": 1059,
         "historical_end_line": null,
-        "current_line": 1055,
-        "current_end_line": 1061,
+        "current_line": 1152,
+        "current_end_line": 1158,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "metric.remove"
@@ -14401,8 +14459,8 @@
         "symbol": "_g3_metrics.OPERATIONS",
         "historical_line": 1060,
         "historical_end_line": null,
-        "current_line": 1055,
-        "current_end_line": 1061,
+        "current_line": 1152,
+        "current_end_line": 1158,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "metric.compare"
@@ -14449,8 +14507,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1262,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "geometry.export"
@@ -14461,8 +14519,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1263,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "geometry.repair"
@@ -14473,8 +14531,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1264,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "material.import"
@@ -14485,8 +14543,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1265,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "physics.pde_manage"
@@ -14497,8 +14555,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1266,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "mesh.import"
@@ -14509,8 +14567,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1267,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "mesh.export"
@@ -14521,8 +14579,8 @@
         "symbol": "_g3_model_domains.OPERATIONS",
         "historical_line": 1268,
         "historical_end_line": null,
-        "current_line": 1279,
-        "current_end_line": 1287,
+        "current_line": 1291,
+        "current_end_line": 1299,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "mesh.convergence_study"
@@ -14580,8 +14638,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8146,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.list"
@@ -14592,8 +14650,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8147,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.create"
@@ -14604,8 +14662,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8148,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.inspect"
@@ -14616,8 +14674,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8149,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.update"
@@ -14628,8 +14686,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8150,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.remove"
@@ -14640,8 +14698,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8151,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.solution_indices"
@@ -14652,8 +14710,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8152,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.evaluate"
@@ -14664,8 +14722,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8153,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.at_points"
@@ -14676,8 +14734,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8154,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.sample_path"
@@ -14688,8 +14746,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8155,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.numerical_manage"
@@ -14700,8 +14758,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8156,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.table_manage"
@@ -14712,8 +14770,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8157,
         "historical_end_line": null,
-        "current_line": 15449,
-        "current_end_line": 15462,
+        "current_line": 15624,
+        "current_end_line": 15637,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.field_export"
@@ -17744,7 +17802,7 @@
         ]
       }
     ],
-    "unique_pointer_difference_count": 480
+    "unique_pointer_difference_count": 482
   },
   "scope": "Pure source and contract identity view. No route, execution, native, Windows, Desktop, or scientific claim is made; no acceptance status is created or upgraded. CURRENT_SPAN_DIFFERS entries mean the older ledger's recorded line numbers no longer match the candidate definition site; the symbol itself still resolves. MISSING/AMBIGUOUS entries are reported as defects of the older ledger, not as proof that a capability is absent.",
   "frozen_contract": {

@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "38c68a8c3fe44394bdd19e491dcf058c05af813d",
-  "candidate_tree": "888bf66e50244e2691ba50f6b471698ae5d4d0c4",
+  "candidate_commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
+  "candidate_tree": "d8824987821b58d8a1d3b9d30e96b6ca0e7651bb",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1242,
+    "files_scanned": 1243,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -1425,7 +1425,7 @@
         {
           "token": "solution_binding",
           "definition_sites": [],
-          "reference_count": 198,
+          "reference_count": 199,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
@@ -1452,7 +1452,7 @@
         {
           "token": "dataset_binding",
           "definition_sites": [],
-          "reference_count": 231,
+          "reference_count": 232,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
@@ -1651,7 +1651,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 137,
+      "test_binding_total": 139,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -2753,8 +2753,8 @@
               "path": "comsol_mcp/_g3_results.py",
               "module": "_g3_results",
               "symbol": "_result_evaluate_body",
-              "line": 7160,
-              "end_line": 11330,
+              "line": 7195,
+              "end_line": 11503,
               "decorators": []
             }
           ],
@@ -2762,17 +2762,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 7160,
+              "line": 7195,
               "excerpt": "def _result_evaluate_body("
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11347,
+              "line": 11520,
               "excerpt": "@wraps(_result_evaluate_body)"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11360,
+              "line": 11534,
               "excerpt": "return _result_evaluate_body("
             }
           ]
@@ -3159,7 +3159,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 460,
+          "reference_count": 470,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3630,7 +3630,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 460,
+          "reference_count": 470,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3657,7 +3657,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 857,
+          "reference_count": 858,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -4123,17 +4123,17 @@
         "test_files": [
           {
             "path": "tests/test_g3_results.py",
-            "line": 4479,
+            "line": 4608,
             "excerpt": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 4553,
+            "line": 4682,
             "excerpt": "\"\"\"R42-5: five successful fallback calls each release their handles."
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 4877,
+            "line": 5006,
             "excerpt": "\"\"\"The R42-5 diagnostic shape itself must not strand Worker handles.\"\"\""
           }
         ],
@@ -4228,23 +4228,23 @@
         {
           "path": "tests/test_g3_results.py",
           "test": "<module-level>",
-          "def_line": 4479,
-          "end_line": 4479,
+          "def_line": 4608,
+          "end_line": 4608,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4550,
-          "end_line": 4612,
+          "def_line": 4679,
+          "end_line": 4741,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_message_bearing_diagnostics_release_each_wrapped_call",
-          "def_line": 4874,
-          "end_line": 4903,
+          "def_line": 5003,
+          "end_line": 5032,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
@@ -4443,57 +4443,57 @@
         {
           "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_complete_pair_mapping_never_runs_singleton_witness",
-          "def_line": 3595,
-          "end_line": 3634,
+          "def_line": 3724,
+          "end_line": 3763,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_only_keeps_native_default_unit_unverified",
-          "def_line": 3715,
-          "end_line": 3740,
+          "def_line": 3844,
+          "end_line": 3869,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_strict_readback_still_requires_complete_solution_axes",
-          "def_line": 3744,
-          "end_line": 3764,
+          "def_line": 3873,
+          "end_line": 3893,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_rejects_untrusted_count_before_getdata",
-          "def_line": 3772,
-          "end_line": 3839,
+          "def_line": 3901,
+          "end_line": 3968,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_drift_after_getdata_does_not_publish",
-          "def_line": 3842,
-          "end_line": 3892,
+          "def_line": 3971,
+          "end_line": 4021,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4550,
-          "end_line": 4612,
+          "def_line": 4679,
+          "end_line": 4741,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_failed_fallback_row_quarantines_the_lease_and_releases_nothing",
-          "def_line": 4615,
-          "end_line": 4635,
+          "def_line": 4744,
+          "end_line": 4764,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_scripted_fallback_payloads_do_not_require_quarantine",
-          "def_line": 4638,
-          "end_line": 4689,
+          "def_line": 4767,
+          "end_line": 4818,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -4980,15 +4980,15 @@
         {
           "path": "tests/test_desktop_native_adapters_w25.py",
           "test": "test_windows_save_copy_refuses_source_id_drift_before_ui_effect",
-          "def_line": 632,
-          "end_line": 668,
+          "def_line": 633,
+          "end_line": 669,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_desktop_native_adapters_w25.py",
           "test": "test_macos_adapter_save_copy_requires_baseline_and_verifies_bytes_and_source",
-          "def_line": 1055,
-          "end_line": 1102,
+          "def_line": 1056,
+          "end_line": 1103,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5180,15 +5180,15 @@
         {
           "path": "tests/test_desktop_native_adapters_w25.py",
           "test": "test_windows_save_copy_refuses_source_id_drift_before_ui_effect",
-          "def_line": 632,
-          "end_line": 668,
+          "def_line": 633,
+          "end_line": 669,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_desktop_native_adapters_w25.py",
           "test": "test_macos_adapter_save_copy_requires_baseline_and_verifies_bytes_and_source",
-          "def_line": 1055,
-          "end_line": 1102,
+          "def_line": 1056,
+          "end_line": 1103,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
