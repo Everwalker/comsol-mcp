@@ -649,6 +649,19 @@ class ManagedBackend:
             if not isinstance(host_permission_ceiling, (set, frozenset)) or not set(host_permission_ceiling) <= allowed:
                 raise ValueError("host_permission_ceiling must be a trusted permission set")
             self.host_permission_ceiling = set(host_permission_ceiling)
+        # Record which deployment setting governs host control so cached
+        # connection status names the opt-in that actually produced the grant:
+        # the COMSOL_MCP_HOST_CONTROL environment variable, or the sealed
+        # --host-provider-config plus --windows-scm-bootstrap-request launch
+        # pair that serve() places in the explicit ceiling.  This is decided
+        # here, with the startup ceiling, so a later environment change cannot
+        # relabel the source.
+        env_host_control = (os.environ.get("COMSOL_MCP_HOST_CONTROL", "").strip().lower()
+                            in {"1", "true", "yes"})
+        self.host_control_config = (
+            "COMSOL_MCP_HOST_CONTROL" if env_host_control or "host_control" not in self.host_permission_ceiling
+            else "--host-provider-config + --windows-scm-bootstrap-request"
+        )
         self._project_root_context = ContextVar(f"comsol_project_root_{id(self)}", default=None)
         self._project_root_binding_context = ContextVar(f"comsol_project_root_binding_{id(self)}", default=None)
         # Strict field/integral modes are available only to the backend-owned
@@ -1530,7 +1543,8 @@ class ManagedBackend:
                            "trusted_code": {"enabled": "trusted_code" in self.service.ledger.permissions,
                                             "os_sandbox": False, "config": "COMSOL_MCP_TRUSTED_CODE"},
                            "host_control": {"enabled": "host_control" in self.service.ledger.permissions,
-                                             "scope": "current managed session", "config": "COMSOL_MCP_HOST_CONTROL"},
+                                             "scope": "current managed session",
+                                             "config": self.host_control_config},
                            "worker": {k: v for k, v in runtime.items() if k != "token"}}
             try:
                 self.persist()

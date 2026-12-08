@@ -16117,7 +16117,7 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
     scm_profile = None
     try:
         if _scm_runtime is not None and selected_t037_profile is not None:
-            from ._windows_t037 import PROFILE_SCHEMA_V4, WindowsT037ProfileV2, load_trusted_profile
+            from ._windows_t037 import WindowsT037ProfileV2, load_trusted_profile
             from ._managed_backend import _environment_host_permission_ceiling
             candidate = load_trusted_profile(selected_t037_profile)
             if type(candidate) is WindowsT037ProfileV2:
@@ -16126,11 +16126,16 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
                 if (project_root is None and not os.environ.get("COMSOL_PROJECT_ROOT")
                         and workspace.is_absolute() and workspace.parent.is_dir()):
                     daemon_options["project_root"] = workspace.parent
+                # Trusted Java remains governed only by the explicit
+                # COMSOL_MCP_TRUSTED_CODE opt-in that
+                # _environment_host_permission_ceiling() already applies; a
+                # prepared V4 launch profile never implies it.  Host control is
+                # added only for the sealed deployment pair: an authored
+                # --host-provider-config together with an explicit
+                # --windows-scm-bootstrap-request.
                 ceiling = _environment_host_permission_ceiling()
-                if selected_provider_config is not None:
+                if selected_provider_config is not None and _scm_bootstrap_request is not None:
                     ceiling.add("host_control")
-                if candidate.wrapper_schema == PROFILE_SCHEMA_V4 and candidate.prepared_launch_reference is not None:
-                    ceiling.add("trusted_code")
                 daemon_options["host_permission_ceiling"] = ceiling
         daemon = ControlDaemon(home, **daemon_options)
     except Exception:
@@ -16145,7 +16150,7 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
                 from ._windows_t037_broker import WindowsScmError
                 raise WindowsScmError("SCM_PROFILE_CHANGED", "trusted SCM profile changed during daemon startup")
             scm_publisher.bind_original(daemon, _scm_profile_source_sha256)
-            if daemon._windows_t037_profile is not None:
+            if getattr(daemon, "_windows_t037_profile", None) is not None:
                 _seed_scm_profile_project(daemon)
         if _owner_observer is not None:
             _owner_observer(daemon)

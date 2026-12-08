@@ -88,10 +88,11 @@ def scm(tmp_path, monkeypatch):
         instance.close()
         return path
 
-    def run(*, provider_path=None, project_root=None):
+    def run(*, provider_path=None, project_root=None, bootstrap_request=None):
         return control.serve(state.home, host_provider_config=provider_path,
                              windows_t037_profile=state.profile_path, project_root=project_root,
                              _scm_runtime=state.runtime,
+                             _scm_bootstrap_request=bootstrap_request,
                              _scm_profile_source_sha256=state.profile.source_sha256)
 
     state.configure, state.provider, state.run = configure, provider, run
@@ -130,11 +131,15 @@ def test_scm_entrypoint_cold_start_from_installed_package(scm, tmp_path, monkeyp
     monkeypatch.setattr(broker, "WindowsScmServiceBroker", Broker)
     control.serve_windows_scm_service(scm.home, service_name=profile.service_name,
                                       windows_t037_profile=scm.profile_path,
-                                      host_provider_config=provider_path)
+                                      host_provider_config=provider_path,
+                                      bootstrap_request=str(tmp_path / "bootstrap-request.json"))
     result = scm.observations[0]
     assert scm.finished and result["root"] == workspace.parent
-    assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control", "trusted_code"}
-    assert result["host_control"] and result["trusted_code"]
+    # The sealed --host-provider-config + --windows-scm-bootstrap-request pair
+    # opts this cold start into host control; trusted Java stays ungated without
+    # COMSOL_MCP_TRUSTED_CODE.
+    assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control"}
+    assert result["host_control"] and not result["trusted_code"]
     record = result["record"]
     assert record["project_id"] == profile.host_resource_profile.project_id
     assert record["workspace"] == str(workspace)
@@ -143,20 +148,65 @@ def test_scm_entrypoint_cold_start_from_installed_package(scm, tmp_path, monkeyp
     assert record["policy"] == {"permissions": sorted(result["ceiling"]), "timeouts": {}}
 
 
-@pytest.mark.parametrize(("schema", "prepared", "with_provider", "host_control", "trusted_code"), [
-    (t037.PROFILE_SCHEMA_V4, True, False, False, True),
-    (t037.PROFILE_SCHEMA_V4, False, True, True, False),
-    (t037.PROFILE_SCHEMA_V2, True, True, True, False),
+@pytest.mark.parametrize(("with_provider", "with_bootstrap", "env_host_control", "env_trusted_code",
+                          "host_control", "trusted_code"), [
+    # A prepared V4 launch profile and a lone --host-provider-config are not
+    # deployment opt-ins: neither host control nor trusted Java is granted.
+    (True, False, False, False, False, False),
+    (False, True, False, False, False, False),
+    (False, False, False, False, False, False),
+    # host_control needs both configured launch inputs authored together.
+    (True, True, False, False, True, False),
+    # trusted_code is governed only by its explicit environment opt-in.
+    (True, True, False, True, True, True),
+    (False, False, True, False, True, False),
+    (False, False, False, True, False, True),
 ])
 def test_scm_ceiling_requires_the_corresponding_trusted_configuration(
-        scm, tmp_path, schema, prepared, with_provider, host_control, trusted_code):
+        scm, tmp_path, monkeypatch, with_provider, with_bootstrap, env_host_control, env_trusted_code,
+        host_control, trusted_code):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    scm.configure(workspace, schema=schema, prepared=prepared)
-    scm.run(provider_path=scm.provider() if with_provider else None)
+    scm.configure(workspace, schema=t037.PROFILE_SCHEMA_V4, prepared=True)
+    if env_host_control:
+        monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    if env_trusted_code:
+        monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
+    scm.run(provider_path=scm.provider() if with_provider else None,
+            bootstrap_request=str(tmp_path / "bootstrap-request.json") if with_bootstrap else None)
     result = scm.observations[0]
     assert result["host_control"] is host_control
     assert result["trusted_code"] is trusted_code
+    assert ("host_control" in result["ceiling"]) is host_control
+    assert ("trusted_code" in result["ceiling"]) is trusted_code
+
+
+def test_scm_sealed_launch_pair_authorizes_host_control_and_omits_trusted_code(scm, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    profile = scm.configure(workspace)
+    scm.run(provider_path=scm.provider(), bootstrap_request=str(tmp_path / "bootstrap-request.json"))
+    result = scm.observations[0]
+    assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control"}
+    assert result["host_control"] is True and result["trusted_code"] is False
+    record = result["record"]
+    assert record["policy"] == {"permissions": ["compute", "host_control", "inspect", "project_write"],
+                                "timeouts": {}}
+    assert "trusted_code" not in record["policy"]["permissions"]
+    assert record["project_id"] == profile.host_resource_profile.project_id
+
+
+def test_scm_environment_trusted_code_optin_authorizes_cleanly(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace)
+    monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
+    scm.run()
+    result = scm.observations[0]
+    assert result["ceiling"] == {"inspect", "project_write", "compute", "trusted_code"}
+    assert result["trusted_code"] is True and result["host_control"] is False
+    assert result["record"]["policy"] == {"permissions": ["compute", "inspect", "project_write", "trusted_code"],
+                                          "timeouts": {}}
 
 
 def test_non_scm_daemon_keeps_original_default_grants(scm, tmp_path):
