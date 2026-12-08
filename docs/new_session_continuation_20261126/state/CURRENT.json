@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CODE_COMMIT_CDF1FA6A_W22_HOST_CONTROL_PREVALIDATION; LEDGERS_E54C28D3_20743_PASS_0_FAIL; W22_FINAL_WHEEL_5D756E4A; MAC_ARM64_6_4_W22B_T44_T46_PASS_SCOPED_T45_529_OF_529_SOFTWARE_PASS_AX_BLOCKED; WIN_6_3_6_4_W20_UI_PRIOR_WHEEL_T43_T44_T45_SCOPED_PASS_UNSUPPORTED_CONTROL; WIN_SESSION0_SCM_T46_U11_PAUSED_BY_USER_USING_WINDOWS; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
+  "candidate_status": "CODE_COMMIT_CDF1FA6A_W22_SCM_HOST_CONTROL_APPROVED; LEDGERS_E54C28D3_20743_PASS_0_FAIL; W22_FINAL_WHEEL_5D756E4A; MAC_ARM64_6_4_W22B_T44_T46_PASS_SCOPED_T45_529_OF_529_SOFTWARE_PASS_AX_BLOCKED; WIN_6_3_6_4_W20_UI_PRIOR_WHEEL_T43_T44_T45_SCOPED_PASS_REMAINING_WIN_USER_SKIPPED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "基于 w22 收敛代码提交 cdf1fa6a2bf4d585b1c16d3c944c592233d399cd 与账本提交 e54c28d322265b2a5ce3377e3e8b5415a98e61ef（wheelhouse/w22_final/comsol_mcp-0.1.16-py3-none-any.whl，3,588,759 bytes，SHA-256 5d756e4a7c3ebdc6f312b6c9b52d3c67e9c301144324fc204f019cb2eb00fdff）：(1) 纯本地软件、账本与包体核验已完成至当前阶段：final_audit_w22_r2 完成安全受限作用域非 live 全量回归（17,603 passed / 320 skipped / 7 failed 均属禁读或未检出受保护夹具 / 0 errors / 1,058 subtests / 显式剔除 1 项整机 ps 用例；privacy 29/29、SCM 冷启动 52/52、W25 54/54、G3 28/28 及全部 8 个变更测试模块 0 失败 0 跳过）、账本 20,743/0/0 通过、w22_final 216/216 逐字节一致。(2) 本地 macOS ARM64 6.4 已完成 w22b_mac_final_verify：T44/T46 PASS_SCOPED，T45 软件 529/529（实机 BLOCKED_PERMISSION），U10 三份独立回执区分记录。(3) Windows 历史记录来自前一版 w20_final（6649ecf7）：T43/T44 作用域内 PASS，T45 作用域通过（公共 Desktop 为 UNSUPPORTED_CONTROL）。(4) 剩余阻塞项等待用户输入：因用户正在使用 Windows 主机 192.168.100.2（\"暂时跳过所有会对我工作造成影响的内容\"），Windows Session-0 SCM（需 ComsolMCP_* 前缀、显式启动配置授权批准及实机引导/qualification/restore 验证）、T46/windows-x64-6.3 & 6.4、U11 4/4 矩阵与 w22_final Windows 复验均暂停；macos-x64-6.4 保持 WAITING_EXTERNAL；actual_qualified_candidate 为 null，overall DOD 为 NOT_CLOSED，REVIEW.json 为 NOT_RUN。",
+  "next_action": "当前目标已按用户明确指令完成阶段收口（代码 cdf1fa6a2bf4d585b1c16d3c944c592233d399cd / 账本 e54c28d322265b2a5ce3377e3e8b5415a98e61ef / HEAD 待提交 / wheelhouse/w22_final 5d756e4a...）：(1) 用户已在本会话交互确认批准 Session-0 SCM 冷启动 host_control 授权契约（保留 COMSOL_MCP_HOST_CONTROL 独立环境变量路径，同时允许已校验的 --host-provider-config + --windows-scm-bootstrap-request 配对在 Session-0 SCM 启动时启用 host_control；COMSOL_MCP_TRUSTED_CODE 仍严格由显式环境配置开启）。(2) 用户已明确指示「本次直接跳过所有 Windows 端剩余验证项并结束当前目标」，以及继续跳过 macos-x64-6.4（WAITING_EXTERNAL）。(3) 已完成验证：final_audit_w22_r2（17,603 passed / 320 skipped / 7 均属禁读或未检出受保护夹具 / 0 errors / 1 项整机 ps 剔除；10 个关键及 w18-w22 变更测试模块 0 失败；20,743 账本 0 失败；w22_final 216/216 一致），w22b_mac_final_verify（Mac ARM64 6.4 T44/T46 PASS_SCOPED、T45 软件 529/529、实机 BLOCKED_PERMISSION、U10 三份区分回执），u11_reviewer_freeze（w22_final 重冻结），以及历史 w20_win_t43_t44_t45（基于 w20_final 6649ecf7）。(4) 总体产品 DOD 仍诚实保留为 NOT_CLOSED（actual_qualified_candidate 为 null，REVIEW.json 为 NOT_RUN），后续若恢复 Windows 端实机验证，可执行 w22_final Windows T43-T45 复验及 ComsolMCP_* 前缀 Session-0 SCM / T46 / U11 4 矩阵。",
   "independent_review": {
     "status": "COMPLETED_FINAL_AUDIT_V5_ITEM1_PASS_ITEM2_PARTIAL_BLOCKED_OVERALL_DOD_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -1008,8 +1008,8 @@
     "T46/windows-x64-6.3": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": "PAUSED_BY_USER_USING_WINDOWS_HOST (w21 SCM 边界收敛已提交 e65316c5；此前 w20_win_scm_t46_u11 使用非 ComsolMCP_* 服务名在预检解析阶段 FAIL(PLAN_SERVICE)；现因用户正在使用 Windows 主机 192.168.100.2，暂缓继续实机执行)",
-      "status_scope": "NOT_RUN / PAUSED_BY_USER_USING_WINDOWS_HOST (requires ComsolMCP_* service name + explicit startup opt-ins).",
+      "blocker": "USER_SKIPPED_ACTIVE_WINDOWS_HOST (用户交互明确选择本次直接跳过所有 Windows 端剩余验证项；w22 SCM 冷启动与授权契约已获批并于本地测试通过)",
+      "status_scope": "NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL (prior w20_win_scm_t46_u11 failed pre-start PLAN_SERVICE on non-ComsolMCP_* service name and cleaned up cleanly).",
       "partial_scope": "w20_win_scm_t46_u11 verified 216/216 staging and -B -I imports before failing pre-start service-name check PLAN_SERVICE; Session-0 StartServiceW, qualification run, and COMSOL solve are NOT_RUN.",
       "partial_evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md",
@@ -1019,8 +1019,8 @@
     "T46/windows-x64-6.4": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": "PAUSED_BY_USER_USING_WINDOWS_HOST (w21 SCM 边界收敛已提交 e65316c5；此前 w20_win_scm_t46_u11 使用非 ComsolMCP_* 服务名在预检解析阶段 FAIL(PLAN_SERVICE)；现因用户正在使用 Windows 主机 192.168.100.2，暂缓继续实机执行)",
-      "status_scope": "NOT_RUN / PAUSED_BY_USER_USING_WINDOWS_HOST (requires ComsolMCP_* service name + explicit startup opt-ins).",
+      "blocker": "USER_SKIPPED_ACTIVE_WINDOWS_HOST (用户交互明确选择本次直接跳过所有 Windows 端剩余验证项；w22 SCM 冷启动与授权契约已获批并于本地测试通过)",
+      "status_scope": "NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL (prior w20_win_scm_t46_u11 failed pre-start PLAN_SERVICE on non-ComsolMCP_* service name and cleaned up cleanly).",
       "partial_scope": "w20_win_scm_t46_u11 verified 216/216 staging and -B -I imports before failing pre-start service-name check PLAN_SERVICE; Session-0 StartServiceW, qualification run, and COMSOL solve are NOT_RUN.",
       "partial_evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md",
@@ -1046,7 +1046,7 @@
       "evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
       ],
-      "note": "Paused pending available Windows host window per user request; eligibility_status UNVERIFIED; requested_reviewer_model=gpt-6.1-terra max, actual_reviewer_model=UNKNOWN, actual_reasoning=UNKNOWN."
+      "note": "USER_SKIPPED_FOR_THIS_GOAL pending available Windows host; u11_reviewer_freeze/freeze_spec.json bound to w22_final (5d756e4a..., sha256=302f01a3...); eligibility_status=UNVERIFIED; NOT_RUN."
     },
     "reviewer_family_A/windows-x64-6.4": {
       "status": "TODO",
@@ -1054,7 +1054,7 @@
       "evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
       ],
-      "note": "Paused pending available Windows host window per user request; eligibility_status UNVERIFIED; requested_reviewer_model=gpt-6.1-terra max, actual_reviewer_model=UNKNOWN, actual_reasoning=UNKNOWN."
+      "note": "USER_SKIPPED_FOR_THIS_GOAL pending available Windows host; u11_reviewer_freeze/freeze_spec.json bound to w22_final (5d756e4a..., sha256=302f01a3...); eligibility_status=UNVERIFIED; NOT_RUN."
     },
     "reviewer_family_B/windows-x64-6.3": {
       "status": "TODO",
@@ -1062,7 +1062,7 @@
       "evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
       ],
-      "note": "Paused pending available Windows host window per user request; eligibility_status UNVERIFIED; requested_reviewer_model=gpt-6.1-terra max, actual_reviewer_model=UNKNOWN, actual_reasoning=UNKNOWN."
+      "note": "USER_SKIPPED_FOR_THIS_GOAL pending available Windows host; u11_reviewer_freeze/freeze_spec.json bound to w22_final (5d756e4a..., sha256=302f01a3...); eligibility_status=UNVERIFIED; NOT_RUN."
     },
     "reviewer_family_B/windows-x64-6.4": {
       "status": "TODO",
@@ -1070,7 +1070,7 @@
       "evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
       ],
-      "note": "Paused pending available Windows host window per user request; eligibility_status UNVERIFIED; requested_reviewer_model=gpt-6.1-terra max, actual_reviewer_model=UNKNOWN, actual_reasoning=UNKNOWN."
+      "note": "USER_SKIPPED_FOR_THIS_GOAL pending available Windows host; u11_reviewer_freeze/freeze_spec.json bound to w22_final (5d756e4a..., sha256=302f01a3...); eligibility_status=UNVERIFIED; NOT_RUN."
     }
   },
   "notes": [
@@ -2340,7 +2340,7 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md sha256=dd4d35f3d7797794307bff5a02ab24e0fe6d1063ea72683967cb3380044658b5 (bound to prior w20_final 6649ecf7; UIA WPF TextBlock/TreeListBoxItem empty AutomationId; T43/6.3 discovery in t43_t44_64/result.json)",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md sha256=4ab9bdece4e242099c60866add9be032e37a69214735f0c7a9432ca73b5e5186 (bound to prior w20_final 6649ecf7; pre-start PLAN_SERVICE FAIL on non-ComsolMCP_* service name)"
       ],
-      "remaining": "Paused per user using Windows host 192.168.100.2: Windows Session-0 SCM (ComsolMCP_* prefix + explicit host_control/trusted_code contract sign-off), T46/windows-x64-6.3 & 6.4, w22_final Windows T43-T45 parity, and U11 4/4 cells; macos-x64-6.4 stays WAITING_EXTERNAL; REVIEW.json stays NOT_RUN; overall DOD NOT_CLOSED.",
+      "remaining": "USER_SKIPPED_FOR_THIS_GOAL: Windows w22_final T43-T45 parity, Session-0 SCM (ComsolMCP_* prefix), T46/windows-x64-6.3 & 6.4, and U11 4/4 cells; macos-x64-6.4 WAITING_EXTERNAL; REVIEW.json NOT_RUN; overall product DOD NOT_CLOSED.",
       "w21_final_local_reports": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/report.md sha256=4edc01f5c9f4849511f5868126052213a33075b5cecf513ec621291ef577a5aa (bound to w21_final c9098b68...)",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/report.md sha256=ada24e4f09d53fd8e5dfbc7c8fbf3e4030efeb2a7755c5e69dcc38b947bb2d3a (freeze_spec.json sha256=a7804e1cbfd760dd8619bfc2aa631ea74d330322160a96411d688b08538b0199)"
@@ -2357,7 +2357,7 @@
         "final_audit_w21_sha256": "f4b714f111af47b539746f9ce6e0ca6ac9d6b3633f479309d0956528d4aa0b9b",
         "w22_report_sha256": "4c512d827378c7c20588897d86d12336953310d2c576c8e39c3c8f7546b4a616",
         "verification": "w22_reconcile_host_control_contract worker report: 365 requested cases PASS (52/52 test_windows_scm_cold_start_wiring.py, 54/54 test_w25_macos_owned_desktop_actor_r9.py, 29/29 test_control_privacy.py) with G3 test_g3_chain_c_fixture.py 27/28 PASS + 1 NOT_RUN (live-daemon disposable IPC token case held by worker); subsequently main agent ran full pytest -W error tests/test_g3_chain_c_fixture.py on disposable /private/tmp test state: 28 passed in 3.41s (raw token values never inspected or logged).",
-        "scm_bootstrap_authorization_decision": "Implementation behavior in cdf1fa6a: during explicit Session-0 SCM startup (_scm_runtime is not None), ControlDaemon keeps COMSOL_MCP_HOST_CONTROL as an independent environment opt-in and additionally adds host_control to host_permission_ceiling only when both a host provider config and a pre-validated private bootstrap document (validate_bootstrap_document) are present; _seed_scm_profile_project seeds the verified profile's existing project workspace whenever a loaded WindowsT037ProfileV2 profile is bound. COMSOL_MCP_TRUSTED_CODE remains governed solely by its environment opt-in. Independent formal user/reviewer sign-off on adopting this provider-plus-bootstrap host_control path as an approved alternative to COMSOL_MCP_HOST_CONTROL remains unrecorded / PENDING user & Windows SCM review.",
+        "scm_bootstrap_authorization_decision": "APPROVED_BY_USER (2026-12-08T15:11Z, conversation 8181de05 ask_question A2): User explicitly approved keeping COMSOL_MCP_HOST_CONTROL while allowing the validated --host-provider-config + --windows-scm-bootstrap-request pair (checked by validate_bootstrap_document before ControlDaemon construction/project seeding) to enable host_control during Session-0 SCM startup, with COMSOL_MCP_TRUSTED_CODE still governed solely by explicit environment opt-in.",
         "u10_distinction": "U10 offline checks on w22_final remain distinct receipts: (a) tools/verify_wheel_install.py --analyze-wheelhouse PASS on macos_arm64 (41 wheels) & win_amd64 (34 wheels); (b) full offline verify_wheel_install.py exited 0 with failures=[] and status OFFLINE_PARTIAL_IMPORT_LIMITED (protected-wheel subset pip check exited 1); (c) separate guarded clean offline venv installed with legacy-certs exited pip check=0 with byte-identical METADATA.",
         "final_audit_w22_sha256": "ec2e8072fc2f05bafb2039c11c06ab38ce25a23c01fc4f9e9aec56c1ca6e9b75",
         "final_audit_w22_r2": {
@@ -2369,7 +2369,14 @@
       "w22_local_reports": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w22b_mac_final_verify/report.md sha256=f97d8949f3005ed6cd792de36675f2338e9df5effbf5e9d40fd0d551fb592806 (bound to w22_final 5d756e4a...)",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/report.md sha256=7274c6c944c436f94dfe14ae67a0e7c7a71724691f81f541ddc6ec9a88fccf3e (freeze_spec.json sha256=302f01a3b16c3efe1753293aba3d9685ce500b792ae93a7d75ab1c62b51c3516)"
-      ]
+      ],
+      "user_goal_closure_decision": {
+        "timestamp_local": "2026-12-08T15:11:42+08:00",
+        "windows_remaining_items": "USER_SKIPPED_FOR_THIS_GOAL (A1: 本次直接跳过所有 Windows 端剩余验证项并结束当前目标)",
+        "scm_host_control_contract": "APPROVED_BY_USER (A2: 批准保留 COMSOL_MCP_HOST_CONTROL 并允许已校验的 --host-provider-config + --windows-scm-bootstrap-request 配对启用 host_control；COMSOL_MCP_TRUSTED_CODE 仍仅由显式环境配置开启)",
+        "macos_x64_6_4": "USER_REQUESTED_SKIP / WAITING_EXTERNAL",
+        "overall_product_dod": "NOT_CLOSED (actual_qualified_candidate stays null; REVIEW.json stays NOT_RUN; Windows Session-0 SCM / T46 / U11 and Intel Mac remain unrun/skipped per user)"
+      }
     }
   ]
 }
