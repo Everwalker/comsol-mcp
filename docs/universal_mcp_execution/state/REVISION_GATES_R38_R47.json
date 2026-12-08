@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "82f5b0b44df5f57aeade2d205f8d5379959e2a12",
-  "candidate_tree": "d7d298f2483789b204f01fcba5cb66508ac10f63",
+  "candidate_commit": "234041a772b3177103d5e11ed62d86786741e85f",
+  "candidate_tree": "dbc87c4147c0f761c6007900e5c1e69f7db9c8a4",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1239,
+    "files_scanned": 1240,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -1972,7 +1972,7 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5829,
+              "line": 5830,
               "excerpt": "reply = service.execute_legacy("
             },
             {
@@ -3393,22 +3393,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1130,
+              "line": 1131,
               "excerpt": "\"SCM_BOOTSTRAP_SEQUENCE_STOPPED\","
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6569,
+              "line": 6570,
               "excerpt": "or lifecycle.get(\"state\") in {\"STOPPED\", \"LOST\"}):"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6648,
+              "line": 6649,
               "excerpt": "and lifecycle.get(\"state\") not in {\"STOPPED\", \"LOST\"})"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 7012,
+              "line": 7013,
               "excerpt": "project_id=project_id, session_id=session_id, state=\"STOPPED\","
             }
           ]
@@ -3676,7 +3676,7 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5859,
+              "line": 5860,
               "excerpt": "and reply_data.get(\"execution_state_unknown\") is not True"
             }
           ]
@@ -4924,17 +4924,17 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5310,
+              "line": 5311,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5346,
+              "line": 5347,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5353,
+              "line": 5354,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -5116,17 +5116,17 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5310,
+              "line": 5311,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5346,
+              "line": 5347,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5353,
+              "line": 5354,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -6141,8 +6141,8 @@
               "path": "comsol_mcp/_managed_backend.py",
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
-              "line": 3115,
-              "end_line": 3583,
+              "line": 3121,
+              "end_line": 3589,
               "decorators": []
             }
           ],
@@ -6150,17 +6150,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 1736,
+              "line": 1742,
               "excerpt": "return self._invoke_g2_model(operation, arguments, execution, operation_id, event_callback)"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3115,
+              "line": 3121,
               "excerpt": "def _invoke_g2_model(self, operation, arguments, execution, operation_id, event_callback):"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3473,
+              "line": 3479,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
