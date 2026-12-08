@@ -1,8 +1,10 @@
 """Software coverage for the explicitly configured Windows SCM cold start."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
+import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -11,18 +13,14 @@ from comsol_mcp import _control_daemon as control
 from comsol_mcp import _managed_backend as backend
 from comsol_mcp import _windows_scm_publisher as publisher
 from comsol_mcp import _windows_t037 as t037
+from comsol_mcp import _windows_t037_bootstrap as bootstrap
 from comsol_mcp import _windows_t037_broker as broker
 from comsol_mcp._execution_contract import ExecutionContractError
-from tests.test_windows_host_change import _profile, _write_provider
-
-
-@dataclass(frozen=True)
-class _HostFixture:
-    """Use a local POSIX directory in the Windows-only profile wrapper."""
-    profile_id: str
-    project_id: str
-    root: object
-    windows_isolation: object
+from comsol_mcp._operation_store import OperationStore
+from tests.test_windows_host_change import _write_provider
+from tests.test_windows_t037_targets import case as v4_case
+from tests.test_windows_w15_bootstrap_sequence import sequence_document, step_envelope, v1_document
+from tests.test_windows_w15_loopback import loopback_plan
 
 
 @pytest.fixture
@@ -63,6 +61,7 @@ def scm(tmp_path, monkeypatch):
         state.observations.append({
             "root": daemon.project_authority.workspace_root,
             "ceiling": set(daemon.backend.host_permission_ceiling),
+            "host_control_config": daemon.backend.host_control_config,
             "record": record,
             "host_control": _authorized(daemon, profile.project_id, "host_control"),
             "trusted_code": _authorized(daemon, profile.project_id, "trusted_code"),
@@ -71,16 +70,45 @@ def scm(tmp_path, monkeypatch):
     monkeypatch.setattr(control, "_serve_control_listener", listener)
 
     def configure(workspace, *, prepared=True, schema=t037.PROFILE_SCHEMA_V4):
-        original = _profile()
-        host = _HostFixture(original.profile_id, original.project_id,
-                            SimpleNamespace(path=str(workspace)), original.windows_isolation)
-        state.profile = t037.WindowsT037ProfileV2(
-            host_resource_profile=host, source_sha256="a" * 64, source_identity={},
-            security_semantics="SOFTWARE_FIXTURE", wrapper_schema=schema,
-            prepared_launch_reference={"schema": "fixture", "path": "fixture"} if prepared else None,
-        )
+        assert schema == t037.PROFILE_SCHEMA_V4
+        # Keep the complete, valid Windows profile for real plan/bootstrap
+        # parsing; map its workspace to the local fixture only in the daemon.
+        _, original, *_ = v4_case()
+        state.profile = replace(original,
+                                prepared_launch_reference={"schema": "fixture", "path": "fixture"}
+                                if prepared else None)
+        windows_root = state.profile.host_resource_profile.root.path
+        monkeypatch.setattr(control, "Path", lambda path: workspace if path == windows_root else Path(path))
         monkeypatch.setattr(t037, "load_trusted_profile", lambda _path: state.profile)
         return state.profile
+
+    bootstrap_path = tmp_path / "bootstrap-request.json"
+
+    def read_fixture_bootstrap(path):
+        # Windows handle/ACL checks are covered separately; this software
+        # fixture reads only its own document and refuses symlinks.
+        path = Path(path)
+        assert path == bootstrap_path
+        if path.is_symlink():
+            raise broker.WindowsScmError("SCM_BOOTSTRAP_PATH_INVALID", "fixture symlink refused")
+        return path.read_bytes()
+
+    monkeypatch.setattr(bootstrap, "read_private_bootstrap", read_fixture_bootstrap)
+
+    def write_bootstrap(*, sequence=False):
+        profile = state.profile.host_resource_profile
+        plan = loopback_plan(profile)
+        if sequence:
+            raw = sequence_document(state.profile, profile, "APPLY",
+                                    [step_envelope(0, "APPLY", plan, "fixture-approval")])
+        else:
+            raw = v1_document(state.profile, profile, plan, "APPLY", "fixture-approval")
+        document = json.loads(raw)
+        # The V4 wrapper digest also binds limits, targets and launch intent;
+        # unlike V2, it differs from the underlying host-profile digest.
+        document["host_profile_sha256"] = state.profile.sha256
+        bootstrap_path.write_text(json.dumps(document), encoding="utf-8")
+        return bootstrap_path
 
     def provider():
         instance = _write_provider(tmp_path / "provider", state.profile.host_resource_profile, [])
@@ -96,6 +124,7 @@ def scm(tmp_path, monkeypatch):
                              _scm_profile_source_sha256=state.profile.source_sha256)
 
     state.configure, state.provider, state.run = configure, provider, run
+    state.bootstrap_path, state.write_bootstrap = bootstrap_path, write_bootstrap
     return state
 
 
@@ -132,13 +161,14 @@ def test_scm_entrypoint_cold_start_from_installed_package(scm, tmp_path, monkeyp
     control.serve_windows_scm_service(scm.home, service_name=profile.service_name,
                                       windows_t037_profile=scm.profile_path,
                                       host_provider_config=provider_path,
-                                      bootstrap_request=str(tmp_path / "bootstrap-request.json"))
+                                      bootstrap_request=str(scm.write_bootstrap()))
     result = scm.observations[0]
     assert scm.finished and result["root"] == workspace.parent
     # The sealed --host-provider-config + --windows-scm-bootstrap-request pair
     # opts this cold start into host control; trusted Java stays ungated without
     # COMSOL_MCP_TRUSTED_CODE.
     assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control"}
+    assert result["host_control_config"] == "--host-provider-config + --windows-scm-bootstrap-request"
     assert result["host_control"] and not result["trusted_code"]
     record = result["record"]
     assert record["project_id"] == profile.host_resource_profile.project_id
@@ -173,7 +203,7 @@ def test_scm_ceiling_requires_the_corresponding_trusted_configuration(
     if env_trusted_code:
         monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
     scm.run(provider_path=scm.provider() if with_provider else None,
-            bootstrap_request=str(tmp_path / "bootstrap-request.json") if with_bootstrap else None)
+            bootstrap_request=str(scm.write_bootstrap()) if with_bootstrap else None)
     result = scm.observations[0]
     assert result["host_control"] is host_control
     assert result["trusted_code"] is trusted_code
@@ -181,19 +211,131 @@ def test_scm_ceiling_requires_the_corresponding_trusted_configuration(
     assert ("trusted_code" in result["ceiling"]) is trusted_code
 
 
-def test_scm_sealed_launch_pair_authorizes_host_control_and_omits_trusted_code(scm, tmp_path):
+@pytest.mark.parametrize("sequence", [False, True], ids=["v1", "sequence"])
+def test_scm_sealed_launch_pair_authorizes_host_control_and_omits_trusted_code(scm, tmp_path, sequence):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     profile = scm.configure(workspace)
-    scm.run(provider_path=scm.provider(), bootstrap_request=str(tmp_path / "bootstrap-request.json"))
+    path = scm.write_bootstrap(sequence=sequence)
+    parsed = bootstrap.validate_bootstrap_document(path, profile)
+    assert isinstance(parsed, bootstrap.BootstrapSequenceRequest if sequence else bootstrap.BootstrapRequest)
+    scm.run(provider_path=scm.provider(), bootstrap_request=str(path))
     result = scm.observations[0]
     assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control"}
     assert result["host_control"] is True and result["trusted_code"] is False
+    assert result["host_control_config"] == "--host-provider-config + --windows-scm-bootstrap-request"
     record = result["record"]
     assert record["policy"] == {"permissions": ["compute", "host_control", "inspect", "project_write"],
                                 "timeouts": {}}
     assert "trusted_code" not in record["policy"]["permissions"]
     assert record["project_id"] == profile.host_resource_profile.project_id
+
+
+def test_scm_environment_provider_source_is_reported(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace)
+    monkeypatch.setenv("COMSOL_MCP_HOST_PROVIDER_CONFIG", str(scm.provider()))
+    scm.run(bootstrap_request=str(scm.write_bootstrap()))
+    result = scm.observations[0]
+    assert result["host_control"] is True
+    assert result["host_control_config"] == (
+        "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request")
+
+
+def test_scm_environment_host_optin_takes_label_precedence(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace)
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "yes")
+    scm.run(provider_path=scm.provider(), bootstrap_request=str(scm.write_bootstrap()))
+    assert scm.observations[0]["host_control_config"] == "COMSOL_MCP_HOST_CONTROL"
+
+
+@pytest.mark.parametrize("fault", ["missing", "unreadable", "symlink", "malformed", "schema", "mismatch"])
+@pytest.mark.parametrize("env_host_control", [False, True])
+@pytest.mark.parametrize("with_provider", [False, True])
+def test_scm_invalid_bootstrap_fails_before_daemon_and_project(
+        scm, tmp_path, monkeypatch, fault, env_host_control, with_provider):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace)
+    provider_path = scm.provider() if with_provider else None
+    if env_host_control:
+        monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    path = scm.bootstrap_path
+    if fault == "unreadable":
+        def unreadable(_path):
+            raise PermissionError("fixture bootstrap unreadable")
+        monkeypatch.setattr(bootstrap, "read_private_bootstrap", unreadable)
+    elif fault == "symlink":
+        target = tmp_path / "fixture-target.json"
+        target.write_bytes(b"{}")
+        path.symlink_to(target)
+    elif fault == "malformed":
+        path.write_bytes(b"{invalid json")
+    elif fault == "schema":
+        path.write_bytes(b"{}")
+    elif fault == "mismatch":
+        scm.write_bootstrap()
+        document = json.loads(path.read_bytes())
+        document["project_id"] = "another-project"
+        path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises((broker.WindowsScmError, OSError)):
+        scm.run(provider_path=provider_path, bootstrap_request=str(path))
+    assert scm.finished and not scm.bound and not scm.observations
+    database = scm.home / "operations.sqlite3"
+    if database.exists():
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
+
+
+def test_programmatic_host_ceiling_has_accurate_config(scm, tmp_path):
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    instance = None
+    try:
+        instance = backend.ManagedBackend(
+            tmp_path / "backend", store, registry={}, project_root=tmp_path,
+            host_permission_ceiling={"inspect", "project_write", "compute", "host_control"})
+        assert instance.host_control_config == "explicit deployment ceiling"
+    finally:
+        if instance is not None:
+            instance.close()
+        store.close()
+
+
+def test_daemon_forwards_explicit_host_control_config(scm, tmp_path):
+    label = "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request"
+    daemon = control.ControlDaemon(
+        scm.home, registry={}, project_root=tmp_path, host_control_config=label,
+        host_permission_ceiling={"inspect", "project_write", "compute", "host_control"})
+    try:
+        assert daemon.backend.host_control_config == label
+    finally:
+        daemon.close()
+
+
+def test_session_backend_preserves_host_control_source(tmp_path, monkeypatch):
+    from tests.test_control_daemon_sessions import _connect_daemon, _connect_request, _InjectedConnectWorker
+
+    monkeypatch.delenv("COMSOL_MCP_HOST_CONTROL", raising=False)
+    daemon, project_id = _connect_daemon(tmp_path, _InjectedConnectWorker())
+    label = "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request"
+    daemon._default_backend.host_permission_ceiling.add("host_control")
+    daemon._default_backend.host_control_config = label
+    try:
+        result = daemon.dispatch(_connect_request(project_id, "source-label"))
+        assert result["success"] is True, result
+        session_id = result["data"]["session_id"]
+        assert daemon._session_backends[(project_id, session_id)].host_control_config == label
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("invalid", ["", "other setting", 1, []])
+def test_host_control_config_rejects_invalid_values(scm, tmp_path, invalid):
+    with pytest.raises(ValueError, match="host_control_config"):
+        backend.ManagedBackend(tmp_path / "backend", None, host_control_config=invalid)
 
 
 def test_scm_environment_trusted_code_optin_authorizes_cleanly(scm, tmp_path, monkeypatch):

@@ -746,7 +746,7 @@ class _RoutedDesktopCoordinator(DesktopCoordinator):
 class ControlDaemon:
     def __init__(self, home, *, service=None, registry=None, worker=None, project_root=None,
                  desktop_adapter=None, project_authorization_verifier=None,
-                 host_provider_config=None, host_permission_ceiling=None,
+                 host_provider_config=None, host_permission_ceiling=None, host_control_config=None,
                  disk_resource_config=None,
                  memory_resource_config=None,
                  windows_t037_profile=None,
@@ -784,6 +784,7 @@ class ControlDaemon:
             worker=worker,
             project_root=project_root,
             host_permission_ceiling=host_permission_ceiling,
+            host_control_config=host_control_config,
             session_worker_factory=session_worker_factory,
             session_peer_observer=session_peer_observer,
         )
@@ -7457,6 +7458,7 @@ class ControlDaemon:
                     session_worker_factory=self.session_worker_factory,
                     session_peer_observer=self.session_peer_observer,
                     host_permission_ceiling=self._default_backend.host_permission_ceiling,
+                    host_control_config=self._default_backend.host_control_config,
                 )
                 backend.project_authorizer = self.project_authority.authorize_operation
                 backend.scoped_host_provider = self._scoped_host_provider
@@ -16129,13 +16131,24 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
                 # Trusted Java remains governed only by the explicit
                 # COMSOL_MCP_TRUSTED_CODE opt-in that
                 # _environment_host_permission_ceiling() already applies; a
-                # prepared V4 launch profile never implies it.  Host control is
-                # added only for the sealed deployment pair: an authored
-                # --host-provider-config together with an explicit
-                # --windows-scm-bootstrap-request.
+                # prepared V4 launch profile never implies it. Validate every
+                # supplied bootstrap before creating the daemon or its project.
                 ceiling = _environment_host_permission_ceiling()
-                if selected_provider_config is not None and _scm_bootstrap_request is not None:
-                    ceiling.add("host_control")
+                env_host_control = "host_control" in ceiling
+                if _scm_bootstrap_request is not None:
+                    from ._windows_t037_bootstrap import validate_bootstrap_document
+                    validate_bootstrap_document(_scm_bootstrap_request, candidate)
+                    if selected_provider_config is not None:
+                        ceiling.add("host_control")
+                if "host_control" in ceiling:
+                    if env_host_control:
+                        daemon_options["host_control_config"] = "COMSOL_MCP_HOST_CONTROL"
+                    elif host_provider_config is not None:
+                        daemon_options["host_control_config"] = (
+                            "--host-provider-config + --windows-scm-bootstrap-request")
+                    else:
+                        daemon_options["host_control_config"] = (
+                            "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request")
                 daemon_options["host_permission_ceiling"] = ceiling
         daemon = ControlDaemon(home, **daemon_options)
     except Exception:

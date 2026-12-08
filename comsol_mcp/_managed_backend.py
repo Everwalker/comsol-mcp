@@ -615,7 +615,17 @@ def _environment_host_permission_ceiling():
 class ManagedBackend:
     def __init__(self, home, store, *, service=None, registry=None, worker=None, project_root=None,
                  session_worker_factory=None, session_peer_observer=None,
-                 host_permission_ceiling=None):
+                 host_permission_ceiling=None, host_control_config=None):
+        allowed_host_control_configs = {
+            "COMSOL_MCP_HOST_CONTROL",
+            "--host-provider-config + --windows-scm-bootstrap-request",
+            "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request",
+            "explicit deployment ceiling",
+        }
+        if (host_control_config is not None
+                and (not isinstance(host_control_config, str)
+                     or host_control_config not in allowed_host_control_configs)):
+            raise ValueError("host_control_config must be a recognized deployment setting")
         self.home, self.store = Path(home), store
         private_mkdir(self.home, parents=True, exist_ok=True)
         self.package_resource_root = Path(__file__).resolve().parent
@@ -650,17 +660,13 @@ class ManagedBackend:
                 raise ValueError("host_permission_ceiling must be a trusted permission set")
             self.host_permission_ceiling = set(host_permission_ceiling)
         # Record which deployment setting governs host control so cached
-        # connection status names the opt-in that actually produced the grant:
-        # the COMSOL_MCP_HOST_CONTROL environment variable, or the sealed
-        # --host-provider-config plus --windows-scm-bootstrap-request launch
-        # pair that serve() places in the explicit ceiling.  This is decided
-        # here, with the startup ceiling, so a later environment change cannot
-        # relabel the source.
+        # connection status names the deployment setting that produced the
+        # grant. Capture it along with the startup ceiling.
         env_host_control = (os.environ.get("COMSOL_MCP_HOST_CONTROL", "").strip().lower()
                             in {"1", "true", "yes"})
         self.host_control_config = (
             "COMSOL_MCP_HOST_CONTROL" if env_host_control or "host_control" not in self.host_permission_ceiling
-            else "--host-provider-config + --windows-scm-bootstrap-request"
+            else host_control_config or "explicit deployment ceiling"
         )
         self._project_root_context = ContextVar(f"comsol_project_root_{id(self)}", default=None)
         self._project_root_binding_context = ContextVar(f"comsol_project_root_binding_{id(self)}", default=None)

@@ -330,6 +330,17 @@ def parse_sequence(raw: bytes, profile) -> BootstrapSequenceRequest:
     return _parse_sequence_value(value, hashlib.sha256(raw).hexdigest(), profile)
 
 
+def validate_bootstrap_document(path, profile):
+    """Read and validate one private V1 or sequence document for this profile."""
+    raw = read_private_bootstrap(path)
+    _require_profile(profile)
+    value = _decode(raw)
+    source_sha256 = hashlib.sha256(raw).hexdigest()
+    if isinstance(value, dict) and value.get('schema') == SEQUENCE_SCHEMA:
+        return _parse_sequence_value(value, source_sha256, profile)
+    return _parse_v1_value(value, source_sha256, profile)
+
+
 def submit_bootstrap(daemon, runtime, path):
     """Submit one pinned bootstrap document through this daemon's SCM route.
 
@@ -339,13 +350,8 @@ def submit_bootstrap(daemon, runtime, path):
     previous step confirmed terminal success and stops without any further
     dispatch on refusal, failure or an unconfirmed step.
     """
-    raw = read_private_bootstrap(path)
-    profile = daemon._windows_t037_profile
-    _require_profile(profile)
-    value = _decode(raw)
-    if isinstance(value, dict) and value.get('schema') == SEQUENCE_SCHEMA:
-        sequence = _parse_sequence_value(value, hashlib.sha256(raw).hexdigest(), profile)
-        return daemon._submit_scm_host_control_sequence(runtime, sequence)
-    request = _parse_v1_value(value, hashlib.sha256(raw).hexdigest(), profile)
+    request = validate_bootstrap_document(path, daemon._windows_t037_profile)
+    if isinstance(request, BootstrapSequenceRequest):
+        return daemon._submit_scm_host_control_sequence(runtime, request)
     return daemon._submit_scm_host_control(runtime, phase=request.phase, plan=request.plan,
                                            authorization_ref=request.authorization_ref, receipt=request.receipt)
