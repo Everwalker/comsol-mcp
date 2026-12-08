@@ -78,6 +78,10 @@ class _Publisher:
         self._lock=_New(_Lock)  # strong root before original constructor effects
         self._lock_args=(self._lock,self._pyhome/'control.lock')
         try:
+            # The namespace exclusively creates control.lock with the exact
+            # protected lock-only SD before the original constructor opens it;
+            # an existing or racing file is refused by the create disposition.
+            self._namespace.ensure_lock()
             self._lock_return=_Init(*self._lock_args)
             if self._lock_return is not None:n.bad('SINGLETON_RESULT_UNKNOWN')
             self._lock_result=(None,)

@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,30 @@ from tests.test_windows_host_change import _write_provider
 from tests.test_windows_t037_targets import case as v4_case
 from tests.test_windows_w15_bootstrap_sequence import sequence_document, step_envelope, v1_document
 from tests.test_windows_w15_loopback import loopback_plan
+
+
+@pytest.fixture(autouse=True)
+def _close_operation_stores_created_by_the_test(monkeypatch):
+    """Close every OperationStore created during a test, including stores left
+    behind by an early test failure or by the ControlDaemon constructor that
+    raises RUNTIME_CONFIGURATION_REQUIRED after opening its store.  An
+    unclosed sqlite connection otherwise surfaces as an unraisable
+    ResourceWarning blamed on whichever unrelated test runs when GC collects
+    it, corrupting the whole suite under -W error.  Closing an
+    already-closed store is a no-op."""
+    created = []
+    real_init = OperationStore.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(OperationStore, "__init__", tracking_init)
+    try:
+        yield
+    finally:
+        while created:
+            created.pop().close()
 
 
 @pytest.fixture
@@ -286,7 +311,9 @@ def test_scm_invalid_bootstrap_fails_before_daemon_and_project(
     assert scm.finished and not scm.bound and not scm.observations
     database = scm.home / "operations.sqlite3"
     if database.exists():
-        with sqlite3.connect(database) as db:
+        # 'with sqlite3.connect(...)' commits but does not close; an unclosed
+        # connection later raises ResourceWarning in an unrelated test under -W error.
+        with closing(sqlite3.connect(database)) as db:
             assert db.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
 
 
@@ -330,6 +357,13 @@ def test_session_backend_preserves_host_control_source(tmp_path, monkeypatch):
         assert daemon._session_backends[(project_id, session_id)].host_control_config == label
     finally:
         daemon.close()
+        # ControlDaemon.close() closes the default backend but not the session
+        # backends created by session.connect, whose docs-index sqlite
+        # connection would otherwise leak into an unrelated test as an
+        # unraisable ResourceWarning.  Test-side compensation until the
+        # daemon-close gap gets a root fix in _control_daemon.py.
+        for session_backend in daemon._session_backends.values():
+            session_backend.close()
 
 
 @pytest.mark.parametrize("invalid", ["", "other setting", 1, []])
@@ -408,7 +442,7 @@ def test_scm_rejects_untrusted_workspace_without_seeding(scm, tmp_path, location
     assert error.value.code == "PROJECT_WORKSPACE_IDENTITY_MISMATCH"
     assert scm.bound and scm.finished and not scm.observations
     import sqlite3
-    with sqlite3.connect(scm.home / "operations.sqlite3") as db:
+    with closing(sqlite3.connect(scm.home / "operations.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
 
 
@@ -447,6 +481,6 @@ def test_scm_rejects_workspace_already_registered_to_another_project(scm, tmp_pa
         scm.run()
     assert error.value.code == "PROJECT_WORKSPACE_REGISTERED"
     import sqlite3
-    with sqlite3.connect(scm.home / "operations.sqlite3") as db:
+    with closing(sqlite3.connect(scm.home / "operations.sqlite3")) as db:
         rows = db.execute("SELECT project_id FROM projects").fetchall()
     assert rows == [(created["project_id"],)]

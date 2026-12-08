@@ -186,7 +186,13 @@ class Harness:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"scope": "INJECTED_SOFTWARE_WORKER_AND_ADAPTER_ONLY", "before": self.before,
                       "after": self.snapshot(), "worker_trace": self.worker.trace}, indent=2) + "\n")
-        self.daemon.close()
+        try:
+            self.daemon.close()
+        finally:
+            # The harness owns this injected session backend. ControlDaemon.close()
+            # only closes the daemon's own backend, so the docs_index connection
+            # opened by this backend must be closed with the harness.
+            self.backend.close()
 
     def snapshot(self):
         store = self.daemon.store

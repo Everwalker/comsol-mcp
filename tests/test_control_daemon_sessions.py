@@ -33,6 +33,40 @@ from comsol_mcp import _platform_process
 from comsol_mcp._session_server import ManagedServerHandle
 
 
+# Every ManagedBackend (the daemon default and each per-session backend)
+# opens its own OfflineDocsIndex SQLite connection.  ControlDaemon.close()
+# only closes the default backend, and some tests deliberately replace the
+# default backend with a double, so those connections otherwise survive the
+# test and emit ResourceWarning / unraisable finalization errors in whatever
+# test the garbage collector happens to run inside.  Close only these
+# test-owned SQLite handles after each test finishes (including its own
+# teardown); no daemon, Worker, Server or process teardown is triggered and
+# no UNKNOWN fail-closed path is altered.
+@pytest.fixture(autouse=True)
+def _close_owned_backend_doc_indexes(monkeypatch):
+    from comsol_mcp import _g2_docs
+
+    created = []
+    original_init = _g2_docs.OfflineDocsIndex.__init__
+    original_close = _g2_docs.OfflineDocsIndex.close
+
+    def tracked_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        created.append(self)
+
+    def tracked_close(self):
+        result = original_close(self)
+        self._owned_handle_closed = True
+        return result
+
+    monkeypatch.setattr(_g2_docs.OfflineDocsIndex, "__init__", tracked_init)
+    monkeypatch.setattr(_g2_docs.OfflineDocsIndex, "close", tracked_close)
+    yield
+    for index in created:
+        if not getattr(index, "_owned_handle_closed", False):
+            index.close()
+
+
 def _daemon(tmp_path: Path, *, registry=None) -> ControlDaemon:
     workspace_root = tmp_path / "workspaces"
     workspace_root.mkdir(parents=True)

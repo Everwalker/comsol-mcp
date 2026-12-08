@@ -240,6 +240,7 @@ class Harness:
         self.target_service = None
         self.target_backend = None
         self.target_worker = None
+        self.session_backends: list[ManagedBackend] = []
         if create_project:
             self._register_session("target", 2040, "server-b", "f" * 64, bind_tag="m-target")
             self.target_ref = self.primary_ref
@@ -293,6 +294,7 @@ class Harness:
         self.daemon.session_registry.register(context)
         self.daemon._session_backends[(project_id, session_id)] = backend
         self.daemon._session_worker_handles[(project_id, session_id)] = worker
+        self.session_backends.append(backend)
         if save_lifecycle:
             self.daemon.session_lifecycle.save(new_lifecycle_record(
                 project_id=project_id, session_id=session_id, state="CONNECTED", runtime_id="fixture",
@@ -451,7 +453,14 @@ class Harness:
             expected_revision=record["revision"])
 
     def close(self) -> None:
-        self.daemon.close()
+        try:
+            self.daemon.close()
+        finally:
+            # Each session backend was created by the harness. ControlDaemon.close()
+            # only closes the daemon's own backend, so close every harness-created
+            # session backend's private docs_index connection here.
+            for backend in self.session_backends:
+                backend.close()
 
 
 def _replace_permissions(ledger, permissions) -> None:

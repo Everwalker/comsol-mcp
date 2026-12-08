@@ -410,6 +410,7 @@ def observe_child(binding, pin, *, api=None, expected_command_line=None,
 
 class _FileInfo(C.Structure):
     _pack_ = 4  # FILETIME is two DWORDs, NOT an aligned ULONGLONG.
+    _layout_ = "ms"  # GetFileInformationByHandle uses the MSVC pack(4) ABI; named explicitly because Python 3.14 deprecates the implicit _pack_ default.
     _fields_ = [("attributes", U32), ("creation", U64), ("access", U64), ("write", U64),
                 ("volume", U32), ("high", U32), ("low", U32), ("links", U32),
                 ("id_high", U32), ("id_low", U32)]

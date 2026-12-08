@@ -40,6 +40,22 @@ from tests.test_windows_w15_loopback import BASELINE, loopback_manifest, loopbac
 _SHA_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
+_OPEN_OPERATION_STORES: list[OperationStore] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_operation_stores():
+    """Close every OperationStore created during the test after teardown begins.
+
+    environment() keeps the store usable for post-run assertions; closing it here
+    prevents the sqlite connection from being finalized by the garbage collector,
+    which raises ResourceWarning under -W error.
+    """
+    yield
+    while _OPEN_OPERATION_STORES:
+        _OPEN_OPERATION_STORES.pop().close()
+
+
 class CompositeHost(FakeWfp):
     """One software API serving both the WFP filter leaf and the loopback list."""
 
@@ -60,6 +76,7 @@ class CompositeHost(FakeWfp):
 def environment(tmp_path, monkeypatch, plans, refs):
     profile = _profile()
     store = OperationStore(tmp_path / "operations.sqlite")
+    _OPEN_OPERATION_STORES.append(store)
     _, wfp_action = changes._normalize_supported_plan(_plan(profile), profile)
     host = CompositeHost(profile, wfp_action, BASELINE)
     grants = [_apply_grant(profile, plan, ref) for plan, ref in zip(plans, refs, strict=True)]

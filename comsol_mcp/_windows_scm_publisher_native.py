@@ -181,6 +181,7 @@ class _Namespace:
         self._home_fact=None;self._borrowed=None;self._effects={}
         self._absence=None;self._actor_fact=None;self._own_stage_name=None
         self._created_stage=None
+        self._lock_absent=None;self._lock_pinned=None
 
     def __repr__(self):return '<original private SCM publisher namespace>'
 
@@ -258,11 +259,51 @@ class _Namespace:
         if not flags.value&8:bad('PERSISTENT_ACLS_REQUIRED')
         self.parent=chain[-1];self._home_chain=tuple(chain)
         lock=self.open('control.lock',share=3)
-        if lock is not None:
-            e._fingerprint(o,lock,False)
+        if lock is None:self._lock_absent=True
+        else:
+            fp=e._fingerprint(o,lock,False)
             raw,_=e._descriptor(o,lock);template(raw,self.sid,directory=False,reader=None)
-            self._label(lock);self.release(lock)
+            mic,level=self._label(lock)
+            # Retain the validated handle so borrow_stream can bind the exact
+            # file it just validated; releasing here would leave the identity
+            # between validation and stream acquisition unbound.
+            self._lock_pinned=(lock,fp[:2],raw,mic,level)
+            self._lock_absent=False
         return self
+
+    def _create_sd(self,*,reader):
+        text='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+self.sid+')'
+        if reader:text+='(A;;0x120089;;;'+reader+')'
+        text+='S:(ML;;NW;;;ME)'
+        size=D()
+        sd=self.owner.output('ConvertStringSecurityDescriptorToSecurityDescriptorW','LocalFree',
+            lambda out:(text,1,C.byref(out),C.byref(size)))
+        if not 20<=size.value<=65536:bad('CREATE_SD_BOUNDS')
+        return sd
+
+    def ensure_lock(self):
+        """Create control.lock only when prepare_home proved it absent.
+
+        The exclusive FileCreate under the pinned writer parent carries the
+        exact protected lock-only SD; an existing or racing file is refused,
+        never opened for create, repaired or adopted.
+        """
+        if (self._lock_absent is None or self._borrowed is not None
+                or (self._lock_absent and self._lock_pinned is not None)):bad('LOCK_ACQUISITION_REPLAY')
+        if not self._lock_absent:return
+        o=self.owner
+        self._write_parent()
+        handle=self.open('control.lock',create_sd=self._create_sd(reader=None),share=3)
+        try:
+            fp=e._fingerprint(o,handle,False)
+            raw,_=e._descriptor(o,handle)
+            template(raw,self.sid,directory=False,reader=None)
+            mic,level=self._label(handle)
+            if fp[0]!=self._home_fact[0][0]:bad('LOCK_VOLUME')
+        except BaseException:
+            self.release(handle)
+            raise
+        self._lock_pinned=(handle,fp[:2],raw,mic,level)
 
     def _open_home_chain(self):
         o=self.owner;path=self.home
@@ -281,7 +322,13 @@ class _Namespace:
         return chain
 
     def _write_parent(self):
-        if self.writer_parent is not None:bad('PARENT_WRITER_REUSED')
+        if self.writer_parent is not None:
+            pinned=next((r for r in self.owner.resources if r.storage is self.writer_parent),None)
+            if pinned is None or not pinned.owned or pinned.closed:bad('PARENT_WRITER_REUSED')
+            fp=e._fingerprint(self.owner,self.writer_parent,True)
+            raw,mic,level=self._security(self.writer_parent,True)
+            if (fp[:2],raw,mic,level)!=self._home_fact:bad('HOME_DRIFT')
+            return
         o=self.owner;leaf=ntpath.basename(self.home)
         buffer=C.create_string_buffer(leaf.encode('utf-16-le')+b'\0\0')
         name=p._UnicodeString(len(buffer.raw)-3,len(buffer.raw)-1,C.cast(buffer,C.POINTER(C.c_wchar)))
@@ -357,11 +404,19 @@ class _Namespace:
         if type(raw) is not int or not 0<raw<H(-1).value:bad('BORROWED_HANDLE_UNKNOWN')
         borrowed=H(raw);leaf=self.open('control.lock',share=3)
         if leaf is None:bad('SINGLETON_NAME_MISSING')
+        pinned=self._lock_pinned
+        if pinned is not None:
+            # The retained handle must still observe the exact identity it was
+            # validated or created as, and that identity must be the stream's.
+            if self.fingerprint(pinned[0])[:2]!=pinned[1]:bad('SINGLETON_IDENTITY_DRIFT')
+            if self.fingerprint(pinned[0])[:2]!=self.fingerprint(borrowed)[:2]:bad('SINGLETON_IDENTITY')
         if self.fingerprint(leaf)[:2]!=self.fingerprint(borrowed)[:2]:bad('SINGLETON_IDENTITY')
         security,_=e._descriptor(self.owner,borrowed);template(security,self.sid,directory=False,reader=None)
         mic,level=self._label(borrowed)
+        if pinned is not None and (security,mic,level)!=pinned[2:]:bad('SINGLETON_IDENTITY_DRIFT')
         if os.fstat(fd)!=before or self.api.get_osfhandle(fd)!=raw or stream.fileno()!=fd:bad('SINGLETON_STREAM_DRIFT')
         self.release(leaf)
+        if pinned is not None:self.release(pinned[0]);self._lock_pinned=None
         self._borrowed=(stream,fd,borrowed,before)
         self._lock_fact=(self.fingerprint(borrowed),security,mic,level)
 
@@ -379,13 +434,8 @@ class _Namespace:
     def create_stage(self,leaf):
         if self._own_stage_name is not None or not re.fullmatch(r'\.scm-endpoint-[0-9a-f]{32}\.tmp',leaf):bad('STAGE_NAME_OR_REPLAY')
         self._own_stage_name=leaf
-        o=self.owner
         self._write_parent()
-        text='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+self.sid+')'
-        if self.reader:text+='(A;;0x120089;;;'+self.reader+')'
-        text+='S:(ML;;NW;;;ME)'
-        size=D();sd=o.output('ConvertStringSecurityDescriptorToSecurityDescriptorW','LocalFree',lambda out:(text,1,C.byref(out),C.byref(size)))
-        if not 20<=size.value<=65536:bad('CREATE_SD_BOUNDS')
+        sd=self._create_sd(reader=self.reader)
         handle=self.open(leaf,write=True,delete=True,create_sd=sd)
         self._created_stage=handle
         if self.fingerprint(handle)[0]!=self._home_fact[0][0]:bad('STAGE_VOLUME')

@@ -1,6 +1,65 @@
 """Durable job control with one serial engine queue and responsive cached reads."""
 from __future__ import annotations
 
+import sys
+
+_CANONICAL_PACKAGE_NAME = "comsol_mcp"
+_CANONICAL_MODULE_NAME = "comsol_mcp._control_daemon"
+
+
+def _install_main_module_alias() -> None:
+    """Bind the running -m main module to its canonical name before any import.
+
+    python -m comsol_mcp._control_daemon executes this file inside the process
+    __main__ module namespace, so a later canonical import (the publisher
+    exact-type daemon check) would load a second module object with a second
+    ControlDaemon class. Registering the running module under its canonical
+    name first keeps exactly one module and one class, which preserves rather
+    than relaxes the strict type checks. The alias is installed only for a
+    verified -m launch of this exact module; every other situation raises
+    before any duplicate import can occur.
+    """
+    main_module = sys.modules.get("__main__")
+    if main_module is None or getattr(main_module, "__dict__", None) is not globals():
+        raise RuntimeError(
+            "control daemon main identity refused: this code is not running "
+            "in the process __main__ module namespace"
+        )
+    module_spec = globals().get("__spec__")
+    if module_spec is None or getattr(module_spec, "name", None) != _CANONICAL_MODULE_NAME:
+        raise RuntimeError(
+            "control daemon main identity refused: start with "
+            "python -m comsol_mcp._control_daemon; direct file execution has "
+            "no package identity for the required relative imports"
+        )
+    existing = sys.modules.get(_CANONICAL_MODULE_NAME)
+    if existing is main_module:
+        return
+    if existing is not None:
+        raise RuntimeError(
+            "control daemon main identity refused: a different "
+            "comsol_mcp._control_daemon module is already imported; refusing "
+            "two ControlDaemon classes in one process"
+        )
+    package = sys.modules.get(_CANONICAL_PACKAGE_NAME)
+    if package is None or getattr(package, "__name__", None) != _CANONICAL_PACKAGE_NAME:
+        raise RuntimeError(
+            "control daemon main identity refused: the comsol_mcp package is "
+            "not imported by -m startup"
+        )
+    package_attribute = getattr(package, "_control_daemon", None)
+    if package_attribute is not None and package_attribute is not main_module:
+        raise RuntimeError(
+            "control daemon main identity refused: comsol_mcp._control_daemon "
+            "already refers to a foreign module object"
+        )
+    sys.modules[_CANONICAL_MODULE_NAME] = main_module
+    package._control_daemon = main_module
+
+
+if __name__ == "__main__":
+    _install_main_module_alias()
+
 from ._code_identity import LOADED_CODE_IDENTITY
 
 import argparse
@@ -24,7 +83,6 @@ import secrets
 import sqlite3
 from socketserver import TCPServer
 import subprocess
-import sys
 import threading
 import time
 import traceback
@@ -169,6 +227,25 @@ _CONTROL_DAEMON_IDENTITY_FIELDS = frozenset({
 })
 _CONTROL_DAEMON_BIRTH_RE = re.compile(r"^start_epoch_ms:[1-9][0-9]{0,18}$")
 _CONTROL_DAEMON_SAFE_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_CONTROL_DAEMON_SCM_STARTUP_EVENT = "DAEMON_SCM_STARTUP_FAILED"
+# The literal underscore filename is the user-required destination for the SCM
+# early-startup failure record only. READY and serve-loop observations keep
+# the pre-existing dashed file so legacy consumers remain unchanged.
+_CONTROL_DAEMON_IDENTITY_FILENAME = "control-daemon-identity.json"
+_CONTROL_DAEMON_SCM_STARTUP_IDENTITY_FILENAME = "control_daemon_identity.json"
+_CONTROL_DAEMON_IDENTITY_EVENTS = frozenset({
+    "DAEMON_READY", "DAEMON_SERVE_RETURNED", "DAEMON_SERVE_FAILED",
+    _CONTROL_DAEMON_SCM_STARTUP_EVENT,
+})
+# The SCM early-startup failure record extends the base fixed schema with two
+# additional bounded, credential-free fields and never carries a message,
+# arguments, full paths, source lines or any transport secret.
+_CONTROL_DAEMON_SCM_STARTUP_FIELDS = (
+    _CONTROL_DAEMON_IDENTITY_FIELDS | frozenset({"error_code", "frames"}))
+_CONTROL_DAEMON_SAFE_ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_CONTROL_DAEMON_SAFE_FRAME_FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\.py$")
+_CONTROL_DAEMON_MAX_STARTUP_FRAMES = 12
+_CONTROL_DAEMON_MAX_FRAME_LINENO = 10**9
 SESSION_ALIASES = {f"session_{name}": f"session.{name}" for name in (
     "list", "connect", "start", "inspect", "reconnect", "disconnect", "stop", "recover",
 )}
@@ -188,13 +265,17 @@ def _wall_clock_seconds() -> float | None:
 
 def _write_control_daemon_identity(home: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
     """Persist a strictly separate, credential-free control-daemon identity snapshot."""
-    if not isinstance(payload, Mapping) or set(payload) != _CONTROL_DAEMON_IDENTITY_FIELDS:
+    if not isinstance(payload, Mapping):
+        raise ValueError("control daemon identity fields do not match the fixed schema")
+    expected_fields = (_CONTROL_DAEMON_SCM_STARTUP_FIELDS
+                       if payload.get("event") == _CONTROL_DAEMON_SCM_STARTUP_EVENT
+                       else _CONTROL_DAEMON_IDENTITY_FIELDS)
+    if set(payload) != expected_fields:
         raise ValueError("control daemon identity fields do not match the fixed schema")
     row = dict(payload)
     if row.get("schema") != _CONTROL_DAEMON_IDENTITY_SCHEMA:
         raise ValueError("control daemon identity schema is unsupported")
-    if row.get("event") not in {
-            "DAEMON_READY", "DAEMON_SERVE_RETURNED", "DAEMON_SERVE_FAILED"}:
+    if row.get("event") not in _CONTROL_DAEMON_IDENTITY_EVENTS:
         raise ValueError("control daemon identity event is unsupported")
     timestamp = row.get("observed_at_utc")
     if (not isinstance(timestamp, str) or len(timestamp) != 24
@@ -214,7 +295,7 @@ def _write_control_daemon_identity(home: Path, payload: Mapping[str, Any]) -> di
                 or any(row.get(key) is not None for key in ("exception_type", "errno", "winerror"))
                 or row.get("error_category") != "DAEMON_SERVE_LOOP_RETURNED"):
             raise ValueError("serve-returned identity cannot claim process exit")
-    else:
+    elif row["event"] == "DAEMON_SERVE_FAILED":
         if row.get("exit_code") is not None:
             raise ValueError("serve-failed identity cannot claim process exit")
         exception_type = row.get("exception_type")
@@ -226,9 +307,139 @@ def _write_control_daemon_identity(home: Path, payload: Mapping[str, Any]) -> di
                 raise ValueError(f"control daemon {key} is malformed")
         if row.get("error_category") != "DAEMON_SERVE_LOOP_RAISED":
             raise ValueError("control daemon serve-failure category is unsupported")
+    else:
+        # Only the extended SCM early-startup schema reaches this branch.
+        if row.get("exit_code") is not None:
+            raise ValueError("startup-failed identity cannot claim process exit")
+        exception_type = row.get("exception_type")
+        if (not isinstance(exception_type, str)
+                or not _CONTROL_DAEMON_SAFE_TYPE_RE.fullmatch(exception_type)):
+            raise ValueError("control daemon exception type is malformed")
+        for key in ("errno", "winerror"):
+            if row.get(key) is not None and type(row[key]) is not int:
+                raise ValueError(f"control daemon {key} is malformed")
+        if row.get("error_category") != _CONTROL_DAEMON_SCM_STARTUP_EVENT:
+            raise ValueError("control daemon startup-failure category is unsupported")
+        error_code = row.get("error_code")
+        if (error_code is not None
+                and (not isinstance(error_code, str)
+                     or not _CONTROL_DAEMON_SAFE_ERROR_CODE_RE.fullmatch(error_code))):
+            raise ValueError("control daemon error code is malformed")
+        frames = row.get("frames")
+        if not isinstance(frames, list) or len(frames) > _CONTROL_DAEMON_MAX_STARTUP_FRAMES:
+            raise ValueError("control daemon startup frames are malformed")
+        for frame in frames:
+            if (not isinstance(frame, list) or len(frame) != 3
+                    or not isinstance(frame[0], str)
+                    or not _CONTROL_DAEMON_SAFE_FRAME_FILE_RE.fullmatch(frame[0])
+                    or not isinstance(frame[1], str)
+                    or not _CONTROL_DAEMON_SAFE_TYPE_RE.fullmatch(frame[1])
+                    or type(frame[2]) is not int
+                    or not 1 <= frame[2] <= _CONTROL_DAEMON_MAX_FRAME_LINENO):
+                raise ValueError("control daemon startup frame is malformed")
     from ._process_diagnostics import write_atomic_json_snapshot
 
-    return write_atomic_json_snapshot(Path(home) / "control-daemon-identity.json", row)
+    # One shared atomic writer serves every event; only the destination name
+    # depends on the event, so no writer logic is duplicated.
+    filename = (_CONTROL_DAEMON_SCM_STARTUP_IDENTITY_FILENAME
+                if row["event"] == _CONTROL_DAEMON_SCM_STARTUP_EVENT
+                else _CONTROL_DAEMON_IDENTITY_FILENAME)
+    return write_atomic_json_snapshot(Path(home) / filename, row)
+
+
+def _sanitized_scm_startup_frames(exc: BaseException) -> list[list[Any]]:
+    """Bound the raise chain to [basename, function, lineno] triples.
+
+    Directory components, messages, arguments, source content and anything not
+    matching the fixed safe patterns stay out of the durable record.
+    """
+    frames: list[list[Any]] = []
+    traceback_object = exc.__traceback__
+    while traceback_object is not None:
+        code = traceback_object.tb_frame.f_code
+        basename = code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+        if (_CONTROL_DAEMON_SAFE_FRAME_FILE_RE.fullmatch(basename)
+                and _CONTROL_DAEMON_SAFE_TYPE_RE.fullmatch(code.co_name)
+                and type(traceback_object.tb_lineno) is int
+                and 1 <= traceback_object.tb_lineno <= _CONTROL_DAEMON_MAX_FRAME_LINENO):
+            frames.append([basename, code.co_name, traceback_object.tb_lineno])
+        traceback_object = traceback_object.tb_next
+    return frames[-_CONTROL_DAEMON_MAX_STARTUP_FRAMES:]
+
+
+def _scm_recorded_error(scm_publisher, exc: BaseException) -> BaseException:
+    """Prefer the verified publisher cause when that wrapper records a refusal.
+
+    Public publisher methods retain the real first refusal in _cause and
+    re-raise the uniform ORIGINAL_PUBLISHER_REFUSED wrapper, whose type and
+    code alone hide the actual binding failure. Only the exact native
+    PublisherError raised by this same publisher object may redirect the
+    durable record, and only to that publisher own retained exception;
+    foreign owners, non-exception causes and every other exception keep the
+    original record target. Messages and arguments are never consulted, and
+    the original raise is never replaced.
+    """
+    from ._windows_scm_publisher_native import PublisherError
+    if type(exc) is not PublisherError or getattr(exc, "owner", None) is not scm_publisher:
+        return exc
+    cause = getattr(scm_publisher, "_cause", None)
+    if cause is None or cause is exc or not isinstance(cause, BaseException):
+        return exc
+    return cause
+
+
+def _record_control_daemon_scm_startup_failure(home: Path, exc: BaseException) -> None:
+    """Build one bounded SCM early-startup failure record and persist it.
+
+    Only exception type, a bounded error code, errno, winerror and sanitized
+    frames are recorded. The caller keeps the original raise untouched.
+    """
+    exception_type = type(exc).__name__
+    if not _CONTROL_DAEMON_SAFE_TYPE_RE.fullmatch(exception_type):
+        exception_type = "UnclassifiedError"
+    errno_value = getattr(exc, "errno", None)
+    winerror_value = getattr(exc, "winerror", None)
+    error_code_value = getattr(exc, "code", None)
+    safe_error_code = (error_code_value
+                       if isinstance(error_code_value, str)
+                       and _CONTROL_DAEMON_SAFE_ERROR_CODE_RE.fullmatch(error_code_value)
+                       else None)
+    _write_control_daemon_identity(home, {
+        "schema": _CONTROL_DAEMON_IDENTITY_SCHEMA,
+        "event": _CONTROL_DAEMON_SCM_STARTUP_EVENT,
+        "observed_at_utc": _utc_millis(),
+        "pid": os.getpid(),
+        "birth": None,
+        "exit_code": None,
+        "exception_type": exception_type,
+        "errno": errno_value if type(errno_value) is int else None,
+        "winerror": winerror_value if type(winerror_value) is int else None,
+        "error_category": _CONTROL_DAEMON_SCM_STARTUP_EVENT,
+        "error_code": safe_error_code,
+        "frames": _sanitized_scm_startup_frames(exc),
+    })
+
+
+def _record_scm_startup_failure_if_safe(scm_publisher, home: Path, exc: BaseException) -> None:
+    """Record only while the original publisher still verifies the owned home.
+
+    ``scm_publisher.check()`` re-runs the publisher's own root-binding,
+    runtime-identity, native namespace-ownership, and singleton secure-handle
+    validation immediately before the write, and the record destination is
+    pinned to the publisher's bound ``_pyhome``. If that verification fails,
+    the record is skipped entirely rather than written to a destination whose
+    SCM ownership, ACLs, or reparse status can no longer be proven.
+    """
+    try:
+        scm_publisher.check()
+    except BaseException:
+        return
+    try:
+        _record_control_daemon_scm_startup_failure(
+            scm_publisher._pyhome, _scm_recorded_error(scm_publisher, exc))
+    except Exception:
+        # Diagnostics are best-effort; they never replace the original raise.
+        pass
 
 
 _WINDOWS_SESSION_START_PROBE_PS = r"""
@@ -16171,6 +16382,15 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
           project_root=None,
           windows_t037_profile=None, _scm_runtime=None, _scm_bootstrap_request=None,
           _scm_profile_source_sha256=None, _owner_observer=None):
+    """Serve the control daemon.
+
+    The SCM service path gains a bounded, credential-free early-startup
+    failure record (``DAEMON_SCM_STARTUP_FAILED``) for failures that happen
+    after the original publisher has established the owned home. Records are
+    written only while ``scm_publisher.check()`` still verifies that home's
+    ownership and secure handle; an unverified destination is never written.
+    Every existing guard, cleanup and original raise stays unchanged.
+    """
     if _scm_bootstrap_request is not None and _scm_runtime is None:
         from ._windows_t037_broker import WindowsScmError
         raise WindowsScmError("SCM_BOOTSTRAP_SERVICE_REQUIRED", "bootstrap requests require the explicit SCM entrypoint")
@@ -16191,14 +16411,14 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
     try:
         from ._state_backup import assert_no_pending_restore
         assert_no_pending_restore(home)
-    except Exception:
+    except Exception as error:
+        if _scm_runtime is not None:
+            _record_scm_startup_failure_if_safe(scm_publisher, home, error)
         if scm_publisher is not None:
             scm_publisher.abort_before_publication()
         else:
             singleton.close()
         raise
-    token = (scm_publisher.transport_secret() if scm_publisher is not None
-             else secrets.token_urlsafe(32))
     selected_provider_config = (host_provider_config if host_provider_config is not None
                                 else os.environ.get("COMSOL_MCP_HOST_PROVIDER_CONFIG"))
     selected_disk_config = (disk_resource_config if disk_resource_config is not None
@@ -16220,6 +16440,8 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
         daemon_options["project_root"] = project_root
     scm_profile = None
     try:
+        token = (scm_publisher.transport_secret() if scm_publisher is not None
+                 else secrets.token_urlsafe(32))
         if _scm_runtime is not None and selected_t037_profile is not None:
             from ._windows_t037 import WindowsT037ProfileV2, load_trusted_profile
             from ._managed_backend import _environment_host_permission_ceiling
@@ -16253,7 +16475,9 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
                             "COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request")
                 daemon_options["host_permission_ceiling"] = ceiling
         daemon = ControlDaemon(home, **daemon_options)
-    except Exception:
+    except Exception as error:
+        if _scm_runtime is not None:
+            _record_scm_startup_failure_if_safe(scm_publisher, home, error)
         if scm_publisher is not None:
             scm_publisher.abort_before_publication()
         else:
@@ -16270,11 +16494,17 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
         if _owner_observer is not None:
             _owner_observer(daemon)
         return _serve_control_listener(home, daemon, token, _scm_runtime,
-                                       _scm_bootstrap_request, _scm_profile_source_sha256, scm_publisher)
+                                       _scm_bootstrap_request, _scm_profile_source_sha256,
+                                       scm_publisher)
     except Exception as error:
         from ._control_privacy import ControlPrivacyError, retain_operation
         if _scm_runtime is None and isinstance(error, ControlPrivacyError):
             retain_operation(error, daemon, singleton, home)
+        if (_scm_runtime is not None
+                and not getattr(daemon, "_control_serve_loop_reporting_owned", False)):
+            # Pre-loop failure: the serve-loop observation has not taken over,
+            # so this is the only writer for this raise.
+            _record_scm_startup_failure_if_safe(scm_publisher, home, error)
         raise
     finally:
         # Existing close drains accepted execution lanes and preserves UNKNOWN
@@ -16387,6 +16617,9 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
         monitor_done = threading.Event()
         bootstrap_failure = []
         try:
+            # From this point the existing serve-loop observation owns
+            # failure reporting, so no startup record is added afterwards.
+            daemon._control_serve_loop_reporting_owned = True
             if _scm_runtime is not None:
                 # SCM readiness follows actual daemon and endpoint initialization.
                 # This does not attest child isolation or native policy readiness.

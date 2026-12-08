@@ -25,6 +25,7 @@ from ._desktop_win32_identity import observe_process_birth_and_session
 
 _HWND = re.compile(r"^HWND:([0-9a-fA-F]{1,16})$")
 _BMP_HEADER_SIZE = 54
+_PW_RENDERFULLCONTENT = 2
 _MAX_DIMENSION = 8192
 _MAX_PIXELS = 12_000_000
 _MAX_BYTES = 64 * 1024 * 1024
@@ -489,8 +490,14 @@ def _draw_target_window(hwnd: int, width: int, height: int) -> bytes:
         previous = gdi32.SelectObject(memory_dc, dib)
         if not previous or int(previous) == -1:
             raise WindowCaptureError("CAPTURE_NATIVE_API_FAILED", "SelectObject failed")
-        if not user32.PrintWindow(wintypes.HWND(hwnd), memory_dc, 0):
-            raise WindowCaptureError("CAPTURE_NATIVE_API_FAILED", "PrintWindow returned failure")
+        # Request full-content rendering first. Retry the classic flag-0 path
+        # only when PrintWindow reports failure; an exception is not a clean
+        # failure and must not trigger the fallback. Success does not imply
+        # that the returned pixels are nonblank.
+        window_handle = wintypes.HWND(hwnd)
+        if not user32.PrintWindow(window_handle, memory_dc, _PW_RENDERFULLCONTENT):
+            if not user32.PrintWindow(window_handle, memory_dc, 0):
+                raise WindowCaptureError("CAPTURE_NATIVE_API_FAILED", "PrintWindow returned failure for both PW_RENDERFULLCONTENT and the classic flag-0 path")
         return ctypes.string_at(bits.value, width * height * 4)
     finally:
         if memory_dc and previous:

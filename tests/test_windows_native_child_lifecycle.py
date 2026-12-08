@@ -232,7 +232,10 @@ def test_full_worker_late_exit_never_retries_possibly_effective_close_or_retirem
 
 
 def server_case(monkeypatch, tmp_path, *, controller=False):
-    factory,_worker,processes,model=worker_case(monkeypatch,tmp_path/'sdk',controller=controller)
+    # The production host-scoped gates require the canonical, symlink-free
+    # form of this fixture root; callers may pass an unresolved macOS temp
+    # path whose /var component is a symlink.
+    factory,_worker,processes,model=worker_case(monkeypatch,tmp_path.resolve()/'sdk',controller=controller)
     api=factory._api;state=api._software_sdk
     observations=dict(listener_remains=False,wrong_start_birth=False)
     def listeners(port):
@@ -361,7 +364,7 @@ def test_full_server_start_stop_owns_same_resumed_original_and_closes_only_after
 
 
 @pytest.mark.parametrize('fault',['terminate_exception','wait_timeout','poll_error','process_close_false'])
-def test_full_server_stop_unknown_never_loses_original_or_repeats_native_effect(monkeypatch,tmp_path,fault):
+def test_full_server_stop_unknown_never_loses_original_or_repeats_native_effect(monkeypatch,tmp_path,fault,request):
     factory,api,model,processes,launcher,runtime,control=server_case(monkeypatch,tmp_path)
     active={'failure':False};attempts=[];poll,close=api.poll_process,api.k.CloseHandle
     if fault=='terminate_exception':
@@ -381,6 +384,7 @@ def test_full_server_stop_unknown_never_loses_original_or_repeats_native_effect(
             return close(h)
         api.k.CloseHandle=failed_close
     handle=launcher.start(runtime,'project','session');child,=processes;active['failure']=True
+    request.addfinalizer(handle.log_handle.close)
     with pytest.raises(server.OwnedServerError) as error:launcher.stop(handle,timeout_s=0.001)
     assert error.value.uncertain and error.value.handle is handle
     assert not handle.retired and not child._closed and child._owner is handle
@@ -410,7 +414,7 @@ def test_server_listener_absence_unknown_does_not_release_or_repeat_termination(
     record(tmp_path,child,api,consumer='server',listener_unknown_held_until_absent=True)
 
 
-def test_server_post_resume_unknown_handoff_cannot_enter_suspended_recovery_or_normal_stop(monkeypatch,tmp_path):
+def test_server_post_resume_unknown_handoff_cannot_enter_suspended_recovery_or_normal_stop(monkeypatch,tmp_path,request):
     factory,api,model,processes,launcher,runtime,control=server_case(monkeypatch,tmp_path)
     close=api.k.CloseHandle;attempts=[]
     def thread_close_unknown(h):
@@ -419,6 +423,7 @@ def test_server_post_resume_unknown_handoff_cannot_enter_suspended_recovery_or_n
     api.k.CloseHandle=thread_close_unknown
     with pytest.raises(server.OwnedServerError) as error:launcher.start(runtime,'project','session')
     handle=error.value.handle;child=handle.process
+    request.addfinalizer(handle.log_handle.close)
     assert child._owner is handle and handle.suspended_launch_recovery is child
     assert not child.never_resumed and not child._returned and child._thread_entry.state=='UNKNOWN'
     before=list(api._software_handle_events)
@@ -455,7 +460,7 @@ def test_full_public_controller_normal_resumed_server_stop_keeps_original_owner_
 
 @pytest.mark.parametrize('role',['worker','server'])
 @pytest.mark.parametrize('written_output',[False,True])
-def test_full_consumer_create_exception_retains_exact_original_slot_without_cleanup_adoption_or_restart(monkeypatch,tmp_path,role,written_output):
+def test_full_consumer_create_exception_retains_exact_original_slot_without_cleanup_adoption_or_restart(monkeypatch,tmp_path,role,written_output,request):
     if role=='worker':
         factory,worker,processes,model=worker_case(monkeypatch,tmp_path)
         api=factory._api
@@ -474,6 +479,7 @@ def test_full_consumer_create_exception_retains_exact_original_slot_without_clea
     else:
         with pytest.raises(server.OwnedServerError) as error:launcher.start(runtime,'project','session')
         holder=error.value.handle;child=holder.process
+        request.addfinalizer(holder.log_handle.close)
         assert holder.suspended_launch_recovery is child
         actions=(lambda:launcher.stop(holder),)
     assert child._process_info is slots[0] and len(slots)==1 and not child._creation_confirmed

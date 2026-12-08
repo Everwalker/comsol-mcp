@@ -30,7 +30,7 @@ class File:
 
 class Model:
     def __init__(self,home):
-        self.home=home;self.files={};self.next_file=500;self.active=[];self.events=[]
+        self.home=home;self.files={};self.next_file=500;self.active=[];self.events=[];self.sd_texts=[]
         self.state=2;self.fault=None;self.reader_use=1;self.reader=USER;self.on_create=None
         for path in ['C:\\',r'C:\ProgramData',r'C:\ProgramData\ComsolMCP_Test',HOME]:
             f=self.add(path,directory=True)
@@ -77,9 +77,14 @@ class SDK(ReaderSDK):
             self.model.lock=self.model.add(path,reader=None)
         status=C.cast(io,C.POINTER(n.p._IoStatusBlock)).contents
         if create:
+            if self.model.fault=='lock-race' and path==ntpath.join(HOME,'control.lock'):
+                rival=self.model.add(path,reader=None)
+                rival.sd=descriptor(directory=False,reader=None,control=0x8004)
+                self.model.lock=rival
             if path in self.model.files:status.Status=C.c_int32(0xC0000035).value;return status.Status
             f=self.model.add(path,reader=self.model.reader);f.sd=self.created_sd;f.label=mic()
-            self.model.events.append('create')
+            if path==ntpath.join(HOME,'control.lock'):self.model.lock=f;self.model.events.append('lock-create')
+            else:self.model.events.append('create')
             if self.model.on_create:self.model.on_create(f)
         elif path not in self.model.files or self.model.files[path].deleted:
             status.Status=n.NOT_FOUND;status.Information=0;return n.NOT_FOUND
@@ -138,10 +143,12 @@ class SDK(ReaderSDK):
         C.cast(count,C.POINTER(n.D))[0]=4;C.cast(dcount,C.POINTER(n.D))[0]=5
         C.cast(use,C.POINTER(n.D))[0]=self.model.reader_use;return 1
     def convert(self,text,revision,out,size):
-        expected='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+SERVICE+')'
-        if self.model.reader:expected+='(A;;0x120089;;;'+self.model.reader+')'
-        assert text==expected+'S:(ML;;NW;;;ME)' and revision==1
-        self.created_sd=descriptor(directory=False,reader=self.model.reader)
+        base='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+SERVICE+')'
+        reader='(A;;0x120089;;;'+self.model.reader+')' if self.model.reader else ''
+        stage,lock=base+reader+'S:(ML;;NW;;;ME)',base+'S:(ML;;NW;;;ME)'
+        assert text in (stage,lock) and revision==1
+        self.model.sd_texts.append(text)
+        self.created_sd=descriptor(directory=False,reader=(self.model.reader if text==stage else None))
         C.cast(out,C.POINTER(n.H))[0]=self.alloc(self.created_sd)
         C.cast(size,C.POINTER(n.D))[0]=len(self.created_sd);return 1
     def set_information(self,h,io,buffer,size,kind):
@@ -176,6 +183,11 @@ class SDK(ReaderSDK):
     def borrow(self,fd):
         if fd not in self.borrowed:
             path=ntpath.join(HOME,'control.lock')
+            if path in self.model.files and self.model.fault=='lock-substitute-open':
+                self.model.lock=self.model.add(path,reader=None)
+            if path in self.model.files and self.model.fault=='lock-sd-drift':
+                self.model.lock=self.model.files[path]
+                self.model.lock.sd=descriptor(directory=False,reader=None,mask=0x120089)
             if path not in self.model.files:
                 assert self.model.home.joinpath('control.lock').is_file()
                 self.model.lock=self.model.add(path,reader=None)
@@ -402,7 +414,120 @@ def test_home_reader_must_resolve_to_actual_sid_type_user_before_lock(original_c
     def main(runtime):
         with pytest.raises(n.PublisherError):s.prepare(runtime,daemon=False)
         assert not s.home.joinpath('control.lock').exists()
-        assert not s.model.events.count('create') and not n._OWNERS
+        assert not s.model.events.count('create') and 'lock-create' not in s.model.events and not n._OWNERS
+    s.run(main)
+
+
+LOCK_TEXT='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+SERVICE+')S:(ML;;NW;;;ME)'
+
+@pytest.mark.parametrize('reader',[None,USER])
+def test_control_lock_created_once_with_exact_protected_lock_only_sd(original_chain,reader):
+    s=original_chain;s.model.reader=reader
+    s.model.files[HOME].sd=descriptor(directory=True,reader=reader)
+    def main(runtime):
+        owner=s.prepare(runtime)
+        assert [e for e in s.model.events if e in ('create','lock-create')]==['lock-create']
+        assert s.model.sd_texts==[LOCK_TEXT]
+        assert USER not in LOCK_TEXT and not any(row[3]==USER for row in n.e.b.decode_sd(s.model.lock.sd)['aces'])
+        sd=n.e.b.decode_sd(s.model.lock.sd)
+        assert (sd['owner'],sd['group'],bool(sd['control']&0x1000))==(n.e.SY,n.e.SY,True)
+        assert sd['aces']==((0,0,0x1F01FF,n.e.SY),(0,0,0x1F01FF,n.e.BA),(0,0,0x1301BF,SERVICE))
+        assert n.label(s.model.lock.label)==8192
+        assert owner._namespace._lock_pinned is None and s.home.joinpath('control.lock').is_file()
+        server=owner.listener(object)
+        owner.abort_before_publication()
+    s.run(main)
+    assert not pub._ROOTS and not n._OWNERS
+
+
+def test_existing_validated_lock_is_reused_without_new_create(original_chain):
+    s=original_chain
+    (s.home/'control.lock').write_text('0')
+    f=s.model.add(ntpath.join(HOME,'control.lock'),reader=None);f.data=b'0';s.model.lock=f
+    def main(runtime):
+        owner=s.prepare(runtime)
+        assert s.model.lock is f and 'lock-create' not in s.model.events and s.model.sd_texts==[]
+        assert owner._namespace._lock_pinned is None
+        server=owner.listener(object)
+        owner.abort_before_publication()
+    s.run(main)
+
+
+def test_existing_inherited_unprotected_lock_refused_and_never_repaired(original_chain):
+    s=original_chain
+    (s.home/'control.lock').write_text('0')
+    f=s.model.add(ntpath.join(HOME,'control.lock'),reader=None)
+    f.sd=descriptor(directory=False,reader=None,control=0x8004)
+    snapshot=f.sd;s.model.lock=f
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        owner=error.value.owner
+        assert owner._cause is not None and owner._cause.code=='HOME_TEMPLATE'
+        assert f.sd==snapshot and not f.deleted and (s.home/'control.lock').is_file()
+        assert 'lock-create' not in s.model.events and s.model.sd_texts==[] and not s.sdk.borrowed
+    s.run(main)
+    assert not n._OWNERS and not pub._ROOTS
+
+
+def test_lock_creation_race_collides_closed_without_adopting_rival(original_chain):
+    s=original_chain;s.model.fault='lock-race'
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        owner=error.value.owner
+        assert owner._cause.code=='ACQUISITION_REFUSED'
+        rival=s.model.lock
+        assert 'lock-create' not in s.model.events and not rival.deleted
+        assert rival.sd==descriptor(directory=False,reader=None,control=0x8004)
+        assert not s.sdk.borrowed and not (s.home/'control.lock').exists()
+        assert pub._ROOTS[id(owner)] is owner
+    s.run(main)
+
+
+def test_created_lock_substituted_before_borrow_never_becomes_singleton(original_chain):
+    s=original_chain
+    def swap(f):
+        if f.path!=ntpath.join(HOME,'control.lock'):return
+        s.model.lock=s.model.add(f.path,reader=None)
+    s.model.on_create=swap
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        owner=error.value.owner
+        assert owner._cause.code=='SINGLETON_IDENTITY'
+        assert owner._namespace._lock_pinned is not None and owner._held_unknown
+        assert not s.model.events.count('rename') and pub._ROOTS[id(owner)] is owner
+    s.run(main)
+
+
+def test_existing_lock_substituted_after_validation_is_refused(original_chain):
+    s=original_chain;s.model.fault='lock-substitute-open'
+    (s.home/'control.lock').write_text('0')
+    f=s.model.add(ntpath.join(HOME,'control.lock'),reader=None);s.model.lock=f
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        owner=error.value.owner
+        assert owner._cause.code=='SINGLETON_IDENTITY'
+        assert s.model.lock is not f and not f.deleted and pub._ROOTS[id(owner)] is owner
+    s.run(main)
+
+
+def test_lock_sd_drift_between_creation_and_borrow_is_refused(original_chain):
+    s=original_chain;s.model.fault='lock-sd-drift'
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        assert error.value.owner._cause.code=='SINGLETON_IDENTITY_DRIFT'
+        assert not s.model.events.count('rename')
+    s.run(main)
+
+
+def test_unknown_lock_create_return_retains_original_without_singleton(original_chain):
+    s=original_chain;s.model.fault='create-lost'
+    def main(runtime):
+        with pytest.raises(n.PublisherError) as error:s.prepare(runtime,daemon=False)
+        owner=error.value.owner
+        assert owner._namespace.owner.opaque and owner._lock is not None
+        assert not s.sdk.borrowed and not (s.home/'control.lock').exists()
+        assert s.model.lock.sd==descriptor(directory=False,reader=None)
+        assert pub._ROOTS[id(owner)] is owner
     s.run(main)
 
 
@@ -425,6 +550,7 @@ def test_original_effect_unknown_preserves_graph_and_never_replays(original_chai
 def test_stage_identity_sd_mic_or_volume_invalid_never_renames(original_chain,drift):
     s=original_chain
     def mutate(f):
+        if f.path==ntpath.join(HOME,'control.lock'):return
         if drift=='reparse':f.reparse=True
         elif drift=='links':f.links=2
         elif drift=='volume':f.volume=8

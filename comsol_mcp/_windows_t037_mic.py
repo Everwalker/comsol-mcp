@@ -169,6 +169,9 @@ def _borrow(binding):
 
 class _FileInfo(C.Structure):
     _pack_ = 4
+    # GetFileInformationByHandle uses the MSVC pack(4) ABI; name that layout
+    # explicitly because Python 3.14 deprecates the implicit _pack_ default.
+    _layout_ = 'ms'
     _fields_ = [('attributes', C.c_uint32), ('creation', C.c_uint64), ('access', C.c_uint64),
                 ('write', C.c_uint64), ('volume', C.c_uint32), ('size_high', C.c_uint32),
                 ('size_low', C.c_uint32), ('links', C.c_uint32), ('id_high', C.c_uint32), ('id_low', C.c_uint32)]

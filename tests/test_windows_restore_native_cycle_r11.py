@@ -1,4 +1,5 @@
 """Executable regression for the R11 task-owned private WAL snapshot path."""
+import contextlib
 import tempfile
 import sqlite3
 from pathlib import Path
@@ -40,7 +41,10 @@ class PrivateWalSnapshotCaseTests(unittest.TestCase):
                 self.assertFalse(Path(result["private_copy_root"]).exists())
                 self.assertEqual(result["snapshot"]["integrity_check"], "ok")
                 self.assertIs(result["snapshot"]["standalone_sidecar_cleanup"]["WAL_absent"], True)
-                with sqlite3.connect(out / "snapshot.sqlite3") as snapshot:
+                # 'with sqlite3.connect(...)' commits but does not close; an
+                # unclosed connection later raises ResourceWarning in an
+                # unrelated test under -W error.
+                with contextlib.closing(sqlite3.connect(out / "snapshot.sqlite3")) as snapshot:
                     self.assertEqual(snapshot.execute("SELECT value FROM task_wal_probe").fetchone(), (73,))
             finally:
                 writer.close()

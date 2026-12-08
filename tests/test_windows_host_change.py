@@ -101,7 +101,9 @@ def _write_provider(directory: Path, profile, grants) -> HostScopedProvider:
     path.write_text(json.dumps({"schema": CONFIG_SCHEMA, "destinations": [], "grants": grants},
                                sort_keys=True, separators=(",", ":")), encoding="utf-8")
     os.chmod(path, 0o600)
-    return HostScopedProvider.load(path)
+    # HostScopedProvider.load demands the canonical, symlink-free path it revalidates;
+    # macOS temp roots can arrive in the unresolved /var form, so normalize here.
+    return HostScopedProvider.load(path.resolve())
 
 
 def _plan(profile, *, kind="wfp_filter", operation="CREATE"):

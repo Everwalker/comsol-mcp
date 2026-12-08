@@ -23,6 +23,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 import zipfile
 
 SCHEMA = "comsol-mcp.windows-initial-host-bootstrap/1"
@@ -68,6 +69,22 @@ _lock = threading.RLock()
 DWORD = C.c_uint32
 BOOL = C.c_int32
 HANDLE = C.c_void_p
+
+# Live W25 evidence (instrumented_fixed_lifecycle.json): SCM name removal completes
+# asynchronously after DeleteService and can remain openable briefly after the last
+# original handle close.  The one-shot restore therefore observes this bounded
+# window instead of trusting a single post-delete lookup.  Wait/clock hooks are
+# module-private so tests replace the passage of time without touching the guards.
+SERVICE_DELETE_OBSERVATION_LIMIT_S = 10.0
+SERVICE_DELETE_POLL_INTERVAL_S = 0.25
+
+
+def _service_delete_clock():
+    return time.monotonic()
+
+
+def _service_delete_wait(seconds):
+    time.sleep(seconds)
 
 
 class BootstrapError(RuntimeError):
@@ -1491,8 +1508,8 @@ class Bootstrap:
             fail("PREFIX_UNOWNED", "created or replaced prefix has no original acquired HANDLE")
         if self.service is not None:
             actual = self.backend.service_image(self.service)
-            if (actual != self.service_image or actual["state"] != 1 or actual["pid"] != 0
-                    or actual.get("dependents")):
+            if (service_image_pinned_drift(actual, self.service_image)
+                    or actual["state"] != 1 or actual["pid"] != 0 or actual.get("dependents")):
                 fail("SERVICE_DRIFT", "original service config/raw SD/status differs or is live")
             self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
         elif not self.backend.service_absent(self.manager, self.intent.service_name):
@@ -1507,6 +1524,36 @@ class Bootstrap:
             if (node.image.directory
                     and self.backend.names(node.path) != children.get(node.path, set())):
                 fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
+
+    def _await_service_delete(self):
+        # Observe the asynchronous SCM name removal after the original DeleteService
+        # and original close already completed.  The destructive SCM act ran exactly
+        # once through the original retained CreateService handle; this loop issues
+        # no further mutation and every fresh lookup is a query-plus-close witness
+        # held by the original owner, so a name-matching object is never adopted as
+        # an operation target and the tree walk stays unreachable while the name
+        # exists.  Each poll that still finds the name requires an exact match of
+        # the pinned image on the queried surface (static config, config2 extras,
+        # raw SD, non-counter status members, stopped state/pid, no dependents):
+        # any observed mismatch or unexpected SDK error fails closed immediately.
+        # A same-name replacement constructed byte-identically across that queried
+        # surface is indistinguishable through these APIs (no creation-time or
+        # instance nonce exists in them), so it can only extend the bounded window;
+        # it cannot grant authority or release the tree early.  Proceeding requires
+        # ERROR_SERVICE_DOES_NOT_EXIST (1060) on the fresh lookup; an unresolved
+        # window fails closed with the tree retained.
+        deadline = _service_delete_clock() + SERVICE_DELETE_OBSERVATION_LIMIT_S
+        while True:
+            try:
+                self.backend.compare_service_name(self.manager, self.intent.service_name, self.service_image)
+            except KnownSdkFailure as exc:
+                if exc.function == "OpenServiceW" and exc.winerror == 1060:
+                    return  # ERROR_SERVICE_DOES_NOT_EXIST: removal observed inside the window
+                raise
+            if _service_delete_clock() >= deadline:
+                fail("SERVICE_DELETE_PENDING",
+                     "marked service outlasted the bounded delete-observation window; retain tree")
+            _service_delete_wait(SERVICE_DELETE_POLL_INTERVAL_S)
 
     def restore(self):
         acknowledged_phase = self._acknowledged_pin_close()
@@ -1545,8 +1592,7 @@ class Bootstrap:
             if self.service is not None:
                 self.backend.delete_service(self.service)
                 self.service.close()
-                if not self.backend.service_absent(self.manager, self.intent.service_name):
-                    fail("SERVICE_DELETE_PENDING", "marked service is not confirmed absent; retain tree")
+                self._await_service_delete()
             removed = set()
             # parent path -> {child path: child basename}; a directory check then costs
             # only its own children, where it used to rescan every owned node.
@@ -1786,6 +1832,44 @@ def _bounded_string(buffer, used, pointer, *, multi=False):
             break
         cursor = end + 2
     fail("SDK_POINTER", "unterminated bounded SCM string/multi-string")
+
+
+RUNTIME_STATUS_COUNTERS = ("win32_exit", "service_exit", "checkpoint", "wait_hint")
+
+
+def _service_status_drift(actual, expected):
+    # The status tuple must be exactly the nine DWORD members of _ServiceStatus;
+    # a differently shaped, non-tuple or non-DWORD status is malformed drift
+    # (fail closed).  Of the members only the runtime exit/checkpoint/wait-hint
+    # counters may change; service type, state, controls, pid and flags match exactly.
+    names = tuple(name for name, _ in _ServiceStatus._fields_)
+    if (type(actual) is not tuple or type(expected) is not tuple
+            or len(actual) != len(names) or len(expected) != len(names)):
+        return True
+    for name, a, e in zip(names, actual, expected):
+        if type(a) is not int or not 0 <= a <= 0xFFFFFFFF:
+            return True
+        if type(e) is not int or not 0 <= e <= 0xFFFFFFFF:
+            return True
+        if name not in RUNTIME_STATUS_COUNTERS and a != e:
+            return True
+    return False
+
+
+def service_image_pinned_drift(actual, expected):
+    # Names of service-image fields differing beyond the allowed variance.  Only
+    # the QueryServiceStatusEx runtime exit/checkpoint/wait-hint counters inside
+    # the status tuple may vary between queries of a stopped owned service; every
+    # static config field, raw security descriptor, account/SID binding, the
+    # top-level state/pid, the dependents tuple and every other status member
+    # must match exactly.  A differing key set, a missing status or a malformed
+    # status tuple is itself drift.
+    if set(actual) != set(expected):
+        return sorted(set(actual) ^ set(expected))
+    drift = [k for k in expected if k != "status" and actual[k] != expected[k]]
+    if "status" not in actual or _service_status_drift(actual["status"], expected["status"]):
+        drift.append("status")
+    return sorted(drift)
 
 
 class _Windows:
@@ -2194,8 +2278,10 @@ class _Windows:
     def compare_service_name(self, manager, name, expected):
         fresh = self.owner.acquire("OpenServiceW", (manager.arg(), name, 0x2000D),
                                    "CloseServiceHandle", manager)
-        if self.service_image(fresh) != expected:
-            fail("SERVICE_DRIFT", "fresh SCM lookup differs from original retained CreateService object")
+        actual = self.service_image(fresh)
+        if (service_image_pinned_drift(actual, expected) or actual.get("state") != 1
+                or actual.get("pid") != 0 or actual.get("dependents")):
+            fail("SERVICE_DRIFT", "fresh SCM lookup differs from or is live against the original retained CreateService object")
         fresh.close()
 
     def configure(self, handle, field, value):

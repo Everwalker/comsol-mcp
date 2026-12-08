@@ -7,6 +7,7 @@ original child process naturally terminates. Parent never sends a signal.
 """
 from __future__ import annotations
 import argparse,ctypes as C,gc,hashlib,json,os,platform,re,sqlite3,subprocess,sys,time,weakref
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,7 +131,7 @@ def _private_wal_snapshot_case(source,out,b):
         assert owned_source.is_file()
         snapshot_path=out/'snapshot.sqlite3'
         snapshot=b._online_snapshot_database(owned_source,snapshot_path)
-        with sqlite3.connect(snapshot_path) as read:
+        with closing(sqlite3.connect(snapshot_path)) as read:
             assert read.execute('SELECT value FROM task_wal_probe').fetchone()==(73,)
     finally:
         private.close()

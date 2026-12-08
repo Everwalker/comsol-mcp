@@ -23,6 +23,27 @@ from comsol_mcp._windows_model_publish import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _close_operation_stores_created_by_the_test(monkeypatch):
+    """Close every OperationStore created during a test; _setup() opens one and
+    a failing assertion would otherwise leak its sqlite connection, which
+    surfaces as an unraisable ResourceWarning blamed on an unrelated test
+    under -W error.  Closing an already-closed store is a no-op."""
+    created = []
+    real_init = OperationStore.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(OperationStore, "__init__", tracking_init)
+    try:
+        yield
+    finally:
+        while created:
+            created.pop().close()
+
+
 class _Handle:
     def __init__(self, path: Path):
         self.path = path

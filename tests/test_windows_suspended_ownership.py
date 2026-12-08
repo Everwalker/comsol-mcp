@@ -6,6 +6,30 @@ import pytest
 from comsol_mcp import _windows_t037 as win
 from comsol_mcp._windows_t037_native import DWORD,BOOL,HANDLE,WORD,BYTE
 from tests.test_windows_child_acl import _observer
+from comsol_mcp._operation_store import OperationStore
+
+
+@pytest.fixture(autouse=True)
+def _close_operation_stores_created_by_the_test(monkeypatch):
+    """Close every OperationStore created during a test, including one left
+    behind when a rejected daemon constructor raises after opening its store.
+    An unclosed sqlite connection otherwise surfaces as an unraisable
+    ResourceWarning blamed on whichever unrelated test runs when GC collects
+    it, corrupting the whole suite under -W error.  Closing an
+    already-closed store is a no-op."""
+    created = []
+    real_init = OperationStore.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(OperationStore, "__init__", tracking_init)
+    try:
+        yield
+    finally:
+        while created:
+            created.pop().close()
 
 
 def _launch_api(monkeypatch,*,cleanup_fail=False,acl_fail=False,profile_override=None,acl_descriptor=None):
@@ -275,7 +299,6 @@ def test_actual_daemon_server_start_unknown_and_authorized_stop_keep_store_and_l
         assert key not in daemon._session_server_handles and handle.process._closed
     finally:daemon.close()
 
-
 def test_actual_daemon_worker_before_connect_dispatch_retains_unknown_owner_and_store(monkeypatch,tmp_path):
     from tests.test_session_server_control import _make_daemon
     from comsol_mcp._java_worker import PersistentJavaWorker
@@ -317,6 +340,13 @@ def test_actual_daemon_worker_before_connect_dispatch_retains_unknown_owner_and_
         assert terminal['success'] and terminal['data']['client_state']=='RETIRED',terminal
         assert key not in daemon._session_worker_handles and worker._process is None
     finally:daemon.close()
+    # The failed session.connect above registered a per-session
+    # ManagedBackend; ControlDaemon.close() closes the default backend but
+    # not session backends, so their docs-index sqlite connection would
+    # otherwise leak into an unrelated test as an unraisable ResourceWarning.
+    # Test-side compensation until the daemon-close gap gets a root fix.
+    for session_backend in daemon._session_backends.values():
+        session_backend.close()
 
 
 def test_native_wait_timeout_and_birth_unknown_keep_original_handle_and_cannot_close_job(monkeypatch):

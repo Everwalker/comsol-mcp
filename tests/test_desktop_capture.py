@@ -175,3 +175,94 @@ def test_scratch_root_must_be_an_existing_real_directory(tmp_path):
         capture._validated_scratch_root(link)
     with pytest.raises(capture.WindowCaptureError, match="existing, readable directory"):
         capture._validated_scratch_root(tmp_path / "missing")
+
+
+def _install_fake_window_apis(monkeypatch, print_script):
+    """Script user32/gdi32 so _draw_target_window runs offline on any host.
+
+    print_script yields one outcome per PrintWindow call: 1 renders a
+    recognizable pixel pattern and returns TRUE, 0 returns a clean FALSE,
+    and an exception instance makes the native call itself raise.
+    """
+    import ctypes
+
+    width, height = 2, 2
+    pixel_buffer = ctypes.create_string_buffer(width * height * 4)
+    log = {"print_flags": [], "cleanup": []}
+
+    def print_window(hwnd, dc, flag):
+        log["print_flags"].append(flag)
+        outcome = print_script[len(log["print_flags"]) - 1]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome:
+            pixel_buffer.raw = b"\xAB" * (width * height * 4)
+        return int(outcome)
+
+    def create_dib_section(hdc, info, usage, bits_byref, section, creation):
+        ctypes.cast(bits_byref, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(pixel_buffer)
+        return 33
+
+    user32 = SimpleNamespace(
+        GetDC=lambda hwnd: 11,
+        ReleaseDC=lambda hwnd, dc: (log["cleanup"].append("ReleaseDC"), 1)[1],
+        PrintWindow=print_window,
+    )
+    gdi32 = SimpleNamespace(
+        CreateCompatibleDC=lambda hdc: 22,
+        DeleteDC=lambda hdc: (log["cleanup"].append("DeleteDC"), 1)[1],
+        CreateDIBSection=create_dib_section,
+        SelectObject=lambda hdc, obj: (log["cleanup"].append("SelectObject"), 44)[1],
+        DeleteObject=lambda obj: (log["cleanup"].append("DeleteObject"), 1)[1],
+    )
+
+    def windll(name, *args, **kwargs):
+        if name == "user32":
+            return user32
+        if name == "gdi32":
+            return gdi32
+        raise AssertionError(f"unexpected DLL requested: {name}")
+
+    monkeypatch.setattr(ctypes, "WinDLL", windll, raising=False)
+    return log
+
+
+def _assert_gdi_resources_released(log):
+    assert log["cleanup"].count("ReleaseDC") == 1
+    assert log["cleanup"].count("DeleteDC") == 1
+    assert log["cleanup"].count("DeleteObject") == 1
+    assert log["cleanup"].count("SelectObject") == 2
+
+
+def test_print_window_prefers_renderfullcontent_and_skips_fallback(monkeypatch):
+    log = _install_fake_window_apis(monkeypatch, [1])
+    data = capture._draw_target_window(0x1A2B, 2, 2)
+    assert log["print_flags"] == [capture._PW_RENDERFULLCONTENT]
+    assert data == b"\xAB" * 16
+    _assert_gdi_resources_released(log)
+
+
+def test_print_window_falls_back_to_classic_flag_after_clean_failure(monkeypatch):
+    log = _install_fake_window_apis(monkeypatch, [0, 1])
+    data = capture._draw_target_window(0x1A2B, 2, 2)
+    assert log["print_flags"] == [capture._PW_RENDERFULLCONTENT, 0]
+    assert data == b"\xAB" * 16
+    _assert_gdi_resources_released(log)
+
+
+def test_print_window_fails_closed_when_both_flags_fail(monkeypatch):
+    log = _install_fake_window_apis(monkeypatch, [0, 0])
+    with pytest.raises(capture.WindowCaptureError) as exc:
+        capture._draw_target_window(0x1A2B, 2, 2)
+    assert exc.value.code == "CAPTURE_NATIVE_API_FAILED"
+    assert "both PW_RENDERFULLCONTENT and the classic flag-0 path" in str(exc.value)
+    assert log["print_flags"] == [capture._PW_RENDERFULLCONTENT, 0]
+    _assert_gdi_resources_released(log)
+
+
+def test_printwindow_exception_is_not_a_clean_failure_and_skips_fallback(monkeypatch):
+    log = _install_fake_window_apis(monkeypatch, [OSError("simulated native crash")])
+    with pytest.raises(OSError, match="simulated native crash"):
+        capture._draw_target_window(0x1A2B, 2, 2)
+    assert log["print_flags"] == [capture._PW_RENDERFULLCONTENT]
+    _assert_gdi_resources_released(log)

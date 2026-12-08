@@ -554,6 +554,26 @@ def _private_directory(value: str | os.PathLike[str], field: str) -> tuple[Path,
         os.close(fd)
 
 
+def _parent_lstat_identity(directory: Path, field: str) -> dict[str, int]:
+    """Pin a private parent directory in the Python-lstat identity domain.
+
+    This records the parent directory's Python ``lstat`` ``st_dev``/``st_ino``
+    identity. On Windows this is a different representation from the native
+    volume/file identity returned by ``_private_directory``, and the live W25
+    relay proved the two representations must never be compared numerically.
+    A value returned here is only ever compared against another lstat-domain
+    value of the same directory. The native identity, ACL chain and reparse
+    rejection of ``_private_directory`` remain an independent check.
+    """
+    info = directory.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ExecutionContractError(
+            "HOST_PROVIDER_CONFIG_INVALID",
+            f"{field} must remain a real directory in the lstat identity domain",
+        )
+    return {"device": int(info.st_dev), "inode": int(info.st_ino)}
+
+
 def _file_fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return (int(info.st_dev), int(info.st_ino), int(info.st_size),
             int(getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9))),
@@ -1141,6 +1161,7 @@ class HostScopedProvider:
 
     def __init__(self, path: Path, fd: int, config: dict[str, Any], raw_sha256: str,
                  file_fingerprint: tuple[int, int, int, int, int], parent_identity: dict[str, Any],
+                 parent_lstat_identity: dict[str, int],
                  destinations: dict[tuple[str, str], dict[str, Any]],
                  grants: list[tuple[str, str, str, str, str]],
                  config_identity: dict[str, Any]):
@@ -1150,6 +1171,7 @@ class HostScopedProvider:
         self.config_sha256 = raw_sha256
         self._file_fingerprint = file_fingerprint
         self._parent_identity = parent_identity
+        self._parent_lstat_identity = parent_lstat_identity
         self._config_identity = config_identity
         self._destinations = destinations
         self._grants = grants
@@ -1160,6 +1182,7 @@ class HostScopedProvider:
     def load(cls, value: str | os.PathLike[str]) -> "HostScopedProvider":
         path = _safe_absolute(os.fspath(value), "host provider config")
         try:
+            parent_lstat_pin = _parent_lstat_identity(path.parent, "host provider config directory")
             parent, parent_identity = _private_directory(path.parent, "host provider config directory")
             if os.name != "nt" and hasattr(os, "geteuid") and path.lstat().st_uid != os.geteuid():
                 raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "host provider config must be owned by the daemon user")
@@ -1188,9 +1211,11 @@ class HostScopedProvider:
             after = os.fstat(fd)
             named_after = path.lstat()
             _, parent_identity_after = _private_directory(path.parent, "host provider config directory")
+            parent_lstat_after = _parent_lstat_identity(path.parent, "host provider config directory")
             if (_file_fingerprint(before) != _file_fingerprint(after)
                     or (after.st_dev, after.st_ino) != (named_after.st_dev, named_after.st_ino)
                     or parent_identity_after != parent_identity
+                    or parent_lstat_after != parent_lstat_pin
                     or len(raw) != before.st_size or len(raw) > MAX_CONFIG_BYTES):
                 raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "host provider config changed while pinned read was in progress")
             security_after = _assert_opened_path_security(path, fd, after, directory=False,
@@ -1200,7 +1225,7 @@ class HostScopedProvider:
             config = _strict_json(bytes(raw))
             destinations, grants = cls._validate_config(config)
             return cls(path, fd, config, hashlib.sha256(raw).hexdigest(),
-                       _file_fingerprint(after), parent_identity, destinations, grants,
+                       _file_fingerprint(after), parent_identity, parent_lstat_pin, destinations, grants,
                        security_before["identity"])
         except BaseException:
             os.close(fd)
@@ -1273,8 +1298,9 @@ class HostScopedProvider:
                     _, parent_identity = _private_directory(self._path.parent, "host provider config directory")
                 except ExecutionContractError as exc:
                     raise ExecutionContractError("AUTHORIZATION_STATE_UNKNOWN", "host provider config directory permissions or identity changed") from exc
-                if ({"device": int(parent_info.st_dev), "inode": int(parent_info.st_ino)}
-                        != {key: self._parent_identity[key] for key in ("device", "inode")}
+                if (stat.S_ISLNK(parent_info.st_mode) or not stat.S_ISDIR(parent_info.st_mode)
+                        or {"device": int(parent_info.st_dev), "inode": int(parent_info.st_ino)}
+                        != self._parent_lstat_identity
                         or parent_identity != self._parent_identity
                         or stat.S_ISLNK(named.st_mode)
                         or (named.st_dev, named.st_ino) != (before.st_dev, before.st_ino)

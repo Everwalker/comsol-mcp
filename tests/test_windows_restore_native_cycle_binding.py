@@ -94,6 +94,7 @@ def test_actual_journal_reader_accepts_task_case_name_and_refuses_old_invalid_pr
 
 
 def test_sealed_wal_header_input_only_connected_after_exact_private_clone(tmp_path):
+    from contextlib import closing
     import sqlite3
     incoming=tmp_path/'inputs-r3';incoming.mkdir();input_db=incoming/'whole-database.sqlite3'
     creator=sqlite3.connect(input_db)
@@ -103,7 +104,9 @@ def test_sealed_wal_header_input_only_connected_after_exact_private_clone(tmp_pa
     out=tmp_path/'private-case';out.mkdir()
     binding={'inputs':{'inputs-r3/whole-database.sqlite3':{'sha256':fingerprint,'bytes':len(before)}}}
     clone=cycle.clone_whole_input(out,tmp_path,binding)
-    with sqlite3.connect(clone) as reader:assert reader.execute('SELECT value FROM witness').fetchone()==(73,)
+    # 'with sqlite3.connect(...)' commits but does not close; an unclosed
+    # connection later raises ResourceWarning in an unrelated test under -W error.
+    with closing(sqlite3.connect(clone)) as reader:assert reader.execute('SELECT value FROM witness').fetchone()==(73,)
     assert input_db.read_bytes()==before and not Path(str(input_db)+'-wal').exists() and not Path(str(input_db)+'-shm').exists()
     bad={'inputs':{'inputs-r3/whole-database.sqlite3':{'sha256':'0'*64,'bytes':len(before)}}}
     with pytest.raises(AssertionError):cycle.clone_whole_input(out,tmp_path,bad)

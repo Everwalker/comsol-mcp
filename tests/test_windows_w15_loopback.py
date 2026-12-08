@@ -37,6 +37,29 @@ FOREIGN = {"sid_string": "S-1-15-3-777", "sid_hex": "010200000000000f03000000090
 BASELINE = [dict(ADMIN), dict(SYSTEM), dict(WORLD)]
 
 
+@pytest.fixture(autouse=True)
+def _close_operation_stores_created_by_the_test(monkeypatch):
+    """Close every OperationStore created during a test, including stores left
+    behind by an early test failure or by a daemon constructor that raised.
+    An unclosed sqlite connection otherwise surfaces as an unraisable
+    ResourceWarning blamed on whichever unrelated test runs when GC collects
+    it, corrupting the whole suite under -W error.  Closing an
+    already-closed store is a no-op."""
+    created = []
+    real_init = OperationStore.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(OperationStore, "__init__", tracking_init)
+    try:
+        yield
+    finally:
+        while created:
+            created.pop().close()
+
+
 class LoopbackHost:
     """Software-only stand-in for the machine-wide exemption list."""
 

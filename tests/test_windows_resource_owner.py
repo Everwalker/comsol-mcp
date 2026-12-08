@@ -164,4 +164,11 @@ def test_actual_memory_sqlite_release_unknown_retains_terminal_capability_until_
         assert key not in owners and not process._pending_resource_release_jobs
         assert sum(isinstance(x,tuple) and x[0]=='terminate' for x in events)==count
     finally:
-        daemon.store.db.set_authorizer(None);daemon.close()
+        daemon.store.db.set_authorizer(None)
+        # daemon.close() only closes its default backend; the per-session ManagedBackend
+        # instances created by session.connect stay open and their docs-index SQLite
+        # connections are later finalized as "unclosed database" garbage by gc.collect()
+        # in this or a following test. Close every session backend this test owned.
+        for session_backend in list(daemon._session_backends.values()):
+            session_backend.close()
+        daemon.close()

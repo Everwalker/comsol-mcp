@@ -152,7 +152,18 @@ def test_worker_real_sqlite_terminal_failure_preserves_owner_and_atomic_unknown_
         assert retired['success'] and retired['data']['client_state']=='RETIRED'
         assert key not in daemon._session_worker_handles and worker._process is None
         assert daemon.session_lifecycle.get(project,sid)['client_state']=='RETIRED'
-    finally:daemon.close()
+    finally:
+        # Capture the per-session ManagedBackends before daemon.close():
+        # even after a clean session.disconnect, ControlDaemon.close() can
+        # retire an entry without closing its docs-index sqlite
+        # connection, which then leaks an unraisable ResourceWarning into
+        # unrelated tests.  Closing an already-closed backend is a no-op.
+        # Test-side compensation until the daemon-close gap gets a root
+        # fix in _control_daemon.py.
+        session_backends=list(daemon._session_backends.values())
+        daemon.close()
+        for session_backend in session_backends:
+            session_backend.close()
 
 
 def test_ancillary_handle_release_cannot_be_cleared_by_closed_metadata(monkeypatch):

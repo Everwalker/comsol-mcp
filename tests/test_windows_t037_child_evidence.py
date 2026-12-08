@@ -88,7 +88,7 @@ def test_readonly_partial_interface_borrows_original_entries_without_closing():
     assert not result.child_policy.no_child_process_creation
     with pytest.raises(FrozenInstanceError):
         result.identity_before.pid = 9
-    with pytest.raises(ValueError):
+    with pytest.raises((TypeError, ValueError)):  # replace() on init=False fields: ValueError before 3.14, TypeError in 3.14+.
         replace(result, state="VERIFIED")
 
 

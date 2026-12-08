@@ -1307,3 +1307,256 @@ def test_service_sid_inherit_only_ace_requires_an_inheritance_target():
         _validate_windows_acl_policy(owner_trusted=True, owner_is_daemon=True,
             require_daemon_owner=True, dacl_present=True, ace_rows=[row], allowed_readonly_present=True)
     assert error.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+
+
+# --- W25 Windows provider identity representation split ---------------------
+# Live relay evidence (/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/
+# w25_win_scm_and_capture_fix/evidence/provider_comparison_relay.json) showed
+# parent_stat_matches=false while parent_security_identity_matches=true: the
+# native Windows volume/file identity and the Python parent-lstat st_dev/st_ino
+# are different representations of the same directory. The provider must pin
+# each baseline in its own domain and recheck both independently. These tests
+# are SOFTWARE simulation only: they reproduce the representation mismatch
+# through a monkeypatched _private_directory identity return while keeping the
+# real POSIX owner/mode/mount checks active. No Win32 call, token, DACL,
+# reparse handling or filesystem behavior is emulated, and real Windows native
+# acceptance remains a separate open gate.
+
+_NATIVE_DEVICE = 2 ** 32 + 7
+_NATIVE_INODE = 2 ** 64 - 4097
+
+
+def _model_close_scope_fixture() -> dict:
+    return {"model_ref": {"schema_version": 1, "session_id": "s", "server_instance_id": "i",
+                          "model_tag": "m", "generation": 1},
+            "expected_revision": 0, "destination_ref": None}
+
+
+def _windows_like_provider(tmp_path, monkeypatch, *, native_for):
+    import comsol_mcp._host_scoped_provider as provider_module
+
+    real_private_directory = provider_module._private_directory
+
+    def windows_like(value, field):
+        path, _posix_identity = real_private_directory(value, field)
+        return path, native_for(path)
+
+    monkeypatch.setattr(provider_module, "_private_directory", windows_like)
+    project_id = "w25-native-vs-lstat"
+    scope = _model_close_scope_fixture()
+    config = {"schema": CONFIG_SCHEMA, "destinations": [],
+              "grants": [_grant(project_id, "model.close", "close-ref", scope)]}
+    config_path = _write_config(tmp_path / "host-config", config)
+    provider = load_host_scoped_provider(config_path)
+    return provider, project_id, scope, config_path
+
+
+def test_native_and_lstat_parent_baselines_are_independent_and_stable(tmp_path, monkeypatch):
+    def native_for(path):
+        return {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE,
+                "security_sha256": hashlib.sha256(f"{path}".encode()).hexdigest()}
+
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=native_for)
+    try:
+        current_parent = config_path.parent.lstat()
+        # Two pinned baselines for the same parent directory, never compared
+        # across representations.
+        assert provider._parent_identity["device"] == _NATIVE_DEVICE
+        assert provider._parent_identity["inode"] == _NATIVE_INODE
+        assert provider._parent_lstat_identity == {"device": int(current_parent.st_dev),
+                                                   "inode": int(current_parent.st_ino)}
+        assert provider._parent_identity["device"] != int(current_parent.st_dev)
+        assert provider._parent_identity["inode"] != int(current_parent.st_ino)
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+    finally:
+        provider.close()
+
+
+def test_native_parent_identity_drift_rejects_with_lstat_baseline_unchanged(tmp_path, monkeypatch):
+    native_state = {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE, "security_sha256": "b" * 64}
+
+    def native_for(_path):
+        return dict(native_state)
+
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=native_for)
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        current_parent = config_path.parent.lstat()
+        native_state["inode"] += 1
+        with pytest.raises(ExecutionContractError) as drift:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert drift.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+        assert provider._parent_lstat_identity == {"device": int(current_parent.st_dev),
+                                                   "inode": int(current_parent.st_ino)}
+    finally:
+        provider.close()
+
+
+def test_native_parent_security_drift_rejects_with_lstat_baseline_unchanged(tmp_path, monkeypatch):
+    import stat as stat_module
+
+    def native_for(path):
+        # Simulates the native ACL-chain digest binding of the Windows identity:
+        # the mode stands in for the DACL chain, and every recheck is live.
+        return {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE,
+                "security_sha256": hashlib.sha256(
+                    f"{path}|{stat_module.S_IMODE(path.lstat().st_mode)}".encode()).hexdigest()}
+
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=native_for)
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        current_parent = config_path.parent.lstat()
+        os.chmod(config_path.parent, 0o500)
+        with pytest.raises(ExecutionContractError) as drift:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert drift.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+        assert provider._parent_lstat_identity == {"device": int(current_parent.st_dev),
+                                                   "inode": int(current_parent.st_ino)}
+    finally:
+        os.chmod(config_path.parent, 0o700)
+        provider.close()
+
+
+def test_parent_directory_replacement_rejects_via_lstat_baseline(tmp_path, monkeypatch):
+    def native_for(_path):
+        return {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE, "security_sha256": "c" * 64}
+
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=native_for)
+    parent = config_path.parent
+    original_bytes = config_path.read_bytes()
+    parked = tmp_path / "host-config-parked"
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        parent.rename(parked)
+        _private_dir(parent)
+        config_path.write_bytes(original_bytes)
+        os.chmod(config_path, 0o600)
+        current_parent = parent.lstat()
+        assert provider._parent_lstat_identity != {"device": int(current_parent.st_dev),
+                                                   "inode": int(current_parent.st_ino)}
+        assert provider._parent_identity == native_for(parent)
+        with pytest.raises(ExecutionContractError) as replaced:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert replaced.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+    finally:
+        provider.close()
+
+
+def test_parent_directory_symlink_replacement_still_rejects(tmp_path, monkeypatch):
+    def native_for(_path):
+        return {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE, "security_sha256": "e" * 64}
+
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=native_for)
+    parent = config_path.parent
+    real_parent = tmp_path / "host-config-real"
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        parent.rename(real_parent)
+        os.symlink(real_parent, parent)
+        current_parent = parent.lstat()
+        # The lstat domain sees the reparse object itself, never its target.
+        assert provider._parent_lstat_identity != {"device": int(current_parent.st_dev),
+                                                   "inode": int(current_parent.st_ino)}
+        with pytest.raises(ExecutionContractError) as symlinked:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert symlinked.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+    finally:
+        provider.close()
+
+
+# Each drift below permanently invalidates its pinned provider (metadata drift
+# is fail-closed by design), so every scenario starts from a fresh load.
+
+
+def _fixed_native_for(_path):
+    return {"device": _NATIVE_DEVICE, "inode": _NATIVE_INODE, "security_sha256": "f" * 64}
+
+
+def test_config_mode_widening_after_startup_still_rejects(tmp_path, monkeypatch):
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=_fixed_native_for)
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        os.chmod(config_path, 0o640)
+        with pytest.raises(ExecutionContractError) as widened_mode:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert widened_mode.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+    finally:
+        provider.close()
+
+
+def test_config_extended_acl_after_startup_still_rejects(tmp_path, monkeypatch):
+    if sys.platform != "darwin":
+        pytest.skip("Darwin extended ACL behavior is platform-specific")
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=_fixed_native_for)
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(config_path)],
+                       check=True, capture_output=True, text=True)
+        with pytest.raises(ExecutionContractError) as extended_acl:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert extended_acl.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+    finally:
+        provider.close()
+
+
+def test_config_leaf_replacement_after_startup_still_rejects(tmp_path, monkeypatch):
+    provider, project_id, scope, config_path = _windows_like_provider(
+        tmp_path, monkeypatch, native_for=_fixed_native_for)
+    try:
+        assert provider.verify_scope(project_id, "model.close", scope, "close-ref") is True
+        swap = config_path.parent / "replacement.json"
+        swap.write_bytes(config_path.read_bytes())
+        os.chmod(swap, 0o600)
+        os.replace(swap, config_path)
+        with pytest.raises(ExecutionContractError) as replaced_leaf:
+            provider.verify_scope(project_id, "model.close", scope, "close-ref")
+        assert replaced_leaf.value.code == "AUTHORIZATION_STATE_UNKNOWN"
+    finally:
+        provider.close()
+
+
+def test_parent_lstat_drift_inside_load_bracket_is_rejected_at_startup(tmp_path, monkeypatch):
+    # The startup guard also closes the acquisition bracket: the parent must
+    # keep the same Python-lstat identity across the native verifications.
+    # The replacement directory and its same-inode hard link are prepared
+    # before the load, so the leaf fingerprint, named/fd and native baselines
+    # stay pinned across the whole startup; only the parent-directory rename
+    # swap performed between the bracket acquisitions can reject this load.
+    import comsol_mcp._host_scoped_provider as provider_module
+
+    real_private_directory = provider_module._private_directory
+    state = {"calls": 0}
+
+    project_id = "w25-load-bracket"
+    scope = _model_close_scope_fixture()
+    config = {"schema": CONFIG_SCHEMA, "destinations": [],
+              "grants": [_grant(project_id, "model.close", "close-ref", scope)]}
+    config_path = _write_config(tmp_path / "host-config", config)
+    parent = config_path.parent
+    replacement = tmp_path / "host-config-replacement"
+    _private_dir(replacement)
+    os.link(config_path, replacement / config_path.name)
+    parked = tmp_path / "host-config-parked"
+
+    def swap_parent_once(value, field):
+        state["calls"] += 1
+        if state["calls"] == 2:
+            parent.rename(parked)
+            replacement.rename(parent)
+        path, _posix_identity = real_private_directory(value, field)
+        return path, _fixed_native_for(path)
+
+    monkeypatch.setattr(provider_module, "_private_directory", swap_parent_once)
+    with pytest.raises(ExecutionContractError) as bracket:
+        load_host_scoped_provider(config_path)
+    assert bracket.value.code == "HOST_PROVIDER_CONFIG_INVALID"
+    assert "while pinned read was in progress" in str(bracket.value)
+    assert state["calls"] >= 2

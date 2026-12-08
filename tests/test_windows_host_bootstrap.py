@@ -254,6 +254,11 @@ class FakeWindows:
         self.tree, self.handles, self.calls, self.file_opens = {}, {}, [], {}
         self.next_id, self.next_handle, self.error = 10, 100, 0
         self.service, self.pending_service_delete = None, False
+        self.service_image_mutation = None
+        # service_delete_stall suppresses the SCM-name removal on that many service
+        # handle closes after DeleteService, modelling asynchronous SCM removal;
+        # service_open_error makes an existing-name OpenServiceW fail with it.
+        self.service_delete_stall, self.service_open_error = 0, 0
         self.faults, self.close_values = {}, {}
         self.admin, self.system_owner = True, True
         self.sdk = {
@@ -320,6 +325,9 @@ class FakeWindows:
         self.calls.append(("OpenServiceW", name, access))
         if self.service is None:
             self.error = 1060
+            return 0
+        if self.service_open_error:
+            self.error = self.service_open_error
             return 0
         return self.handle("service", self.service)
 
@@ -407,7 +415,9 @@ class FakeWindows:
         if kind == "file" and tail:
             del self.tree[value]
         if kind == "service" and self.pending_service_delete:
-            if not any(k == "service" and not c for k, _, c, *_ in self.handles.values()):
+            if self.service_delete_stall > 0:
+                self.service_delete_stall -= 1
+            elif not any(k == "service" and not c for k, _, c, *_ in self.handles.values()):
                 self.service = None
         return self.fault("close", self.close_values.get(arg.value, 1))
 
@@ -457,7 +467,11 @@ class FakeWindows:
         return handle
 
     def service_image(self, handle):
-        return copy.deepcopy(self.target(handle.arg()))
+        image = self.target(handle.arg())
+        if self.service_image_mutation is not None:
+            image.update(self.service_image_mutation)
+            self.service_image_mutation = None
+        return copy.deepcopy(image)
 
     def configure(self, handle, field, value):
         self.owner.call("ChangeServiceConfig2W", (handle.arg(), field, value))
@@ -681,6 +695,269 @@ def test_restore_compares_fresh_original_postimages_before_any_delete(drift):
     assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[before:])
     assert PREFIX in backend.tree
 
+
+SERVICE_STATUS_INDEX = {name: n for n, (name, _) in enumerate(b._ServiceStatus._fields_)}
+
+
+def mutated_service_status(status, **counters):
+    values = list(status)
+    for name, value in counters.items():
+        values[SERVICE_STATUS_INDEX[name]] = value
+    return tuple(values)
+
+
+@pytest.mark.parametrize("counters", [
+    {"win32_exit": 1067},
+    {"service_exit": 1067},
+    {"checkpoint": 7, "wait_hint": 30000},
+    {"win32_exit": 1067, "service_exit": 1067, "checkpoint": 3, "wait_hint": 15000},
+])
+def test_restore_allows_runtime_status_counter_drift_while_service_stays_stopped(counters):
+    original, backend, _ = install()
+    backend.service["status"] = mutated_service_status(backend.service["status"], **counters)
+    assert original.restore()["state"] == "RESTORED"
+    assert backend.tree == backend.original and backend.service is None
+
+
+def test_restore_allows_runtime_counters_to_differ_between_the_two_scm_lookups():
+    original, backend, _ = install()
+    backend.service_image_mutation = {"status": (0x10, 1, 0, 1067, 0, 3, 30000, 0, 0)}
+    assert original.restore()["state"] == "RESTORED"
+    assert backend.tree == backend.original and backend.service is None
+
+
+@pytest.mark.parametrize(("member", "value"), [
+    ("service_type", 0x20), ("state", 4), ("controls", 0x05), ("pid", 4321), ("flags", 1),
+])
+def test_restore_refuses_service_status_non_counter_member_drift(member, value):
+    original, backend, _ = install()
+    backend.service["status"] = mutated_service_status(backend.service["status"], **{member: value})
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+    assert PREFIX in backend.tree
+
+
+@pytest.mark.parametrize("malformed", [
+    None, "live-status",
+    (0x10, 1, 0, 1067, 0, 3, 30000, 0),
+    (0x10, 1, 0, 1067, 0, 3, 30000, 0, 0, 0),
+    [0x10, 1, 0, 1067, 0, 3, 30000, 0, 0],
+    (0x10, True, 0, 1067, 0, 3, 30000, 0, 0),
+    (0x10, 1, 0, 2 ** 32, 0, 3, 30000, 0, 0),
+])
+def test_restore_refuses_malformed_service_status(malformed):
+    original, backend, _ = install()
+    backend.service["status"] = malformed
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+    assert PREFIX in backend.tree
+
+
+def test_restore_refuses_malformed_status_only_in_the_fresh_lookup():
+    original, backend, _ = install()
+    backend.service_image_mutation = {"status": (0x10, 1, 0, 1067, 0, 3, 30000, 0)}
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+
+
+@pytest.mark.parametrize("live", [
+    {"state": 4, "pid": 54321},
+    {"pid": 54321},
+    {"dependents": (("bogus-dependent", "unrelated", ()),)},
+])
+def test_compare_service_name_independently_refuses_a_live_fresh_image_matching_expected(live):
+    original, backend, _ = install()
+    backend.service.update(live)
+    expected = dict(backend.service)
+    with pytest.raises(b.BootstrapError):
+        backend.compare_service_name(original.manager, original.intent.service_name, expected)
+    assert original.state == "INSTALLED_STOPPED_START_BLOCKED"
+    assert backend.service is not None
+
+
+@pytest.mark.parametrize("mutation", [
+    {"binary": r"C:\unexpected\ComsolMCP_fixture.exe"},
+    {"raw_sd": raw_sd(service=True, broad=True)},
+    {"start_type": 2},
+    {"account": "LocalService"},
+    {"state": 4, "pid": 4321},
+    {"dependents": (("bogus-dependent", "unrelated", ()),)},
+    {"status": (0x10, 1, 0x05, 0, 0, 0, 0, 0, 0)},
+    {"status": "not-a-tuple"},
+])
+def test_restore_refuses_pinned_service_drift_only_visible_in_the_fresh_lookup(mutation):
+    original, backend, _ = install()
+    backend.service_image_mutation = mutation
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+    assert PREFIX in backend.tree
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("service_type", 0x20), ("start_type", 2), ("error_control", 0),
+    ("binary", r"C:\unexpected\ComsolMCP_fixture.exe"), ("group", "bogus-group"),
+    ("tag", 1), ("dependencies", ("bogus-dependency",)),
+    ("account", "LocalService"), ("display", "renamed display"),
+    ("sid_type", 1), ("failure_flag", True), ("privileges", ("SeDebugPrivilege",)),
+    ("failure_actions", (30000, "", "", ((1, 60000),))),
+    ("raw_sd", raw_sd(service=True, broad=True)),
+    ("state", 2), ("pid", 4321),
+    ("dependents", (("bogus-dependent", "unrelated", ()),)),
+])
+def test_restore_refuses_every_pinned_service_field_drift(field, value):
+    original, backend, _ = install()
+    backend.service[field] = value
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+    assert backend.service is not None and PREFIX in backend.tree
+
+
+@pytest.mark.parametrize(("field", "action"), [("status", "remove"), ("unexpected_key", "add")])
+def test_restore_refuses_service_image_key_set_drift(field, action):
+    original, backend, _ = install()
+    if action == "remove":
+        del backend.service[field]
+    else:
+        backend.service[field] = 1
+    before = list(backend.calls)
+    with pytest.raises(b.BootstrapError):
+        original.restore()
+    assert original.state == "UNKNOWN"
+    assert not any(c[0] in {"DeleteService", "SetFileInformationByHandle"} for c in backend.calls[len(before):])
+
+
+class DeleteObservation:
+    # Deterministic bounded-observation clock/wait recorder: the window advances only
+    # by the module poll interval and no test ever sleeps for real wall-clock time.
+    def __init__(self, monkeypatch, on_wait=None):
+        self.now, self.waits, self.on_wait = 0.0, [], on_wait
+        monkeypatch.setattr(b, "_service_delete_clock", lambda: self.now)
+        monkeypatch.setattr(b, "_service_delete_wait", self._advance)
+
+    def _advance(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+        if self.on_wait is not None:
+            self.on_wait(seconds)
+
+
+def test_restore_observes_asynchronous_scm_removal_within_the_bounded_window(monkeypatch):
+    original, backend, _ = install()
+    backend.service_delete_stall = 2
+    destructive_boundary = len(backend.calls)
+
+    def guard(_seconds):
+        assert PREFIX in backend.tree  # the owned tree stays while the name is openable
+        assert not any(c[0] == "SetFileInformationByHandle"
+                       for c in backend.calls[destructive_boundary:])
+    observation = DeleteObservation(monkeypatch, on_wait=guard)
+    assert original.restore()["state"] == "RESTORED"
+    assert backend.tree == backend.original and backend.service is None
+    assert backend.calls.count(("DeleteService",)) == 1
+    assert observation.waits == [b.SERVICE_DELETE_POLL_INTERVAL_S, b.SERVICE_DELETE_POLL_INTERVAL_S]
+
+
+def test_restore_fails_closed_when_the_pending_delete_never_resolves(monkeypatch):
+    original, backend, _ = install()
+    backend.service_delete_stall = 10_000
+    observation = DeleteObservation(monkeypatch)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "RESTORE_UNKNOWN"
+    assert raised.value.__cause__.code == "SERVICE_DELETE_PENDING"
+    assert original.state == "UNKNOWN"
+    window = int(b.SERVICE_DELETE_OBSERVATION_LIMIT_S / b.SERVICE_DELETE_POLL_INTERVAL_S)
+    assert observation.waits == [b.SERVICE_DELETE_POLL_INTERVAL_S] * window
+    assert backend.calls.count(("DeleteService",)) == 1
+    assert not any(c[0] == "SetFileInformationByHandle" for c in backend.calls)
+    assert backend.service is not None and PREFIX in backend.tree
+
+
+@pytest.mark.parametrize("replacement", [
+    {"binary": r"C:\unexpected\ComsolMCP_fixture.exe"},
+    {"raw_sd": raw_sd(service=True, broad=True)},
+    {"start_type": 2},
+    {"state": 2, "pid": 4321},
+    {"dependents": (("bogus-dependent", "unrelated", ()),)},
+])
+def test_restore_refuses_same_name_service_drifted_during_delete_observation(monkeypatch, replacement):
+    original, backend, _ = install()
+    backend.service_delete_stall = 5
+    corrupted = []
+
+    def corrupt(_seconds):
+        if not corrupted:
+            corrupted.append(True)
+            backend.service.update(replacement)  # drift/replacement appears mid-window
+    observation = DeleteObservation(monkeypatch, on_wait=corrupt)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "RESTORE_UNKNOWN"
+    assert raised.value.__cause__.code == "SERVICE_DRIFT"
+    assert len(observation.waits) == 1
+    assert original.state == "UNKNOWN"
+    assert backend.calls.count(("DeleteService",)) == 1
+    assert not any(c[0] == "SetFileInformationByHandle" for c in backend.calls)
+    assert backend.service is not None and PREFIX in backend.tree
+
+
+def test_restore_fails_closed_on_unexpected_scm_error_during_delete_observation(monkeypatch):
+    original, backend, _ = install()
+    backend.service_delete_stall = 10_000
+    observation = DeleteObservation(
+        monkeypatch, on_wait=lambda _s: setattr(backend, "service_open_error", 5))
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "RESTORE_UNKNOWN"
+    assert isinstance(raised.value.__cause__, b.KnownSdkFailure)
+    assert (raised.value.__cause__.function, raised.value.__cause__.winerror) == ("OpenServiceW", 5)
+    assert len(observation.waits) == 1
+    assert original.state == "UNKNOWN" and original.owner.uncertain is True
+    assert backend.calls.count(("DeleteService",)) == 1
+    assert not any(c[0] == "SetFileInformationByHandle" for c in backend.calls)
+    assert backend.service is not None and PREFIX in backend.tree
+
+
+def test_byte_identical_same_name_replacement_cannot_release_the_tree_early(monkeypatch):
+    # A same-name replacement bound mid-window as a distinct deep-copied object is
+    # observationally identical to the pending original on the queried SCM surface.
+    # The only proceed authority stays the observed name absence: while the name
+    # resolves to anything, the owned tree must stay untouched.
+    original, backend, _ = install()
+    pinned_service = copy.deepcopy(backend.service)
+    backend.service_delete_stall = 3
+    destructive_boundary = len(backend.calls)
+    swapped = []
+
+    def swap_once(_seconds):
+        assert not any(c[0] == "SetFileInformationByHandle"
+                       for c in backend.calls[destructive_boundary:])
+        assert PREFIX in backend.tree
+        if not swapped:
+            swapped.append(True)
+            assert backend.service is not pinned_service
+            backend.service = pinned_service  # identical content, distinct object
+    observation = DeleteObservation(monkeypatch, on_wait=swap_once)
+    assert original.restore()["state"] == "RESTORED"
+    assert backend.tree == backend.original and backend.service is None
+    assert len(swapped) == 1
+    assert observation.waits == [b.SERVICE_DELETE_POLL_INTERVAL_S] * 3
+    assert backend.calls.count(("DeleteService",)) == 1
 
 @pytest.mark.parametrize("stage", ["CreateServiceW_known_before_write", "config_known_before_write"])
 def test_explicit_known_failure_allows_original_compare_and_rollback(stage):

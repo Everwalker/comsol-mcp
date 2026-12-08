@@ -17,7 +17,7 @@ PROFILE=r'C:\ProgramData\ComsolMCP_Test\t037.json'
 def sid(value):return n.e.b._sid_bytes(value)
 
 
-def descriptor(*,directory,reader=USER,principal=SERVICE,mask=0x1301BF,reader_flags=0,owner=n.e.SY,group=n.e.SY,extra=()):
+def descriptor(*,directory,reader=USER,principal=SERVICE,mask=0x1301BF,reader_flags=0,owner=n.e.SY,group=n.e.SY,extra=(),control=0x9004):
     flags=3 if directory else 0
     rows=[(0,flags,0x1F01FF,n.e.SY),(0,flags,0x1F01FF,n.e.BA),(0,flags,mask,principal)]
     if reader:rows.append((0,reader_flags,0x1200A0 if directory else 0x120089,reader))
@@ -25,7 +25,7 @@ def descriptor(*,directory,reader=USER,principal=SERVICE,mask=0x1301BF,reader_fl
     entries=b''.join(struct.pack('<BBHI',k,f,8+len(sid(s)),m)+sid(s) for k,f,m,s in rows)
     acl=struct.pack('<BBHHH',2,0,8+len(entries),len(rows),0)+entries
     o,g=sid(owner),sid(group)
-    return struct.pack('<BBHIIII',1,0,0x9004,20,20+len(o),0,20+len(o)+len(g))+o+g+acl
+    return struct.pack('<BBHIIII',1,0,control,20,20+len(o),0,20+len(o)+len(g))+o+g+acl
 
 
 def mic(level=8192,mask=1,kind=17,flags=0):
@@ -52,6 +52,16 @@ def test_closed_home_template_rejects_ambiguous_or_extra_policy(change):
 
 @pytest.mark.parametrize('level',[8192,12288,16384])
 def test_actual_label_parser_nw_only_medium_or_higher(level):assert n.label(mic(level))==level
+
+
+def test_lock_template_accepts_exact_sd_and_refuses_inherited_or_client_rows():
+    assert n.template(descriptor(directory=False,reader=None),SERVICE,directory=False,reader=None) is None
+    # Real Session-0 repro shape: owner/group/ACEs correct, SE_DACL_PROTECTED absent.
+    with pytest.raises(n.PublisherError):n.template(descriptor(directory=False,reader=None,control=0x8004),SERVICE,directory=False,reader=None)
+    # A client read grant is never valid on the singleton lock.
+    with pytest.raises(n.PublisherError):n.template(descriptor(directory=False,reader=USER),SERVICE,directory=False,reader=None)
+    with pytest.raises(n.PublisherError):n.template(descriptor(directory=False,reader=None,extra=((0,0,0x120089,'S-1-5-21-1-2-3-1002'),)),SERVICE,directory=False,reader=None)
+    with pytest.raises(n.PublisherError):n.template(descriptor(directory=False,reader=None,mask=0x1301C0),SERVICE,directory=False,reader=None)
 
 
 @pytest.mark.parametrize('raw',[b'',mic(4096),mic(mask=3),mic(mask=5),mic(kind=0),mic(flags=3),mic()[:-1]])
@@ -115,6 +125,20 @@ def test_successful_allocation_with_invalid_sd_can_be_freed_once(monkeypatch,tmp
     assert resource.owned and not owner.opaque
     owner.finish()
     assert sdk.native_effects.count(('free',resource.value))==1 and not n._OWNERS
+
+
+def test_lock_and_stage_create_sd_builders_differ_only_by_reader_row(monkeypatch,tmp_path):
+    from tests.test_windows_scm_publisher import SDK,Model,software_api
+    monkeypatch.setattr(n,'_OWNERS',{})
+    model=Model(tmp_path);model.reader=USER;sdk=SDK(model);api=software_api(sdk,tmp_path,tmp_path/'profile.json')
+    ns=n._Namespace(api,HOME,'ComsolMCP_Test');ns.sid=SERVICE;ns.reader=USER
+    ns._create_sd(reader=None)
+    base='O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;'+SERVICE+')'
+    assert model.sd_texts==[base+'S:(ML;;NW;;;ME)'] and USER not in model.sd_texts[0]
+    ns._create_sd(reader=USER)
+    assert model.sd_texts[1]==base+'(A;;0x120089;;;'+USER+')S:(ML;;NW;;;ME)'
+    ns.finish()
+    assert not n._OWNERS and not sdk.native_effects.count(('free',0))
 
 
 def test_mutable_buffers_and_native_widths_are_fixed_before_call():
