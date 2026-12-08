@@ -2399,3 +2399,224 @@ def test_handoff_and_restore_record_node_bindings_at_chunk_cost(monkeypatch):
     # One row per owned node for the pass, plus one chunk per changed handle slot.
     # The old per-close whole-map copy drew 3 * nodes * nodes rows on this path.
     assert nodes <= len(drawn) <= (1 + 3 * TEST_BINDING_CHUNK) * nodes
+
+
+# Acknowledgement classification keeps its complete live rescan because it is
+# the only control that sees drift injected through paths no helper can hook.
+# These negative controls pin that a never-hooked assignment, a same-size map
+# substitution through the unbound base mapping method, a node removal, or a
+# replaced map object cannot hide a changed binding behind the chunk cache.
+@pytest.mark.parametrize("drift", ["object_setattr_slot", "base_dict_substitution",
+                                   "node_removal", "replaced_plain_map"])
+def test_known_pin_close_rescan_refuses_drift_outside_every_tracking_helper(drift, monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, backend, _hook = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded = original._pin_close
+    assert recorded is not None and recorded.nodes_len == len(original.nodes)
+    assert original._known_pin_close() is True
+    closing_chunk = original._binding_chunk_of[node.relative]
+    other_key = next(key for key in original.nodes
+                     if original._binding_chunk_of[key] != closing_chunk)
+    other = original.nodes[other_key]
+    if drift == "object_setattr_slot":
+        object.__setattr__(other, "handle", copy.copy(other.handle))  # detached assignment
+        accepted = False
+    elif drift == "base_dict_substitution":
+        dict.__setitem__(original.nodes, other_key, copy.copy(other))  # same size, no map hook
+        accepted = False
+    elif drift == "node_removal":
+        original.nodes.pop(other_key)
+        accepted = False
+    else:
+        original.nodes = {key: value for key, value in original.nodes.items()}
+        accepted = True  # the rescan reads the live map itself, not a map identity
+    assert original._known_pin_close() is accepted
+    if not accepted:
+        calls = list(backend.calls)
+        with pytest.raises(b.BootstrapError) as raised:
+            original.restore()
+        assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
+
+
+def test_known_pin_close_acknowledgement_redraws_exactly_one_full_live_pass(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, backend, _hook = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded = original._pin_close
+    drawn = []
+    actual = b.Bootstrap._binding_row
+
+    def counting(self, key, node):
+        drawn.append(key)
+        return actual(self, key, node)
+
+    monkeypatch.setattr(b.Bootstrap, "_binding_row", counting)
+    assert original._known_pin_close() is True
+    # One lazy pass over the live map per acknowledgement; no second
+    # materialized row list, and no row redraw on a clean per-close path.
+    assert drawn == list(original.nodes) and len(drawn) == recorded.nodes_len > TEST_BINDING_CHUNK
+
+# Chunked capture only pays off while a close captures nothing but a
+# reference. These guards count tree allocations and production capture work
+# directly, so they are deterministic, not machine-speed or wall-time guesses.
+def test_pin_close_capture_never_materializes_and_redraw_copies_one_tree_path(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, _backend, _ = install()
+    nodes = len(original.nodes)
+
+    def never_materialize(self):
+        raise AssertionError("pin close must capture the persistent root, not a whole-cache tuple")
+    monkeypatch.setattr(b.Bootstrap, "_node_binding_snapshot", never_materialize)
+
+    allocations = [0]
+    actual_new = b._ChunkTree.__new__
+
+    def counting_new(cls, *args):
+        allocations[0] += 1
+        return actual_new(cls, *args)
+    monkeypatch.setattr(b._ChunkTree, "__new__", counting_new)
+
+    capture_allocations = []
+    actual_capture = b.Bootstrap._node_binding_capture
+
+    def counted_capture(self):
+        before = allocations[0]
+        result = actual_capture(self)
+        capture_allocations.append(allocations[0] - before)
+        return result
+    monkeypatch.setattr(b.Bootstrap, "_node_binding_capture", counted_capture)
+
+    redraw_allocations = []
+    actual_refresh = b.Bootstrap._refresh_node_binding
+
+    def counted_refresh(self, node):
+        before = allocations[0]
+        actual_refresh(self, node)
+        redraw_allocations.append((len(self._binding_chunks), allocations[0] - before))
+    monkeypatch.setattr(b.Bootstrap, "_refresh_node_binding", counted_refresh)
+
+    recorded_nodes = []
+    actual_pin_close_init = b._PinClose.__init__
+
+    def counting_pin_close_init(self, *args, **kwargs):
+        recorded_nodes.append(kwargs.get("nodes", args[11] if len(args) > 11 else None))
+        actual_pin_close_init(self, *args, **kwargs)
+    monkeypatch.setattr(b._PinClose, "__init__", counting_pin_close_init)
+
+    original.handoff_runtime()
+    original.restore()
+
+    # Each handoff and restore close captures by reference: only the first
+    # capture pays for the one cache build, every later capture allocates zero.
+    assert len(capture_allocations) >= 2 * nodes
+    assert sum(1 for count in capture_allocations if count) == 1
+    assert len(recorded_nodes) >= 2 * nodes
+    assert all(type(record) is b._ChunkTree for record in recorded_nodes)
+    # One changed handle slot copies at most the live root-to-leaf path; a
+    # whole-tree rebuild per slot change would allocate 2 * chunks - 1 nodes.
+    assert len(redraw_allocations) >= 2 * nodes
+    for chunk_count, allocated in redraw_allocations:
+        assert allocated <= chunk_count.bit_length() + 1
+
+
+def test_recorded_binding_capture_is_exact_and_live_redraw_cannot_launder_drift(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, backend, _hook = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded = original._pin_close
+    assert recorded is not None and recorded.nodes_len == len(original.nodes)
+    captured_rows = [row for chunk in recorded.nodes for row in chunk]
+    assert len(captured_rows) == recorded.nodes_len > TEST_BINDING_CHUNK
+    assert original._known_pin_close() is True
+    # Re-drawing every live chunk after the close leaves the recorded root at
+    # its exact captured rows and keeps a clean acknowledgement accepted.
+    for other in list(original.nodes.values()):
+        original._refresh_node_binding(other)
+    assert recorded.nodes is not original._binding_chunks
+    assert [row for chunk in recorded.nodes for row in chunk] == captured_rows
+    assert [row for chunk in original._binding_chunks for row in chunk] == captured_rows
+    assert original._known_pin_close() is True
+    # A same-size substitution through the unbound mapping method, then a live
+    # re-draw over the tampered map, still cannot match the recorded rows.
+    closing_chunk = original._binding_chunk_of[node.relative]
+    other_key = next(key for key in original.nodes
+                     if original._binding_chunk_of[key] != closing_chunk)
+    dict.__setitem__(original.nodes, other_key, copy.copy(original.nodes[other_key]))
+    original._refresh_node_binding(original.nodes[other_key])
+    live_rows = [row for chunk in original._binding_chunks for row in chunk]
+    # The live cache now points at the substituted node object (the rows can
+    # still compare equal because _Node has field equality), which is exactly
+    # the drift the identity-based live comparison must refuse.
+    assert len(live_rows) == len(captured_rows)
+    assert any(row[1] is not old[1] for row, old in zip(live_rows, captured_rows))
+    assert original._known_pin_close() is False
+    calls = list(backend.calls)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
+
+
+# A recorded capture must stay as immutable as the nested built-in tuples the
+# original whole-map copy produced: code that can rewrite ordinary object
+# attributes must still be unable to rewrite the rows under f.nodes.
+def test_recorded_chunk_capture_cannot_be_rewritten_after_capture(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, backend, _hook = handoff_with_close_hook()
+    node = next(iter(original.nodes.values()))
+    one_pin_close_metadata_fault(original, backend, node.handle, monkeypatch)
+    with pytest.raises(b.BootstrapError):
+        original.handoff_runtime()
+    recorded = original._pin_close
+    captured_rows = [row for chunk in recorded.nodes for row in chunk]
+    targets = [recorded.nodes, *recorded.nodes]
+    stack = [recorded.nodes]
+    while stack:
+        current = stack.pop()
+        for child in (current.left, current.right):
+            if child is not None:
+                targets.append(child)
+                stack.append(child)
+    assert len(targets) > 1 + recorded.nodes_len // TEST_BINDING_CHUNK
+    for target in targets:
+        with pytest.raises(TypeError):
+            target[0] = 999  # built-in tuple items are fixed
+        with pytest.raises(AttributeError):
+            object.__setattr__(target, "chunk", (b"forged row",))  # no writable attribute
+        with pytest.raises(AttributeError):
+            target.append(captured_rows[0])  # no list-like mutator
+    assert [row for chunk in recorded.nodes for row in chunk] == captured_rows
+    assert original._known_pin_close() is True
+    # The unchanged recorded rows still refuse drift the live cache could hide.
+    other_key = next(key for key in original.nodes
+                     if original._binding_chunk_of[key] != original._binding_chunk_of[node.relative])
+    object.__setattr__(original.nodes[other_key], "handle",
+                       copy.copy(original.nodes[other_key].handle))
+    assert original._known_pin_close() is False
+    calls = list(backend.calls)
+    with pytest.raises(b.BootstrapError) as raised:
+        original.restore()
+    assert raised.value.code == "CLOSE_ACK_REQUIRED" and backend.calls == calls
+
+
+def test_tampered_chunk_index_refuses_instead_of_redrawing_an_unrelated_chunk(monkeypatch):
+    monkeypatch.setattr(b, "NODE_BINDING_CHUNK", TEST_BINDING_CHUNK)
+    original, _backend, _ = install()
+    before = original._node_binding_snapshot()
+    live_root = original._binding_chunks
+    victim = next(iter(original.nodes.values()))
+    for bad_index in (len(before), -1):
+        dict.__setitem__(original._binding_chunk_of, victim.relative, bad_index)
+        with pytest.raises(IndexError):
+            original._refresh_node_binding(victim)
+    assert original._binding_chunks is live_root
+    assert original._node_binding_snapshot() == before

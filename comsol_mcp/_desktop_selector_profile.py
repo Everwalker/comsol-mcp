@@ -36,6 +36,13 @@ _ALLOWED_SELECTOR_NAMES = frozenset({
     "save_complete", "active_server_endpoint", "standalone_model_id",
     "model_fingerprint", "model_dirty",
 })
+_UIA_PROPERTY_KEYS = frozenset({
+    "automation_id", "control_type_id", "framework_id", "name", "class_name",
+    "ancestor_automation_id", "ancestor_control_type_id",
+})
+_UIA_REQUIRED_KEYS = frozenset({"automation_id", "control_type_id", "framework_id"})
+_UIA_STRING_KEYS = frozenset({"automation_id", "framework_id", "name", "class_name", "ancestor_automation_id"})
+_WILDCARD_CHARACTERS = frozenset("*?")
 
 
 def _strict_json(raw: bytes) -> dict[str, Any]:
@@ -117,6 +124,51 @@ def _same_security_evidence(left: Mapping[str, Any], right: Mapping[str, Any]) -
     return (dict(left["identity"]) == dict(right["identity"])
             and left["security_semantics"] == right["security_semantics"]
             and left["security_sha256"] == right["security_sha256"])
+
+
+def validate_uia_properties(selector_id: str, properties: Any, *, error_code: str) -> dict[str, Any]:
+    """Enforce the exact WPF/UIA selector routes shared by profile and gateway.
+
+    A Windows selector matches through exactly one of two routes.  The
+    AutomationId route pins an exact non-empty AutomationId and may
+    additionally pin exact ClassName and Name.  The ClassName route pins an
+    explicitly empty AutomationId together with an exact non-empty ClassName
+    and Name; it is the route for WPF controls that carry no AutomationId
+    (observed in the W24 private-desktop captures for both 6.4 and 6.3).
+    ControlType and FrameworkId are required on both routes.  Either route
+    may pin 'ancestor_automation_id' and/or 'ancestor_control_type_id';
+    every supplied ancestor field must hold of one single qualifying
+    ancestor at or below the pinned search root, never above it.  Only the
+    target AutomationId on the ClassName route may be empty; every other
+    string, including 'ancestor_automation_id', must be non-empty.  Values
+    containing the wildcard characters '*' or '?' are refused.
+    """
+    def reject(detail: str) -> None:
+        raise DesktopOperationError(error_code, f"UIA selector {selector_id!r} {detail}", safe_retry=True)
+
+    if not isinstance(properties, Mapping):
+        reject("properties must be an object")
+    if not _UIA_REQUIRED_KEYS <= set(properties) or set(properties) - _UIA_PROPERTY_KEYS:
+        reject("must use exact AutomationId/ControlType/FrameworkId properties")
+    for key in _UIA_STRING_KEYS:
+        if key in properties and not isinstance(properties[key], str):
+            reject("has malformed exact properties")
+    if any(_WILDCARD_CHARACTERS & set(properties[key]) for key in _UIA_STRING_KEYS if key in properties):
+        reject("values must not contain the wildcard characters '*' or '?'")
+    if "ancestor_automation_id" in properties and not properties["ancestor_automation_id"]:
+        reject("must not use an empty ancestor_automation_id; only the ClassName route may pin an empty target AutomationId")
+    if (type(properties["control_type_id"]) is not int or properties["control_type_id"] <= 0
+            or not properties["framework_id"]
+            or ("name" in properties and not properties["name"])
+            or ("class_name" in properties and not properties["class_name"])):
+        reject("has malformed exact properties")
+    if ("ancestor_control_type_id" in properties
+            and (type(properties["ancestor_control_type_id"]) is not int
+                 or properties["ancestor_control_type_id"] <= 0)):
+        reject("has malformed ancestor properties")
+    if not properties["automation_id"] and ("class_name" not in properties or "name" not in properties):
+        reject("with an explicitly empty AutomationId requires exact non-empty ClassName and Name")
+    return dict(properties)
 
 
 def _descriptor_identity(fd: int, info: os.stat_result, *, windows: bool | None = None) -> tuple[int, int]:
@@ -220,15 +272,7 @@ def _validate_selector(selector_id: str, value: Any, platform: str) -> dict[str,
     if not isinstance(properties, Mapping):
         raise DesktopOperationError("DESKTOP_PROFILE_INVALID", f"selector {selector_id!r} properties must be an object", safe_retry=True)
     if platform == "windows":
-        allowed = {"automation_id", "control_type_id", "framework_id", "name"}
-        required = {"automation_id", "control_type_id", "framework_id"}
-        if not required <= set(properties) or set(properties) - allowed:
-            raise DesktopOperationError("DESKTOP_PROFILE_INVALID", f"UIA selector {selector_id!r} must use exact AutomationId/ControlType/FrameworkId properties", safe_retry=True)
-        if (not isinstance(properties["automation_id"], str) or not properties["automation_id"]
-                or type(properties["control_type_id"]) is not int or properties["control_type_id"] <= 0
-                or not isinstance(properties["framework_id"], str) or not properties["framework_id"]
-                or ("name" in properties and (not isinstance(properties["name"], str) or not properties["name"]))):
-            raise DesktopOperationError("DESKTOP_PROFILE_INVALID", f"UIA selector {selector_id!r} has malformed exact properties", safe_retry=True)
+        properties = validate_uia_properties(selector_id, properties, error_code="DESKTOP_PROFILE_INVALID")
     else:
         allowed = {"identifier", "role", "subrole", "title"}
         required = {"identifier", "role"}

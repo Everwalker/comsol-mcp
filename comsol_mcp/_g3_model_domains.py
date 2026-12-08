@@ -1106,11 +1106,23 @@ def _verify_registered_observation(context: Mapping[str, Any], reference: Mappin
         if digest != reference["sha256"] or identity.get("size") != artifact_size:
             raise ExecutionContractError("INTEGRITY_COMPROMISED", "registered observation bytes differ from their immutable digest", stage="post_dispatch")
         operation = store.get_operation(operation_id)
+        linked_job = store.operation_job(operation_id)
     except ExecutionContractError:
         raise
     except Exception as exc:
         raise ExecutionContractError("UNVERIFIED_OBSERVATION", "observation artifact or producer operation could not be revalidated", stage="post_dispatch") from exc
-    if not isinstance(operation, Mapping) or operation.get("project_id") != context.get("project_id") or operation.get("status") not in {"RUNNING", "SUCCEEDED"}:
+    from ._job_project_scope import consistent_project_id
+    project_id = context.get("project_id")
+    operation_metadata = operation.get("metadata") if isinstance(operation, Mapping) else None
+    job_metadata = linked_job.get("metadata") if isinstance(linked_job, Mapping) else None
+    # The durable operations/jobs tables have no top-level project_id column.
+    # The producer's project binding must be independently present in BOTH
+    # durable metadata rows and agree exactly with this context's project.
+    if (not isinstance(operation, Mapping) or operation.get("operation_id") != operation_id
+            or operation.get("status") not in {"RUNNING", "SUCCEEDED"}
+            or not isinstance(linked_job, Mapping) or linked_job.get("operation_id") != operation_id
+            or not isinstance(project_id, str) or not project_id
+            or consistent_project_id(job_metadata, operation_metadata) != project_id):
         raise ExecutionContractError("UNVERIFIED_OBSERVATION", "observation producer is not the current project operation", stage="post_dispatch")
     return {"observation_id": reference["observation_id"], "sha256": reference["sha256"],
             "artifact_size_bytes": identity["size"], "producer_operation_id": operation_id,

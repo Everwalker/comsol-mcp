@@ -509,6 +509,7 @@ class T037PolicyAssessment:
     host_fingerprint_sha256: str | None
     native_observation_sha256: str | None = None
     evidence_classification: str = "SOFTWARE_ONLY"
+    native_policy_observation: Mapping[str, Any] | None = None
 
     @property
     def verified(self) -> bool:
@@ -698,7 +699,7 @@ class WindowsT037Observer:
                 assessment.profile_sha256, assessment.host_fingerprint_sha256,
             )
         try:
-            from ._windows_t037_native import WindowsNativePolicyAdapter
+            from ._windows_t037_native import NativePolicyObservation, WindowsNativePolicyAdapter
             adapter = WindowsNativePolicyAdapter()
             # Keep the actual nested adapter/API alive before its first SDK read.
             from ._windows_owned_resources import registry_for, attach_registry
@@ -709,15 +710,30 @@ class WindowsT037Observer:
             observation = adapter.observe(
                 profile, current_host_fingerprint=host_fp, process_observer=self,
             )
+            if (type(observation) is not NativePolicyObservation
+                    or observation.host_fingerprint_sha256 != host_fp
+                    or observation.profile_sha256 != profile.sha256
+                    or observation.scm_snapshot_sha256 is None
+                    or observation.wfp_snapshot_sha256 is None):
+                _refuse(ERROR_POLICY_UNVERIFIED, "native policy observation is not bound to this host and profile")
         except ExecutionContractError as exc:
             return T037PolicyAssessment(
                 "UNVERIFIED", tuple(dict.fromkeys((*assessment.reasons, exc.code))),
                 assessment.profile_sha256, assessment.host_fingerprint_sha256,
             )
+        # The adapter has read SCM and WFP; avoid reporting the stale claim
+        # that no verifier exists.  Its snapshot still does not attest the
+        # complete host policy or authorize launching restricted children.
+        reasons = tuple(
+            {"WFP_POLICY_VERIFIER_NOT_IMPLEMENTED": "WFP_EFFECTIVE_ARBITRATION_NOT_PROVEN",
+             "SCM_SERVICE_IDENTITY_VERIFIER_NOT_IMPLEMENTED": "SCM_SERVICE_IDENTITY_ATTESTATION_NOT_PROVEN"}
+            .get(reason, reason) for reason in assessment.reasons
+        )
         return T037PolicyAssessment(
-            "UNVERIFIED", tuple(dict.fromkeys((*assessment.reasons, *observation.reasons))),
+            "UNVERIFIED", tuple(dict.fromkeys((*reasons, *observation.reasons))),
             assessment.profile_sha256, assessment.host_fingerprint_sha256,
             observation.wfp_snapshot_sha256, observation.evidence_classification,
+            observation.as_safe_dict(),
         )
 
 

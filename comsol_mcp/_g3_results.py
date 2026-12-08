@@ -7157,6 +7157,41 @@ def _confirmed_component_free_global_dataset(model: Any, dataset_node: Any) -> b
         return False
     return True
 
+
+STATIONARY_COUNT_ONLY_WITNESS_STATUS = "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"
+STATIONARY_COUNT_ONLY_WITNESS_KIND = "attached_stationary_count_only_singleton"
+COUNT_ONLY_AXES_SCOPE = "numeric_count_only_outer_inner_unverified"
+
+
+def _strict_attached_stationary_singleton(witness: Any) -> bool:
+    """True only for the exact attached Stationary singleton count witness.
+
+    COMSOL 6.4.0.293 publishes an empty ``SolutionInfo`` outer axis for an
+    attached Stationary sequence, so no native ``(outer, inner, solnum)``
+    tuple exists for it (live probes 2026-12-08).  A strict metric read may
+    bind to that shape only when every direct getter witness agrees:
+    Stationary/SolverSequence identity, attached state, dataset-bound Study
+    membership, and a numeric count of exactly one.  Every other shape keeps
+    the existing exact-tuple refusal; this helper never synthesizes an axis.
+    """
+    if (not isinstance(witness, Mapping)
+            or witness.get("status") != STATIONARY_COUNT_ONLY_WITNESS_STATUS
+            or witness.get("witness_kind") != STATIONARY_COUNT_ONLY_WITNESS_KIND
+            or witness.get("solution_axes_pair_mapping_complete") is not False
+            or type(witness.get("numeric_solution_count")) is not int
+            or witness["numeric_solution_count"] != 1):
+        return False
+    membership = witness.get("attached_study_membership")
+    if not isinstance(membership, Mapping) or membership.get("status") != "VERIFIED":
+        return False
+    observation = witness.get("observation")
+    return (isinstance(observation, Mapping)
+            and observation.get("solution_type") == "Stationary"
+            and observation.get("sequence_type") == "SolverSequence"
+            and observation.get("attached") is True
+            and observation.get("solution_identity_matches_dataset_study") is True)
+
+
 def _result_evaluate_body(
     worker: Any,
     model_tag: str,
@@ -7164,6 +7199,7 @@ def _result_evaluate_body(
     *,
     strict_metric_evidence: bool = False,
     strict_field_readback: bool = False,
+    strict_count_only_metric_evidence: bool = False,
     _w21_initial_output_context: Any = None,
 ) -> dict[str, Any]:
     """Global, point, line, surface, and volume evaluation with complex modes and statistics."""
@@ -7478,6 +7514,9 @@ def _result_evaluate_body(
         pair_mapping_complete=pair_mapping_complete,
     )
     strict_selection_enabled = strict_metric_evidence or strict_field_readback
+    # Opt-in only: a caller that understands count-scope strict evidence.  The
+    # default strict contract is unchanged and still demands the exact tuple.
+    strict_count_only = False
     if strict_selection_enabled:
         strict_selection = spec.get("selection")
         if strict_metric_evidence and aggregate in {"none", "global"}:
@@ -7492,10 +7531,30 @@ def _result_evaluate_body(
                 for error in solution_binding.get("read_errors", [])
             )):
                 raise ExecutionContractError("ENGINE_CALL_FAILED", "SolutionInfo axis diagnostic failed")
-            raise PreWriteRefusal(
-                "SOLUTION_AXIS_METADATA_UNAVAILABLE",
-                "strict metric evaluation requires exact native (outer, inner, solnum) metadata",
-            )
+            if (strict_metric_evidence and not strict_field_readback
+                    and strict_count_only_metric_evidence and not explicit_axes
+                    and weight_expression is None):
+                # An attached Stationary sequence publishes no outer axis, so a
+                # strict read is allowed only against the direct singleton
+                # witness; the published evidence then carries no tuple claim.
+                _empty_outer_singleton_witness()
+                if not _strict_attached_stationary_singleton(singleton_count_witness):
+                    raise PreWriteRefusal(
+                        "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+                        "strict metric evaluation requires exact native (outer, inner, solnum) metadata or the "
+                        "verified attached Stationary singleton numeric-count witness",
+                        details={"count_observation_status": (singleton_count_witness.get("status")
+                                                              if isinstance(singleton_count_witness, Mapping) else None),
+                                 "count_observation_reasons": (singleton_count_witness.get("reasons")
+                                                               if isinstance(singleton_count_witness, Mapping) else None),
+                                 "mutation_issued": False},
+                    )
+                strict_count_only = True
+            else:
+                raise PreWriteRefusal(
+                    "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+                    "strict metric evaluation requires exact native (outer, inner, solnum) metadata",
+                )
         if (not isinstance(strict_selection, Mapping) or
                 not all(name in strict_selection for name in ("component", "geometry", "entity_dimension", "kind"))):
             raise ExecutionContractError(
@@ -10957,7 +11016,121 @@ def _result_evaluate_body(
         }
 
     strict_metric_result = None
-    if strict_metric_evidence:
+    if strict_metric_evidence and strict_count_only:
+        # Count-only strict scope: the attached Stationary sequence publishes
+        # no outer axis, so this evidence binds the aggregate to the verified
+        # numeric singleton and never to an (outer, inner, solnum) tuple.  The
+        # stored-solution axis below is a one-based count position.
+        if (not isinstance(public_values, list) or len(public_values) != 1
+                or not isinstance(public_values[0], list) or len(public_values[0]) != 1
+                or not isinstance(public_values[0][0], list) or len(public_values[0][0]) != 1):
+            raise ExecutionContractError(
+                "FIELD_ARRAY_SHAPE_MISMATCH",
+                "strict count-only metric result must publish exactly one aggregate value for one expression",
+                stage="post_dispatch",
+            )
+        count_only_leaf = public_values[0][0][0]
+        count_only_is_complex = isinstance(count_only_leaf, Mapping)
+        if count_only_is_complex:
+            if (set(count_only_leaf) != {"real", "imag"}
+                    or any(isinstance(count_only_leaf.get(key), bool)
+                           or not isinstance(count_only_leaf.get(key), (int, float))
+                           or not math.isfinite(float(count_only_leaf[key]))
+                           for key in ("real", "imag"))):
+                raise ExecutionContractError(
+                    "INVALID_RESULT",
+                    "strict count-only metric complex value is malformed or non-finite",
+                    stage="post_dispatch",
+                )
+        elif (isinstance(count_only_leaf, bool) or not isinstance(count_only_leaf, (int, float))
+                or not math.isfinite(float(count_only_leaf))):
+            raise ExecutionContractError(
+                "INVALID_RESULT",
+                "strict count-only metric value is not a finite real scalar",
+                stage="post_dispatch",
+            )
+        if engine_error is not None or cleanup["cleanup_failed"]:
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "strict metric evaluation did not complete with verified engine and cleanup status",
+                stage="post_dispatch",
+            )
+        if not strict_selection_evidence:
+            raise ExecutionContractError(
+                "SELECTION_READBACK_UNAVAILABLE",
+                "strict metric evaluation did not capture any transient-feature selection evidence",
+                stage="post_dispatch",
+            )
+        from ._solution_binding import FieldArray as _CountOnlyFieldArray
+
+        field_array_payload = _CountOnlyFieldArray(
+            public_values,
+            axes=("expression", "stored_solution", "point"),
+            coords={"expression": list(expressions), "stored_solution": [1], "point": [0]},
+            units={"expression": dict(output_expression_units)},
+            metadata={
+                "axes_scope": COUNT_ONLY_AXES_SCOPE,
+                "stored_solution_axis": ("one-based stored-solution slot of the single attached Stationary "
+                                         "solver sequence; not a SolutionInfo outer/inner axis"),
+                "requested_expressions": list(expressions),
+                "evaluated_expressions": list(effective_expressions),
+                "complex_transform_order": requested_transform_order,
+                "expression_units": dict(output_expression_units),
+                "native_expression_units": dict(expression_units),
+                "unit_readback_scope": "native_numerical_feature_property",
+                "count_witness_status": singleton_count_witness.get("status"),
+                "count_witness_kind": singleton_count_witness.get("witness_kind"),
+                "numeric_solution_count": singleton_count_witness.get("numeric_solution_count"),
+            },
+            is_complex=count_only_is_complex,
+        )
+        if value_unit_derivation is not None:
+            field_array_payload.metadata["value_unit_derivation"] = dict(value_unit_derivation)
+        if expression_unit_observation is not None:
+            field_array_payload.metadata["expression_unit_observation"] = expression_unit_observation
+        count_only_membership = singleton_count_witness.get("attached_study_membership")
+        count_only_observation = singleton_count_witness.get("observation")
+        strict_metric_result = {
+            "status": "VERIFIED",
+            "selection_source": "actual_transient_numerical_feature_readback",
+            "selection_features": strict_selection_evidence,
+            "selection_membership_identical": all(
+                record["entities"] == strict_selection_evidence[0]["entities"]
+                for record in strict_selection_evidence
+            ),
+            "solution_axes_scope": COUNT_ONLY_AXES_SCOPE,
+            "explicit_outer_inner": "NOT_REQUESTED_AND_NOT_CLAIMED",
+            "stored_solution_slots": [{
+                "stored_solution": 1,
+                "source": ("attached Stationary numeric-count witness; a count position, "
+                           "not an outer/inner tuple"),
+            }],
+            "count_witness": {
+                "status": singleton_count_witness.get("status"),
+                "witness_kind": singleton_count_witness.get("witness_kind"),
+                "numeric_solution_count": singleton_count_witness.get("numeric_solution_count"),
+                "solution_axes_pair_mapping_complete": False,
+                "dataset": singleton_count_witness.get("dataset"),
+                "solution": singleton_count_witness.get("solution"),
+                "source": singleton_count_witness.get("source"),
+                "attached_study_membership": ({
+                    "status": count_only_membership.get("status"),
+                    "study": count_only_membership.get("study"),
+                    "solution_study_after": count_only_membership.get("solution_study_after"),
+                    "source": count_only_membership.get("source"),
+                } if isinstance(count_only_membership, Mapping) else None),
+                "observation": ({
+                    "solution_type": count_only_observation.get("solution_type"),
+                    "sequence_type": count_only_observation.get("sequence_type"),
+                    "attached": count_only_observation.get("attached"),
+                    "study": count_only_observation.get("study"),
+                } if isinstance(count_only_observation, Mapping) else None),
+            },
+            "expression_unit_readback": dict(expression_units),
+            "requested_solution": dict(solution_spec),
+            "dataset_binding": dict(dataset_binding) if isinstance(dataset_binding, Mapping) else None,
+        }
+    if strict_metric_evidence and not strict_count_only:
         if field_array_payload is None or solution_binding is None:
             raise ExecutionContractError(
                 "SOLUTION_AXIS_METADATA_UNAVAILABLE",
@@ -11352,6 +11525,7 @@ def result_evaluate(
     *,
     strict_metric_evidence: bool = False,
     strict_field_readback: bool = False,
+    strict_count_only_metric_evidence: bool = False,
     _w21_initial_output_context: Any = None,
 ) -> dict[str, Any]:
     """Run result evaluation under one opt-in first-UNKNOWN dispatch fence."""
@@ -11363,6 +11537,7 @@ def result_evaluate(
                 arguments,
                 strict_metric_evidence=strict_metric_evidence,
                 strict_field_readback=strict_field_readback,
+                strict_count_only_metric_evidence=strict_count_only_metric_evidence,
                 _w21_initial_output_context=_w21_initial_output_context,
             )
         finally:

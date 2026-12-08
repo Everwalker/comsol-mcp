@@ -157,6 +157,7 @@ class PathSdk:
         if self.fault=='root_return_lost': raise OSError('software root return lost')
         return self.alloc_handle(path)
     def relative(self,output,access,attributes,io_status,allocation,attrs,share,disposition,options,ea,size):
+        self.calls.append(('relative_share', share, bool(options & 1)))
         value=C.cast(attributes,C.POINTER(publish._ObjectAttributes)).contents
         name=value.ObjectName.contents
         leaf=C.wstring_at(name.Buffer,name.Length//2)
@@ -407,6 +408,17 @@ def test_actual_readonly_file_reader_sdk_layout_bytes_kind_hash_mic_and_cleanup(
     calls=list(sdk.calls);reader.finish()
     with pytest.raises(ExecutionContractError):reader.read(p.launch_images[0].path,directory=False,content=True)
     assert sdk.calls==calls
+
+
+def test_readonly_relative_opens_share_write_and_delete_with_bootstrap_pins(monkeypatch):
+    document,p,contents,*_=case();reader,sdk=setup_reader(monkeypatch,document,contents)
+    try:
+        reader.read(p.launch_images[0].path,directory=False,content=True)
+        shares=[call for call in sdk.calls if call[0]=='relative_share']
+        assert {call[2] for call in shares}=={True,False}
+        assert all(call[1]==7 for call in shares)  # READ | WRITE | DELETE
+    finally:
+        reader.finish()
 
 
 @pytest.mark.parametrize('fault',['kind','reparse','links','identity_drift','sd_drift','truncated',

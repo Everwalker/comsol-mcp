@@ -176,6 +176,90 @@ def _selected_pairs(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
+COUNT_ONLY_AXES_SCOPE = "numeric_count_only_outer_inner_unverified"
+COUNT_ONLY_WITNESS_STATUS = "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"
+COUNT_ONLY_WITNESS_KIND = "attached_stationary_count_only_singleton"
+
+
+def _count_only_pairs(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Bind one aggregate value to the verified attached Stationary singleton.
+
+    COMSOL 6.4.0.293 publishes an empty ``SolutionInfo`` outer axis for an
+    attached Stationary sequence, so no exact ``(outer, inner, solnum)`` tuple
+    exists for it.  The strict adapter then publishes a numeric-count scope
+    instead of tuple evidence; a value row keeps the axis fields explicitly
+    ``None`` and names the one-based stored-solution slot.  Anything that is
+    not that exact witness keeps failing closed here.
+    """
+    evidence = result.get("strict_metric_evidence")
+    if (not isinstance(evidence, Mapping) or evidence.get("status") != "VERIFIED"
+            or evidence.get("solution_axes_scope") != COUNT_ONLY_AXES_SCOPE
+            or "selected_solution_pairs" in evidence
+            or evidence.get("selection_source") != "actual_transient_numerical_feature_readback"
+            or evidence.get("selection_membership_identical") is not True
+            or not isinstance(evidence.get("selection_features"), list)
+            or not evidence.get("selection_features")):
+        raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", "count-only metric evidence is missing or not fully verified")
+    requested = evidence.get("requested_solution")
+    if (not isinstance(requested, Mapping)
+            or any(requested.get(axis) is not None for axis in ("outer", "inner"))):
+        raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", "count-only metric evidence cannot satisfy an explicit outer/inner selector")
+    slots = evidence.get("stored_solution_slots")
+    if (not isinstance(slots, list) or len(slots) != 1 or not isinstance(slots[0], Mapping)
+            or type(slots[0].get("stored_solution")) is not int or slots[0]["stored_solution"] != 1):
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", "count-only metric must publish exactly one one-based stored-solution slot")
+    witness = evidence.get("count_witness")
+    if (not isinstance(witness, Mapping) or witness.get("status") != COUNT_ONLY_WITNESS_STATUS
+            or witness.get("witness_kind") != COUNT_ONLY_WITNESS_KIND
+            or type(witness.get("numeric_solution_count")) is not int
+            or witness["numeric_solution_count"] != 1
+            or witness.get("solution_axes_pair_mapping_complete") is not False):
+        raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", "count-only metric lacks the verified attached Stationary singleton witness")
+    membership = witness.get("attached_study_membership")
+    observation = witness.get("observation")
+    if (not isinstance(membership, Mapping) or membership.get("status") != "VERIFIED"
+            or not isinstance(observation, Mapping) or observation.get("solution_type") != "Stationary"
+            or observation.get("sequence_type") != "SolverSequence" or observation.get("attached") is not True):
+        raise ExecutionContractError("SOLUTION_AXIS_METADATA_UNAVAILABLE", "count-only witness does not verify attached Stationary Study membership")
+    field_array = result.get("field_array")
+    values = field_array.get("values") if isinstance(field_array, Mapping) else None
+    coords = field_array.get("coords") if isinstance(field_array, Mapping) else None
+    if (not isinstance(field_array, Mapping) or not isinstance(values, list) or len(values) != 1
+            or not isinstance(coords, Mapping)
+            or field_array.get("axes") != ["expression", "stored_solution", "point"]
+            or field_array.get("shape") != [1, 1, 1]):
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", "count-only metric field array must expose one expression, one stored solution, and one aggregate value")
+    if (not isinstance(coords.get("stored_solution"), list) or coords["stored_solution"] != [1]
+            or not isinstance(coords.get("point"), list) or len(coords["point"]) != 1):
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", "count-only field-array coordinates must bind the single stored-solution slot")
+    row = values[0]
+    if not isinstance(row, list) or len(row) != 1 or not isinstance(row[0], list) or len(row[0]) != 1:
+        raise ExecutionContractError("FIELD_ARRAY_SHAPE_MISMATCH", "count-only aggregate must return exactly one value for the single stored solution")
+    value = row[0][0]
+    if isinstance(value, Mapping):
+        if set(value) != {"real", "imag"}:
+            raise ExecutionContractError("INVALID_RESULT", "complex metric value has an unsupported shape")
+        real, imag = value.get("real"), value.get("imag")
+        if (isinstance(real, bool) or not isinstance(real, (int, float)) or not math.isfinite(float(real))
+                or isinstance(imag, bool) or not isinstance(imag, (int, float)) or not math.isfinite(float(imag))):
+            raise ExecutionContractError("INVALID_RESULT", "metric complex value is non-finite or malformed")
+        value = {"real": float(real), "imag": float(imag)}
+    elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ExecutionContractError("INVALID_RESULT", "metric value is not a finite real or complex scalar")
+    else:
+        value = float(value)
+    return [{"outer": None, "inner": None, "solnum": None, "stored_solution": 1, "value": value}]
+
+
+def _metric_value_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Dispatch on the native strict scope: exact tuples or stationary count-only."""
+    evidence = result.get("strict_metric_evidence")
+    if (isinstance(evidence, Mapping)
+            and evidence.get("solution_axes_scope") == COUNT_ONLY_AXES_SCOPE):
+        return _count_only_pairs(result)
+    return _selected_pairs(result)
+
+
 def _verified_weight_evidence(
     native: Mapping[str, Any],
     definition: Mapping[str, Any],
@@ -420,6 +504,10 @@ def metric_evaluate(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
     for definition_record in selected_definitions:
         definition = definition_record["definition"]
         solution = args.get("solution", definition["solution"])
+        # An explicit outer/inner selector can only be honoured by an exact
+        # native tuple, so the count-only strict scope stays disabled for it.
+        explicit_solution_axes = isinstance(solution, Mapping) and any(
+            solution.get(axis) is not None for axis in ("outer", "inner"))
         metric_spec = {
             "expressions": [definition["expression"]],
             "solution": solution,
@@ -433,7 +521,8 @@ def metric_evaluate(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
         weight = definition.get("weight")
         if isinstance(weight, Mapping):
             metric_spec["weight_expression"] = weight["expression"]
-        native = result_evaluate(worker, model_tag, {"spec": metric_spec}, strict_metric_evidence=True)
+        native = result_evaluate(worker, model_tag, {"spec": metric_spec}, strict_metric_evidence=True,
+                                 strict_count_only_metric_evidence=not explicit_solution_axes)
         status = native.get("status")
         if not isinstance(status, Mapping) or status.get("ok") is not True:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "native metric evaluation did not return a verified successful status", stage="post_dispatch")
@@ -443,7 +532,12 @@ def metric_evaluate(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
         actual_unit = expression_units.get(definition["expression"]) if isinstance(expression_units, Mapping) else None
         if not isinstance(actual_unit, str) or actual_unit != definition["expected_unit"]:
             raise ExecutionContractError("UNIT_READBACK_MISMATCH", "native expression unit readback does not match expected_unit", stage="post_dispatch")
-        tuples = _selected_pairs(native)
+        native_evidence = native.get("strict_metric_evidence")
+        count_only = (isinstance(native_evidence, Mapping)
+                      and native_evidence.get("solution_axes_scope") == COUNT_ONLY_AXES_SCOPE)
+        if count_only and explicit_solution_axes:
+            raise ExecutionContractError("SOLUTION_AXIS_MISMATCH", "an explicit outer/inner selector cannot be satisfied by count-only stationary evidence", stage="post_dispatch")
+        tuples = _metric_value_rows(native)
         weight_evidence = _verified_weight_evidence(native, definition, tuples) if weight is not None else None
         threshold = definition.get("threshold")
         outcomes = []
@@ -470,6 +564,9 @@ def metric_evaluate(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
             "threshold_outcomes": outcomes,
             "observation_ref": observation,
             "native_evidence": native["strict_metric_evidence"],
+            **({"solution_axes_scope": COUNT_ONLY_AXES_SCOPE, "solution_axes_note":
+                "attached Stationary singleton: no native outer/inner/solnum tuple exists; stored_solution is a count slot"}
+               if count_only else {}),
             **({"weight_evidence": weight_evidence} if weight_evidence is not None else {}),
             "dataset": native.get("dataset"), "solution": native.get("solution"),
             "aggregate": native.get("aggregate"), "complex_mode": native.get("complex_mode"),
@@ -902,7 +999,7 @@ def _resolve_historical_evaluation(context: Mapping[str, Any], reference: Mappin
             "field_array": field_array,
             "strict_metric_evidence": evidence,
         }
-        values = _selected_pairs(result_for_recomputation)
+        values = _metric_value_rows(result_for_recomputation)
         saved_values = item.get("values")
         if saved_values != values:
             raise ExecutionContractError("INTEGRITY_COMPROMISED", "evaluation values differ from the authorized observation artifact", stage="validation")

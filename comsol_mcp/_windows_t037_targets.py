@@ -357,7 +357,7 @@ class _TargetPathApi(_PathApi):
             try:
                 call.entered=True
                 status = function(C.byref(output), access, C.byref(attributes), C.byref(io), None,
-                    0x80, 3 if directory else 1, 1, (1 if directory else 0x40)|0x20|0x200000, None, 0)
+                    0x80, 7, 1, (1 if directory else 0x40)|0x20|0x200000, None, 0)
                 call.raw_status=status;call.returned=True
             finally:
                 if output.value:

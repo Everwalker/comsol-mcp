@@ -3052,3 +3052,56 @@ def test_count_only_identity_snapshot_preserves_structured_binding_unknown(unkno
     with pytest.raises(ExecutionContractError) as raised:
         results._count_only_identity_snapshot(binding, {"numeric_solution_count": 1})
     assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+
+
+def test_stationary_singleton_weighted_strict_metric_refuses_before_create() -> None:
+    """A weighted metric keeps its exact-tuple requirement on the stationary singleton."""
+    tree, _info, rejected_calls = _stationary_cutpoint_tree()
+    created = []
+
+    def feature_factory(tag, *args):
+        feature = fixtures._StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        created.append(feature)
+        return feature
+
+    tree.numerical.factory = feature_factory
+    body = fixtures._t07_stationary_aggregate_body()
+    body["spec"].update(aggregate="average", weight_expression="rho")
+    body["spec"]["selection"] = {"kind": "explicit", "component": "comp1", "geometry": "geom1",
+                                 "entity_dimension": 2, "entities": [1]}
+
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", body, strict_metric_evidence=True,
+                                strict_count_only_metric_evidence=True)
+
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert "exact native (outer, inner, solnum) metadata" in str(raised.value)
+    assert created == []
+    assert not (tree.numerical.methods() & {"create", "remove"})
+    assert rejected_calls == []
+
+
+def test_stationary_singleton_derived_dataset_strict_metric_binds_count_only() -> None:
+    """The strict count scope binds a single-source derived dataset witness too."""
+    tree, _info, rejected_calls = _stationary_cutpoint_tree()
+    tree.numerical.factory = lambda tag, *args: fixtures._StationaryAggregateFeature(
+        tag, str(args[0]) if args else "IntSurface")
+    body = fixtures._t07_stationary_aggregate_body()
+    body["spec"].update(aggregate="integral")
+    body["spec"]["solution"]["dataset"] = "cut1"
+    body["spec"]["selection"] = {"kind": "explicit", "component": "comp1", "geometry": "geom1",
+                                 "entity_dimension": 2, "entities": [1]}
+
+    data = results.result_evaluate(tree.worker, "Model", body, strict_metric_evidence=True,
+                                   strict_count_only_metric_evidence=True)
+
+    assert data["status"]["ok"] is True, data["status"]
+    assert data["dataset"] == "cut1"
+    evidence = data["strict_metric_evidence"]
+    assert evidence["status"] == "VERIFIED"
+    assert evidence["solution_axes_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert "selected_solution_pairs" not in evidence
+    assert evidence["count_witness"]["numeric_solution_count"] == 1
+    assert data["field_array"]["axes"] == ["expression", "stored_solution", "point"]
+    assert rejected_calls == []
+    assert data["cleanup"]["removed"] is True

@@ -575,7 +575,8 @@ def test_windows_uia_gateway_carries_exact_source_and_requires_execution_readbac
                 "busy_observed": True, "output_changed": False}
 
     gateway = WindowsUIAutomationGateway(runner)
-    selectors = {name: {"selector_id": name} for name in ("shell_input", "shell_run", "shell_output", "shell_busy")}
+    selectors = {name: _selector("windows", name, property_id=name, pattern="value", readback="value")
+                 for name in ("shell_input", "shell_run", "shell_output", "shell_busy")}
     reply = gateway.execute_shell(WINDOWS_ID, selectors, source, hashlib.sha256(source).hexdigest())
     assert reply["gateway"] == "WINDOWS_UIAUTOMATION_COMSOL_JAVA_SHELL"
     assert reply["output_sha256"] == hashlib.sha256(b"Done").hexdigest()

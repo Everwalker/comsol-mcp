@@ -3059,6 +3059,7 @@ class _StationaryAggregateSelection(Entity):
         super().__init__()
         self._geometry = "geom1"
         self._dimension = 2
+        self._entities = [1]
 
     def geom(self, *args: Any) -> Any:
         self._guard("geom", args)
@@ -3079,7 +3080,7 @@ class _StationaryAggregateSelection(Entity):
 
     def entities(self) -> list[int]:
         self._guard("entities", ())
-        return [1]
+        return list(self._entities)
 
     def isInheriting(self) -> bool:
         self._guard("isInheriting", ())
@@ -3087,7 +3088,12 @@ class _StationaryAggregateSelection(Entity):
 
     def all(self) -> None:
         self._guard("all", ())
+        self._entities = [1]
         return None
+
+    def set(self, entities: Any) -> None:
+        self._guard("set", (entities,))
+        self._entities = [int(item) for item in entities]
 
 
 class _StationaryAggregateFeature(FInterp):
@@ -3302,6 +3308,129 @@ def test_result_evaluate_stationary_count_only_rejects_aggregate_row_count_misma
     assert raised.value.code == "FIELD_ARRAY_SHAPE_MISMATCH"
     assert "getSolnums" not in tree.engine_methods()
     assert nodes and "getReal" in nodes[0].methods()
+    assert tree.numerical.items == {}
+
+
+def _strict_count_only_stationary_tree(count: int = 1):
+    """The T07 stationary singleton tree plus the live 6.4 rejected empty-outer read."""
+    tree = _stationary_count_tree(count)
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+
+    def rejected_get_solnums(*args: Any) -> Any:
+        info._guard("getSolnums", args)
+        raise _UnknownSolutionFlError()
+
+    info.getSolnums = rejected_get_solnums
+    nodes: list[_StationaryAggregateFeature] = []
+
+    def factory(tag: str, *args: Any) -> _StationaryAggregateFeature:
+        node = _StationaryAggregateFeature(tag, str(args[0]) if args else "AvSurface")
+        nodes.append(node)
+        return node
+
+    tree.numerical.factory = factory
+    tree.stationary_aggregate_nodes = nodes
+    return tree
+
+
+def _t07_stationary_count_only_strict_body() -> dict[str, Any]:
+    """T07 aggregate body with an explicit ROI that this fake can resolve."""
+    body = _t07_stationary_aggregate_body()
+    body["spec"]["selection"] = {"kind": "explicit", "component": "comp1", "geometry": "geom1",
+                                 "entity_dimension": 2, "entities": [1]}
+    return body
+
+
+def test_strict_metric_stationary_singleton_publishes_count_scope_without_tuple() -> None:
+    """The opt-in strict route binds the singleton by count, never by a tuple."""
+    tree = _strict_count_only_stationary_tree(1)
+    result = results.result_evaluate(
+        tree.worker, "Model", _t07_stationary_count_only_strict_body(),
+        strict_metric_evidence=True, strict_count_only_metric_evidence=True,
+    )
+    assert result["status"]["ok"] is True, result["status"]
+    assert "getSolnums" not in tree.engine_methods()
+    evidence = result["strict_metric_evidence"]
+    assert evidence["status"] == "VERIFIED"
+    assert evidence["solution_axes_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert "selected_solution_pairs" not in evidence
+    assert "solution_pair_source" not in evidence
+    assert evidence["explicit_outer_inner"] == "NOT_REQUESTED_AND_NOT_CLAIMED"
+    assert [row["stored_solution"] for row in evidence["stored_solution_slots"]] == [1]
+    assert evidence["requested_solution"] == {"dataset": "dset1", "solution": "sol1"}
+    witness = evidence["count_witness"]
+    assert witness["status"] == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"
+    assert witness["witness_kind"] == "attached_stationary_count_only_singleton"
+    assert witness["numeric_solution_count"] == 1
+    assert witness["solution_axes_pair_mapping_complete"] is False
+    assert witness["attached_study_membership"]["status"] == "VERIFIED"
+    assert witness["observation"]["solution_type"] == "Stationary"
+    field_array = result["field_array"]
+    assert field_array["axes"] == ["expression", "stored_solution", "point"]
+    assert field_array["shape"] == [1, 1, 1]
+    assert field_array["coords"]["stored_solution"] == [1]
+    assert field_array["metadata"]["axes_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert result["values"] == [[[42.0]]]
+    assert result["solution_axes"]["pair_mapping_complete"] is False
+    assert result["cleanup"]["removed"] is True
+    assert tree.numerical.items == {}
+
+
+def test_strict_metric_without_count_only_opt_in_still_refuses_stationary_singleton() -> None:
+    """The existing exact-tuple strict contract is unchanged without the opt-in."""
+    tree = _strict_count_only_stationary_tree(1)
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _t07_stationary_count_only_strict_body(),
+                                strict_metric_evidence=True)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert "create" not in tree.numerical.methods()
+    assert tree.numerical.items == {}
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_strict_metric_count_only_opt_in_refuses_non_single_stationary_counts(count: int) -> None:
+    """A verified but multi-solution stationary count is not a singleton binding."""
+    tree = _strict_count_only_stationary_tree(count)
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _t07_stationary_count_only_strict_body(),
+                                strict_metric_evidence=True, strict_count_only_metric_evidence=True)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert raised.value.details["count_observation_status"] == "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT"
+    assert not tree.stationary_aggregate_nodes
+    assert "create" not in tree.numerical.methods()
+
+
+def test_strict_metric_count_only_opt_in_refuses_malformed_stationary_witness() -> None:
+    """A getter disagreement cannot unlock the count-only strict route."""
+    tree = _strict_count_only_stationary_tree(1)
+    tree.solver.props["getSizeMulti"] = [2, 1]
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", _t07_stationary_count_only_strict_body(),
+                                strict_metric_evidence=True, strict_count_only_metric_evidence=True)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert raised.value.details["mutation_issued"] is False
+    assert raised.value.details["count_observation_reasons"]
+    assert "create" not in tree.numerical.methods()
+
+
+def test_strict_metric_count_only_opt_in_refuses_explicit_axes_and_weight() -> None:
+    """Explicit tuples and weighted definitions keep their existing refusals."""
+    explicit = _t07_stationary_count_only_strict_body()
+    explicit["spec"]["solution"].update({"outer": 1, "inner": 1})
+    tree = _strict_count_only_stationary_tree(1)
+    with pytest.raises(PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", explicit,
+                                strict_metric_evidence=True, strict_count_only_metric_evidence=True)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+
+    weighted = _t07_stationary_count_only_strict_body()
+    weighted["spec"]["weight_expression"] = "w"
+    with pytest.raises(PreWriteRefusal) as weighted_refusal:
+        results.result_evaluate(tree.worker, "Model", weighted,
+                                strict_metric_evidence=True, strict_count_only_metric_evidence=True)
+    assert weighted_refusal.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert not (tree.numerical.methods() & {"create", "remove"})
     assert tree.numerical.items == {}
 
 

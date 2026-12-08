@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from comsol_mcp import _g3_model_domains as domains
-from comsol_mcp._execution_contract import PreWriteRefusal
+from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal
 from comsol_mcp._metric_contract import definition_sha256
 
 
@@ -514,7 +514,25 @@ class _MetricStore:
 
     def get_operation(self, operation_id):
         assert operation_id == "op-1"
-        return {"operation_id": operation_id, "project_id": self.project_id, "status": "RUNNING"}
+        # Mirrors OperationStore._op(): the durable operations table has no
+        # top-level project_id column, and the project binding lives inside
+        # the decoded metadata's execution scope.
+        return {"operation_id": operation_id, "request_id": "req-1", "operation": "registry_call",
+                "status": "RUNNING", "result": None,
+                "metadata": {"execution": {"project_id": self.project_id}}}
+
+    def operation_job(self, operation_id):
+        assert operation_id == "op-1"
+        return {"job_id": "job-1", "operation_id": operation_id, "status": "RUNNING",
+                "metadata": {"execution": {"project_id": self.project_id}}}
+
+
+def _register_observation(store, key, record):
+    put = getattr(store, "put_metadata", None)
+    if callable(put):
+        put("artifacts", key, record)
+    else:
+        store.records[key] = record
 
 
 def _case(case_id, metric_id, source_ref, branch_suffix, value, *, context, store):
@@ -525,17 +543,17 @@ def _case(case_id, metric_id, source_ref, branch_suffix, value, *, context, stor
     artifact_path = Path(context["project_root"]) / "observations" / f"{observation}.json"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_path.write_bytes(payload)
-    store.records[observation] = {"kind": "w17_observation", "observation_id": observation,
+    _register_observation(store, observation, {"kind": "w17_observation", "observation_id": observation,
         "project_id": context["project_id"], "model_ref": branch, "revision": 4,
         "producer": context["operation_id"], "sha256": obs_sha,
-        "artifact": {"file_path": str(artifact_path), "byte_size": len(payload), "sha256": obs_sha}}
+        "artifact": {"file_path": str(artifact_path), "byte_size": len(payload), "sha256": obs_sha}})
     return {"status": "SUCCEEDED", "case_id": case_id, "checkpoint_id": "checkpoint-" + case_id,
             "branch_model_ref": branch, "branch_revision": 4, "source_model_ref": source_ref,
             "mesh_readback": {"is_complete": True, "is_empty": False, "element_count": 100 * (int(branch_suffix) - 1) + 10},
             "study_readback": {"status": "SUCCEEDED", "solution": "sol1"},
             "observations": {metric_id: {"metric_definition_sha256": metric_id,
                 "observation_ref": {"observation_id": observation, "sha256": obs_sha},
-                "model_ref": branch, "model_revision": 4, "producer_operation_id": "op-1",
+                "model_ref": branch, "model_revision": 4, "producer_operation_id": context["operation_id"],
                 "value": {"value": float(value), "unit": "K"}}}}
 
 
@@ -608,3 +626,105 @@ def test_convergence_refuses_unregistered_metric_before_executor(tmp_path):
     with pytest.raises(PreWriteRefusal, match="active definition"):
         domains.mesh_convergence_study(_Worker(), "m", _args(context, definition=definition, metrics=[metric_id]))
     assert calls == []
+
+
+def _begin_running_producer(store, suffix, metadata):
+    """Create one real durable operation plus its linked job via the store API."""
+    record, reused = store.begin(request_id=f"req-producer-{suffix}", idempotency_key=f"idem-producer-{suffix}",
+                                 request_hash="a" * 64, operation="registry_call", metadata=metadata)
+    assert not reused and record["job_id"]
+    return record
+
+
+def test_convergence_real_durable_producer_scope_passes_and_fails_closed(tmp_path):
+    """Producer verification binds to real OperationStore operation/job metadata.
+
+    Software-only: the durable rows are created through the real project-bound
+    store API. This reproduces the T30 live failure where the operations table
+    carries no top-level project_id column and only metadata.execution names
+    the project on BOTH the operation and its linked job.
+    """
+    from comsol_mcp._operation_store import OperationStore
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    metric_definition = {"expression": "T"}
+    metric_id = definition_sha256(metric_definition)
+    store.append_metric_definition("project-1", "temperature",
+        {"project_id": "project-1", "metric_id": "temperature", "definition": metric_definition,
+         "definition_sha256": metric_id, "removed": False})
+    definition = {"mesh_path": COMP_MESH_PATH,
+        "study_path": {"segments": [{"collection": "study", "tag": "std1"}]},
+        "source_checkpoint_id": "cp-scope", "levels": [
+            {"case_id": "coarse", "refinement": {"nrefine": 1}},
+            {"case_id": "fine", "refinement": {"nrefine": 2}}]}
+
+    def probe_rejected(producer, case_suffix):
+        probe = _context(tmp_path, operation_store=store)
+        probe["operation_id"] = producer["operation_id"]
+        case = _case("probe", metric_id, MODEL_REF, case_suffix, 1.0, context=probe, store=store)
+        row = case["observations"][metric_id]
+        with pytest.raises(ExecutionContractError, match="producer is not the current project operation") as raised:
+            domains._verify_registered_observation(probe, row["observation_ref"],
+                                                   case["branch_model_ref"], case["branch_revision"])
+        assert raised.value.code == "UNVERIFIED_OBSERVATION"
+
+    # The live T30 shape: RUNNING operation and linked job each independently
+    # carry the same nested project binding, so the full study must succeed.
+    producer = _begin_running_producer(store, "live", {"execution": {"project_id": "project-1"}})
+    ok, status, _ = store.transition_status(producer["job_id"], "QUEUED", "RUNNING")
+    assert ok and status == "RUNNING"
+    ctx = _context(tmp_path, operation_store=store, execution_service=object(), backend=object())
+    ctx["operation_id"] = producer["operation_id"]
+    executed = []
+    def executor(**kwargs):
+        executed.append(kwargs["case_id"])
+        return _case(kwargs["case_id"], metric_id, MODEL_REF, str(len(executed)), float(len(executed)),
+                     context=ctx, store=store)
+    ctx["_mesh_convergence_case_executor"] = executor
+    ctx["_mesh_convergence_preflight"] = lambda **kwargs: {"status": "PREFLIGHTED"}
+    result = domains.mesh_convergence_study(_Worker(), "m", _args(ctx, definition=definition, metrics=[metric_id]))
+    assert result["status"] == "APPLIED" and executed == ["coarse", "fine"]
+
+    # A SUCCEEDED durable producer is also accepted.
+    done = _begin_running_producer(store, "done", {"execution": {"project_id": "project-1"}})
+    store.transition_status(done["job_id"], "QUEUED", "RUNNING")
+    ok, status, _ = store.transition_status(done["job_id"], "RUNNING", "SUCCEEDED", result={"success": True})
+    assert ok and status == "SUCCEEDED"
+    probe = _context(tmp_path, operation_store=store)
+    probe["operation_id"] = done["operation_id"]
+    case = _case("probe", metric_id, MODEL_REF, "1", 1.0, context=probe, store=store)
+    row = case["observations"][metric_id]
+    verified = domains._verify_registered_observation(probe, row["observation_ref"],
+                                                      case["branch_model_ref"], case["branch_revision"])
+    assert verified["producer_operation_id"] == done["operation_id"] and verified["sha256"] == row["observation_ref"]["sha256"]
+
+    # Both durable rows name a foreign project: mismatch fails closed.
+    foreign = _begin_running_producer(store, "foreign", {"execution": {"project_id": "project-2"}})
+    store.transition_status(foreign["job_id"], "QUEUED", "RUNNING")
+    probe_rejected(foreign, "2")
+
+    # Operation and linked job name different projects: conflict fails closed.
+    conflict = _begin_running_producer(store, "conflict", {"execution": {"project_id": "project-1"}})
+    ok, _, job = store.transition_status(conflict["job_id"], "QUEUED", "RUNNING",
+        metadata={"execution": {"project_id": "project-2"}})
+    assert ok and job["metadata"]["execution"]["project_id"] == "project-2"
+    assert store.get_operation(conflict["operation_id"])["metadata"]["execution"]["project_id"] == "project-1"
+    probe_rejected(conflict, "3")
+
+    # Neither durable row names any project binding: missing fails closed.
+    missing = _begin_running_producer(store, "missing", None)
+    store.transition_status(missing["job_id"], "QUEUED", "RUNNING")
+    probe_rejected(missing, "4")
+
+    # The linked job carries a malformed execution claim: fails closed.
+    malformed = _begin_running_producer(store, "malformed", {"execution": {"project_id": "project-1"}})
+    ok, _, job = store.transition_status(malformed["job_id"], "QUEUED", "RUNNING",
+        metadata={"execution": "not-a-mapping"})
+    assert ok and job["metadata"]["execution"] == "not-a-mapping"
+    probe_rejected(malformed, "5")
+
+    # A terminal FAILED producer is never the current operation: fails closed.
+    failed = _begin_running_producer(store, "failed", {"execution": {"project_id": "project-1"}})
+    store.transition_status(failed["job_id"], "QUEUED", "RUNNING")
+    ok, status, _ = store.transition_status(failed["job_id"], "RUNNING", "FAILED")
+    assert ok and status == "FAILED"
+    probe_rejected(failed, "6")

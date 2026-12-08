@@ -16,6 +16,7 @@ import sys
 from typing import Any, Callable, Mapping
 
 from ._desktop_service import DesktopOperationError, WindowIdentity
+from ._desktop_selector_profile import validate_uia_properties
 
 
 _MAX_REQUEST_BYTES = 1024 * 1024
@@ -116,7 +117,10 @@ public sealed class ComsolDesktopTargetProcessPin : IDisposable {
 }
 '@
 Add-Type -TypeDefinition $identityType -Language CSharp
-$scope = [System.Windows.Automation.TreeScope]::Descendants
+# Subtree (not Descendants) so an exact selector may also match the pinned
+# root Window itself; the pinned-PID and ControlType filters below still bind
+# every candidate, including the root, to the observed process.
+$scope = [System.Windows.Automation.TreeScope]::Subtree
 $sessionMatch = [regex]::Match([string]$r.desktop_session_id, '^WTS:(0|[1-9][0-9]{0,9})$')
 if (-not $sessionMatch.Success) { throw 'UIA_SESSION_IDENTITY_INVALID' }
 $pin = [ComsolDesktopTargetProcessPin]::new([uint32]$r.process_id, [string]$r.process_birth,
@@ -126,6 +130,54 @@ $windowHandle = [IntPtr]::new([Int64]$r.hwnd)
 $pin.AssertTarget($windowHandle)
 $window = [System.Windows.Automation.AutomationElement]::FromHandle($windowHandle)
 if ($null -eq $window -or $window.Current.ProcessId -ne [int]$r.process_id) { throw 'UIA_WINDOW_PROCESS_MISMATCH' }
+# Exact selector routes: a non-empty AutomationId (optionally with exact
+# ClassName and Name), or an explicitly empty AutomationId pinned together
+# with exact ClassName and Name.  ControlType and FrameworkId always apply.
+# The flat ancestor properties match one single ancestor at or below the
+# Find-Exact search root (the pinned window, or a Save Copy dialog root):
+# the search root itself may qualify, nothing above it ever does, and a
+# candidate equal to the search root has no qualifying ancestor at all.
+# The walk is bounded to 24 hops; the exact ProcessId is verified for every
+# walked element, including the search root itself.  RuntimeId identity is
+# three-state: an element whose RuntimeId is missing, empty, or unreadable
+# makes the whole ancestor check fail closed instead of proceeding above
+# the root on an unknown identity.  Every comparison is ordinal and exact:
+# the profile validator has already refused '*' and '?' wildcards, and no
+# operator here is a pattern.
+function Test-SameElement($left, $right) {
+    try {
+        $leftId = $left.GetRuntimeId()
+        $rightId = $right.GetRuntimeId()
+    } catch {
+        return $null
+    }
+    if ($null -eq $leftId -or $null -eq $rightId -or $leftId.Length -eq 0 -or $rightId.Length -eq 0) { return $null }
+    if ($leftId.Length -ne $rightId.Length) { return $false }
+    for ($idPart = 0; $idPart -lt $leftId.Length; $idPart++) { if ($leftId[$idPart] -ne $rightId[$idPart]) { return $false } }
+    return $true
+}
+function Test-AncestorMatch($element, $p, $expectedPid, $root) {
+    $hasAncestorId = $p.PSObject.Properties.Name -contains 'ancestor_automation_id'
+    $hasAncestorType = $p.PSObject.Properties.Name -contains 'ancestor_control_type_id'
+    if (-not ($hasAncestorId -or $hasAncestorType)) { return $true }
+    $candidateAtRoot = Test-SameElement $element $root
+    if ($null -eq $candidateAtRoot -or $candidateAtRoot) { return $false }
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $current = $element
+    for ($depth = 0; $depth -lt 24; $depth++) {
+        $current = $walker.GetParent($current)
+        if ($null -eq $current) { return $false }
+        $atRoot = Test-SameElement $current $root
+        if ($null -eq $atRoot) { return $false }
+        if ($current.Current.ProcessId -ne [int]$expectedPid) { return $false }
+        $qualifies = $true
+        if ($hasAncestorId -and [string]$current.Current.AutomationId -cne [string]$p.ancestor_automation_id) { $qualifies = $false }
+        if ($qualifies -and $hasAncestorType -and $current.Current.ControlType.Id -ne [int]$p.ancestor_control_type_id) { $qualifies = $false }
+        if ($qualifies) { return $true }
+        if ($atRoot) { return $false }
+    }
+    return $false
+}
 function Find-Exact($root, $sel, $expectedPid) {
     $pin.AssertTarget($windowHandle)
     $p = $sel.properties
@@ -133,12 +185,15 @@ function Find-Exact($root, $sel, $expectedPid) {
     $conditions.Add([System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$p.automation_id))
     $conditions.Add([System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::FrameworkIdProperty, [string]$p.framework_id))
     if ($p.PSObject.Properties.Name -contains 'name') { $conditions.Add([System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, [string]$p.name)) }
+    if ($p.PSObject.Properties.Name -contains 'class_name') { $conditions.Add([System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, [string]$p.class_name)) }
     $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]$conditions.ToArray())
     $found = $root.FindAll($scope, $condition)
     $matches = [System.Collections.Generic.List[System.Windows.Automation.AutomationElement]]::new()
     for ($i = 0; $i -lt $found.Count; $i++) {
         $item = $found.Item($i)
-        if ($item.Current.ProcessId -eq [int]$expectedPid -and $item.Current.ControlType.Id -eq [int]$p.control_type_id) { $matches.Add($item) }
+        if ($item.Current.ProcessId -ne [int]$expectedPid -or $item.Current.ControlType.Id -ne [int]$p.control_type_id) { continue }
+        if (-not (Test-AncestorMatch $item $p $expectedPid $root)) { continue }
+        $matches.Add($item)
     }
     if ($matches.Count -ne 1) { throw ('UIA_SELECTOR_CARDINALITY:' + $sel.selector_id + ':' + $matches.Count) }
     return $matches[0]
@@ -336,15 +391,37 @@ class WindowsUIAutomationGateway:
                 "process_birth": identity.process_birth, "login_id": identity.login_id,
                 "desktop_session_id": identity.desktop_session_id}
 
+    @classmethod
+    def _exact_selector(cls, selector: Any) -> Mapping[str, Any]:
+        """Re-check the profile route rules immediately before any native call."""
+        if (not isinstance(selector, Mapping) or not isinstance(selector.get("selector_id"), str)
+                or not selector["selector_id"]):
+            raise DesktopOperationError("DESKTOP_PROFILE_INVALID", "UIA operations require an exact selector object carrying its selector_id", safe_retry=True)
+        validate_uia_properties(selector["selector_id"], selector.get("properties"),
+                                error_code="DESKTOP_PROFILE_INVALID")
+        return selector
+
+    @classmethod
+    def _exact_selector_set(cls, selectors: Any, required_names: tuple[str, ...]) -> Mapping[str, Any]:
+        if not isinstance(selectors, Mapping):
+            raise DesktopOperationError("DESKTOP_PROFILE_INVALID", "UIA multi-selector operations require a mapping of exact selectors", safe_retry=True)
+        for name in required_names:
+            cls._exact_selector(selectors.get(name))
+        return selectors
+
     def read(self, identity: WindowIdentity, selector: Mapping[str, Any]) -> str:
-        result = self._runner({**self._base(identity), "action": "read", "selector": dict(selector)})
+        base = self._base(identity)
+        selector = self._exact_selector(selector)
+        result = self._runner({**base, "action": "read", "selector": dict(selector)})
         if result.get("selector_id") != selector.get("selector_id") or not isinstance(result.get("value"), str):
             raise DesktopOperationError("UIA_READBACK_UNKNOWN", "UIA selector readback did not match its exact selector", side_effect_started=True, safe_retry=False)
         return result["value"]
 
     def invoke(self, identity: WindowIdentity, selector: Mapping[str, Any], *, selection: bool = False) -> Mapping[str, Any]:
         action = "select" if selection else "invoke"
-        result = self._runner({**self._base(identity), "action": action, "selector": dict(selector)})
+        base = self._base(identity)
+        selector = self._exact_selector(selector)
+        result = self._runner({**base, "action": action, "selector": dict(selector)})
         expected = "selected" if selection else "invoked"
         if result.get(expected) is not True or result.get("selector_id") != selector.get("selector_id"):
             raise DesktopOperationError("UIA_READBACK_UNKNOWN", "UIA did not confirm the exact control pattern", side_effect_started=True, safe_retry=False)
@@ -356,8 +433,10 @@ class WindowsUIAutomationGateway:
     def set_value(self, identity: WindowIdentity, selector: Mapping[str, Any], value: str) -> None:
         if not isinstance(value, str) or len(value.encode("utf-8")) > _MAX_SOURCE_BYTES:
             raise DesktopOperationError("UIA_VALUE_LIMIT", "UIA text value exceeds the fixed bound", safe_retry=True)
+        base = self._base(identity)
+        selector = self._exact_selector(selector)
         expected = __import__("hashlib").sha256(value.encode("utf-8")).hexdigest()
-        result = self._runner({**self._base(identity), "action": "set_value", "selector": dict(selector), "value": value})
+        result = self._runner({**base, "action": "set_value", "selector": dict(selector), "value": value})
         if result.get("set") is not True or result.get("selector_id") != selector.get("selector_id") or result.get("value_sha256") != expected:
             raise DesktopOperationError("UIA_READBACK_UNKNOWN", "UIA value setter did not return exact content-hash readback", side_effect_started=True, safe_retry=False)
 
@@ -375,7 +454,9 @@ class WindowsUIAutomationGateway:
             raise DesktopOperationError("SOURCE_ARTIFACT_UNVERIFIED", "Java source is not valid UTF-8", safe_retry=True) from exc
         if type(timeout_s) is not int or not 1 <= timeout_s <= 60:
             raise DesktopOperationError("INVALID_REQUEST", "UIA shell timeout must be between 1 and 60 seconds", safe_retry=True)
-        result = self._runner({**self._base(identity), "action": "shell_execute", "selectors": dict(selectors),
+        base = self._base(identity)
+        self._exact_selector_set(selectors, ("shell_input", "shell_run", "shell_output", "shell_busy"))
+        result = self._runner({**base, "action": "shell_execute", "selectors": dict(selectors),
                                "source": text, "source_sha256": actual, "timeout_seconds": timeout_s}, timeout_s=timeout_s + 5)
         if (result.get("executed") is not True or result.get("source_sha256") != actual
                 or not isinstance(result.get("output"), str) or len(result["output"]) > 200000
@@ -385,6 +466,8 @@ class WindowsUIAutomationGateway:
                 "gateway": "WINDOWS_UIAUTOMATION_COMSOL_JAVA_SHELL"}
 
     def save_copy(self, identity: WindowIdentity, selectors: Mapping[str, Any], destination: str) -> None:
-        result = self._runner({**self._base(identity), "action": "save_copy", "selectors": dict(selectors), "destination": destination}, timeout_s=20)
+        base = self._base(identity)
+        self._exact_selector_set(selectors, ("save_copy", "save_path", "save_confirm"))
+        result = self._runner({**base, "action": "save_copy", "selectors": dict(selectors), "destination": destination}, timeout_s=20)
         if result.get("save_dialog_confirmed") is not True or result.get("destination") != destination:
             raise DesktopOperationError("SAVE_COPY_UNVERIFIED", "UIA save dialog did not confirm the exact target path", side_effect_started=True, safe_retry=False)

@@ -486,8 +486,21 @@ def test_execute_case_stops_and_freezes_after_study_run_uncertainty(monkeypatch)
                         lambda *_args: calls.append("study.run") or {
                             "status": "DISPATCHED_UNVERIFIED", "ok": False,
                             "execution_state_unknown": True, "partial_change": True})
-    monkeypatch.setattr(_g3_results, "dataset_solution_indices",
-                        lambda *_args, **_kwargs: pytest.fail("metric binding must not continue after failed Study.run"))
+    # The producer chain classifies the branch axes before Study.run, so the
+    # first read must be satisfied; any read after the unverified run means
+    # solution binding continued past a dispatch-uncertain solve.
+    pre_run_axes = {"binding_complete": True, "solution": "sol1", "study": "std1",
+                    "dataset_binding": {"solution": "sol1"},
+                    "solnum_pairs": [{"outer": 1, "inner": 1, "solnum": 1}]}
+    axes_reads: list[int] = []
+
+    def read_axes(*_args, **_kwargs):
+        axes_reads.append(1)
+        if len(axes_reads) == 1:
+            return pre_run_axes
+        return pytest.fail("metric binding must not continue after failed Study.run")
+
+    monkeypatch.setattr(_g3_results, "dataset_solution_indices", read_axes)
 
     with pytest.raises(ExecutionContractError) as exc:
         executor.execute_case(worker=executor.worker, source_model_ref=SOURCE_REF,
@@ -506,6 +519,7 @@ def test_execute_case_stops_and_freezes_after_study_run_uncertainty(monkeypatch)
     assert evidence["run_budget"]["cases_evaluated"] == 1
     assert calls == ["mesh.build", "study.run"]
     assert backend.frozen and backend.frozen[0][0]["model_tag"] == "branch_case1"
+    assert len(axes_reads) == 1
 
 
 def test_source_identity_mismatch_before_first_branch_is_prewrite_refusal():
@@ -736,3 +750,413 @@ def test_execute_case_parametric_stale_mesh_stops_case_and_freezes_branch(monkey
     assert evidence["branch_model_ref"]["model_tag"] == "branch_case1"
     assert backend.frozen and backend.frozen[0][0]["model_tag"] == "branch_case1"
     assert info.tuple_calls == [(2, 1)]
+
+# --- attached Stationary count-only route (live 6.4 shape) ---------------------
+#
+# Live probes on COMSOL 6.4.0.293 show an attached Stationary sequence publishing
+# an empty SolutionInfo outer axis and an empty SolverSequence.getMesh(geometry)
+# association even after an explicit StudyFeature.mesh binding.  These fixtures
+# reproduce that readback shape in software only: no native acceptance is claimed.
+
+
+class _StationarySolution:
+    def __init__(self, stored_mesh="", *, sequences=("sol1",), study="std1",
+                 sequence_type="SolverSequence", type_id="Stationary", attached=True):
+        self.stored_mesh = stored_mesh
+        self.sequences = list(sequences)
+        self.study_tag = study
+        self.sequence_type = sequence_type
+        self.type_id = type_id
+        self.attached = attached
+        self.mesh_calls: list[tuple[Any, ...]] = []
+
+    def study(self):
+        return self.study_tag
+
+    def getType(self):
+        return self.type_id
+
+    def getSequenceType(self):
+        return self.sequence_type
+
+    def isAttached(self):
+        return self.attached
+
+    def getMesh(self, geometry, *extra):
+        assert not extra, "the stationary route must not invent a getMesh iMulti argument"
+        self.mesh_calls.append((geometry,))
+        return self.stored_mesh
+
+    def getSolutioninfo(self):
+        raise AssertionError("stationary count-only route must not read SolutionInfo tuple getters")
+
+
+class _StationaryModel:
+    def __init__(self, solution, sequences=("sol1",)):
+        self.step = _Step()
+        self.study_node = _StationaryStudy(self.step, sequences)
+        self.solution = solution
+
+    def study(self, tag):
+        assert tag == "std1"
+        return self.study_node
+
+    def sol(self):
+        solution = self.solution
+
+        class _SolList:
+            def get(self, tag):
+                assert tag == "sol1"
+                return solution
+
+        return _SolList()
+
+
+class _StationaryStudy:
+    def __init__(self, step, sequences):
+        self.step = step
+        self.sequences = list(sequences)
+
+    def feature(self):
+        return _FeatureList(self.step)
+
+    def getSolverSequences(self, kind):
+        assert kind == "SolverSequence"
+        return list(self.sequences)
+
+
+def _stationary_axes(*, count=1, solution="sol1", study="std1", dataset="dset1",
+                     binding_complete=True, membership="VERIFIED", attached=True,
+                     solution_empty=False, solution_type="Stationary"):
+    singleton = count == 1
+    return {
+        "binding_complete": False, "pair_mapping_complete": False, "solnum_pairs": [],
+        "solution": solution, "study": study, "solution_empty": solution_empty,
+        "dataset_binding": {"binding_complete": binding_complete, "solution": solution,
+                            "dataset": dataset},
+        "numeric_count_observation": {
+            "status": ("VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT" if singleton
+                       else "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT"),
+            "witness_kind": ("attached_stationary_count_only_singleton" if singleton
+                             else "attached_stationary_count_only"),
+            "numeric_solution_count": count,
+            "solution_axes_pair_mapping_complete": False,
+            "attached_study_membership": {"status": membership, "study": study},
+            "observation": {"solution_type": solution_type, "sequence_type": "SolverSequence",
+                            "attached": attached, "study": study,
+                            "solution_identity_matches_dataset_study": True},
+        },
+    }
+
+
+def _stationary_no_witness_axes():
+    """A branch sequence with no stored solutions and no usable count witness."""
+    axes = _stationary_axes(solution_empty=True)
+    axes["numeric_count_observation"] = {
+        "status": "UNVERIFIED", "numeric_solution_count": None,
+        "solution_axes_pair_mapping_complete": False, "observation": None, "reasons":
+        ["no stored solution data to observe"]}
+    return axes
+
+
+def _full_stationary_chain():
+    return {"cleared_before_run": {"verified": True, "solutions": ["sol1"]},
+            "fresh_run_receipt": True, "unique_attached_solver_sequence": False,
+            "study_mesh_rechecked": True, "mesh_statistics_identity": True,
+            "branch_revision_stable": True}
+
+
+@pytest.mark.parametrize("axes_change", [
+    {"count": 2},
+    {"membership": "UNVERIFIED"},
+    {"binding_complete": False},
+    {"attached": False},
+    {"study": "std2"},
+])
+def test_stationary_count_only_selection_requires_the_exact_singleton_witness(axes_change):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    kwargs = {"count": 1}
+    kwargs.update(axes_change)
+    axes = _stationary_axes(**kwargs)
+    with pytest.raises(ExecutionContractError) as exc:
+        executor._select_solution_tuple({}, {"dataset": "dset1"}, axes, None, case_id="case1")
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+
+
+def test_stationary_count_only_selection_refuses_explicit_outer_selector():
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    with pytest.raises(ExecutionContractError) as exc:
+        executor._select_solution_tuple({}, {"dataset": "dset1", "requested_outer": 1},
+                                        _stationary_axes(), None, case_id="case1")
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert exc.value.details["case_evidence"]["requested_outer"] == 1
+
+
+def test_stationary_count_only_selection_publishes_no_invented_tuple():
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    selected = executor._select_solution_tuple({}, {"dataset": "dset1"}, _stationary_axes(),
+                                               None, case_id="case1")
+    assert selected["selection_mode"] == "stationary_count_only_singleton"
+    assert (selected["outer"], selected["inner"], selected["solnum"]) == (None, None, None)
+    assert selected["numeric_solution_count"] == 1
+    assert selected["axes_scope"] == "numeric_count_only_outer_inner_unverified"
+
+
+def _stationary_binding(executor, monkeypatch, solution, *, sequences=("sol1",), chain=None):
+    from comsol_mcp import _g3_w16
+
+    model = _StationaryModel(solution, sequences=sequences)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, _tag: model)
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    selected = executor._select_solution_tuple({}, {"dataset": "dset1"}, _stationary_axes(),
+                                               None, case_id="case1")
+    return executor._verify_solver_and_mesh_binding(
+        executor.source_ref, selected, _stationary_axes(),
+        chain=_full_stationary_chain() if chain is None else chain, case_id="case1")
+
+
+def test_stationary_binding_accepts_empty_mesh_readback_only_with_full_chain(monkeypatch):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    solution = _StationarySolution("")
+    evidence = _stationary_binding(executor, monkeypatch, solution)
+    assert evidence["study_solver_sequences"] == ["sol1"]
+    assert evidence["solution_study"] == "std1"
+    assert evidence["stored_mesh_name_readback"] == ""
+    assert evidence["mesh_provenance"] == (
+        "execution_producer_chain_only;engine_stored_mesh_name_not_exposed;"
+        "no_direct_stored_mesh_identity_claim")
+    assert evidence["producer_chain"]["unique_attached_solver_sequence"] is True
+    assert solution.mesh_calls == [("geom1",)]
+    assert "SolverSequence.getMesh(geometry)" in evidence["evidence"]
+
+
+def test_stationary_binding_accepts_matching_engine_reported_mesh_name(monkeypatch):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    evidence = _stationary_binding(executor, monkeypatch, _StationarySolution("mesh1"))
+    assert evidence["mesh_provenance"] == "engine_reported_stored_mesh_name_matches_selected_mesh"
+
+
+@pytest.mark.parametrize("stored_mesh", ["mesh1_stale", "mesh_other"])
+def test_stationary_binding_refuses_wrong_engine_reported_mesh_name(monkeypatch, stored_mesh):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    with pytest.raises(ExecutionContractError) as exc:
+        _stationary_binding(executor, monkeypatch, _StationarySolution(stored_mesh))
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert exc.value.details["actual_mesh"] == stored_mesh
+    assert exc.value.details["expected_mesh"] == "mesh1"
+
+
+@pytest.mark.parametrize("broken_link", ["cleared_before_run", "fresh_run_receipt",
+                                         "study_mesh_rechecked", "mesh_statistics_identity",
+                                         "branch_revision_stable"])
+def test_stationary_binding_refuses_incomplete_producer_chain(monkeypatch, broken_link):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    chain = _full_stationary_chain()
+    if broken_link == "cleared_before_run":
+        chain["cleared_before_run"] = {"verified": False, "solutions": []}
+    else:
+        chain[broken_link] = False
+    with pytest.raises(ExecutionContractError) as exc:
+        _stationary_binding(executor, monkeypatch, _StationarySolution(""), chain=chain)
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert exc.value.details["missing_chain_links"]
+
+
+@pytest.mark.parametrize("sequences,study_tag", [(["sol1", "sol2"], "std1"),
+                                                 (["sol1"], "std2")])
+def test_stationary_binding_refuses_non_unique_or_foreign_study_attachment(monkeypatch,
+                                                                          sequences, study_tag):
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    solution = _StationarySolution("", study=study_tag)
+    with pytest.raises(ExecutionContractError) as exc:
+        _stationary_binding(executor, monkeypatch, solution, sequences=sequences)
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert "unique solver sequence" in str(exc.value)
+
+
+def test_empty_branch_sequence_probe_refuses_non_stationary_before_any_clear(monkeypatch):
+    from comsol_mcp import _g3_w16
+
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    solution = _StationarySolution("", type_id="Transient")
+    model = _StationaryModel(solution)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, _tag: model)
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    probe = executor._probe_branch_sequence_stationary(executor.source_ref, "sol1")
+    assert probe["verified"] is False
+    assert probe["readback"]["solution_type"] == "Transient"
+
+def _run_stationary_case(monkeypatch, *, axes=None, clear_verified=True, stored_mesh="",
+                         sequences=("sol1",), sequence_type_id="Stationary", attached=True,
+                         dataset=None):
+    """Full owned-branch Stationary case; returns (backend, executor, solution, calls)."""
+    from comsol_mcp import _g2_checkpoint_ops, _g3_ops, _g3_results, _g3_w16, _g3_solver_ops
+
+    backend, executor = _configured_executor()
+    if dataset is not None:
+        executor.plan["datasets"][METRIC_SHA] = {**executor.plan["datasets"][METRIC_SHA], **dataset}
+    axes = _stationary_axes(solution_empty=False) if axes is None else axes
+    source_model = _Model()
+    solution = _StationarySolution(stored_mesh, sequences=sequences,
+                                   sequence_type=sequence_type_id, attached=attached)
+    branch_model = _StationaryModel(solution, sequences=sequences)
+    models = {"source": source_model}
+    calls: list[str] = []
+
+    def run_owned(_backend, _operation, source_ref, body, _execution, _op_id, metadata, _path, _proof):
+        branch_mapping = {**source_ref.as_dict(), "model_tag": "branch_case1"}
+        branch_ref = model_ref_from_mapping(branch_mapping)
+        models[branch_ref.model_tag] = branch_model
+        backend.service.ledger.states[branch_ref.model_tag] = _State(branch_ref)
+        return {"success": True, "data": {"status": "SUCCEEDED", "complete": True,
+                "checkpoint_id": "cp1", "branch_model_ref": branch_mapping, "branch_revision": 0,
+                "admission_source_identity": {"model_ref": SOURCE_REF, "revision": 3},
+                "source_pointer_restored": True, "source_unchanged_within_scope": True,
+                "cleanup": {"policy": "persistent owned branch retained"},
+                "evidence": {"checkpoint_after_sha256": metadata["sha256"],
+                             "clone_after_sha256": metadata["sha256"]},
+                "persistence": {"verified": True}}}
+
+    def solution_clear(_worker, _model_tag, _arguments):
+        calls.append("solver.solution_clear")
+        return {"status": "CLEARED", "clear_dispatched": True,
+                "after": {"values": {"isEmpty": clear_verified}}}
+
+    def study_run(_worker, model_tag, _arguments):
+        calls.append("study.run")
+        return {"status": "APPLIED", "ok": True, "study_tag": "std1", "steps": ["stat"],
+                "solver_sequences": list(sequences), "computation_before": -1,
+                "computation_after": 1796743234308, "computation_timestamp_changed": True}
+
+    def evaluate(_worker, model_tag, args):
+        calls.append("metric.evaluate")
+        assert args["solution"] == {"dataset": "dset1", "solution": "sol1"}
+        return {"items": [{"definition_sha256": METRIC_SHA, "unit": "V",
+                           "observation_ref": {"observation_id": "obs_stationary_case1",
+                                               "sha256": "e" * 64},
+                           "solution_axes_scope": "numeric_count_only_outer_inner_unverified",
+                           "values": [{"outer": None, "inner": None, "solnum": None,
+                                       "stored_solution": 1, "value": 2.5}]}]}
+
+    monkeypatch.setattr(_g2_checkpoint_ops, "run_owned", run_owned)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, tag: models[tag])
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    monkeypatch.setattr(_g3_solver_ops, "solver_solution_clear", solution_clear)
+    monkeypatch.setattr(_g3_results, "dataset_solution_indices", lambda *_args, **_kwargs: axes)
+    monkeypatch.setattr(convergence, "property_get", lambda *_args: {
+        "properties": [{"name": "numrefine",
+                        "value": {"kind": "integer", "shape": [], "data": 1}}]})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.feature_create",
+                        lambda *_args: calls.append("mesh.feature_create") or {"status": "APPLIED", "ok": True})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.build", lambda *_args: calls.append("mesh.build") or {
+        "status": "APPLIED", "ok": True, "built_feature_range": [executor.plan["refine_tags"]["case1"]]})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.statistics", lambda *_args: {
+        "is_complete": True, "is_empty": False, "element_count": 100, "sdim": 2,
+        "build_time_ms": 12, "elements_by_dimension": {2: 100}})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "study.run", study_run)
+    monkeypatch.setitem(_g3_ops.DISPATCH, "metric.evaluate", evaluate)
+    return backend, executor, solution, calls
+
+
+def _stationary_case_request(executor):
+    return dict(worker=executor.worker, source_model_ref=SOURCE_REF, source_revision=3,
+                source_checkpoint_id="cp1", mesh_path=MESH_PATH, study_path=STUDY_PATH,
+                case_id="case1", refinement={"nrefine": 1},
+                metric_refs=[{"metric_id": "m1", "version": 1, "definition_sha256": METRIC_SHA,
+                              "definition": {"solution": {"dataset": "dset1"}}}],
+                metric_sha256=[METRIC_SHA], operation_id="outer-op")
+
+
+def test_execute_case_stationary_clears_then_runs_and_metrics_the_singleton(monkeypatch):
+    backend, executor, solution, calls = _run_stationary_case(monkeypatch)
+    result = executor.execute_case(**_stationary_case_request(executor))
+    assert result["status"] == "SUCCEEDED"
+    assert calls == ["mesh.feature_create", "mesh.build", "solver.solution_clear",
+                     "study.run", "metric.evaluate"]
+    assert result["study_readback"]["solution_axes_mode"] == "stationary_count_only_singleton"
+    selected = result["study_readback"]["selected_solution_tuples"][METRIC_SHA]
+    assert selected["selection_mode"] == "stationary_count_only_singleton"
+    assert (selected["outer"], selected["inner"], selected["solnum"]) == (None, None, None)
+    assert selected["actual_binding"]["mesh_provenance"] == (
+        "execution_producer_chain_only;engine_stored_mesh_name_not_exposed;"
+        "no_direct_stored_mesh_identity_claim")
+    assert result["observations"][METRIC_SHA]["value"] == {"value": 2.5, "unit": "V"}
+    assert result["observations"][METRIC_SHA]["selected_solution"]["outer"] is None
+    chain = result["producer_chain"]
+    assert chain["cleared_before_run"] == {"verified": True, "solutions": ["sol1"]}
+    assert chain["fresh_run_receipt"] is True and chain["study_mesh_rechecked"] is True
+    assert chain["mesh_statistics_identity"] is True and chain["branch_revision_stable"] is True
+    assert chain["unique_attached_solver_sequence"] is True
+    assert result["fresh_run_receipt"]["computation_timestamp_changed"] is True
+    assert [name for name, _effect, _rid in backend.service.calls].count("solver_solution_clear") == 1
+    clear_index = [name for name, _effect, _rid in backend.service.calls].index("solver_solution_clear")
+    run_index = [name for name, _effect, _rid in backend.service.calls].index("study_run")
+    assert clear_index < run_index
+    assert result["mesh_readback"]["element_count"] == 100
+
+
+@pytest.mark.parametrize("axes", [
+    # A witness that does not verify Study membership cannot authorize a clear.
+    _stationary_axes(membership="UNVERIFIED"),
+    # A sequence with no stored solutions and no usable witness: the direct
+    # identity probe is the only gate, and the branch below is Transient.
+    _stationary_no_witness_axes(),
+])
+def test_execute_case_stationary_refuses_before_clearing_unprovable_solutions(monkeypatch, axes):
+    backend, executor, _solution, calls = _run_stationary_case(
+        monkeypatch, axes=axes, sequence_type_id="Transient")
+    with pytest.raises(ExecutionContractError) as exc:
+        executor.execute_case(**_stationary_case_request(executor))
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    evidence = exc.value.details["case_evidence"]
+    assert evidence["phase"] == "solution_producer_chain"
+    inner = evidence["failure"]["details"]["case_evidence"]
+    assert inner.get("clear_issued", False) is False
+    refusal_proof = inner.get("reason") or inner.get("identity_probe", {}).get("verified")
+    assert refusal_proof is not None and refusal_proof is not True
+    assert "solver.solution_clear" not in calls and "study.run" not in calls
+
+
+def test_execute_case_stationary_refuses_explicit_outer_selector_before_clear(monkeypatch):
+    _backend, executor, _solution, calls = _run_stationary_case(
+        monkeypatch, dataset={"requested_outer": 1})
+    with pytest.raises(ExecutionContractError) as exc:
+        executor.execute_case(**_stationary_case_request(executor))
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    evidence = exc.value.details["case_evidence"]
+    assert evidence["phase"] == "solution_producer_chain"
+    inner = evidence["failure"]["details"]["case_evidence"]
+    assert inner["clear_issued"] is False
+    assert "explicit outer/inner selector" in inner["reason"]
+    assert "solver.solution_clear" not in calls and "study.run" not in calls
+
+
+def test_execute_case_stationary_stops_when_clear_is_not_verified_empty(monkeypatch):
+    backend, executor, _solution, calls = _run_stationary_case(monkeypatch, clear_verified=False)
+    with pytest.raises(ExecutionContractError) as exc:
+        executor.execute_case(**_stationary_case_request(executor))
+    assert exc.value.code == "EXECUTION_STATE_UNKNOWN"
+    evidence = exc.value.details["case_evidence"]
+    assert evidence["phase"] == "solution_producer_chain"
+    assert "solver.solution_clear" in calls and "study.run" not in calls
+    assert backend.frozen and backend.frozen[0][0]["model_tag"] == "branch_case1"
+
+
+def test_execute_case_stationary_wrong_stored_mesh_name_stops_after_run(monkeypatch):
+    backend, executor, _solution, calls = _run_stationary_case(monkeypatch, stored_mesh="mesh_old")
+    with pytest.raises(ExecutionContractError) as exc:
+        executor.execute_case(**_stationary_case_request(executor))
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    evidence = exc.value.details["case_evidence"]
+    assert evidence["phase"] == "solution_binding"
+    assert "solver.solution_clear" in calls and "study.run" in calls and "metric.evaluate" not in calls
+    assert backend.frozen and backend.frozen[0][0]["model_tag"] == "branch_case1"

@@ -745,9 +745,10 @@ class _Node:
 class _PinClose:
     """In-process pre-dispatch references for one pre-destructive pin close.
 
-    ``nodes`` holds the same per-node handle-binding rows the whole-map copy made,
-    stored as fixed-size chunks, and ``nodes_len`` is their total row count. A pin
-    close then costs chunk references instead of one row per owned node.
+    ``nodes`` is the persistent chunk-tree root holding the same per-node
+    handle-binding rows the whole-map copy made, and ``nodes_len`` is their
+    total row count. Recording a close costs one reference to that root, so a
+    later chunk re-draw can never move a recorded snapshot underneath it.
     """
     phase: str
     node: _Node
@@ -760,11 +761,87 @@ class _PinClose:
     opened_args: tuple
     calls_len: int
     handles_len: int
-    nodes: tuple
+    nodes: "_ChunkTree"
     nodes_len: int
 
 
 _MISSING_BINDING_ROW = (None,) * 6
+
+
+class _ChunkTree(tuple):
+    """Persistent balanced chunk tree stored entirely in built-in tuples.
+
+    ``_ChunkTree`` is a ``tuple`` subclass with ``__slots__ = ()`` whose four
+    items are ``(chunk count, left, right, chunk)``: capture costs one
+    reference, ``updated`` copies only the root-to-leaf path holding a chunk
+    while sharing every other node, and iteration yields the chunk tuples in
+    order and stays lazy, which is what ``_known_pin_close`` consumes. The
+    storage is built-in tuple items and an instance has no dictionary, so
+    neither item assignment nor ``object.__setattr__`` can rewrite a recorded
+    root or any shared interior node: a recorded close keeps exactly the rows
+    it captured, as immutable as the nested tuples the old whole-map copy
+    produced. The tree is a cache, never a trust anchor: acceptance still
+    comes only from ``_known_pin_close`` re-drawing and comparing every live
+    row, and no mutable revision counter inside it is ever consulted.
+    """
+    __slots__ = ()
+
+    def __new__(cls, chunk_count, left, right, chunk):
+        return tuple.__new__(cls, (chunk_count, left, right, chunk))
+
+    @property
+    def size(self):
+        return self[0]
+
+    @property
+    def left(self):
+        return self[1]
+
+    @property
+    def right(self):
+        return self[2]
+
+    @property
+    def chunk(self):
+        return self[3]
+
+    def __len__(self):
+        return self[0]
+
+    def __iter__(self):
+        if self[3] is not None:
+            yield self[3]
+        elif self[0]:
+            yield from self[1]
+            yield from self[2]
+
+    def updated(self, index, chunk):
+        """Return the tree with chunk ``index`` replaced; this root never changes."""
+        if not 0 <= index < self[0]:
+            raise IndexError("binding chunk index is outside the live tree")
+        if self[3] is not None:
+            return _ChunkTree(1, None, None, chunk)
+        if index < self[1].size:
+            return _ChunkTree(self[0], self[1].updated(index, chunk), self[2], None)
+        return _ChunkTree(self[0], self[1],
+                          self[2].updated(index - self[1].size, chunk), None)
+
+
+_EMPTY_CHUNK_TREE = _ChunkTree(0, None, None, None)
+
+
+def _chunk_tree_from(chunks):
+    if not chunks:
+        return _EMPTY_CHUNK_TREE
+
+    def build(low, high):
+        if high - low == 1:
+            return _ChunkTree(1, None, None, chunks[low])
+        middle = (low + high) // 2
+        left, right = build(low, middle), build(middle, high)
+        return _ChunkTree(left.size + right.size, left, right, None)
+
+    return build(0, len(chunks))
 
 
 class Bootstrap:
@@ -787,7 +864,7 @@ class Bootstrap:
         self._pin_close_ack = None
         self._binding_order = None
         self._binding_chunk_of = {}
-        self._binding_chunks = []
+        self._binding_chunks = _EMPTY_CHUNK_TREE
         self._restore_phase = None
         self.children_state = "NEVER_STARTED"
         self._installer_compiler_state = "NEVER_STARTED"
@@ -1184,31 +1261,53 @@ class Bootstrap:
             rows.append(_MISSING_BINDING_ROW if node is None else self._binding_row(key, node))
         return tuple(rows)
 
-    def _node_binding_snapshot(self):
-        """Exact per-node handle bindings, in chunks that one node can re-draw.
-
-        ``_close_pin`` runs per node, so a whole-map copy there made the handoff
-        and restore passes quadratic in owned nodes. The recorded rows are the same
-        rows in the same order as that copy; only their storage is chunked, so a
-        close costs chunk references and a changed handle slot re-draws the one
-        chunk holding that node. If the node map itself changed since this pass
-        began, the cache is rebuilt from the live map, which is what the old copy
-        did on every close. ``_known_pin_close`` still rebuilds and compares every
-        live row, so the accepted bindings are unchanged.
-        """
+    def _node_binding_cache(self):
+        """Live chunk cache, rebuilt from the map only when its size changed."""
         if self._binding_order is None or len(self.nodes) != len(self._binding_order):
             self._binding_order = tuple(self.nodes)
             self._binding_chunk_of = {key: index // NODE_BINDING_CHUNK
                                       for index, key in enumerate(self._binding_order)}
-            self._binding_chunks = [self._binding_chunk_rows(start) for start
-                                    in range(0, len(self._binding_order), NODE_BINDING_CHUNK)]
+            self._binding_chunks = _chunk_tree_from([self._binding_chunk_rows(start)
+                                                     for start in range(0,
+                                                     len(self._binding_order), NODE_BINDING_CHUNK)])
+
+    def _node_binding_snapshot(self):
+        """Whole-cache tuple view of the live chunks; a test/diagnostic surface.
+
+        ``_close_pin`` runs per node, so a whole-map copy there made the handoff
+        and restore passes quadratic in owned nodes; close capture now takes the
+        one-reference ``_node_binding_capture`` instead. This view keeps the same
+        rows in the same order in NODE_BINDING_CHUNK-sized tuples, and unchanged
+        chunks keep identity between calls.
+        """
+        self._node_binding_cache()
         return tuple(self._binding_chunks)
 
+    def _node_binding_capture(self):
+        """Immutable capture of the chunk rows for one pin close, at one reference.
+
+        The live cache is a persistent tree, so capture costs only the current
+        root and a changed handle slot re-draws only the path to that chunk;
+        every recorded close keeps the exact rows it captured. If the node map
+        itself changed since this pass began, the cache is rebuilt from the live
+        map, which is what the old copy did on every close. ``_known_pin_close``
+        re-draws and compares every live row, but only while an acknowledgement
+        is being classified (at most one full pass per acknowledgement), so clean
+        handoff and restore never re-scan the map per close and the accepted
+        bindings are unchanged.  No mutable "nothing moved" revision gates that
+        comparison: fault paths can bypass any assignment or map hook
+        (object.__setattr__, unbound dict methods), and only the live re-draw
+        detects that class of drift.
+        """
+        self._node_binding_cache()
+        return self._binding_chunks
+
     def _refresh_node_binding(self, node):
-        """Re-draw only the chunk that holds this node after one of its slots changes."""
+        """Replace only the live root-to-leaf path holding this node's chunk."""
         index = self._binding_chunk_of.get(node.relative)
         if index is not None:
-            self._binding_chunks[index] = self._binding_chunk_rows(index * NODE_BINDING_CHUNK)
+            self._binding_chunks = self._binding_chunks.updated(
+                index, self._binding_chunk_rows(index * NODE_BINDING_CHUNK))
 
     def _close_pin(self, node, role, phase):
         if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
@@ -1221,7 +1320,7 @@ class Bootstrap:
         self._pin_close_ack = None
         # owner.calls/owner.handles are append-only, so their lengths plus the
         # exact recorded call object identify the same history as a copy did.
-        snapshot = self._node_binding_snapshot()
+        snapshot = self._node_binding_capture()
         self._pin_close = _PinClose(phase, node, role, handle, handle.opened, handle.argument,
             handle.original_value, handle.closer, handle.opened.args, len(self.owner.calls),
             len(self.owner.handles), snapshot, len(self._binding_order))
@@ -1292,11 +1391,15 @@ class Bootstrap:
             if (self._pin_close_ack is None or self._pin_close_ack[0] is not f
                     or self._pin_close_ack[1] is not c or self._pin_close_ack[2] != c.scalar):
                 return False
-        current = tuple(self._binding_row(key, n) for key, n in self.nodes.items())
-        if (len(current) != f.nodes_len
+        if getattr(f.node, f.role) is not h:
+            return False
+        # Full live re-draw, consumed lazily so a drifted row rejects without
+        # materializing the whole second row list; same per-row key plus slot
+        # identity comparison the whole-map copy performed.
+        if (len(self.nodes) != f.nodes_len
                 or any(a[0] != z[0] or any(x is not y for x, y in zip(a[1:], z[1:]))
-                       for a, z in zip(current, chain.from_iterable(f.nodes)))
-                or getattr(f.node, f.role) is not h):
+                       for a, z in zip((self._binding_row(key, n) for key, n in self.nodes.items()),
+                                       chain.from_iterable(f.nodes)))):
             return False
         # No second unresolved release, even when a separate BOOL failure is known.
         return all(other is h or other.close_call is None or other.closed for other in self.owner.handles)

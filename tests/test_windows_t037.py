@@ -125,6 +125,52 @@ def test_missing_profile_and_wfp_scm_vendor_evidence_are_typed_refusals():
     }.issubset(set(assessment.reasons))
 
 
+@pytest.mark.parametrize("wrong_binding", [False, True])
+def test_profile_assessment_reports_bound_native_reads_without_host_attestation(monkeypatch, wrong_binding):
+    from comsol_mcp import _windows_t037_native as native
+    from tests.test_windows_t037_targets import case
+
+    _, profile, *_ = case()
+    host_fp = profile.host_fingerprint_sha256
+    observation = native.NativePolicyObservation(
+        "UNVERIFIED", "SOFTWARE_ONLY", "0" * 64 if wrong_binding else host_fp,
+        profile.sha256, "a" * 64, "b" * 64, {}, 42,
+        ("WFP_EFFECTIVE_ARBITRATION_NOT_PROVEN", "SCM_SERVICE_SID_MISMATCH"),
+    )
+
+    class Api:
+        def current_process_token(self):
+            return {"user_sid": profile.service_account_sid}
+
+    class Adapter:
+        def __init__(self):
+            self.api = Api()
+
+        def observe(self, selected, *, current_host_fingerprint, process_observer):
+            assert selected is profile and current_host_fingerprint == host_fp
+            assert process_observer.api is api
+            return observation
+
+    api = Api()
+    monkeypatch.setattr(t037, "windows_host_fingerprint", lambda **kwargs: host_fp)
+    monkeypatch.setattr(native, "WindowsNativePolicyAdapter", Adapter)
+    assessment = t037.WindowsT037Observer(platform_name="windows", api=api).assess_profile(profile)
+    assert assessment.state == "UNVERIFIED" and not assessment.verified
+    assert "NATIVE_POLICY_ATTESTATION_NOT_IMPLEMENTED" in assessment.reasons
+    if wrong_binding:
+        assert assessment.native_policy_observation is None
+        assert t037.ERROR_POLICY_UNVERIFIED in assessment.reasons
+        assert "SCM_SERVICE_IDENTITY_VERIFIER_NOT_IMPLEMENTED" in assessment.reasons
+    else:
+        assert assessment.native_policy_observation["policy_binding"] == "NOT_ISSUED"
+        assert assessment.native_policy_observation["scm_snapshot_sha256"] == "a" * 64
+        assert assessment.native_observation_sha256 == "b" * 64
+        assert "SCM_SERVICE_SID_MISMATCH" in assessment.reasons
+        assert "SCM_SERVICE_IDENTITY_VERIFIER_NOT_IMPLEMENTED" not in assessment.reasons
+        assert "WFP_POLICY_VERIFIER_NOT_IMPLEMENTED" not in assessment.reasons
+        assert "WFP_EFFECTIVE_ARBITRATION_NOT_PROVEN" in assessment.reasons
+
+
 def test_job_object_memory_semantics_are_not_described_as_rss_or_sandbox():
     profile = parsed_profile(require_hard_quota=True)
     manifest = t037.build_changes_manifest(profile)

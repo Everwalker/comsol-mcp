@@ -175,9 +175,11 @@ def _setup(tmp_path, monkeypatch, *, native_values=None, native_complex_mode="re
     values = iter(native_values if native_values is not None else [3.25, 3.5])
     native_calls = []
 
-    def native_evaluate(_worker, _model_tag, arguments, *, strict_metric_evidence=False):
+    def native_evaluate(_worker, _model_tag, arguments, *, strict_metric_evidence=False,
+                        strict_count_only_metric_evidence=False):
         assert strict_metric_evidence is True
-        native_calls.append(arguments)
+        native_calls.append({"arguments": arguments,
+                             "strict_count_only_metric_evidence": strict_count_only_metric_evidence})
         value = next(values)
         spec = arguments["spec"]
         selection = spec.get("selection") or {}
@@ -422,7 +424,7 @@ def test_public_weighted_metric_refuses_when_global_unit_scope_is_not_roi_bound(
         assert first["success"] is False
         assert first["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
         assert first["error"]["details"]["cause_code"] == "WEIGHT_UNIT_UNVERIFIED"
-        assert len(native_calls) == 1 and native_calls[0]["spec"]["weight_expression"] == "w"
+        assert len(native_calls) == 1 and native_calls[0]["arguments"]["spec"]["weight_expression"] == "w"
         assert list((worker.project_root / "observations").glob("*.json")) == []
     finally:
         daemon.close()
@@ -451,7 +453,7 @@ def test_public_weighted_metric_refuses_when_global_unit_diagnostic_is_unavailab
         # UNKNOWN while retaining the exact refusal cause from the unit gate.
         assert evaluated["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
         assert evaluated["error"]["details"]["cause_code"] == "WEIGHT_UNIT_UNVERIFIED"
-        assert len(native_calls) == 1 and native_calls[0]["spec"]["weight_expression"] == "w"
+        assert len(native_calls) == 1 and native_calls[0]["arguments"]["spec"]["weight_expression"] == "w"
         assert list((worker.project_root / "observations").glob("*.json")) == []
     finally:
         daemon.close()
@@ -1523,5 +1525,182 @@ def test_removed_metric_head_blocks_new_frozen_run_before_attempt_or_solve(tmp_p
         assert daemon.store.get_metadata(
             "artifacts", f"w21experimentattempt:{design['experiment_id']}:case-0001"
         ) is None
+    finally:
+        daemon.close()
+
+# --- stationary count-only strict metric scope: public metric.evaluate route ----
+
+COUNT_ONLY_SCOPE = "numeric_count_only_outer_inner_unverified"
+
+
+def _count_only_payload(spec: dict, value: float = 3.25) -> dict:
+    """Mirror the strict count-scope payload the real adapter publishes."""
+    selection = spec["selection"]
+    return {
+        "status": {"ok": True, "status": "APPLIED"},
+        "cleanup": {"tag": "primary-feature", "type_id": "IntSurface", "created": True,
+                    "removed": True, "verified_removed": True, "cleanup_failed": False, "error": None},
+        "expressions": ["T"], "dataset": "dset1", "solution": "sol1",
+        "aggregate": spec["aggregate"], "complex_mode": "real", "is_complex": False,
+        "values": [[[value]]],
+        "field_array": {
+            "values": [[[value]]], "data": [[[value]]],
+            "axes": ["expression", "stored_solution", "point"], "shape": [1, 1, 1],
+            "coords": {"expression": ["T"], "stored_solution": [1], "point": [0]},
+            "units": {"expression": {"T": "K"}},
+            "metadata": {"axes_scope": COUNT_ONLY_SCOPE}, "is_complex": False,
+        },
+        "expression_units": {"T": "K"},
+        "strict_metric_evidence": {
+            "status": "VERIFIED",
+            "selection_source": "actual_transient_numerical_feature_readback",
+            "selection_membership_identical": True,
+            "selection_features": [{
+                "role": "primary", "feature_tag": "primary-feature",
+                "source": "actual_transient_numerical_feature",
+                "component": selection["component"], "geometry": selection["geometry"],
+                "entity_dimension": selection["entity_dimension"], "kind": selection["kind"],
+                "tag": selection.get("tag"), "entities": selection.get("entities"),
+                "native_selection_readback": {"entities": selection.get("entities"),
+                                              "geometry": selection["geometry"],
+                                              "dimension": selection["entity_dimension"]}}],
+            "solution_axes_scope": COUNT_ONLY_SCOPE,
+            "explicit_outer_inner": "NOT_REQUESTED_AND_NOT_CLAIMED",
+            "stored_solution_slots": [{
+                "stored_solution": 1,
+                "source": "attached Stationary numeric-count witness; a count position, "
+                          "not an outer/inner tuple"}],
+            "count_witness": {
+                "status": "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT",
+                "witness_kind": "attached_stationary_count_only_singleton",
+                "numeric_solution_count": 1,
+                "solution_axes_pair_mapping_complete": False,
+                "dataset": "dset1", "solution": "sol1", "source": "synthetic witness fixture",
+                "attached_study_membership": {"status": "VERIFIED", "study": "std1",
+                                              "solution_study_after": "std1", "source": "synthetic"},
+                "observation": {"solution_type": "Stationary", "sequence_type": "SolverSequence",
+                                "attached": True, "study": "std1"}},
+            "expression_unit_readback": {"T": "K"},
+            "requested_solution": {"dataset": "dset1", "solution": "sol1"},
+            "dataset_binding": {"dataset": "dset1", "solution": "sol1", "binding_complete": True},
+        },
+    }
+
+
+def _install_count_only_native(monkeypatch, mutate=None):
+    """Install a count-scope native seam and record the strict opt-in per call."""
+    calls: list[dict] = []
+
+    def native(_worker, _model_tag, arguments, *, strict_metric_evidence=False,
+               strict_count_only_metric_evidence=False):
+        assert strict_metric_evidence is True
+        spec = arguments["spec"]
+        payload = _count_only_payload(spec)
+        if mutate is not None:
+            mutate(payload)
+        calls.append({"spec": spec,
+                      "strict_count_only_metric_evidence": strict_count_only_metric_evidence})
+        return payload
+
+    monkeypatch.setattr(_g3_results, "result_evaluate", native)
+    return calls
+
+
+def test_public_metric_evaluate_accepts_stationary_count_only_without_inventing_axes(tmp_path, monkeypatch):
+    daemon, worker, _project_id, execution, host, _tuple_calls = _setup(tmp_path, monkeypatch)
+    calls = _install_count_only_native(monkeypatch)
+    try:
+        defined = daemon.dispatch({
+            "operation": "metric.define",
+            "arguments": {"metric_id": "stationary_total", "definition": _definition()},
+            "execution": {**execution, "request_id": "co-define", "idempotency_key": "co-define"},
+        })
+        assert defined["success"] is True, defined
+        current = {**execution, "expected_revision": defined["execution"]["revision"]}
+        evaluated = _fallback(host, "registry_call", "metric.evaluate",
+                              {"metric_ids": ["stationary_total"]},
+                              {**current, "request_id": "co-eval", "idempotency_key": "co-eval"})
+        assert evaluated["success"] is True, evaluated
+        assert len(calls) == 1
+        assert calls[0]["strict_count_only_metric_evidence"] is True
+        assert calls[0]["spec"]["solution"] == {"dataset": "dset1", "solution": "sol1"}
+        item = evaluated["data"]["items"][0]
+        assert item["values"] == [{"outer": None, "inner": None, "solnum": None,
+                                   "stored_solution": 1, "value": 3.25}]
+        assert item["solution_axes_scope"] == COUNT_ONLY_SCOPE
+        assert item["threshold_outcomes"] == [{"outer": None, "inner": None, "solnum": None,
+                                               "status": "NOT_REQUESTED"}]
+        assert item["observation_ref"]["observation_id"]
+        assert len(list((worker.project_root / "observations").glob("*.json"))) == 1
+    finally:
+        daemon.close()
+
+
+def test_public_metric_evaluate_keeps_count_only_opt_in_off_for_explicit_axes(tmp_path, monkeypatch):
+    """An explicit outer/inner selector must never ride the count-only scope."""
+    daemon, _worker, _project_id, execution, host, _tuple_calls = _setup(tmp_path, monkeypatch)
+    calls = _install_count_only_native(monkeypatch)
+    try:
+        defined = daemon.dispatch({
+            "operation": "metric.define",
+            "arguments": {"metric_id": "stationary_total", "definition": _definition()},
+            "execution": {**execution, "request_id": "axis-define", "idempotency_key": "axis-define"},
+        })
+        assert defined["success"] is True, defined
+        current = {**execution, "expected_revision": defined["execution"]["revision"]}
+        evaluated = _fallback(host, "registry_call", "metric.evaluate", {
+            "metric_ids": ["stationary_total"],
+            "solution": {"dataset": "dset1", "solution": "sol1", "outer": 1, "inner": 1},
+        }, {**current, "request_id": "axis-eval", "idempotency_key": "axis-eval"})
+        assert evaluated["success"] is False
+        assert evaluated["error"]["details"]["cause_code"] == "SOLUTION_AXIS_MISMATCH"
+        assert len(calls) == 1
+        assert calls[0]["strict_count_only_metric_evidence"] is False
+        assert calls[0]["spec"]["solution"] == {"dataset": "dset1", "solution": "sol1",
+                                                "outer": 1, "inner": 1}
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("mutation", [
+    "witness_not_singleton", "membership_unverified", "tuple_pairs_present",
+    "field_array_shape", "two_stored_slots", "finite_scalar",
+])
+def test_public_metric_evaluate_refuses_malformed_count_only_evidence(tmp_path, monkeypatch, mutation):
+    def mutate(payload):
+        evidence = payload["strict_metric_evidence"]
+        if mutation == "witness_not_singleton":
+            evidence["count_witness"]["status"] = "VERIFIED_ATTACHED_STATIONARY_NUMERIC_COUNT"
+            evidence["count_witness"]["numeric_solution_count"] = 2
+        elif mutation == "membership_unverified":
+            evidence["count_witness"]["attached_study_membership"]["status"] = "UNVERIFIED"
+        elif mutation == "tuple_pairs_present":
+            evidence["selected_solution_pairs"] = [{"outer": 1, "inner": 1, "solnum": 1}]
+        elif mutation == "field_array_shape":
+            payload["field_array"]["axes"] = ["expression", "outer", "inner", "point"]
+            payload["field_array"]["shape"] = [1, 1, 1, 1]
+        elif mutation == "two_stored_slots":
+            evidence["stored_solution_slots"] = [{"stored_solution": 1}, {"stored_solution": 2}]
+        else:
+            payload["field_array"]["values"] = [[[float("nan")]]]
+
+    daemon, worker, _project_id, execution, host, _tuple_calls = _setup(tmp_path, monkeypatch)
+    calls = _install_count_only_native(monkeypatch, mutate=mutate)
+    try:
+        defined = daemon.dispatch({
+            "operation": "metric.define",
+            "arguments": {"metric_id": "stationary_total", "definition": _definition()},
+            "execution": {**execution, "request_id": "bad-define", "idempotency_key": "bad-define"},
+        })
+        assert defined["success"] is True, defined
+        current = {**execution, "expected_revision": defined["execution"]["revision"]}
+        evaluated = _fallback(host, "registry_call", "metric.evaluate",
+                              {"metric_ids": ["stationary_total"]},
+                              {**current, "request_id": "bad-eval", "idempotency_key": "bad-eval"})
+        assert evaluated["success"] is False
+        assert evaluated["error"]["details"]["cause_code"] in {
+            "SOLUTION_AXIS_METADATA_UNAVAILABLE", "FIELD_ARRAY_SHAPE_MISMATCH", "INVALID_RESULT"}
+        assert len(calls) == 1
+        assert list((worker.project_root / "observations").glob("*.json")) == []
     finally:
         daemon.close()

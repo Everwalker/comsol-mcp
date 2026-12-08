@@ -324,3 +324,54 @@ def test_count_only_thermal_consumer_rejects_incomplete_or_reused_evidence(mutat
     elif mutation == 'nonfinite': data['values'][1][0][50] = float('nan')
     with pytest.raises(RuntimeError):
         benchmark.verify_points(data, dataset='dset1', solution='sol1')
+
+
+def test_strict_metric_count_only_over_exact_r9_getter_shape_publishes_no_tuple():
+    """The strict metric path binds the R9 singleton by count, never by a tuple."""
+    from comsol_mcp._execution_contract import PreWriteRefusal as _PreWriteRefusal
+
+    tree = _stationary_tree()
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1]
+
+    def rejected_get_solnums(*args):
+        info._guard("getSolnums", args)
+        raise helpers._UnknownSolutionFlError()
+
+    info.getSolnums = rejected_get_solnums
+    created = []
+
+    def factory(tag, *args):
+        node = helpers._StationaryAggregateFeature(tag, str(args[0]) if args else "AvLine")
+        node.selection_node._dimension = 1
+        created.append(node)
+        return node
+
+    tree.numerical.factory = factory
+    assert results._strict_attached_stationary_singleton(_count(tree)) is True
+
+    body = {"spec": {
+        "expressions": ["T"], "solution": {"dataset": "dset1", "solution": "sol1"},
+        "aggregate": "average", "entity_dim": 1,
+        "selection": {"kind": "explicit", "component": "comp1", "geometry": "geom1",
+                      "entity_dimension": 1, "entities": [1]},
+        "complex_mode": "real", "storage": "inline"}}
+
+    result = results.result_evaluate(tree.worker, "Model", body, strict_metric_evidence=True,
+                                     strict_count_only_metric_evidence=True)
+    assert result["status"]["ok"] is True, result["status"]
+    assert "getSolnums" not in info.methods()
+    evidence = result["strict_metric_evidence"]
+    assert evidence["solution_axes_scope"] == "numeric_count_only_outer_inner_unverified"
+    assert "selected_solution_pairs" not in evidence
+    assert [row["stored_solution"] for row in evidence["stored_solution_slots"]] == [1]
+    assert evidence["count_witness"]["status"] == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT"
+    assert evidence["count_witness"]["attached_study_membership"]["status"] == "VERIFIED"
+    assert result["solution_axes"]["pair_mapping_complete"] is False
+    assert result["solution_axes"]["numeric_count_observation"]["numeric_solution_count"] == 1
+    assert result["values"] == [[[42.0]]]
+    assert created and all("run" in node.methods() for node in created)
+
+    with pytest.raises(_PreWriteRefusal) as raised:
+        results.result_evaluate(tree.worker, "Model", body, strict_metric_evidence=True)
+    assert raised.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
