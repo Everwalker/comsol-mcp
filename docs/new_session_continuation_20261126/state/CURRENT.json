@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CODE_COMMIT_E65316C5_W21_SCM_BOUNDARY_RECONCILED; LEDGERS_2CA484F6_20742_PASS_0_FAIL; W21_FINAL_WHEEL_C9098B68; MAC_ARM64_6_4_W21B_T44_T46_PASS_SCOPED_T45_529_OF_529_SOFTWARE_PASS_AX_BLOCKED; WIN_6_3_6_4_W20_UI_PRIOR_WHEEL_T43_T44_T45_SCOPED_PASS_UNSUPPORTED_CONTROL_COMSOL_WPF_EMPTY_AUTOMATIONID; WIN_SESSION0_SCM_T46_U11_PAUSED_BY_USER_USING_WINDOWS; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
+  "candidate_status": "CODE_COMMIT_CDF1FA6A_W22_HOST_CONTROL_PREVALIDATION; LEDGERS_E54C28D3_20742_PASS_0_FAIL; W22_FINAL_WHEEL_5D756E4A; MAC_ARM64_6_4_PRIOR_W21B_PASS_SCOPED_REVERIFYING_W22_FINAL; WIN_6_3_6_4_W20_UI_PRIOR_WHEEL_T43_T44_T45_SCOPED_PASS_UNSUPPORTED_CONTROL; WIN_SESSION0_SCM_T46_U11_PAUSED_BY_USER_USING_WINDOWS; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "基于 w21 代码提交 e65316c5aae25e2f5b8b24228a477735f595016d 与账本提交 2ca484f67fdadaa8bd721460432d398700a1aa64（wheelhouse/w21_final/comsol_mcp-0.1.16-py3-none-any.whl，3,588,583 bytes，SHA-256 c9098b68bf67e0ba02db52584ec0386c792d2d83626346c1328b1d3861b45ed5）：(1) 本地 macOS ARM64 6.4 已完成最终 wheel w21b_mac_final_verify：T44 PASS_SCOPED（0.1.9<->0.1.16 升降级与卸载后 DB/模型哈希一致），T46 PASS_SCOPED（114 工具、3 点最大误差 1.454e-6 <= 0.001、800x600 PNG、4 负向控制、新 Worker 零 solve 重开 3844 doubles 逐字节一致），T45 软件全量 529/529 PASS、实机 desktop.status 返回 BLOCKED_PERMISSION（accessibility_trusted=false），U10 离线安装 pip check == 0（verify_wheel_install.py 退出 0 / OFFLINE_PARTIAL_IMPORT_LIMITED）。(2) u11_reviewer_freeze（requested gpt-6.1-terra max；actual UNKNOWN）已重冻结并确认 66974659..e65316c5 仅改 3 文件、0 作弊硬编码、216/216 包体一致；正在本地启动 final_audit_w21 复审（严格不触碰 Windows）。(3) Windows 历史结论（w20_win_t43_t44_t45，绑定前一版 w20_final 6649ecf7）：T43/T44 作用域内 PASS，T45 作用域检查 PASS（COMSOL WPF TextBlock/TreeListBoxItem 空 AutomationId 导致 public desktop.status 返回 UNSUPPORTED_CONTROL）；w20_win_scm_t46_u11 因非 ComsolMCP_* 服务名预检 FAIL(PLAN_SERVICE)。应用户要求（\"我正在使用那台windows电脑，暂时跳过所有会对我工作造成影响的内容\"），Windows Session-0 SCM（需 ComsolMCP_* 前缀并显式配置环境授权）、T46、U11 及 w21_final 重验均暂缓。(4) macos-x64-6.4 保持 WAITING_EXTERNAL；actual_qualified_candidate 保持 null；overall DOD 为 NOT_CLOSED；REVIEW.json 为 NOT_RUN。",
+  "next_action": "基于 w22 收敛代码提交 cdf1fa6a2bf4d585b1c16d3c944c592233d399cd 与账本提交 e54c28d322265b2a5ce3377e3e8b5415a98e61ef（wheelhouse/w22_final/comsol_mcp-0.1.16-py3-none-any.whl，3,588,759 bytes，SHA-256 5d756e4a7c3ebdc6f312b6c9b52d3c67e9c301144324fc204f019cb2eb00fdff）：(1) 已完成 final_audit_w21 发现的 host_control 契约精修（w22）：提取 validate_bootstrap_document() 在 ControlDaemon 构造与项目预置前完成引导文档强校验，并准确区分 COMSOL_MCP_HOST_CONTROL、--host-provider-config + --windows-scm-bootstrap-request、COMSOL_MCP_HOST_PROVIDER_CONFIG + --windows-scm-bootstrap-request 与 explicit deployment ceiling；14 模块 365 项 + test_g3_chain_c_fixture.py 28/28 + test_w25_macos_owned_desktop_actor_r9.py 54/54 全部 PASS。(2) 正在纯粹本地 Mac 上并行执行最终轮复核（严格不触碰 Windows 192.168.100.2）：u11_reviewer_freeze 重绑定至 w22_final、w22b_mac_final_verify 复核 Mac ARM64 6.4，以及 final_audit_w22。(3) Windows 历史结论（w20_win_t43_t44_t45，基于前一版 w20_final 6649ecf7）保持有效作用域记录；应用户要求（\"我正在使用那台windows电脑，暂时跳过所有会对我工作造成影响的内容\"），Windows Session-0 SCM、T46、U11 及新 wheel 重验均暂缓。(4) macos-x64-6.4 保持 WAITING_EXTERNAL；actual_qualified_candidate 保持 null；overall DOD 为 NOT_CLOSED；REVIEW.json 为 NOT_RUN。",
   "independent_review": {
     "status": "COMPLETED_FINAL_AUDIT_V5_ITEM1_PASS_ITEM2_PARTIAL_BLOCKED_OVERALL_DOD_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -962,7 +962,7 @@
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on w21_final wheel (c9098b68...) per w21b_mac_final_verify.",
+      "status_scope": "PASS_SCOPED on w21_final wheel (prior w21_final c9098b68...; pending w22_final 5d756e4a...) per w21b_mac_final_verify.",
       "partial_evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/report.md#t44--macos-arm64-64--pass_scoped",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/evidence/t44/summary.json"
@@ -997,7 +997,7 @@
       "status": "PARTIAL",
       "evidence_refs": [],
       "blocker": "macOS Accessibility permission untrusted in headless launch context (live public stdio desktop.status -> BLOCKED_PERMISSION, accessibility_trusted=false).",
-      "status_scope": "PARTIAL on w21_final (c9098b68...): software suite 529/529 PASS, live Accessibility BLOCKED_PERMISSION.",
+      "status_scope": "PARTIAL on w21_final (prior w21_final c9098b68...; pending w22_final 5d756e4a...): software suite 529/529 PASS, live Accessibility BLOCKED_PERMISSION.",
       "partial_scope": "Final single complete pytest pass collected 529, passed 529, failed 0 across all 18 macOS Desktop modules against installed w21_final wheel (W25_R9_REPOSITORY_ROOT pointed at wheel site-packages); live AX control BLOCKED_PERMISSION.",
       "partial_evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/report.md#t45--macos-arm64-64--software-pass-live-blocked_permission",
@@ -1031,7 +1031,7 @@
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w21_final wheel (c9098b68...).",
+      "status_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w21_final wheel (prior w21_final c9098b68...; pending w22_final 5d756e4a...).",
       "partial_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w21_final wheel (c9098b68...): 114 unique tools, Java compile + 1 study.run (3-point max abs err 1.45418688691e-06 <= 0.001), 800x600 valid nonblank PNG, model.save (619919e6...), fresh Worker reopen (0 study.run, 3844 big-endian binary64 doubles byte-identical d25b5752...), 4 negative controls, 0 surviving owned PIDs (1997 checked), 11/11 protected PIDs intact.",
       "partial_evidence_refs": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/report.md#t46--macos-arm64-64--pass_scoped",
@@ -2344,7 +2344,20 @@
       "w21_final_local_reports": [
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w21b_mac_final_verify/report.md sha256=4edc01f5c9f4849511f5868126052213a33075b5cecf513ec621291ef577a5aa (bound to w21_final c9098b68...)",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/report.md sha256=ada24e4f09d53fd8e5dfbc7c8fbf3e4030efeb2a7755c5e69dcc38b947bb2d3a (freeze_spec.json sha256=a7804e1cbfd760dd8619bfc2aa631ea74d330322160a96411d688b08538b0199)"
-      ]
+      ],
+      "w22_reconciliation": {
+        "code_commit": "cdf1fa6a2bf4d585b1c16d3c944c592233d399cd",
+        "code_tree": "6568dffa0e4ca67946244a0c11b0edb79250416e",
+        "ledger_commit": "e54c28d322265b2a5ce3377e3e8b5415a98e61ef",
+        "wheel_w22_final": {
+          "path": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/wheelhouse/w22_final/comsol_mcp-0.1.16-py3-none-any.whl",
+          "size_bytes": 3588759,
+          "sha256": "5d756e4a7c3ebdc6f312b6c9b52d3c67e9c301144324fc204f019cb2eb00fdff"
+        },
+        "final_audit_w21_sha256": "f4b714f111af47b539746f9ce6e0ca6ac9d6b3633f479309d0956528d4aa0b9b",
+        "w22_report_sha256": "4c512d827378c7c20588897d86d12336953310d2c576c8e39c3c8f7546b4a616",
+        "verification": "365 requested tests (including 54/54 test_w25_macos_owned_desktop_actor_r9.py, 52/52 test_windows_scm_cold_start_wiring.py, 29/29 test_control_privacy.py) PASS + 28/28 test_g3_chain_c_fixture.py PASS (-W error)."
+      }
     }
   ]
 }
