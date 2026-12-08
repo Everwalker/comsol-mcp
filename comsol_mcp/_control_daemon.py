@@ -746,7 +746,7 @@ class _RoutedDesktopCoordinator(DesktopCoordinator):
 class ControlDaemon:
     def __init__(self, home, *, service=None, registry=None, worker=None, project_root=None,
                  desktop_adapter=None, project_authorization_verifier=None,
-                 host_provider_config=None,
+                 host_provider_config=None, host_permission_ceiling=None,
                  disk_resource_config=None,
                  memory_resource_config=None,
                  windows_t037_profile=None,
@@ -783,6 +783,7 @@ class ControlDaemon:
             registry=registry,
             worker=worker,
             project_root=project_root,
+            host_permission_ceiling=host_permission_ceiling,
             session_worker_factory=session_worker_factory,
             session_peer_observer=session_peer_observer,
         )
@@ -16005,7 +16006,65 @@ class ControlDaemon:
                     self._dispatch_condition.notify_all()
 
 
+def _seed_scm_profile_project(daemon):
+    """Register only the pinned SCM profile's already existing workspace."""
+    from pathlib import PureWindowsPath
+    from ._project_authority import PROJECT_SCHEMA_VERSION, _canonical_json, _now
+
+    profile = daemon._windows_t037_profile.host_resource_profile
+    workspace = Path(profile.root.path)
+    # Existing POSIX software fixtures use synthetic Windows paths. They do not
+    # represent an accessible workspace and must not seed a local project.
+    if os.name != "nt" and not workspace.is_absolute() and PureWindowsPath(str(workspace)).is_absolute():
+        return
+    authority = daemon.project_authority
+    authority._verify_workspace_binding(str(workspace))
+    project_id = profile.project_id
+    if not isinstance(project_id, str) or not project_id or len(project_id) > 128:
+        raise ExecutionContractError("PROJECT_STATE_UNKNOWN", "trusted SCM project identity is malformed")
+    with daemon.store.lock:
+        db = daemon.store.db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            existing = db.execute("SELECT project_id FROM projects WHERE project_id=?", (project_id,)).fetchone()
+            if existing is not None:
+                record = authority.get_project(project_id)
+                if record["workspace"] != str(workspace):
+                    raise ExecutionContractError("PROJECT_WORKSPACE_IDENTITY_MISMATCH",
+                                                 "trusted SCM project has a different registered workspace")
+            else:
+                if db.execute("SELECT project_id FROM projects WHERE workspace=?", (str(workspace),)).fetchone():
+                    raise ExecutionContractError("PROJECT_WORKSPACE_REGISTERED",
+                                                 "trusted SCM workspace belongs to another project")
+                now = _now()
+                record = {
+                    "schema_version": PROJECT_SCHEMA_VERSION,
+                    "project_id": project_id,
+                    "label": "Windows SCM trusted profile",
+                    "workspace": str(workspace),
+                    "revision": 1,
+                    "contract": {},
+                    "policy": {"permissions": sorted(daemon.backend.host_permission_ceiling), "timeouts": {}},
+                    "policy_change_log": [],
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                db.execute(
+                    "INSERT INTO projects(project_id,workspace,schema_version,revision,record_json,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (project_id, str(workspace), PROJECT_SCHEMA_VERSION, 1,
+                     _canonical_json(record, field="project record"), now, now),
+                )
+                authority.get_project(project_id)
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+
+
 def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_resource_config=None,
+          project_root=None,
           windows_t037_profile=None, _scm_runtime=None, _scm_bootstrap_request=None,
           _scm_profile_source_sha256=None, _owner_observer=None):
     if _scm_bootstrap_request is not None and _scm_runtime is None:
@@ -16053,7 +16112,26 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
         daemon_options["memory_resource_config"] = selected_memory_config
     if selected_t037_profile is not None:
         daemon_options["windows_t037_profile"] = selected_t037_profile
+    if project_root is not None:
+        daemon_options["project_root"] = project_root
+    scm_profile = None
     try:
+        if _scm_runtime is not None and selected_t037_profile is not None:
+            from ._windows_t037 import PROFILE_SCHEMA_V4, WindowsT037ProfileV2, load_trusted_profile
+            from ._managed_backend import _environment_host_permission_ceiling
+            candidate = load_trusted_profile(selected_t037_profile)
+            if type(candidate) is WindowsT037ProfileV2:
+                scm_profile = candidate
+                workspace = Path(candidate.host_resource_profile.root.path)
+                if (project_root is None and not os.environ.get("COMSOL_PROJECT_ROOT")
+                        and workspace.is_absolute() and workspace.parent.is_dir()):
+                    daemon_options["project_root"] = workspace.parent
+                ceiling = _environment_host_permission_ceiling()
+                if selected_provider_config is not None:
+                    ceiling.add("host_control")
+                if candidate.wrapper_schema == PROFILE_SCHEMA_V4 and candidate.prepared_launch_reference is not None:
+                    ceiling.add("trusted_code")
+                daemon_options["host_permission_ceiling"] = ceiling
         daemon = ControlDaemon(home, **daemon_options)
     except Exception:
         if scm_publisher is not None:
@@ -16063,7 +16141,12 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
         raise
     try:
         if scm_publisher is not None:
+            if scm_profile is not None and scm_profile != daemon._windows_t037_profile:
+                from ._windows_t037_broker import WindowsScmError
+                raise WindowsScmError("SCM_PROFILE_CHANGED", "trusted SCM profile changed during daemon startup")
             scm_publisher.bind_original(daemon, _scm_profile_source_sha256)
+            if daemon._windows_t037_profile is not None:
+                _seed_scm_profile_project(daemon)
         if _owner_observer is not None:
             _owner_observer(daemon)
         return _serve_control_listener(home, daemon, token, _scm_runtime,

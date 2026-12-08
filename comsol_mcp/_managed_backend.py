@@ -602,6 +602,16 @@ def collect_legacy_registry():
     return {name: (lambda args, fn=fn: fn(**args)) for name, fn in collector.functions.items()}
 
 
+def _environment_host_permission_ceiling():
+    """Capture the ordinary host grants before adding any trusted SCM grants."""
+    permissions = {"inspect", "project_write", "compute"}
+    if os.environ.get("COMSOL_MCP_TRUSTED_CODE", "").strip().lower() in {"1", "true", "yes"}:
+        permissions.add("trusted_code")
+    if os.environ.get("COMSOL_MCP_HOST_CONTROL", "").strip().lower() in {"1", "true", "yes"}:
+        permissions.add("host_control")
+    return permissions
+
+
 class ManagedBackend:
     def __init__(self, home, store, *, service=None, registry=None, worker=None, project_root=None,
                  session_worker_factory=None, session_peer_observer=None,
@@ -633,11 +643,7 @@ class ManagedBackend:
         # connection. A later Worker/session can narrow these grants but the
         # environment or persisted session cannot expand the startup ceiling.
         if host_permission_ceiling is None:
-            self.host_permission_ceiling = {"inspect", "project_write", "compute"}
-            if os.environ.get("COMSOL_MCP_TRUSTED_CODE", "").strip().lower() in {"1", "true", "yes"}:
-                self.host_permission_ceiling.add("trusted_code")
-            if os.environ.get("COMSOL_MCP_HOST_CONTROL", "").strip().lower() in {"1", "true", "yes"}:
-                self.host_permission_ceiling.add("host_control")
+            self.host_permission_ceiling = _environment_host_permission_ceiling()
         else:
             allowed = {"inspect", "project_write", "compute", "trusted_code", "host_control"}
             if not isinstance(host_permission_ceiling, (set, frozenset)) or not set(host_permission_ceiling) <= allowed:

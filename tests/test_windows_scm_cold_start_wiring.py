@@ -1,0 +1,260 @@
+"""Software coverage for the explicitly configured Windows SCM cold start."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from comsol_mcp import _control_daemon as control
+from comsol_mcp import _managed_backend as backend
+from comsol_mcp import _windows_scm_publisher as publisher
+from comsol_mcp import _windows_t037 as t037
+from comsol_mcp import _windows_t037_broker as broker
+from comsol_mcp._execution_contract import ExecutionContractError
+from tests.test_windows_host_change import _profile, _write_provider
+
+
+@dataclass(frozen=True)
+class _HostFixture:
+    """Use a local POSIX directory in the Windows-only profile wrapper."""
+    profile_id: str
+    project_id: str
+    root: object
+    windows_isolation: object
+
+
+@pytest.fixture
+def scm(tmp_path, monkeypatch):
+    for name in (
+        "COMSOL_PROJECT_ROOT", "COMSOL_MCP_HOST_CONTROL", "COMSOL_MCP_TRUSTED_CODE",
+        "COMSOL_MCP_HOST_PROVIDER_CONFIG", "COMSOL_MCP_WINDOWS_T037_PROFILE",
+        "COMSOL_MCP_DISK_RESOURCE_CONFIG", "COMSOL_MCP_MEMORY_RESOURCE_CONFIG",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(backend, "collect_legacy_registry", lambda: {})
+    state = SimpleNamespace(home=tmp_path / "service-state", profile_path=tmp_path / "profile.json",
+                            runtime=object(), bound=False, finished=False, observations=[])
+    state.home.mkdir(mode=0o700)
+
+    class Publisher:
+        _lock = object()
+
+        def transport_secret(self):
+            return None  # The listener is replaced; no IPC credential is involved.
+
+        def bind_original(self, daemon, profile_source_sha256):
+            assert daemon._windows_t037_profile.source_sha256 == profile_source_sha256
+            state.bound = True
+
+        def finish_after_daemon(self):
+            state.finished = True
+
+        def abort_before_publication(self):
+            state.finished = True
+
+    monkeypatch.setattr(publisher, "prepare_home", lambda home, runtime: Publisher())
+
+    def listener(_home, daemon, _credential, runtime, *_args):
+        assert runtime is state.runtime and state.bound
+        profile = daemon._windows_t037_profile.host_resource_profile
+        record = daemon.project_authority.get_project(profile.project_id)
+        state.observations.append({
+            "root": daemon.project_authority.workspace_root,
+            "ceiling": set(daemon.backend.host_permission_ceiling),
+            "record": record,
+            "host_control": _authorized(daemon, profile.project_id, "host_control"),
+            "trusted_code": _authorized(daemon, profile.project_id, "trusted_code"),
+        })
+
+    monkeypatch.setattr(control, "_serve_control_listener", listener)
+
+    def configure(workspace, *, prepared=True, schema=t037.PROFILE_SCHEMA_V4):
+        original = _profile()
+        host = _HostFixture(original.profile_id, original.project_id,
+                            SimpleNamespace(path=str(workspace)), original.windows_isolation)
+        state.profile = t037.WindowsT037ProfileV2(
+            host_resource_profile=host, source_sha256="a" * 64, source_identity={},
+            security_semantics="SOFTWARE_FIXTURE", wrapper_schema=schema,
+            prepared_launch_reference={"schema": "fixture", "path": "fixture"} if prepared else None,
+        )
+        monkeypatch.setattr(t037, "load_trusted_profile", lambda _path: state.profile)
+        return state.profile
+
+    def provider():
+        instance = _write_provider(tmp_path / "provider", state.profile.host_resource_profile, [])
+        path = instance._path
+        instance.close()
+        return path
+
+    def run(*, provider_path=None, project_root=None):
+        return control.serve(state.home, host_provider_config=provider_path,
+                             windows_t037_profile=state.profile_path, project_root=project_root,
+                             _scm_runtime=state.runtime,
+                             _scm_profile_source_sha256=state.profile.source_sha256)
+
+    state.configure, state.provider, state.run = configure, provider, run
+    return state
+
+
+def _authorized(daemon, project_id, permission):
+    try:
+        daemon.project_authority.authorize_operation(project_id, permission)
+        return True
+    except ExecutionContractError as error:
+        if error.code != "PERMISSION_DENIED":
+            raise
+        return False
+
+
+def test_scm_entrypoint_cold_start_from_installed_package(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "projects" / "workspace"
+    workspace.mkdir(parents=True)
+    profile = scm.configure(workspace)
+    provider_path = scm.provider()
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "site-packages" / "comsol_mcp" / "_managed_backend.py"))
+
+    with pytest.raises(ExecutionContractError) as error:
+        control.ControlDaemon(tmp_path / "plain-installed", registry={})
+    assert error.value.code == "RUNTIME_CONFIGURATION_REQUIRED"
+
+    class Broker:
+        def __init__(self, service_name, main):
+            assert service_name == profile.service_name
+            self.main = main
+
+        def run(self):
+            return self.main(scm.runtime)
+
+    monkeypatch.setattr(broker, "WindowsScmServiceBroker", Broker)
+    control.serve_windows_scm_service(scm.home, service_name=profile.service_name,
+                                      windows_t037_profile=scm.profile_path,
+                                      host_provider_config=provider_path)
+    result = scm.observations[0]
+    assert scm.finished and result["root"] == workspace.parent
+    assert result["ceiling"] == {"inspect", "project_write", "compute", "host_control", "trusted_code"}
+    assert result["host_control"] and result["trusted_code"]
+    record = result["record"]
+    assert record["project_id"] == profile.host_resource_profile.project_id
+    assert record["workspace"] == str(workspace)
+    assert record["schema_version"] == 1 and record["revision"] == 1
+    assert record["contract"] == {} and record["policy_change_log"] == []
+    assert record["policy"] == {"permissions": sorted(result["ceiling"]), "timeouts": {}}
+
+
+@pytest.mark.parametrize(("schema", "prepared", "with_provider", "host_control", "trusted_code"), [
+    (t037.PROFILE_SCHEMA_V4, True, False, False, True),
+    (t037.PROFILE_SCHEMA_V4, False, True, True, False),
+    (t037.PROFILE_SCHEMA_V2, True, True, True, False),
+])
+def test_scm_ceiling_requires_the_corresponding_trusted_configuration(
+        scm, tmp_path, schema, prepared, with_provider, host_control, trusted_code):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace, schema=schema, prepared=prepared)
+    scm.run(provider_path=scm.provider() if with_provider else None)
+    result = scm.observations[0]
+    assert result["host_control"] is host_control
+    assert result["trusted_code"] is trusted_code
+
+
+def test_non_scm_daemon_keeps_original_default_grants(scm, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scm.configure(workspace)
+    daemon = control.ControlDaemon(scm.home, project_root=tmp_path, registry={},
+                                   windows_t037_profile=scm.profile_path)
+    try:
+        assert daemon.backend.host_permission_ceiling == {"inspect", "project_write", "compute"}
+        assert daemon.store.db.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
+    finally:
+        daemon.close()
+
+
+def test_scm_refuses_a_profile_change_before_binding(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    profile = scm.configure(workspace)
+    versions = iter((profile, replace(profile, prepared_launch_reference=None)))
+    monkeypatch.setattr(t037, "load_trusted_profile", lambda _path: next(versions))
+    with pytest.raises(broker.WindowsScmError) as error:
+        scm.run()
+    assert error.value.code == "SCM_PROFILE_CHANGED"
+    assert scm.finished and not scm.bound and not scm.observations
+
+
+def test_scm_respects_explicit_environment_root_and_permissions(scm, tmp_path, monkeypatch):
+    workspace = tmp_path / "allowed" / "nested" / "workspace"
+    workspace.mkdir(parents=True)
+    scm.configure(workspace, prepared=False)
+    monkeypatch.setenv("COMSOL_PROJECT_ROOT", str(tmp_path / "allowed"))
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "yes")
+    monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "true")
+    scm.run()
+    result = scm.observations[0]
+    assert result["root"] == tmp_path / "allowed"
+    assert result["host_control"] and result["trusted_code"]
+
+
+@pytest.mark.parametrize("location", ["equal", "outside", "symlink"])
+def test_scm_rejects_untrusted_workspace_without_seeding(scm, tmp_path, location):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if location == "equal":
+        workspace = allowed
+    elif location == "outside":
+        workspace = outside
+    else:
+        workspace = allowed / "alias"
+        workspace.symlink_to(outside, target_is_directory=True)
+    scm.configure(workspace)
+    with pytest.raises(ExecutionContractError) as error:
+        scm.run(project_root=allowed)
+    assert error.value.code == "PROJECT_WORKSPACE_IDENTITY_MISMATCH"
+    assert scm.bound and scm.finished and not scm.observations
+    import sqlite3
+    with sqlite3.connect(scm.home / "operations.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
+
+
+def test_scm_does_not_replace_or_elevate_an_existing_project(scm, tmp_path):
+    workspace = tmp_path / "workspace"
+    profile = scm.configure(workspace)
+    daemon = control.ControlDaemon(scm.home, project_root=tmp_path, registry={})
+    try:
+        created = daemon.project_authority._create({
+            "label": "existing", "workspace": workspace.name,
+            "policy": {"permissions": ["inspect"], "timeouts": {}},
+        })["data"]["project"]
+        # Rebind the software fixture to the existing project identity.
+        scm.profile = replace(profile, host_resource_profile=replace(
+            profile.host_resource_profile, project_id=created["project_id"]))
+    finally:
+        daemon.close()
+    scm.run(provider_path=scm.provider())
+    result = scm.observations[0]
+    assert result["record"] == created
+    assert not result["host_control"] and not result["trusted_code"]
+
+
+def test_scm_rejects_workspace_already_registered_to_another_project(scm, tmp_path):
+    workspace = tmp_path / "workspace"
+    scm.configure(workspace)
+    daemon = control.ControlDaemon(scm.home, project_root=tmp_path, registry={})
+    try:
+        created = daemon.project_authority._create({
+            "label": "existing", "workspace": workspace.name,
+            "policy": {"permissions": ["inspect"], "timeouts": {}},
+        })["data"]["project"]
+    finally:
+        daemon.close()
+    with pytest.raises(ExecutionContractError) as error:
+        scm.run()
+    assert error.value.code == "PROJECT_WORKSPACE_REGISTERED"
+    import sqlite3
+    with sqlite3.connect(scm.home / "operations.sqlite3") as db:
+        rows = db.execute("SELECT project_id FROM projects").fetchall()
+    assert rows == [(created["project_id"],)]
