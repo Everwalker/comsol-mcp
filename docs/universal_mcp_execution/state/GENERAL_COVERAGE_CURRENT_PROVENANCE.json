@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "e65316c5aae25e2f5b8b24228a477735f595016d",
-    "tree": "a04e8cb73ae4ed2ff6b3b924dfc3ee1126b673a5",
+    "commit": "cdf1fa6a2bf4d585b1c16d3c944c592233d399cd",
+    "tree": "6568dffa0e4ca67946244a0c11b0edb79250416e",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -491,10 +491,10 @@
     },
     {
       "path": "comsol_mcp/_control_daemon.py",
-      "candidate_sha256": "98f2523e42f9dbde76b133a6eca5289c4178255dd2315b0cf63692761ef22c22",
-      "candidate_bytes": 1023457,
-      "worktree_sha256": "98f2523e42f9dbde76b133a6eca5289c4178255dd2315b0cf63692761ef22c22",
-      "worktree_bytes": 1023457,
+      "candidate_sha256": "27b05907e2f6b1c0e1eb1eba9f06a430610f71c70ff267b3c8a615150092facb",
+      "candidate_bytes": 1024338,
+      "worktree_sha256": "27b05907e2f6b1c0e1eb1eba9f06a430610f71c70ff267b3c8a615150092facb",
+      "worktree_bytes": 1024338,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "5f9f21bc4b6c685107353695c4f2ccf09503e2d278c12b022d3d193842b70bbd",
       "changed_since_historical_baseline": true
@@ -1141,10 +1141,10 @@
     },
     {
       "path": "comsol_mcp/_managed_backend.py",
-      "candidate_sha256": "ccce76952d879d335daf6b8a9035d3f1a515775aaf71c09e5cdff4f3eeec1e4b",
-      "candidate_bytes": 361704,
-      "worktree_sha256": "ccce76952d879d335daf6b8a9035d3f1a515775aaf71c09e5cdff4f3eeec1e4b",
-      "worktree_bytes": 361704,
+      "candidate_sha256": "5a0dea5b78abde9f1b0b1569193c0ef83f1c956689d9234ac405532b47bdc8b4",
+      "candidate_bytes": 362010,
+      "worktree_sha256": "5a0dea5b78abde9f1b0b1569193c0ef83f1c956689d9234ac405532b47bdc8b4",
+      "worktree_bytes": 362010,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "23ace5c66e545786b0ee3ea2cde3832ec346c2e8c5d82ad6c14ce50ac36af24a",
       "changed_since_historical_baseline": true
@@ -2101,10 +2101,10 @@
     },
     {
       "path": "comsol_mcp/_windows_t037_bootstrap.py",
-      "candidate_sha256": "873ee63071be942baab3b41154ae63bf0631776e5f19bacd537510028daf747f",
-      "candidate_bytes": 17593,
-      "worktree_sha256": "873ee63071be942baab3b41154ae63bf0631776e5f19bacd537510028daf747f",
-      "worktree_bytes": 17593,
+      "candidate_sha256": "a22744e3eb885544e00cff30eb0a46aeba5f1a543f150d9c3963490a817380bb",
+      "candidate_bytes": 17822,
+      "worktree_sha256": "a22744e3eb885544e00cff30eb0a46aeba5f1a543f150d9c3963490a817380bb",
+      "worktree_bytes": 17822,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2633,7 +2633,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "0490deee7695c10b815914447a140c920b9449d0632f4e47ef56df3b118a73f5",
+      "candidate_sha256": "bb24fb84432c8bd2ffe9b17571e0e565dee79bb9f8fcddd6c5d177110d1804c3",
       "candidate_bytes": 1726741,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -10033,10 +10033,10 @@
     },
     {
       "path": "tests/test_windows_scm_cold_start_wiring.py",
-      "candidate_sha256": "13bd8edc13ceff7c5c18c805c779c36b351ee7c69b6153779df1cb38e34a416e",
-      "candidate_bytes": 14056,
-      "worktree_sha256": "13bd8edc13ceff7c5c18c805c779c36b351ee7c69b6153779df1cb38e34a416e",
-      "worktree_bytes": 14056,
+      "candidate_sha256": "316556ba2ce0b65a832c28d15aacec35694dda5f5073e74481d5978583cc2fcc",
+      "candidate_bytes": 21045,
+      "worktree_sha256": "316556ba2ce0b65a832c28d15aacec35694dda5f5073e74481d5978583cc2fcc",
+      "worktree_bytes": 21045,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -11655,9 +11655,10 @@
     "candidate_commit_changed_paths": [
       "comsol_mcp/_control_daemon.py",
       "comsol_mcp/_managed_backend.py",
+      "comsol_mcp/_windows_t037_bootstrap.py",
       "tests/test_windows_scm_cold_start_wiring.py"
     ],
-    "candidate_commit_changed_path_count": 3,
+    "candidate_commit_changed_path_count": 4,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 998,
@@ -11691,8 +11692,8 @@
         "symbol": "ControlDaemon._authorize_project_execution",
         "historical_line": 12010,
         "historical_end_line": null,
-        "current_line": 13768,
-        "current_end_line": 13849,
+        "current_line": 13770,
+        "current_end_line": 13851,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -11703,8 +11704,8 @@
         "symbol": "ControlDaemon._authorize_project_execution",
         "historical_line": 12032,
         "historical_end_line": null,
-        "current_line": 13768,
-        "current_end_line": 13849,
+        "current_line": 13770,
+        "current_end_line": 13851,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.probe"
@@ -11715,8 +11716,8 @@
         "symbol": "ControlDaemon._cached_registry_control",
         "historical_line": 1263,
         "historical_end_line": null,
-        "current_line": 1837,
-        "current_end_line": 1927,
+        "current_line": 1838,
+        "current_end_line": 1928,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -11727,8 +11728,8 @@
         "symbol": "ControlDaemon._cached_registry_control",
         "historical_line": 1267,
         "historical_end_line": null,
-        "current_line": 1837,
-        "current_end_line": 1927,
+        "current_line": 1838,
+        "current_end_line": 1928,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11740,8 +11741,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4802,
         "historical_end_line": null,
-        "current_line": 5673,
-        "current_end_line": 5717,
+        "current_line": 5674,
+        "current_end_line": 5718,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11752,8 +11753,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4803,
         "historical_end_line": null,
-        "current_line": 5673,
-        "current_end_line": 5717,
+        "current_line": 5674,
+        "current_end_line": 5718,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11764,8 +11765,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4805,
         "historical_end_line": null,
-        "current_line": 5673,
-        "current_end_line": 5717,
+        "current_line": 5674,
+        "current_end_line": 5718,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11776,8 +11777,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4819,
         "historical_end_line": null,
-        "current_line": 5673,
-        "current_end_line": 5717,
+        "current_line": 5674,
+        "current_end_line": 5718,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11788,8 +11789,8 @@
         "symbol": "ControlDaemon._desktop_owned_ref_guard",
         "historical_line": 4543,
         "historical_end_line": null,
-        "current_line": 5415,
-        "current_end_line": 5431,
+        "current_line": 5416,
+        "current_end_line": 5432,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -11800,8 +11801,8 @@
         "symbol": "ControlDaemon._desktop_parent_claim",
         "historical_line": 4405,
         "historical_end_line": null,
-        "current_line": 5276,
-        "current_end_line": 5297,
+        "current_line": 5277,
+        "current_end_line": 5298,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11812,8 +11813,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4845,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11824,8 +11825,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4846,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11836,8 +11837,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4849,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11848,8 +11849,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4873,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11860,8 +11861,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4879,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11872,8 +11873,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4889,
         "historical_end_line": null,
-        "current_line": 5731,
-        "current_end_line": 5906,
+        "current_line": 5732,
+        "current_end_line": 5907,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11884,8 +11885,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1041,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11897,8 +11898,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1053,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -11909,8 +11910,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1054,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -11921,8 +11922,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1071,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11934,8 +11935,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1072,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -11946,8 +11947,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 803,
         "historical_end_line": 1184,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "solver.log_read"
@@ -11958,8 +11959,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 847,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -11970,8 +11971,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 866,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.compare",
@@ -11987,8 +11988,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 878,
         "historical_end_line": null,
-        "current_line": 1418,
-        "current_end_line": 1835,
+        "current_line": 1419,
+        "current_end_line": 1836,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -11999,8 +12000,8 @@
         "symbol": "ControlDaemon._dispatch_artifact_control_read",
         "historical_line": 1278,
         "historical_end_line": 1284,
-        "current_line": 1929,
-        "current_end_line": 1935,
+        "current_line": 1930,
+        "current_end_line": 1936,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.list",
@@ -12014,8 +12015,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_control_impl",
         "historical_line": 11586,
         "historical_end_line": 11678,
-        "current_line": 13286,
-        "current_end_line": 13403,
+        "current_line": 13288,
+        "current_end_line": 13405,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.list",
@@ -12034,8 +12035,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12074,
         "historical_end_line": null,
-        "current_line": 13940,
-        "current_end_line": 14124,
+        "current_line": 13942,
+        "current_end_line": 14126,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12046,8 +12047,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12078,
         "historical_end_line": null,
-        "current_line": 13940,
-        "current_end_line": 14124,
+        "current_line": 13942,
+        "current_end_line": 14126,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12058,8 +12059,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12082,
         "historical_end_line": null,
-        "current_line": 13940,
-        "current_end_line": 14124,
+        "current_line": 13942,
+        "current_end_line": 14126,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12070,8 +12071,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12090,
         "historical_end_line": null,
-        "current_line": 13940,
-        "current_end_line": 14124,
+        "current_line": 13942,
+        "current_end_line": 14126,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12082,8 +12083,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4322,
         "historical_end_line": 4369,
-        "current_line": 4994,
-        "current_end_line": 5043,
+        "current_line": 4995,
+        "current_end_line": 5044,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.status",
@@ -12101,8 +12102,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4351,
         "historical_end_line": null,
-        "current_line": 4994,
-        "current_end_line": 5043,
+        "current_line": 4995,
+        "current_end_line": 5044,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12113,8 +12114,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4362,
         "historical_end_line": null,
-        "current_line": 4994,
-        "current_end_line": 5043,
+        "current_line": 4995,
+        "current_end_line": 5044,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12125,8 +12126,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_durable_read",
         "historical_line": 3897,
         "historical_end_line": 4320,
-        "current_line": 4569,
-        "current_end_line": 4992,
+        "current_line": 4570,
+        "current_end_line": 4993,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.inspect",
@@ -12138,8 +12139,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_stage_define",
         "historical_line": 2435,
         "historical_end_line": 2671,
-        "current_line": 3086,
-        "current_end_line": 3328,
+        "current_line": 3087,
+        "current_end_line": 3329,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.stage_define"
@@ -12150,8 +12151,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_stage_run",
         "historical_line": 2673,
         "historical_end_line": 3064,
-        "current_line": 3330,
-        "current_end_line": 3738,
+        "current_line": 3331,
+        "current_end_line": 3739,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.stage_run"
@@ -12162,8 +12163,8 @@
         "symbol": "ControlDaemon._dispatch_project_control",
         "historical_line": 11680,
         "historical_end_line": 11772,
-        "current_line": 13405,
-        "current_end_line": 13497,
+        "current_line": 13407,
+        "current_end_line": 13499,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "project.create",
@@ -12179,8 +12180,8 @@
         "symbol": "ControlDaemon._dispatch_session_control",
         "historical_line": 11283,
         "historical_end_line": 11376,
-        "current_line": 12925,
-        "current_end_line": 13018,
+        "current_line": 12927,
+        "current_end_line": 13020,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "session.list",
@@ -12199,8 +12200,8 @@
         "symbol": "ControlDaemon._dispatch_session_control",
         "historical_line": 11333,
         "historical_end_line": null,
-        "current_line": 12925,
-        "current_end_line": 13018,
+        "current_line": 12927,
+        "current_end_line": 13020,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.list"
@@ -12211,8 +12212,8 @@
         "symbol": "ControlDaemon._publish_desktop_capture",
         "historical_line": 5040,
         "historical_end_line": null,
-        "current_line": 6157,
-        "current_end_line": 6263,
+        "current_line": 6158,
+        "current_end_line": 6264,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.capture"
@@ -12223,8 +12224,8 @@
         "symbol": "ControlDaemon._publish_desktop_capture",
         "historical_line": 5041,
         "historical_end_line": null,
-        "current_line": 6157,
-        "current_end_line": 6263,
+        "current_line": 6158,
+        "current_end_line": 6264,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.capture"
@@ -12235,8 +12236,8 @@
         "symbol": "ControlDaemon._publish_desktop_save_copy",
         "historical_line": 5128,
         "historical_end_line": null,
-        "current_line": 6274,
-        "current_end_line": 6343,
+        "current_line": 6275,
+        "current_end_line": 6344,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12247,8 +12248,8 @@
         "symbol": "ControlDaemon._resolve_desktop_artifact",
         "historical_line": 5004,
         "historical_end_line": null,
-        "current_line": 6081,
-        "current_end_line": 6155,
+        "current_line": 6082,
+        "current_end_line": 6156,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.shell_execute"
@@ -12259,8 +12260,8 @@
         "symbol": "ControlDaemon.dispatch",
         "historical_line": 568,
         "historical_end_line": 587,
-        "current_line": 1005,
-        "current_end_line": 1024,
+        "current_line": 1006,
+        "current_end_line": 1025,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "project.create",
@@ -16399,8 +16400,8 @@
         "symbol": "ManagedBackend._checkpoint_via_service",
         "historical_line": 3527,
         "historical_end_line": 3545,
-        "current_line": 5440,
-        "current_end_line": 5458,
+        "current_line": 5446,
+        "current_end_line": 5464,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.create"
@@ -16411,8 +16412,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1686,
         "historical_end_line": 1748,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.compile_java",
@@ -16432,8 +16433,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1687,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.index"
@@ -16444,8 +16445,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1691,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.search",
@@ -16459,8 +16460,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1693,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.search",
@@ -16473,8 +16474,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1695,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.search",
@@ -16486,8 +16487,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1697,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.examples"
@@ -16498,8 +16499,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1699,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.error_search"
@@ -16510,8 +16511,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1701,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.examples"
@@ -16522,8 +16523,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1715,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.compile_java"
@@ -16534,8 +16535,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1727,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.inspect_run"
@@ -16546,8 +16547,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1733,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.preview"
@@ -16558,8 +16559,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1736,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.list",
@@ -16571,8 +16572,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1738,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.list"
@@ -16583,8 +16584,8 @@
         "symbol": "ManagedBackend._invoke_g2_control",
         "historical_line": 1740,
         "historical_end_line": null,
-        "current_line": 2582,
-        "current_end_line": 2703,
+        "current_line": 2588,
+        "current_end_line": 2709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.inspect"
@@ -16595,8 +16596,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2084,
         "historical_end_line": 2500,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.list",
@@ -16618,8 +16619,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2097,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.compare"
@@ -16630,8 +16631,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2100,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.diff"
@@ -16642,8 +16643,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2103,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.probe",
@@ -16655,8 +16656,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2138,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.describe",
@@ -16668,8 +16669,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2153,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -16680,8 +16681,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2235,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -16692,8 +16693,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2236,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.selection_get",
@@ -16705,8 +16706,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2249,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -16717,8 +16718,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2257,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -16729,8 +16730,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2262,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -16741,8 +16742,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2404,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_set",
@@ -16755,8 +16756,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2405,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java",
@@ -16769,8 +16770,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2406,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.trial",
@@ -16783,8 +16784,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2413,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.trial"
@@ -16795,8 +16796,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2418,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.recover"
@@ -16807,8 +16808,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2423,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.restore"
@@ -16819,8 +16820,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2424,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.restore"
@@ -16831,8 +16832,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2428,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.create"
@@ -16843,8 +16844,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2433,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.apply"
@@ -16855,8 +16856,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2438,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.verify"
@@ -16867,8 +16868,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2449,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -16879,8 +16880,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2451,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.describe"
@@ -16891,8 +16892,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2461,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_set",
@@ -16905,8 +16906,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2462,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.inspect",
@@ -16921,8 +16922,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2463,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -16933,8 +16934,8 @@
         "symbol": "ManagedBackend._invoke_g2_model",
         "historical_line": 2465,
         "historical_end_line": null,
-        "current_line": 3135,
-        "current_end_line": 3603,
+        "current_line": 3141,
+        "current_end_line": 3609,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -16945,8 +16946,8 @@
         "symbol": "ManagedBackend._invoke_project_artifact_publish",
         "historical_line": 447,
         "historical_end_line": 493,
-        "current_line": 1004,
-        "current_end_line": 1051,
+        "current_line": 1010,
+        "current_end_line": 1057,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.publish"
@@ -16957,8 +16958,8 @@
         "symbol": "ManagedBackend._invoke_runtime_scoped",
         "historical_line": 1821,
         "historical_end_line": 1888,
-        "current_line": 2776,
-        "current_end_line": 2843,
+        "current_line": 2782,
+        "current_end_line": 2849,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "runtime.discover",
@@ -16976,8 +16977,8 @@
         "symbol": "ManagedBackend._preflight_nested_actions",
         "historical_line": 1605,
         "historical_end_line": null,
-        "current_line": 2488,
-        "current_end_line": 2522,
+        "current_line": 2494,
+        "current_end_line": 2528,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.inspect",
@@ -16992,8 +16993,8 @@
         "symbol": "ManagedBackend._preflight_nested_actions",
         "historical_line": 1606,
         "historical_end_line": null,
-        "current_line": 2488,
-        "current_end_line": 2522,
+        "current_line": 2494,
+        "current_end_line": 2528,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_set",
@@ -17007,8 +17008,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2013,
         "historical_end_line": 2082,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17019,8 +17020,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2023,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17031,8 +17032,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2024,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17043,8 +17044,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2028,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17055,8 +17056,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2030,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17067,8 +17068,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2033,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17079,8 +17080,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2036,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17091,8 +17092,8 @@
         "symbol": "ManagedBackend._register_project_artifact",
         "historical_line": 2045,
         "historical_end_line": null,
-        "current_line": 2968,
-        "current_end_line": 3095,
+        "current_line": 2974,
+        "current_end_line": 3101,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17103,8 +17104,8 @@
         "symbol": "ManagedBackend._restore_checkpoint",
         "historical_line": 3882,
         "historical_end_line": 3952,
-        "current_line": 5806,
-        "current_end_line": 5876,
+        "current_line": 5812,
+        "current_end_line": 5882,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.restore",
@@ -17116,8 +17117,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3387,
         "historical_end_line": 3432,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -17128,8 +17129,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3388,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.inspect"
@@ -17140,8 +17141,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3392,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.children"
@@ -17152,8 +17153,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3393,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.find"
@@ -17164,8 +17165,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3394,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_schema"
@@ -17176,8 +17177,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3395,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_get"
@@ -17188,8 +17189,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3396,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_set"
@@ -17200,8 +17201,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3397,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_index_set"
@@ -17212,8 +17213,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3398,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_entry_set"
@@ -17224,8 +17225,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3399,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -17236,8 +17237,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3422,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.verify"
@@ -17248,8 +17249,8 @@
         "symbol": "ManagedBackend._run_g2_action",
         "historical_line": 3427,
         "historical_end_line": null,
-        "current_line": 5155,
-        "current_end_line": 5345,
+        "current_line": 5161,
+        "current_end_line": 5351,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.verify"
@@ -17260,8 +17261,8 @@
         "symbol": "ManagedBackend._run_trial",
         "historical_line": 3745,
         "historical_end_line": 3880,
-        "current_line": 5664,
-        "current_end_line": 5804,
+        "current_line": 5670,
+        "current_end_line": 5810,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.trial"
@@ -17272,8 +17273,8 @@
         "symbol": "ManagedBackend._transaction_via_service",
         "historical_line": 3680,
         "historical_end_line": 3743,
-        "current_line": 5593,
-        "current_end_line": 5662,
+        "current_line": 5599,
+        "current_end_line": 5668,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.apply"
@@ -17296,8 +17297,8 @@
         "symbol": "ManagedBackend._trial_checkpoint",
         "historical_line": 3583,
         "historical_end_line": null,
-        "current_line": 5493,
-        "current_end_line": 5528,
+        "current_line": 5499,
+        "current_end_line": 5534,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.trial"
@@ -17308,8 +17309,8 @@
         "symbol": "ManagedBackend._trial_scope_plan",
         "historical_line": 1649,
         "historical_end_line": null,
-        "current_line": 2538,
-        "current_end_line": 2554,
+        "current_line": 2544,
+        "current_end_line": 2560,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_set"
@@ -17320,8 +17321,8 @@
         "symbol": "ManagedBackend._trial_scope_plan",
         "historical_line": 1652,
         "historical_end_line": null,
-        "current_line": 2538,
-        "current_end_line": 2554,
+        "current_line": 2544,
+        "current_end_line": 2560,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_index_set"
@@ -17332,8 +17333,8 @@
         "symbol": "ManagedBackend._trial_scope_plan",
         "historical_line": 1654,
         "historical_end_line": null,
-        "current_line": 2538,
-        "current_end_line": 2554,
+        "current_line": 2544,
+        "current_end_line": 2560,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "node.property_entry_set"
@@ -17344,8 +17345,8 @@
         "symbol": "ManagedBackend._trial_scope_plan",
         "historical_line": 1656,
         "historical_end_line": null,
-        "current_line": 2538,
-        "current_end_line": 2554,
+        "current_line": 2544,
+        "current_end_line": 2560,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -17356,8 +17357,8 @@
         "symbol": "ManagedBackend._validate_java_mode",
         "historical_line": 1589,
         "historical_end_line": null,
-        "current_line": 2483,
-        "current_end_line": 2486,
+        "current_line": 2489,
+        "current_end_line": 2492,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -17368,8 +17369,8 @@
         "symbol": "ManagedBackend._verify_transaction_record",
         "historical_line": 3434,
         "historical_end_line": 3525,
-        "current_line": 5347,
-        "current_end_line": 5438,
+        "current_line": 5353,
+        "current_end_line": 5444,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.verify"
@@ -17380,8 +17381,8 @@
         "symbol": "ManagedBackend._verify_transaction_record",
         "historical_line": 3447,
         "historical_end_line": null,
-        "current_line": 5347,
-        "current_end_line": 5438,
+        "current_line": 5353,
+        "current_end_line": 5444,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.verify"
@@ -17392,8 +17393,8 @@
         "symbol": "ManagedBackend._verify_transaction_record",
         "historical_line": 3518,
         "historical_end_line": null,
-        "current_line": 5347,
-        "current_end_line": 5438,
+        "current_line": 5353,
+        "current_end_line": 5444,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "transaction.apply"
@@ -17404,8 +17405,8 @@
         "symbol": "ManagedBackend.adopt",
         "historical_line": 988,
         "historical_end_line": 1002,
-        "current_line": 1597,
-        "current_end_line": 1622,
+        "current_line": 1603,
+        "current_end_line": 1628,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -17416,8 +17417,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1004,
         "historical_end_line": 1321,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "runtime.discover",
@@ -17439,8 +17440,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1006,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.compare",
@@ -17456,8 +17457,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1011,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -17468,8 +17469,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1016,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.register"
@@ -17480,8 +17481,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1018,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -17492,8 +17493,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1021,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -17504,8 +17505,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1053,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -17517,8 +17518,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1093,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.list"
@@ -17529,8 +17530,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1095,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.describe"
@@ -17541,8 +17542,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1097,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.search"
@@ -17553,8 +17554,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1099,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.manifest"
@@ -17565,8 +17566,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1111,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "docs.index",
@@ -17581,8 +17582,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1112,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.compile_java"
@@ -17593,8 +17594,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1113,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.inspect_run"
@@ -17605,8 +17606,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1114,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "checkpoint.list",
@@ -17619,8 +17620,8 @@
         "symbol": "ManagedBackend.invoke",
         "historical_line": 1122,
         "historical_end_line": null,
-        "current_line": 1624,
-        "current_end_line": 1989,
+        "current_line": 1630,
+        "current_end_line": 1995,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.list",
