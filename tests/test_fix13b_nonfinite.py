@@ -170,16 +170,28 @@ def test_worker_nonfinite_numeric_envelopes_and_setter_unknown(tmp_path: Path):
 
     repo = Path(__file__).resolve().parents[1]
     worker_source = repo / "comsol_mcp" / "worker_java" / "PersistentComsolWorker.java"
-    spoof_source = tmp_path / "spoof-src" / "comsol" / "model" / "PropFeature.java"
-    spoof_source.parent.mkdir(parents=True)
-    spoof_source.write_text(
+    spoof_package = tmp_path / "spoof-src" / "comsol" / "model"
+    spoof_package.mkdir(parents=True)
+    spoof_prop_feature = spoof_package / "PropFeature.java"
+    spoof_prop_feature.write_text(
         "package com.comsol.model; public interface PropFeature { double getDouble(String name); }\n",
+        encoding="utf-8",
+    )
+    spoof_mesh_sequence = spoof_package / "MeshSequence.java"
+    spoof_mesh_sequence.write_text(
+        "package com.comsol.model; public interface MeshSequence { double getMeanQuality(); }\n",
+        encoding="utf-8",
+    )
+    spoof_mesh_statistics = spoof_package / "MeshStatistics.java"
+    spoof_mesh_statistics.write_text(
+        "package com.comsol.model; public interface MeshStatistics { double getMeanQuality(); }\n",
         encoding="utf-8",
     )
     spoof_classes = tmp_path / "spoof-classes"
     spoof_classes.mkdir()
     spoof_compile = subprocess.run(
-        [javac, "--release", "11", "-encoding", "UTF-8", "-d", str(spoof_classes), str(spoof_source)],
+        [javac, "--release", "11", "-encoding", "UTF-8", "-d", str(spoof_classes),
+         str(spoof_prop_feature), str(spoof_mesh_sequence), str(spoof_mesh_statistics)],
         cwd=repo, capture_output=True, text=True, timeout=120,
     )
     assert spoof_compile.returncode == 0, spoof_compile.stdout + spoof_compile.stderr
@@ -213,8 +225,7 @@ public final class Fix13bNonfiniteHarness {
     Field field = PersistentComsolWorker.class.getDeclaredField(name);
     field.setAccessible(true); field.set(target, value);
   }
-  @SuppressWarnings("unchecked")
-  private static Map<String,Object> runWorker(Object receiver, String method, List<?> args) throws Exception {
+  private static Object runWorker(Object receiver, String method, List<?> args) throws Exception {
     Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
     unsafeField.setAccessible(true);
     PersistentComsolWorker worker = (PersistentComsolWorker) ((Unsafe) unsafeField.get(null))
@@ -232,8 +243,17 @@ public final class Fix13bNonfiniteHarness {
     request.put("method", method); request.put("args", args);
     Method execute = PersistentComsolWorker.class.getDeclaredMethod("execute", stateType, Map.class);
     execute.setAccessible(true); execute.invoke(worker, state, request);
-    Method snapshot = stateType.getDeclaredMethod("snapshot"); snapshot.setAccessible(true);
+    return state;
+  }
+  @SuppressWarnings("unchecked")
+  private static Map<String,Object> failureOf(Object state) throws Exception {
+    Method snapshot = state.getClass().getDeclaredMethod("snapshot"); snapshot.setAccessible(true);
     return (Map<String,Object>) ((Map<String,Object>) snapshot.invoke(state)).get("failure");
+  }
+  private static boolean latchedUnknown(Object state) throws Exception {
+    Method unknown = state.getClass().getDeclaredMethod("executionStateUnknown");
+    unknown.setAccessible(true);
+    return (Boolean) unknown.invoke(state);
   }
   private static void checkReadFailure(Map<String,Object> failure) {
     check("NON_FINITE_JSON_VALUE".equals(failure.get("code")), "read failure code");
@@ -272,16 +292,91 @@ public final class Fix13bNonfiniteHarness {
         "call", "getDouble", Arrays.asList("temperature", 1.0), node), "wrong arity stays closed");
     check(!PersistentComsolWorker.isDeterministicNodePropertyNumericRead(
         "call", "getDouble", Collections.singletonList("temperature"), new Object()), "wrong receiver stays closed");
+    Class<?> meshSequence = Class.forName("com.comsol.model.MeshSequence");
+    Class<?> meshStatistics = Class.forName("com.comsol.model.MeshStatistics");
+    check(meshSequence.isInterface() && meshStatistics.isInterface(), "mesh metric interfaces are available");
+    java.lang.reflect.InvocationHandler nanMetrics = (proxy, method, callArgs) ->
+        method.getReturnType() == double.class ? Double.NaN : null;
+    Object meshNode = Proxy.newProxyInstance(
+        meshSequence.getClassLoader(), new Class<?>[] { meshSequence }, nanMetrics);
+    Object statisticsNode = Proxy.newProxyInstance(
+        meshStatistics.getClassLoader(), new Class<?>[] { meshStatistics }, nanMetrics);
+    check(meshSequence.isInstance(meshNode) && meshStatistics.isInstance(statisticsNode),
+        "legitimate nodes implement the runtime COMSOL mesh interfaces");
+    check(PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Collections.emptyList(), meshNode), "MeshSequence zero-arg mean-quality signature");
+    check(PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Collections.singletonList("skew"), meshNode), "MeshSequence String mean-quality signature");
+    check(PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMaxVolume", Collections.emptyList(), statisticsNode), "MeshStatistics zero-arg max-volume signature");
+    check(PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getVolume", Collections.singletonList("2D"), statisticsNode), "MeshStatistics String volume signature");
+    check(PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMaxGrowthRate", Collections.emptyList(), meshNode), "MeshSequence zero-arg growth-rate signature");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanGrowthRate", Collections.singletonList("skew"), meshNode),
+        "MeshSequence growth-rate String overload stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMaxGrowthRate", Collections.singletonList("skew"), statisticsNode),
+        "MeshStatistics growth-rate String overload stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMaxDimension", Collections.singletonList("2D"), statisticsNode),
+        "int-returning getMaxDimension stays outside the whitelist");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getNumElem", Collections.emptyList(), meshNode),
+        "int-returning getNumElem stays outside the whitelist");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "setQualityMeasure", Collections.singletonList("skew"), statisticsNode),
+        "MeshStatistics mutation stays unexempted");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "autoMeshSize", Collections.emptyList(), meshNode),
+        "non-metric double getter stays outside the whitelist");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getVertex", Collections.emptyList(), meshNode),
+        "array-returning getVertex stays outside the whitelist");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Arrays.asList("a", "b"), meshNode), "wrong mesh arity stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Collections.singletonList(""), meshNode), "empty mesh metric name stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Collections.singletonList(7), meshNode), "non-string mesh metric name stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "set", Arrays.asList("temperature", 1.0), meshNode), "mesh receiver setter stays unexempted");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "node.inspect", "getMeanQuality", Collections.emptyList(), meshNode), "non-call command stays closed");
+    check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+        "call", "getMeanQuality", Collections.emptyList(), new Object()), "wrong mesh receiver stays closed");
 
-    checkReadFailure(runWorker(node, "getDouble", Collections.singletonList("temperature")));
-    checkReadFailure(runWorker(node, "getDoubleArray", Collections.singletonList("arrowdispl")));
+    Object scalarState = runWorker(node, "getDouble", Collections.singletonList("temperature"));
+    checkReadFailure(failureOf(scalarState));
+    check(!latchedUnknown(scalarState), "deterministic scalar property read leaves no UNKNOWN latch");
+    Object arrayState = runWorker(node, "getDoubleArray", Collections.singletonList("arrowdispl"));
+    checkReadFailure(failureOf(arrayState));
+    check(!latchedUnknown(arrayState), "deterministic array property read leaves no UNKNOWN latch");
+    Object meshQualityState = runWorker(meshNode, "getMeanQuality", Collections.emptyList());
+    checkReadFailure(failureOf(meshQualityState));
+    check(!latchedUnknown(meshQualityState), "deterministic mesh metric read leaves no UNKNOWN latch");
+    Object meshVolumeState = runWorker(meshNode, "getMinVolume", Collections.singletonList("2D"));
+    checkReadFailure(failureOf(meshVolumeState));
+    check(!latchedUnknown(meshVolumeState), "deterministic String-overload mesh read leaves no UNKNOWN latch");
+    Object statisticsState = runWorker(statisticsNode, "getVolume", Collections.emptyList());
+    checkReadFailure(failureOf(statisticsState));
+    check(!latchedUnknown(statisticsState), "deterministic MeshStatistics read leaves no UNKNOWN latch");
+    Object growthState = runWorker(meshNode, "getMaxGrowthRate", Collections.emptyList());
+    checkReadFailure(failureOf(growthState));
+    check(!latchedUnknown(growthState), "deterministic growth-rate read leaves no UNKNOWN latch");
+    Object statisticsGrowthState = runWorker(statisticsNode, "getMeanGrowthRate", Collections.emptyList());
+    checkReadFailure(failureOf(statisticsGrowthState));
+    check(!latchedUnknown(statisticsGrowthState), "MeshStatistics growth-rate read leaves no UNKNOWN latch");
     Object mutatingNode = Proxy.newProxyInstance(MutatingNumber.class.getClassLoader(),
         new Class<?>[] { MutatingNumber.class },
         (proxy, method, callArgs) -> method.getReturnType() == double.class ? Double.NaN : null);
-    Map<String,Object> mutationFailure = runWorker(mutatingNode, "set", Arrays.asList("temperature", 1.0));
+    Object mutationState = runWorker(mutatingNode, "set", Arrays.asList("temperature", 1.0));
+    Map<String,Object> mutationFailure = failureOf(mutationState);
     check(Boolean.TRUE.equals(mutationFailure.get("execution_state_unknown")), "mutation stays UNKNOWN");
     check(Boolean.TRUE.equals(mutationFailure.get("post_dispatch")), "mutation keeps post-dispatch marker");
     check(Boolean.TRUE.equals(mutationFailure.get("serialization_failed")), "mutation keeps generic failure classification");
+    check(latchedUnknown(mutationState), "mutation latches UNKNOWN");
 
     try (URLClassLoader spoofLoader = new URLClassLoader(
         new URL[] { Paths.get(args[0]).toUri().toURL() }, null)) {
@@ -294,8 +389,8 @@ public final class Fix13bNonfiniteHarness {
       check(!PersistentComsolWorker.isDeterministicNodePropertyNumericRead(
           "call", "getDouble", Collections.singletonList("temperature"), spoofNode),
           "second-classloader interface spoof is rejected");
-      Map<String,Object> spoofFailure = runWorker(
-          spoofNode, "getDouble", Collections.singletonList("temperature"));
+      Object spoofState = runWorker(spoofNode, "getDouble", Collections.singletonList("temperature"));
+      Map<String,Object> spoofFailure = failureOf(spoofState);
       check(Boolean.TRUE.equals(spoofFailure.get("execution_state_unknown")),
           "spoofed getter result remains UNKNOWN");
       check(Boolean.TRUE.equals(spoofFailure.get("post_dispatch")), "spoof keeps post-dispatch marker");
@@ -303,6 +398,28 @@ public final class Fix13bNonfiniteHarness {
           "spoof keeps generic serialization failure classification");
       check(!spoofFailure.containsKey("non_finite_property_read"),
           "spoof does not receive the determinate property-read marker");
+      check(latchedUnknown(spoofState), "spoofed getter result latches UNKNOWN");
+      for (Class<?> actualMeshType : Arrays.asList(meshSequence, meshStatistics)) {
+        Class<?> spoofMeshType = spoofLoader.loadClass(actualMeshType.getName());
+        check(spoofMeshType != actualMeshType, "spoof mesh interface comes from a second classloader");
+        Object spoofMeshNode = Proxy.newProxyInstance(spoofLoader, new Class<?>[] { spoofMeshType },
+            (proxy, method, callArgs) -> method.getReturnType() == double.class ? Double.NaN : null);
+        check(!actualMeshType.isInstance(spoofMeshNode), "binary-name spoof is not the runtime COMSOL interface");
+        check(!PersistentComsolWorker.isDeterministicMeshMetricNumericRead(
+            "call", "getMeanQuality", Collections.emptyList(), spoofMeshNode),
+            "second-classloader mesh interface spoof is rejected");
+        Object spoofMeshState = runWorker(spoofMeshNode, "getMeanQuality", Collections.emptyList());
+        Map<String,Object> spoofMeshFailure = failureOf(spoofMeshState);
+        check("NON_FINITE_JSON_VALUE".equals(spoofMeshFailure.get("code")), "spoofed mesh read keeps the non-finite code");
+        check(Boolean.TRUE.equals(spoofMeshFailure.get("execution_state_unknown")),
+            "spoofed mesh getter result remains UNKNOWN");
+        check(Boolean.TRUE.equals(spoofMeshFailure.get("post_dispatch")), "spoofed mesh read keeps post-dispatch marker");
+        check(Boolean.TRUE.equals(spoofMeshFailure.get("serialization_failed")),
+            "spoofed mesh read keeps generic serialization failure classification");
+        check(!spoofMeshFailure.containsKey("non_finite_property_read"),
+            "spoofed mesh read does not receive the determinate property-read marker");
+        check(latchedUnknown(spoofMeshState), "spoofed mesh read latches UNKNOWN");
+      }
     }
     System.out.println("FIX13B_NONFINITE_PASS");
   }

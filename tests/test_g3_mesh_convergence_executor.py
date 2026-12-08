@@ -240,6 +240,154 @@ def test_solution_and_mesh_binding_uses_real_study_solver_and_tuple_mesh(monkeyp
     assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
 
 
+# --- synthetic Parametric solution binding (sol2 read through dset2) --------
+# javap com.comsol.model (installed COMSOL 6.4.0.293, apiplugins/
+# com.comsol.api_1.0.0.jar):
+#   Study.getSolverSequences(java.lang.String) -> java.lang.String[]
+#   SolverSequence.study() -> String; getSolutioninfo() -> SolutionInfo
+#   SolutionInfo.getSolverSequence(int) -> String
+#   SolutionInfo.getISol(int, int) -> int[]
+#   SolverSequence.getMesh(java.lang.String) / getMesh(java.lang.String, int)
+# The offline 6.4 API docs read the getISol pair as the zero-based
+# solution-object/within-object numbers and getMesh(String, iMulti) as taking
+# that solution-object number.  These tests pin the software routing for a
+# Parametric sweep whose study created a second solver sequence (sol2) read
+# through a parametric dataset; whether the native Parametric store accepts
+# getMesh per stored object remains a separate native gate.
+
+
+class _ParametricStudy:
+    def __init__(self, step, sequences):
+        self.step = step
+        self.sequences = list(sequences)
+
+    def feature(self):
+        return _FeatureList(self.step)
+
+    def getSolverSequences(self, kind):
+        assert kind == "SolverSequence"
+        return list(self.sequences)
+
+
+class _ParametricSolutionInfo:
+    def __init__(self, solver_sequence="sol2"):
+        self.solver_sequence = solver_sequence
+        self.tuple_calls: list[tuple[int, int]] = []
+
+    def getSolverSequence(self, outer):
+        return self.solver_sequence
+
+    def getISol(self, outer, inner):
+        # The parametric outer level must select the stored solution object;
+        # asserting the exact (outer, inner) call pins per-outer routing
+        # instead of assuming the first stored object.
+        self.tuple_calls.append((outer, inner))
+        assert (outer, inner) == (2, 1)
+        return [1, 0]
+
+
+class _ParametricSolution:
+    def __init__(self, meshes_by_object_index, info):
+        self.meshes = dict(meshes_by_object_index)
+        self.info = info
+
+    def study(self):
+        return "std1"
+
+    def getSolutioninfo(self):
+        return self.info
+
+    def getMesh(self, geometry, object_index):
+        assert geometry == "geom1"
+        return self.meshes[object_index]
+
+
+class _ParametricModel:
+    def __init__(self, sequences, meshes_by_object_index, info):
+        self.step = _Step()
+        self.study_node = _ParametricStudy(self.step, sequences)
+        self.solution = _ParametricSolution(meshes_by_object_index, info)
+
+    def study(self, tag):
+        assert tag == "std1"
+        return self.study_node
+
+    def sol(self):
+        solution = self.solution
+
+        class _SolList:
+            def get(self, tag):
+                assert tag == "sol2"
+                return solution
+
+        return _SolList()
+
+
+@pytest.mark.parametrize("solver_sequence", ["sol1", "sol2"])
+def test_parametric_sol2_binding_routes_outer_through_getISol_multisol(monkeypatch, solver_sequence):
+    from comsol_mcp import _g3_w16
+
+    _backend, executor = _configured_executor()
+    info = _ParametricSolutionInfo(solver_sequence=solver_sequence)
+    model = _ParametricModel([solver_sequence], {0: "mesh1", 1: "mesh1"}, info)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, _tag: model)
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    evidence = executor._verify_solver_and_mesh_binding(
+        executor.source_ref,
+        {"solution": "sol2", "study": "std1", "outer": 2, "inner": 1},
+        {"study": "std1"})
+    assert info.tuple_calls == [(2, 1)]
+    assert evidence["solution_study"] == "std1"
+    assert evidence["solution_info_solver_sequence"] == solver_sequence
+    assert evidence["study_solver_sequences"] == [solver_sequence]
+    assert evidence["solution_indices"] == [1, 0]
+    assert evidence["solution_mesh"] == "mesh1"
+
+
+@pytest.mark.parametrize("actual_mesh", ["mesh1_stale", ""])
+def test_parametric_stale_multisol_mesh_is_refused(monkeypatch, actual_mesh):
+    """An absent or stale mesh on the selected solution object must fail.
+
+    Reading object 0, whose mesh still matches, would incorrectly pass.
+    """
+    from comsol_mcp import _g3_w16
+
+    _backend, executor = _configured_executor()
+    info = _ParametricSolutionInfo()
+    model = _ParametricModel(["sol2"], {0: "mesh1", 1: actual_mesh}, info)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, _tag: model)
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    with pytest.raises(ExecutionContractError, match="different mesh") as exc:
+        executor._verify_solver_and_mesh_binding(
+            executor.source_ref,
+            {"solution": "sol2", "study": "std1", "outer": 2, "inner": 1},
+            {"study": "std1"})
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert exc.value.details["expected_mesh"] == "mesh1"
+    assert exc.value.details["actual_mesh"] == actual_mesh
+    assert exc.value.details["solution_indices"] == [1, 0]
+    assert info.tuple_calls == [(2, 1)]
+
+
+@pytest.mark.parametrize("solver_sequence", ["sol9", None])
+def test_parametric_solution_without_matching_solver_sequence_is_refused(monkeypatch, solver_sequence):
+    from comsol_mcp import _g3_w16
+
+    _backend, executor = _configured_executor()
+    info = _ParametricSolutionInfo(solver_sequence=solver_sequence)
+    model = _ParametricModel(["sol2"], {0: "mesh1", 1: "mesh1"}, info)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, _tag: model)
+    monkeypatch.setattr(_g3_w16, "_call", lambda node, method, *args: getattr(node, method)(*args))
+    with pytest.raises(ExecutionContractError, match="solver sequence") as exc:
+        executor._verify_solver_and_mesh_binding(
+            executor.source_ref,
+            {"solution": "sol2", "study": "std1", "outer": 2, "inner": 1},
+            {"study": "std1"})
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert exc.value.details["solver_sequence"] == solver_sequence
+    assert exc.value.details["study_solver_sequences"] == ["sol2"]
+
+
 def test_preflight_pins_checkpoint_and_validates_mesh_study_and_datasets_before_branch(monkeypatch, tmp_path):
     from comsol_mcp import _g3_w16
     from comsol_mcp import _g3_results
@@ -480,3 +628,111 @@ def test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tu
     assert branch_model.step.selected_mesh == "mesh1"
     assert calls == ["mesh.feature_create", "mesh.build", "study.run", "metric.evaluate"]
     assert result["run_budget"]["cases_evaluated"] == 1
+
+
+def _run_parametric_case(monkeypatch, meshes_by_object_index):
+    """Full owned-branch case for a Parametric sweep: dset2 -> sol2, the
+    registered selector picks outer=2, and the stored solution object for
+    that outer level is resolved through SolutionInfo.getISol(2, 1)."""
+    from comsol_mcp import _g2_checkpoint_ops, _g3_ops, _g3_results, _g3_w16
+
+    backend, executor = _configured_executor()
+    executor.plan["datasets"][METRIC_SHA] = {
+        **executor.plan["datasets"][METRIC_SHA],
+        "dataset": "dset2",
+        "path": {"segments": [{"accessor": "result"}, {"collection": "dataset", "tag": "dset2"}]},
+        "requested_outer": 2,
+    }
+    source_model = _Model()
+    info = _ParametricSolutionInfo()
+    branch_model = _ParametricModel(["sol2"], meshes_by_object_index, info)
+    models = {"source": source_model}
+
+    def run_owned(_backend, _operation, source_ref, body, _execution, _op_id, metadata, _path, _proof):
+        assert body["checkpoint_id"] == "cp1"
+        branch_mapping = {**source_ref.as_dict(), "model_tag": "branch_case1"}
+        branch_ref = model_ref_from_mapping(branch_mapping)
+        models[branch_ref.model_tag] = branch_model
+        backend.service.ledger.states[branch_ref.model_tag] = _State(branch_ref)
+        return {"success": True, "data": {"status": "SUCCEEDED", "complete": True,
+                "checkpoint_id": "cp1", "branch_model_ref": branch_mapping, "branch_revision": 0,
+                "admission_source_identity": {"model_ref": SOURCE_REF, "revision": 3},
+                "source_pointer_restored": True, "source_unchanged_within_scope": True,
+                "cleanup": {"policy": "persistent owned branch retained"},
+                "evidence": {"checkpoint_after_sha256": metadata["sha256"],
+                             "clone_after_sha256": metadata["sha256"]},
+                "persistence": {"verified": True}}}
+
+    axes = {"binding_complete": True, "solution": "sol2", "study": "std1",
+            "dataset_binding": {"solution": "sol2"},
+            "solnum_pairs": [{"outer": 1, "inner": 1, "solnum": 3},
+                              {"outer": 2, "inner": 1, "solnum": 4}]}
+
+    def evaluate(_worker, model_tag, args):
+        assert model_tag == "branch_case1"
+        assert args["solution"] == {"dataset": "dset2", "solution": "sol2",
+                                     "outer": 2, "inner": 1}
+        return {"items": [{"definition_sha256": METRIC_SHA, "unit": "m",
+                            "observation_ref": {"observation_id": "obs_param_case1",
+                                                "sha256": "d" * 64},
+                            "values": [{"outer": 2, "inner": 1, "solnum": 4, "value": 3.5}]}]}
+
+    monkeypatch.setattr(_g2_checkpoint_ops, "run_owned", run_owned)
+    monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, tag: models[tag])
+    monkeypatch.setattr(_g3_w16, "_call",
+                        lambda node, method, *args: getattr(node, method)(*args))
+    monkeypatch.setattr(convergence, "property_get", lambda *_args: {
+        "properties": [{"name": "numrefine",
+                       "value": {"kind": "integer", "shape": [], "data": 1}}]})
+    monkeypatch.setattr(_g3_results, "dataset_solution_indices", lambda *_args, **_kwargs: axes)
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.feature_create",
+                        lambda *_args: {"status": "APPLIED", "ok": True})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.build", lambda *_args: {
+        "status": "APPLIED", "ok": True,
+        "built_feature_range": [executor.plan["refine_tags"]["case1"]]})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.statistics",
+                        lambda *_args: {"is_complete": True, "is_empty": False,
+                                        "element_count": 100})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "study.run", lambda *_args: {
+        "status": "APPLIED", "ok": True, "solver_sequences": ["sol2"]})
+    monkeypatch.setitem(_g3_ops.DISPATCH, "metric.evaluate", evaluate)
+    return backend, executor, info
+
+
+def _parametric_case_request(executor):
+    return dict(worker=executor.worker, source_model_ref=SOURCE_REF, source_revision=3,
+                source_checkpoint_id="cp1", mesh_path=MESH_PATH, study_path=STUDY_PATH,
+                case_id="case1", refinement={"nrefine": 1},
+                metric_refs=[{"metric_id": "m1", "version": 1,
+                              "definition_sha256": METRIC_SHA,
+                              "definition": {"solution": {"dataset": "dset2", "outer": 2}}}],
+                metric_sha256=[METRIC_SHA], operation_id="outer-op")
+
+
+def test_execute_case_parametric_dset2_selects_outer_and_binds_its_object(monkeypatch):
+    _backend, executor, info = _run_parametric_case(monkeypatch, {0: "mesh1", 1: "mesh1"})
+    result = executor.execute_case(**_parametric_case_request(executor))
+    assert result["status"] == "SUCCEEDED"
+    selected = result["study_readback"]["selected_solution_tuples"][METRIC_SHA]
+    assert selected["dataset"] == "dset2"
+    assert selected["solution"] == "sol2"
+    assert (selected["outer"], selected["inner"], selected["solnum"]) == (2, 1, 4)
+    assert selected["actual_binding"]["solution_indices"] == [1, 0]
+    assert selected["actual_binding"]["solution_mesh"] == "mesh1"
+    assert info.tuple_calls == [(2, 1)]
+    assert result["observations"][METRIC_SHA]["selected_solution"] == {
+        "dataset": "dset2", "solution": "sol2", "study": "std1",
+        "outer": 2, "inner": 1, "solnum": 4}
+
+
+def test_execute_case_parametric_stale_mesh_stops_case_and_freezes_branch(monkeypatch):
+    backend, executor, info = _run_parametric_case(monkeypatch,
+                                                    {0: "mesh1", 1: "mesh1_stale"})
+    with pytest.raises(ExecutionContractError) as exc:
+        executor.execute_case(**_parametric_case_request(executor))
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    evidence = exc.value.details["case_evidence"]
+    assert evidence["phase"] == "solution_binding"
+    assert evidence["branch_model_ref"]["model_tag"] == "branch_case1"
+    assert backend.frozen and backend.frozen[0][0]["model_tag"] == "branch_case1"
+    assert info.tuple_calls == [(2, 1)]

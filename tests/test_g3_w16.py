@@ -1282,14 +1282,110 @@ def test_mesh_statistics_lists_blocked_reads() -> None:
     assert "getNumElem" in result["read_errors"]
 
 
+def _recording_state_value(node: FNode, name: str, result: list, returns: Any = None) -> None:
+    """Replace a fake state accessor with a tripwire that records dispatches.
+
+    The fake FNode answers state-resident method names through an unlogged
+    fast path, so the only way to prove a zero-argument probe never reached
+    the engine is to make the state value itself record the call."""
+    def tripwire(*args: Any) -> Any:
+        result.append((name, args))
+        return returns
+
+    node.state[name] = tripwire
+
+
+def test_mesh_statistics_refuses_zero_arg_reads_outside_the_installed_api() -> None:
+    """javap (installed 6.4.0.293 apiplugins/com.comsol.api_1.0.0.jar):
+    MeshStatistics.getMaxDimension(java.lang.String),
+    MeshStatistics.getQualityDistr(int)/(java.lang.String,int) and
+    MeshSequence.getGeomEntities(java.lang.String) declare no zero-argument
+    overload.  The Worker would hit NoSuchMethodException in its dispatcher
+    and report ENGINE_CALL_FAILED with execution_state_unknown=true, so this
+    layer must refuse the zero-argument probes locally and never dispatch."""
+    model = build_model()
+    call("mesh.build", model, {"path": MESH_PATH})
+    mesh = model.collections["component"].items["comp1"].collections["mesh"].items["mesh1"]
+    stat = mesh.state["stat"]
+    dispatched: list[tuple[str, tuple[Any, ...]]] = []
+    _recording_state_value(mesh, "getGeomEntities", dispatched, returns=[])
+    _recording_state_value(stat, "getMaxDimension", dispatched, returns=3)
+    _recording_state_value(stat, "getQualityDistr", dispatched, returns=[4, 6, 8])
+    result = call("mesh.statistics", model, {"path": MESH_PATH})
+
+    for method in ("getMaxDimension", "getQualityDistr", "getGeomEntities"):
+        error = result["read_errors"][method]
+        assert error["code"] == "API_UNSUPPORTED", method
+        assert error["dispatched"] is False, method
+        assert error["execution_state_unknown"] is False, method
+        assert error["allowlist_entry_required"] is None, method
+    assert dispatched == []
+
+    assert result["elements_by_dimension"] is None
+    assert "getMaxDimension" not in result["statistics"]
+    assert "getQualityDistr" not in result["statistics"]
+    assert result["element_count"] == 2684
+    assert result["is_complete"] is True
+    for method in ("getMaxDimension", "getQualityDistr", "getGeomEntities"):
+        assert method not in result["allowlist_entry_required"]
+
+
+def test_mesh_statistics_records_nonfinite_growth_rate_and_continues_reads() -> None:
+    """A structured NON_FINITE_JSON_VALUE (execution_state_unknown=false) on the
+    optional growth-rate read is recorded as a read error and the following
+    reads continue; it must not escalate to EXECUTION_STATE_UNKNOWN."""
+    model = build_model()
+    call("mesh.build", model, {"path": MESH_PATH})
+    mesh = model.collections["component"].items["comp1"].collections["mesh"].items["mesh1"]
+    stat = mesh.state["stat"]
+    nonfinite = FakeEngineError("worker result contains a non-finite number",
+                                code="NON_FINITE_JSON_VALUE")
+    growth_reads: list[tuple[str, tuple[Any, ...]]] = []
+
+    def raiser(*args: Any) -> Any:
+        growth_reads.append(args)
+        raise nonfinite
+
+    mesh.state["getMeanGrowthRate"] = raiser
+    stat.state["getMeanGrowthRate"] = raiser
+    result = call("mesh.statistics", model, {"path": MESH_PATH})
+
+    error = result["read_errors"]["getMeanGrowthRate"]
+    assert error["code"] == "NON_FINITE_JSON_VALUE"
+    assert error["execution_state_unknown"] is False
+    assert result["mean_growth_rate"] is None
+    assert "getMeanGrowthRate" not in result["statistics"]
+    # later reads in the same bounded snapshot still ran and were published:
+    assert growth_reads == [(), ()]
+    assert result["statistics"]["getNumElem"] == 2684
+    assert result["statistics"]["getQualityMeasure"] == "volcircum"
+    assert result["statistics"]["isComplete"] is True
+    assert result["is_empty"] is False
+    assert result["element_count"] == 2684
+    assert result["is_complete"] is True
+    assert result["quality_measure"] == "volcircum"
+
+
 def test_mesh_quality_sets_the_measure_and_reports_the_distribution() -> None:
     model = build_model()
     call("mesh.build", model, {"path": MESH_PATH})
+    stat = model.collections["component"].items["comp1"].collections["mesh"].items["mesh1"].state["stat"]
+    # javap: only getQualityDistr(int) / getQualityDistr(String, int) exist;
+    # the dispatched call must carry the caller-requested bin count, never a
+    # zero-argument (or invented-count) form.
+    distribution_calls: list[tuple[Any, ...]] = []
+
+    def distribution(*args: Any) -> list[int]:
+        distribution_calls.append(args)
+        return [12, 40, 88, 24]
+
+    stat.state["getQualityDistr"] = distribution
     result = call("mesh.quality", model, {"path": MESH_PATH, "metric": "skewness", "bins": 4})
     assert result["quality_measure_before"] == "volcircum"
     assert result["quality_measure_change"]["requested"] == "skewness"
     assert result["quality_measure_readback"] == "skewness"
     assert result["histogram"]["counts"] == [12, 40, 88, 24]
+    assert distribution_calls == [(4,)]
     assert result["histogram"]["engine_bins"] == 4
     assert result["histogram"]["bin_count_matches_request"] is True
     assert result["worst_element_locations"]["status"] == "NOT_AVAILABLE"

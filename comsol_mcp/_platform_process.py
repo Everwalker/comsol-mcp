@@ -231,6 +231,19 @@ def terminate_process_tree(pid: int, *, timeout_s: float = 5.0, platform_name: s
 
     # POSIX (macOS / Linux)
     import signal
+
+    def probe() -> ProcessIdentity:
+        # kill(pid, 0) cannot distinguish a zombie (an exited child whose
+        # parent has not collected it) from a running process.  When the
+        # caller did not pin a probe platform, use the platform-native
+        # identity query: on Darwin, proc_pidinfo observes SZOMB and reports
+        # the exact exited-but-unreaped child as dead, while the parent that
+        # owns the Popen object remains responsible for reaping it.  An
+        # explicit platform_name keeps its existing contract unchanged.
+        if platform_name is None:
+            return process_identity(pid)
+        return process_identity(pid, platform_name=platform_name)
+
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -240,7 +253,7 @@ def terminate_process_tree(pid: int, *, timeout_s: float = 5.0, platform_name: s
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        ident = process_identity(pid, platform_name="posix")
+        ident = probe()
         if not ident["alive"]:
             return True
         # After 0.5s of SIGTERM, escalate to SIGKILL
@@ -251,7 +264,7 @@ def terminate_process_tree(pid: int, *, timeout_s: float = 5.0, platform_name: s
                 pass
         time.sleep(0.05)
 
-    return not process_identity(pid, platform_name="posix")["alive"]
+    return not probe()["alive"]
 
 
 # Windows Process Creation Flags

@@ -29,6 +29,8 @@ from comsol_mcp._session_context import (
     session_state_directory,
 )
 from comsol_mcp._session_lifecycle import SessionLifecycleProjectConflict, new_lifecycle_record
+from comsol_mcp import _platform_process
+from comsol_mcp._session_server import ManagedServerHandle
 
 
 def _daemon(tmp_path: Path, *, registry=None) -> ControlDaemon:
@@ -2558,6 +2560,94 @@ def test_session_disconnect_retirement_waits_for_accepted_worker_tasks(tmp_path,
         assert worker.close_calls == 1
     finally:
         release.set()
+        daemon.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin",
+                    reason="the force-stop birth gate requires Darwin process-birth readback")
+def test_scoped_force_stop_reaps_the_exact_owned_server_child(tmp_path, monkeypatch):
+    # T36.b: terminate_process_tree confirmed the owned Server exit through
+    # host identity, but the Server is the daemon's own Popen child.  Without
+    # an exact-handle wait the daemon keeps a zombie process-table entry for
+    # the whole daemon lifetime (_stop_owned_servers_for_close skips the
+    # UNKNOWN force-stopped lifecycle).  This exercises the real dispatch
+    # path against a real child process with a real process birth.
+    monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
+    daemon, project_id = _engine_daemon(tmp_path, host_control=True)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                             start_new_session=True)
+    try:
+        birth = _platform_process.process_identity(child.pid)["start_epoch_ms"]
+        assert type(birth) is int and birth > 0
+        socket = CanonicalSocket("127.0.0.1", 24777)
+        identity = OwnedServerProcessIdentity(
+            pid=child.pid, birth=f"t36b-birth-{child.pid}", executable="/opt/comsol/server",
+            listener_sockets=(socket,), start_epoch_ms=birth,
+        )
+        worker = SimpleNamespace(close=lambda: None)
+        service = SimpleNamespace(
+            is_shared=False, server_pid=child.pid,
+            ledger=SimpleNamespace(session_id="t36b-session",
+                                   permissions={"inspect", "project_write", "compute", "host_control"}),
+        )
+        backend = _InvocationBackend("t36b", worker=worker, service=service)
+        backend.host_permission_ceiling.add("host_control")
+        base = _runtime_context(project_id, "t36b-session", pid=child.pid, port=24777,
+                                worker=worker, backend=backend)
+        context = replace(
+            base,
+            endpoint=SessionEndpointIdentity(host="127.0.0.1", port=24777, worker_epoch=1,
+                                             observed_peer=socket, owned_process=identity),
+            process_identity=identity,
+        )
+        daemon.session_registry.register(context)
+        daemon._default_backend = _InvocationBackend("default")
+        daemon._default_backend.host_permission_ceiling.add("host_control")
+        daemon._default_backend.service.ledger.permissions.add("host_control")
+        daemon._session_server_handles[(project_id, "t36b-session")] = ManagedServerHandle(
+            process=child, runtime_id=context.runtime.runtime_id, executable="/opt/comsol/server",
+            directories=None, endpoint=socket, process_identity=identity, start_epoch_ms=birth,
+        )
+        binding = {
+            "kind": "registered_session", "project_id": project_id,
+            "session_id": context.session_id, "worker_epoch": context.worker_epoch,
+            "worker_instance_id": context.worker_instance_id,
+        }
+        job, _ = daemon.store.begin(
+            request_id="t36b-request", idempotency_key="t36b-key",
+            request_hash="t36b-hash", operation="study.run",
+            metadata={"operation": "study.run", "arguments": {},
+                      "execution": {"project_id": project_id, "session_id": "t36b-session"},
+                      "runtime_binding": binding},
+        )
+        daemon.store.update_job(job["job_id"], "RUNNING")
+
+        result = daemon.dispatch({
+            "operation": "job.cancel",
+            "arguments": {"job_id": job["job_id"], "force_stop": True,
+                          "server_scope": {"authorized": True, "pid": child.pid,
+                                           "process_start_epoch_ms": birth}},
+            "execution": {"project_id": project_id, "session_id": "t36b-session"},
+        })
+        assert result["success"] is True, result
+        assert result["data"]["engine_stopped"] is True
+        reap = result["data"]["server_child_reap"]
+        assert reap["status"] == "REAPED" and reap["pid"] == child.pid
+        assert type(reap["returncode"]) is int
+        # The exit status was collected through the exact retained Popen, so
+        # the Popen itself carries the exit status observed in this test;
+        # the force-stop path did not consume it through a raw waitpid.
+        assert child.returncode == reap["returncode"]
+        with pytest.raises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+        assert _platform_process.process_identity(child.pid)["alive"] is False
+        stored = daemon.store.job(job["job_id"])
+        assert stored["status"] == "CANCELLED"
+        assert stored["metadata"]["server_child_reap"]["status"] == "REAPED"
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
         daemon.close()
 
 

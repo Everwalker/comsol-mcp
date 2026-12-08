@@ -2,8 +2,10 @@
 import ctypes
 import errno
 import os
+import select
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -92,3 +94,98 @@ def test_darwin_birth_is_stable_for_exact_harmless_child_and_clears_after_exit()
     assert dead["alive"] is False
     assert dead["start_epoch_ms"] is None
     assert not processes.process_identity_matches(child.pid, first["start_epoch_ms"])
+
+
+def _wait_for_unreaped_zombie(child: subprocess.Popen, *, timeout_s: float = 5.0) -> bool:
+    """True once this exact Popen child has exited but remains unreaped.
+
+    On Darwin an exited child is represented by the kernel zombie marker:
+    the Darwin identity query reports it as dead (SZOMB or ESRCH),
+    kill(pid, 0) still succeeds because the process-table entry occupies
+    the PID, and the Popen has not collected a return code.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if (child.returncode is None
+                and processes.process_identity(child.pid)["alive"] is False):
+            try:
+                os.kill(child.pid, 0)
+            except ProcessLookupError:
+                return False  # already collected elsewhere; the window was missed
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS libproc")
+def test_darwin_terminate_process_tree_confirms_unreaped_zombie_child():
+    # T36.b regression: a terminated-but-unreaped Popen child is a zombie.
+    # kill(pid, 0) still succeeds for it, so the old posix-only polling at
+    # the terminate_process_tree identity checks kept reporting the dead
+    # child as alive and the call expired as unconfirmed.  The
+    # platform-native Darwin probe observes SZOMB and confirms termination
+    # while the caller still owns (and reaps) the exact child.
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        child.terminate()
+        assert _wait_for_unreaped_zombie(child), "no unreaped-exit window was observed for the child"
+        # The posix probe contract is unchanged: it cannot see the exit.
+        assert processes.process_identity(child.pid, platform_name="posix")["alive"] is True
+        started = time.monotonic()
+        assert processes.terminate_process_tree(child.pid, timeout_s=5.0) is True
+        assert time.monotonic() - started < 1.0
+        # The owning Popen object collects its own child; afterwards this
+        # test leaves no process-table entry of its own behind.
+        assert child.wait(timeout=5) == -15
+        with pytest.raises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+        assert processes.process_identity(child.pid)["alive"] is False
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS libproc")
+def test_posix_platform_contract_stays_conservative_for_zombie_child():
+    # The explicit posix probe must keep its documented conservative answer;
+    # the Darwin fix above must not silently change that pinned contract.
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        child.terminate()
+        assert _wait_for_unreaped_zombie(child), "no unreaped-exit window was observed for the child"
+        assert processes.terminate_process_tree(child.pid, timeout_s=0.4,
+                                                platform_name="posix") is False
+        assert child.wait(timeout=5) == -15
+        with pytest.raises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS libproc")
+def test_darwin_terminate_process_tree_escalates_sigkill_and_leaves_parent_reap():
+    child = subprocess.Popen([sys.executable, "-u", "-c",
+                              "import signal, time;"
+                              "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                              "print('ready', flush=True);"
+                              "time.sleep(60)"], stdout=subprocess.PIPE, text=True)
+    try:
+        # Wait for the exact child to install SIG_IGN before the first SIGTERM.
+        assert child.stdout is not None
+        assert select.select([child.stdout], [], [], 5)[0]
+        assert child.stdout.readline().strip() == "ready"
+        assert processes.terminate_process_tree(child.pid, timeout_s=5.0) is True
+        # Termination is confirmed while the entry is still this test's
+        # unreaped zombie; the Popen wait then clears it.
+        assert child.wait(timeout=5) == -9
+        with pytest.raises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+        if child.stdout is not None:
+            child.stdout.close()

@@ -62,9 +62,12 @@ mesh.clear       ``mesh(<tag>).clearMesh()`` - "clears the built mesh while
                  ``feature().clear()`` is deliberately *not* reachable here.
 mesh.statistics  ``mesh(<tag>).stat()`` -> ``getNumElem()/getNumVertex()/
                  getTypes()/getMinQuality()/getMeanQuality()/getVolume()/
-                 getMaxDimension()/getQualityMeasure()`` and the sequence-level
-                 equivalents (javap ``MeshStatistics``; ``comsol_api_mesh.49.026``
-                 /``49.027``/``49.029``).
+                 getQualityMeasure()`` and the sequence-level equivalents
+                 (javap ``MeshStatistics``; ``comsol_api_mesh.49.026``
+                 /``49.027``/``49.029``).  ``getMaxDimension`` is declared by the
+                 installed 6.4 API as ``getMaxDimension(java.lang.String)`` only,
+                 so the zero-argument read is refused locally and recorded, never
+                 dispatched with an invented argument.
 mesh.quality     ``stat().getQualityMeasure()/setQualityMeasure(String)`` +
                  ``getQualityDistr(int)`` with the eight documented measures
                  (javap ``MeshStatistics.setQualityMeasure`` javadoc and Table
@@ -675,6 +678,28 @@ _SNAPSHOT_METHODS = frozenset({
     "warnings",
 })
 
+#: javap -classpath /Applications/COMSOL64/Multiphysics/apiplugins/
+#: com.comsol.api_1.0.0.jar (installed COMSOL 6.4.0.293 on this machine) shows
+#: these mesh accessors declared with no zero-argument overload:
+#:   MeshStatistics.getMaxDimension(java.lang.String) -> int
+#:   MeshStatistics.getQualityDistr(int) / getQualityDistr(java.lang.String, int)
+#:   MeshSequence.getGeomEntities(java.lang.String) -> int[]
+#: The Worker allow-list is name-based, so the generic dispatcher reaches
+#: ``invoke``, which throws ``NoSuchMethodException`` for the missing arity
+#: *before* ``Method.invoke``; its generic ``Throwable`` handler then reports
+#: ``ENGINE_CALL_FAILED`` with ``execution_state_unknown=true`` and the whole
+#: optional-read batch would stop.  These zero-argument probes are therefore
+#: refused deterministically in this layer, never dispatched, and never given
+#: an invented String/bin-count argument.  ``mesh.quality`` reads the
+#: distribution through the documented ``getQualityDistr(int)`` overload with
+#: the caller-requested bin count instead.
+_ZERO_ARG_UNSUPPORTED_MESH_READS: dict[str, str] = {
+    "getMaxDimension": "MeshStatistics declares getMaxDimension(java.lang.String) only",
+    "getQualityDistr": ("MeshStatistics declares getQualityDistr(int) and "
+                        "getQualityDistr(java.lang.String, int) only"),
+    "getGeomEntities": "MeshSequence declares getGeomEntities(java.lang.String) only",
+}
+
 _MESH_SELECTION_KINDS = ("named", "explicit", "all", "inherited")
 
 
@@ -758,6 +783,20 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
                     "code": "API_UNSUPPORTED",
                     "message": "snapshot method is outside the finite local readback set",
                     "allowlist_entry_required": None,
+                },
+            }
+        elif method in _ZERO_ARG_UNSUPPORTED_MESH_READS:
+            probe = {
+                "ok": False,
+                "value": None,
+                "error": {
+                    "code": "API_UNSUPPORTED",
+                    "message": (f"zero-argument probe refused: {_ZERO_ARG_UNSUPPORTED_MESH_READS[method]}; "
+                                "the installed COMSOL 6.4 API declares no zero-argument overload and "
+                                "the missing argument is not invented (javap com.comsol.api_1.0.0.jar)"),
+                    "allowlist_entry_required": None,
+                    "dispatched": False,
+                    "execution_state_unknown": False,
                 },
             }
         else:
@@ -1808,7 +1847,7 @@ def mesh_statistics(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
                      | ({str(stat_probe["error"].get("allowlist_entry_required"))}
                         if isinstance(stat_probe["error"], Mapping)
                         and stat_probe["error"].get("allowlist_entry_required") else set()))
-    coverage = _mesh_coverage(node, sequence)
+    coverage, coverage_errors = _mesh_coverage(node, sequence)
     return {
         "path": canonical,
         "component": component,
@@ -1839,7 +1878,8 @@ def mesh_statistics(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
                       "freedom; the DOF count belongs to the compiled equations of a study step "
                       "(COMSOL Reference Manual, Compile Equations Statistics)",
         },
-        "read_errors": {**sequence["errors"], **((statistics or {}).get("errors") or {})},
+        "read_errors": {**sequence["errors"], **((statistics or {}).get("errors") or {}),
+                        **coverage_errors},
         "allowlist_entry_required": missing,
         "quality_definition": "element quality is a dimensionless 0..1 measure; the comparison is only "
                               "meaningful with the measure named by quality_measure",
@@ -1850,14 +1890,21 @@ def mesh_statistics(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
     }
 
 
-def _mesh_coverage(node: Any, sequence: Mapping[str, Any]) -> dict[str, Any] | None:
+def _mesh_coverage(node: Any, sequence: Mapping[str, Any]
+                   ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Geometry-entity coverage plus every honest read error.
+
+    The installed COMSOL 6.4 API declares only ``getGeomEntities(java.lang.String)``,
+    so this zero-argument call site refuses locally (see
+    ``_ZERO_ARG_UNSUPPORTED_MESH_READS``) instead of inventing the String
+    argument; the None coverage always travels with the recorded reason in
+    mesh.statistics read_errors.
+    """
     probe = _probe_snapshot(node, ("getGeomEntities",))
-    if not probe["readable"]:
-        return None
     values = probe["values"].get("getGeomEntities")
     if not isinstance(values, list):
-        return None
-    return {"entity_ids": values, "count": len(values)}
+        return None, dict(probe["errors"])
+    return {"entity_ids": values, "count": len(values)}, {}
 
 
 def mesh_quality(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1917,9 +1964,22 @@ def mesh_quality(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
         change = {"method": "stat().setQualityMeasure", "requested": metric,
                   "previous": current, "readback": after["value"],
                   "scope": "mesh statistics setting (not a mesh build)"}
-    values = _probe_snapshot(stat, ("getQualityMeasure", "getMinQuality", "getMeanQuality",
-                                    "getQualityDistr"))
-    distrib = values["values"].get("getQualityDistr")
+    values = _probe_snapshot(stat, ("getQualityMeasure", "getMinQuality", "getMeanQuality"))
+    # javap com.comsol.model.MeshStatistics (installed 6.4.0.293): the
+    # distribution accessor is getQualityDistr(int) or
+    # getQualityDistr(java.lang.String, int); there is no zero-argument form.
+    # Dispatch the one-argument overload with the validated, caller-requested
+    # bins argument (mesh.quality) and never with an invented bin count.
+    distrib_probe = _checked_probe(_common_call_probe(stat, "getQualityDistr", bins),
+                                   "getQualityDistr")
+    distrib = distrib_probe["value"] if distrib_probe["ok"] else None
+    read_errors = dict(values["errors"])
+    missing_reads = list(values["allowlist_entry_required"])
+    if not distrib_probe["ok"]:
+        distrib_error = distrib_probe.get("error") or {}
+        read_errors["getQualityDistr"] = distrib_error
+        if distrib_error.get("allowlist_entry_required"):
+            missing_reads.append(str(distrib_error["allowlist_entry_required"]))
     histogram = None
     if isinstance(distrib, list) and distrib:
         histogram = _quality_histogram(distrib, bins)
@@ -1943,8 +2003,8 @@ def mesh_quality(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
                       "getVertex()/getElem() would require the mesh-data allow-list entries and an "
                       "element-quality join that this layer does not implement",
         },
-        "read_errors": values["errors"],
-        "allowlist_entry_required": values["allowlist_entry_required"],
+        "read_errors": read_errors,
+        "allowlist_entry_required": sorted(set(missing_reads)),
         "measure_definitions": {
             "skewness": "equiangular skew", "maxangle": "largest angle in the element",
             "volcircum": "volume versus circumradius", "vollength": "volume versus edge length",

@@ -740,9 +740,12 @@ public final class PersistentComsolWorker {
       if ("NON_FINITE_JSON_VALUE".equals(t.code)) {
         List<?> args = request.get("args") instanceof List<?> ? (List<?>) request.get("args") : Collections.emptyList();
         Object target = handles.get(string(request.get("handle")));
-        if (isDeterministicNodePropertyNumericRead(string(request.get("type")), string(request.get("method")), args, target)) {
-          // The typed getter was dispatched, but it cannot mutate this node.
-          // Keep post-dispatch provenance while reporting a determinate failure.
+        String commandType = string(request.get("type")), calledMethod = string(request.get("method"));
+        if (isDeterministicNodePropertyNumericRead(commandType, calledMethod, args, target)
+            || isDeterministicMeshMetricNumericRead(commandType, calledMethod, args, target)) {
+          // The typed read-only getter was dispatched, but it cannot mutate the
+          // engine state. Keep post-dispatch provenance while reporting a
+          // determinate failure; the request keeps no UNKNOWN latch.
           failure.put("execution_state_unknown", false);
           failure.put("post_dispatch", true);
           failure.put("non_finite_property_read", true);
@@ -2995,6 +2998,45 @@ public final class PersistentComsolWorker {
         || args == null || args.size() != 1
         || !(args.get(0) instanceof String) || ((String) args.get(0)).isEmpty()) return false;
     return com.comsol.model.PropFeature.class.isInstance(target);
+  }
+  // T30.c: a non-finite mesh metric is a deterministic terminal read outcome,
+  // not evidence of an unknown engine state. COMSOL 6.4.0.293 javap declares
+  // on BOTH MeshSequence and MeshStatistics the read-only double getters
+  // getMeanQuality()/getMeanQuality(String), getMinQuality()/getMinQuality(String),
+  // getMaxVolume()/getMaxVolume(String), getMinVolume()/getMinVolume(String)
+  // and getVolume()/getVolume(String), plus the zero-argument-only double
+  // getters getMeanGrowthRate() and getMaxGrowthRate(); no String overload
+  // exists for either growth-rate getter. Int getters such as
+  // getNumElem/getNumVertex/getMaxDimension cannot carry a non-finite value,
+  // setQualityMeasure(String) is a mutation, getVertex()/getElem(...) return
+  // arrays, and autoMeshSize() is a sizing parameter rather than a mesh
+  // metric; none of those are exempted here. Runtime class authentication
+  // checks the Worker's own loaded com.comsol.model interfaces, so a
+  // same-binary-name interface from another classloader is never accepted,
+  // and each exempted name is re-validated with getDeclaredMethod against
+  // the authenticated interface before the exemption applies.
+  static boolean isDeterministicMeshMetricNumericRead(String command, String method,
+                                                      List<?> args, Object target) {
+    if (!"call".equals(command) || target == null || method == null || args == null) return false;
+    Class<?> authenticated;
+    if (com.comsol.model.MeshSequence.class.isInstance(target)) authenticated = com.comsol.model.MeshSequence.class;
+    else if (com.comsol.model.MeshStatistics.class.isInstance(target)) authenticated = com.comsol.model.MeshStatistics.class;
+    else return false;
+    Class<?>[] signature;
+    if (args.isEmpty()) signature = new Class<?>[0];
+    else if (args.size() == 1 && args.get(0) instanceof String && !((String) args.get(0)).isEmpty())
+      signature = new Class<?>[] { String.class };
+    else return false;
+    switch (method) {
+      case "getMeanQuality": case "getMinQuality": case "getMaxVolume": case "getMinVolume":
+      case "getVolume": case "getMeanGrowthRate": case "getMaxGrowthRate":
+        try {
+          return authenticated.getDeclaredMethod(method, signature).getReturnType() == double.class;
+        } catch (NoSuchMethodException notDeclared) {
+          return false;
+        }
+      default: return false;
+    }
   }
   private Map<String, Object> codecSelftest() {
     List<Object> values = Arrays.asList(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,

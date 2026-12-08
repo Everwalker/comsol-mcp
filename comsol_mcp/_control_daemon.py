@@ -15630,6 +15630,26 @@ class ControlDaemon:
                 data={"job_id": job_id, "cancel_accepted": True, "engine_stopped": False, "status": "UNKNOWN"},
             )
 
+        # The confirmation above is a host identity observation only.  The
+        # owned Server is this daemon's own Popen child, so its process-table
+        # entry stays a zombie until the retained Popen object itself waits
+        # on it.  Collect that exit through the exact handle; a raw waitpid
+        # here would steal the status from the Popen evidence path.
+        server_child_reap = {"status": "NOT_TRACKED", "pid": managed_pid}
+        server_handle = self._session_server_handles.get((scoped_project_id, job_session_id))
+        server_child = getattr(server_handle, "process", None)
+        if (server_child is not None
+                and getattr(server_handle, "suspended_launch_recovery", None) is None):
+            try:
+                if (getattr(server_child, "pid", None) != managed_pid
+                        or not callable(getattr(server_child, "wait", None))):
+                    raise RuntimeError("retained Server handle child differs from the stopped PID")
+                server_child_reap = {"status": "REAPED", "pid": managed_pid,
+                                     "returncode": server_child.wait(timeout=5.0)}
+            except Exception as exc:
+                server_child_reap = {"status": "UNKNOWN", "pid": managed_pid,
+                                     "cause_type": type(exc).__name__}
+
         # This exact context owns the Worker, which is not normally on the
         # ExecutionService. Its close() only retires its own child process.
         worker_obj = (getattr(context, "worker", None) or getattr(backend, "worker", None)
@@ -15680,6 +15700,7 @@ class ControlDaemon:
                 "engine_stopped": True,
                 "mode": "SCOPED_PROCESS_TERMINATION",
                 "worker_retirement": worker_retirement,
+                "server_child_reap": server_child_reap,
             },
             "error": {
                 "code": "OPERATION_CANCELLED",
@@ -15692,7 +15713,7 @@ class ControlDaemon:
         recorded = self.store.record_force_stop_scoped(
             job, scoped_project_id, "CANCELLED",
             {"engine_stopped": True, "mode": "SCOPED_PROCESS_TERMINATION", "reason": reason,
-             "worker_retirement": worker_retirement},
+             "worker_retirement": worker_retirement, "server_child_reap": server_child_reap},
             claim_id=claim_id,
             result=cancel_result,
             event={"engine_stopped": True, "mode": "SCOPED_PROCESS_TERMINATION", "reason": reason},
@@ -15719,6 +15740,7 @@ class ControlDaemon:
                 "engine_stopped": True,
                 "mode": "SCOPED_PROCESS_TERMINATION",
                 "worker_retirement": worker_retirement,
+                "server_child_reap": server_child_reap,
             },
         }
 
