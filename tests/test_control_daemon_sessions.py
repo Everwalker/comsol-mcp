@@ -6323,6 +6323,9 @@ def test_control_reconcile_and_force_stop_do_not_wait_behind_busy_backend_invoke
             self.status_calls.append(identifier)
             return {"request_id": identifier, "status": "SUCCEEDED"}
 
+        def close(self):
+            pass
+
     worker = Worker()
     service = SimpleNamespace(
         is_shared=False,
@@ -6404,7 +6407,8 @@ def test_control_reconcile_and_force_stop_do_not_wait_behind_busy_backend_invoke
             assert daemon.store.job(job_id)["status"] == "CANCELLED"
             after_fence = daemon.dispatch(_request(project_id, context.session_id, "after-force-stop"))
             assert after_fence["success"] is False
-            assert after_fence["error"]["code"] == "WORKER_RETIRED_OR_UNKNOWN"
+            # A stopped server's closed Worker is quarantined from the registry.
+            assert after_fence["error"]["code"] == "SESSION_NOT_FOUND"
             assert len(backend.calls) == 1
             release.set()
             # The request was already accepted as a pending RPC; its durable

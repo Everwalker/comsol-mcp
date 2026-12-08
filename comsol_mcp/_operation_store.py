@@ -2821,12 +2821,62 @@ class OperationStore:
                     self.db.execute("ROLLBACK")
                 raise
 
+    def claim_force_stop_scoped(self, observed_job: dict[str, Any], project_id: str) -> str | None:
+        """Reserve exactly one still-active job before its owned server is stopped."""
+        job_id = observed_job["job_id"]
+        original = observed_job["metadata"]
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute(
+                    "SELECT j.*, o.metadata AS operation_metadata, o.status AS operation_status "
+                    "FROM jobs j JOIN operations o ON o.operation_id=j.operation_id WHERE j.job_id=?",
+                    (job_id,),
+                ).fetchone()
+                if row is None:
+                    self.db.execute("ROLLBACK")
+                    return None
+                try:
+                    job_metadata = json.loads(row["metadata"] or "{}")
+                    operation_metadata = json.loads(row["operation_metadata"] or "{}")
+                except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
+                    self.db.execute("ROLLBACK")
+                    return None
+                if (not isinstance(job_metadata, dict) or not isinstance(operation_metadata, dict)
+                        or consistent_project_id(job_metadata, operation_metadata) != project_id
+                        or row["operation_id"] != observed_job["operation_id"]
+                        or row["status"] != observed_job["status"] or row["status"] in TERMINAL
+                        or row["operation_status"] != row["status"]
+                        or any(m.get(key) != original.get(key)
+                               for m in (job_metadata, operation_metadata)
+                               for key in ("runtime_binding", "execution"))
+                        or any("force_stop_claim" in m for m in (job_metadata, operation_metadata))):
+                    self.db.execute("ROLLBACK")
+                    return None
+                claim_id = str(uuid4())
+                claim = {"id": claim_id, "job_id": job_id, "project_id": project_id,
+                         "operation_id": row["operation_id"],
+                         "runtime_binding": original.get("runtime_binding"),
+                         "execution": original.get("execution")}
+                job_metadata["force_stop_claim"] = claim
+                operation_metadata["force_stop_claim"] = claim
+                self.db.execute("UPDATE jobs SET metadata=? WHERE job_id=?",
+                                (_dumps_canonical(job_metadata), job_id))
+                self.db.execute("UPDATE operations SET metadata=? WHERE operation_id=?",
+                                (_dumps_canonical(operation_metadata), row["operation_id"]))
+                self.db.execute("COMMIT")
+                return claim_id
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
     def record_force_stop_scoped(
         self, observed_job: dict[str, Any], project_id: str, status: str,
-        metadata: dict[str, Any], *, result: dict[str, Any] | None = None,
+        metadata: dict[str, Any], *, claim_id: str, result: dict[str, Any] | None = None,
         event: dict[str, Any] | None = None,
     ) -> bool:
-        """Record a force-stop result only against the same project and job state."""
+        """Finalize only the matching claim, preserving unrelated terminal results."""
         job_id = observed_job["job_id"]
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
@@ -2846,16 +2896,28 @@ class OperationStore:
                     self.db.execute("ROLLBACK")
                     return False
                 original_metadata = observed_job["metadata"]
-                if (consistent_project_id(job_metadata, operation_metadata) != project_id
+                claim = {"id": claim_id, "job_id": job_id, "project_id": project_id,
+                         "operation_id": observed_job["operation_id"],
+                         "runtime_binding": original_metadata.get("runtime_binding"),
+                         "execution": original_metadata.get("execution")}
+                allowed_statuses = {observed_job["status"], "UNKNOWN"}
+                if status == "CANCELLED":
+                    # FAILED can be the socket error produced by killing the server.
+                    allowed_statuses.add("FAILED")
+                if (not isinstance(claim_id, str) or not claim_id
+                        or not isinstance(job_metadata, dict) or not isinstance(operation_metadata, dict)
+                        or consistent_project_id(job_metadata, operation_metadata) != project_id
                         or row["operation_id"] != observed_job["operation_id"]
-                        or row["status"] != observed_job["status"]
-                        or row["status"] in TERMINAL
+                        or row["status"] not in allowed_statuses
                         or row["operation_status"] != row["status"]
-                        or job_metadata.get("runtime_binding") != original_metadata.get("runtime_binding")
-                        or job_metadata.get("execution") != original_metadata.get("execution")):
+                        or any(m.get(key) != original_metadata.get(key)
+                               for m in (job_metadata, operation_metadata)
+                               for key in ("runtime_binding", "execution"))
+                        or job_metadata.get("force_stop_claim") != claim
+                        or operation_metadata.get("force_stop_claim") != claim):
                     self.db.execute("ROLLBACK")
                     return False
-                merged = {**job_metadata, **metadata}
+                merged = {**job_metadata, **metadata, "force_stop_previous_status": row["status"]}
                 self.db.execute(
                     "UPDATE jobs SET status=?,metadata=?,finished_at="
                     "CASE WHEN ? IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','LOST') "

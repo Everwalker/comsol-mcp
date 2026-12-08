@@ -15607,6 +15607,11 @@ class ControlDaemon:
                       "mode": "IDENTITY_REJECTED", "cause_type": type(exc).__name__},
             )
 
+        claim_id = self.store.claim_force_stop_scoped(job, scoped_project_id)
+        if claim_id is None:
+            return self._error("EXECUTION_STATE_UNKNOWN", "job changed before force-stop was claimed",
+                               safe_retry=False)
+
         # D04: Replace raw os.kill(pid, 9) with platform terminate_process_tree and wait for exit
         stopped = terminate_process_tree(managed_pid, timeout_s=5.0)
         if not stopped:
@@ -15615,7 +15620,7 @@ class ControlDaemon:
                 "engine_stopped": False,
                 "mode": "TERMINATION_UNCONFIRMED",
                 "reason": reason,
-            })
+            }, claim_id=claim_id)
             if not recorded:
                 return self._error("EXECUTION_STATE_UNKNOWN", "force-stop was attempted but its job state could not be recorded", safe_retry=False)
             return self._error(
@@ -15625,13 +15630,46 @@ class ControlDaemon:
                 data={"job_id": job_id, "cancel_accepted": True, "engine_stopped": False, "status": "UNKNOWN"},
             )
 
-        # Invalidate runtime / worker handles if service supports it
-        if hasattr(service, "invalidate_runtime"):
-            try: service.invalidate_runtime()
-            except Exception: pass
-        elif hasattr(service, "worker") and hasattr(service.worker, "close"):
-            try: service.worker.close()
-            except Exception: pass
+        # This exact context owns the Worker, which is not normally on the
+        # ExecutionService. Its close() only retires its own child process.
+        worker_obj = (getattr(context, "worker", None) or getattr(backend, "worker", None)
+                      or getattr(service, "worker", None))
+        worker_retirement = {"status": "UNKNOWN", "cause_type": "CloseUnavailable"}
+        child = getattr(worker_obj, "_process", None)
+        if callable(getattr(worker_obj, "close", None)):
+            try:
+                worker_obj.close()
+                if child is not None:
+                    poll = getattr(child, "poll", None)
+                    if not callable(poll) or type(poll()) is not int:
+                        raise RuntimeError("Worker child exit was not confirmed after close")
+                worker_retirement = {"status": "CLOSED"}
+            except Exception as exc:
+                worker_retirement = {"status": "UNKNOWN", "cause_type": type(exc).__name__}
+        if callable(getattr(service, "invalidate_runtime", None)):
+            try:
+                service.invalidate_runtime()
+            except Exception as exc:
+                worker_retirement = {"status": "UNKNOWN", "cause_type": type(exc).__name__}
+
+        # Do not leave a dead connection discoverable as an active session.
+        # Retain lifecycle/child handles for the existing conservative recovery
+        # path; a process exit alone is not a clean session.disconnect proof.
+        self._quarantine_session_context(scoped_project_id, job_session_id, context)
+        try:
+            lifecycle = self.session_lifecycle.get(scoped_project_id, job_session_id)
+            if (lifecycle is not None and lifecycle.get("worker_instance_id") == context.worker_instance_id
+                    and lifecycle.get("worker_epoch") == context.worker_epoch):
+                unknown = self._updated_session_lifecycle(
+                    lifecycle, state="UNKNOWN", client_state="UNKNOWN",
+                    worker_instance_id=context.worker_instance_id, worker_epoch=context.worker_epoch,
+                    server_instance_id=None, server_state="STOPPED", server_ownership="unknown",
+                )
+                self.session_lifecycle.save(unknown, expected_revision=lifecycle["revision"])
+            elif lifecycle is not None:
+                worker_retirement = {"status": "UNKNOWN", "cause_type": "SessionBindingChanged"}
+        except Exception as exc:
+            worker_retirement = {"status": "UNKNOWN", "cause_type": type(exc).__name__}
 
         # D03 & D04: Update job and operations with synchronized CANCELLED result
         cancel_result = {
@@ -15641,6 +15679,7 @@ class ControlDaemon:
                 "job_id": job_id,
                 "engine_stopped": True,
                 "mode": "SCOPED_PROCESS_TERMINATION",
+                "worker_retirement": worker_retirement,
             },
             "error": {
                 "code": "OPERATION_CANCELLED",
@@ -15652,12 +15691,25 @@ class ControlDaemon:
         }
         recorded = self.store.record_force_stop_scoped(
             job, scoped_project_id, "CANCELLED",
-            {"engine_stopped": True, "mode": "SCOPED_PROCESS_TERMINATION", "reason": reason},
+            {"engine_stopped": True, "mode": "SCOPED_PROCESS_TERMINATION", "reason": reason,
+             "worker_retirement": worker_retirement},
+            claim_id=claim_id,
             result=cancel_result,
             event={"engine_stopped": True, "mode": "SCOPED_PROCESS_TERMINATION", "reason": reason},
         )
         if not recorded:
-            return self._error("EXECUTION_STATE_UNKNOWN", "force-stop was attempted but its job state could not be recorded", safe_retry=False)
+            return self._error(
+                "EXECUTION_STATE_UNKNOWN", "force-stop was attempted but its job state could not be recorded",
+                safe_retry=False, data={"job_id": job_id, "engine_stopped": True,
+                                        "worker_retirement": worker_retirement},
+            )
+        if worker_retirement["status"] == "UNKNOWN":
+            return self._error(
+                "WORKER_RETIREMENT_UNCONFIRMED", "server stopped but Worker retirement is unconfirmed",
+                safe_retry=False, data={"job_id": job_id, "status": "CANCELLED",
+                                        "cancel_accepted": True, "engine_stopped": True,
+                                        "worker_retirement": worker_retirement},
+            )
         return {
             "success": True,
             "data": {
@@ -15666,6 +15718,7 @@ class ControlDaemon:
                 "cancel_accepted": True,
                 "engine_stopped": True,
                 "mode": "SCOPED_PROCESS_TERMINATION",
+                "worker_retirement": worker_retirement,
             },
         }
 

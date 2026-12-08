@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -17,9 +18,11 @@ from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import ExecutionContractError, SessionLedger
 from comsol_mcp._execution_service import ExecutionService
 from comsol_mcp._operation_store import OperationStore
+from comsol_mcp._session_lifecycle import new_lifecycle_record
 from comsol_mcp._session_context import (
     CanonicalSocket,
     OwnedServerProcessIdentity,
+    SessionContextMissing,
     SessionEndpointIdentity,
     SessionRuntimeConfig,
     SessionRuntimeContext,
@@ -348,7 +351,7 @@ def _registered_force_stop_fixture(tmp_path, *, lease_id="lease-authorized-123",
     })()
     if real_service:
         service = ExecutionService(service.ledger, SimpleNamespace(), project_root=tmp_path)
-    worker = SimpleNamespace()
+    worker = SimpleNamespace(close=lambda: None)
     backend = SimpleNamespace(
         service=service,
         worker=worker,
@@ -553,6 +556,234 @@ def test_force_stop_does_not_overwrite_concurrent_terminal_result(tmp_path, monk
         assert current["status"] == "SUCCEEDED"
         assert current["result"] == original
         assert not any(event["event"] == "CANCELLED" for event in daemon.store.events(job_id))
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("raced_status", ["FAILED", "UNKNOWN"])
+@pytest.mark.parametrize("writer", ["finish", "update_job"])
+def test_force_stop_claim_finalizes_background_error_race(tmp_path, monkeypatch, raced_status, writer):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path)
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    callback_errors = []
+
+    def stop_with_background_error(_pid, timeout_s=5.0):
+        current = daemon.store.job(job_id)
+        claim = current["metadata"]["force_stop_claim"]
+        assert claim == current["operation"]["metadata"]["force_stop_claim"]
+        assert claim["job_id"] == job_id and claim["project_id"] == project
+
+        def write_error():
+            try:
+                error_result = {"success": False, "error": {"code": "SOCKET_CLOSED"}}
+                if writer == "finish":
+                    daemon.store.finish(current["operation_id"], status=raced_status, result=error_result)
+                else:
+                    daemon.store.update_job(job_id, raced_status, result=error_result)
+            except Exception as exc:
+                callback_errors.append(exc)
+
+        thread = threading.Thread(target=write_error)
+        thread.start()
+        thread.join(timeout=2)
+        assert not thread.is_alive() and not callback_errors
+        assert daemon.store.job(job_id)["status"] == raced_status
+        return True
+
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree", stop_with_background_error)
+    try:
+        result = daemon.dispatch({
+            "operation": "job.cancel", "arguments": {"job_id": job_id, "force_stop": True,
+                "server_scope": {"authorized": True, "lease_id": "lease-authorized-123",
+                                 "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": "force-stop-session"},
+        })
+        assert result["success"] is True, result
+        current = daemon.store.job(job_id)
+        assert current["status"] == current["operation"]["status"] == "CANCELLED"
+        assert current["metadata"]["force_stop_previous_status"] == raced_status
+        assert current["result"]["error"]["code"] == "OPERATION_CANCELLED"
+        assert daemon.store.finish(current["operation_id"], status="FAILED", result={"success": False}) == (False, "CANCELLED")
+        assert daemon.store.job(job_id)["status"] == "CANCELLED"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("terminal_status", ["SUCCEEDED", "FAILED"])
+def test_force_stop_refuses_if_job_finished_before_claim(tmp_path, monkeypatch, terminal_status):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path)
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    original_fence = daemon.session_scheduler.fence_owned_server_lane
+    calls = []
+
+    def finish_before_claim(context):
+        original_fence(context)
+        operation_id = daemon.store.job(job_id)["operation_id"]
+        daemon.store.finish(operation_id, status=terminal_status,
+                            result={"success": terminal_status == "SUCCEEDED"})
+
+    monkeypatch.setattr(daemon.session_scheduler, "fence_owned_server_lane", finish_before_claim)
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree",
+                        lambda *_args, **_kwargs: calls.append("stop"))
+    try:
+        result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+            "job_id": job_id, "force_stop": True,
+            "server_scope": {"authorized": True, "lease_id": "lease-authorized-123",
+                             "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": "force-stop-session"}})
+        assert result["success"] is False and result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert calls == []
+        current = daemon.store.job(job_id)
+        assert current["status"] == terminal_status
+        assert "force_stop_claim" not in current["metadata"]
+    finally:
+        daemon.close()
+
+
+def test_force_stop_claim_rejects_wrong_holder_and_second_claim(tmp_path):
+    daemon, _service, _process, job_id, project = _registered_force_stop_fixture(tmp_path)
+    try:
+        observed = daemon.store.job(job_id)
+        claim = daemon.store.claim_force_stop_scoped(observed, project)
+        assert claim and daemon.store.claim_force_stop_scoped(observed, project) is None
+        assert not daemon.store.record_force_stop_scoped(
+            observed, project, "CANCELLED", {}, claim_id="different-claim")
+        current = daemon.store.job(job_id)
+        assert current["status"] == "RUNNING"
+        assert current["metadata"]["force_stop_claim"] == current["operation"]["metadata"]["force_stop_claim"]
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("location,field", [
+    ("jobs", "force_stop_claim"), ("operations", "force_stop_claim"),
+    ("jobs", "runtime_binding"), ("operations", "runtime_binding"),
+    ("jobs", "execution"), ("operations", "execution"),
+])
+def test_force_stop_refuses_tampered_claim_or_binding(tmp_path, monkeypatch, location, field):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path)
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+
+    def change_during_stop(_pid, timeout_s=5.0):
+        current = daemon.store.job(job_id)
+        metadata = current["metadata"] if location == "jobs" else current["operation"]["metadata"]
+        if field == "force_stop_claim":
+            metadata[field] = {**metadata[field], "id": "different-claim"}
+        else:
+            metadata[field] = {**metadata[field], "session_id": "different-session"}
+        if location == "jobs":
+            daemon.store.db.execute("UPDATE jobs SET metadata=? WHERE job_id=?", (json.dumps(metadata), job_id))
+        else:
+            daemon.store.db.execute("UPDATE operations SET metadata=? WHERE operation_id=?",
+                                    (json.dumps(metadata), current["operation_id"]))
+        daemon.store.db.commit()
+        return True
+
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree", change_during_stop)
+    try:
+        result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+            "job_id": job_id, "force_stop": True,
+            "server_scope": {"authorized": True, "lease_id": "lease-authorized-123",
+                             "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": "force-stop-session"}})
+        assert result["success"] is False and result["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert daemon.store.job(job_id)["status"] == "RUNNING"
+    finally:
+        daemon.close()
+
+
+def test_force_stop_quarantines_and_updates_matching_lifecycle(tmp_path, monkeypatch):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path, real_service=True)
+    context = daemon.session_registry.get(project, "force-stop-session")
+    endpoint = {"host": "127.0.0.1", "port": 24567}
+    identity = {"pid": process.pid, "birth": process.birth, "executable": process.executable,
+                "runtime_id": context.runtime.runtime_id, "endpoint": endpoint}
+    daemon.session_lifecycle.save(new_lifecycle_record(
+        project_id=project, session_id=context.session_id, state="CONNECTED",
+        runtime_id=context.runtime.runtime_id, endpoint=endpoint, client_state="CONNECTED",
+        server_state="MCP_MANAGED", server_ownership="mcp_managed",
+        worker_instance_id=context.worker_instance_id, worker_epoch=context.worker_epoch,
+        server_instance_id="force-stop-server", server_process_identity=identity))
+    context.worker.close = lambda: None
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree", lambda *_args, **_kwargs: True)
+    try:
+        result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+            "job_id": job_id, "force_stop": True,
+            "server_scope": {"authorized": True, "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": context.session_id}})
+        assert result["success"] is True, result
+        lifecycle = daemon.session_lifecycle.get(project, context.session_id)
+        assert lifecycle["state"] == lifecycle["client_state"] == "UNKNOWN"
+        assert lifecycle["server_state"] == "STOPPED"
+        assert lifecycle["server_process_identity"] == identity
+        assert lifecycle["server_instance_id"] is None
+    finally:
+        daemon.close()
+
+
+def test_force_stop_closes_real_owned_worker_child(tmp_path, monkeypatch):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path, real_service=True)
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree", lambda *_args, **_kwargs: True)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    worker = java_worker.PersistentJavaWorker.__new__(java_worker.PersistentJavaWorker)
+    worker._process, worker._lock = child, threading.RLock()
+    worker._startup_unknown = worker._retirement_unknown = None
+    worker._port = worker._generation = worker._classes_dir = None
+    worker._fixed_process = worker._fixed_launch_owner = worker._pipe_transport = None
+    context = daemon.session_registry.get(project, "force-stop-session")
+    daemon.session_registry.remove(project, "force-stop-session", expected=context)
+    context.backend.worker = worker
+    context = replace(context, worker=worker)
+    daemon.session_registry.register(context)
+    try:
+        result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+            "job_id": job_id, "force_stop": True,
+            "server_scope": {"authorized": True, "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": "force-stop-session"}})
+        assert result["success"] is True, result
+        assert result["data"]["worker_retirement"]["status"] == "CLOSED"
+        assert child.poll() is not None
+        assert worker._process is None
+        with pytest.raises(SessionContextMissing, match="no live runtime context"):
+            daemon.session_registry.get(project, "force-stop-session")
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+        daemon.close()
+
+
+@pytest.mark.parametrize("close_failure", ["raises", "missing"])
+def test_force_stop_reports_worker_close_failure_after_server_stops(tmp_path, monkeypatch, close_failure):
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(tmp_path, real_service=True)
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree", lambda *_args, **_kwargs: True)
+    context = daemon.session_registry.get(project, "force-stop-session")
+    def fail_close():
+        raise RuntimeError("synthetic close failure")
+    if close_failure == "raises":
+        context.worker.close = fail_close
+    else:
+        del context.worker.close
+    try:
+        result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+            "job_id": job_id, "force_stop": True,
+            "server_scope": {"authorized": True, "pid": process.pid, "process_start_epoch_ms": 1000}},
+            "execution": {"project_id": project, "session_id": "force-stop-session"}})
+        assert result["success"] is False
+        assert result["error"]["code"] == "WORKER_RETIREMENT_UNCONFIRMED"
+        assert result["data"]["engine_stopped"] is True
+        current = daemon.store.job(job_id)
+        assert current["status"] == "CANCELLED"
+        assert current["result"]["data"]["worker_retirement"]["status"] == "UNKNOWN"
     finally:
         daemon.close()
 

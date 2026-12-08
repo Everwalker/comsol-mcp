@@ -35,6 +35,20 @@ API_SOURCES = {
 }
 
 
+def _refine_readback_matches(value: Any, requested: int) -> bool:
+    if not isinstance(value, Mapping) or value.get("shape") != []:
+        return False
+    kind, data = value.get("kind"), value.get("data")
+    if kind in ("integer", "int32", "int64"):
+        return type(data) is int and data == requested
+    if kind == "float64" and isinstance(data, (int, float)) and not isinstance(data, bool):
+        try:
+            return math.isfinite(float(data)) and float(data) == float(requested)
+        except (OverflowError, ValueError):
+            return False
+    return False
+
+
 class MeshConvergenceExecutor:
     """Private callback pair installed for one outer mesh-convergence request."""
 
@@ -290,8 +304,7 @@ class MeshConvergenceExecutor:
             property_result = property_get(self.worker, branch_ref.model_tag, feature_path, ["numrefine"])
             property_row = property_result.get("properties", [{}])[0]
             typed_value = property_row.get("value") if isinstance(property_row, Mapping) else None
-            if (not isinstance(typed_value, Mapping) or typed_value.get("kind") != "integer"
-                    or typed_value.get("shape") != [] or typed_value.get("data") != refinement["nrefine"]):
+            if not _refine_readback_matches(typed_value, refinement["nrefine"]):
                 raise self._typed_case_error("READBACK_MISMATCH", "Refine.numrefine did not read back the requested integer",
                                              case_id, phase=current_phase,
                                              evidence={"requested": refinement["nrefine"], "readback": property_result})

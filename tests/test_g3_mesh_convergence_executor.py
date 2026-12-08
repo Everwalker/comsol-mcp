@@ -381,7 +381,23 @@ def test_source_identity_mismatch_before_first_branch_is_prewrite_refusal():
     assert backend.service.calls == []
 
 
-def test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple(monkeypatch):
+@pytest.mark.parametrize("readback,accepted", [
+    ({"kind": "integer", "shape": [], "data": 1}, True),
+    ({"kind": "int32", "shape": [], "data": 1}, True),
+    ({"kind": "int64", "shape": [], "data": 1}, True),
+    ({"kind": "float64", "shape": [], "data": 1.0}, True),
+    ({"kind": "float64", "shape": [], "data": 1}, True),
+    ({"kind": "float64", "shape": [], "data": 1.5}, False),
+    ({"kind": "integer", "shape": [], "data": 2}, False),
+    ({"kind": "float64", "shape": [], "data": 2.0}, False),
+    ({"kind": "integer", "shape": [], "data": True}, False),
+    ({"kind": "float64", "shape": [], "data": True}, False),
+    ({"kind": "float64", "shape": [], "data": "1.0"}, False),
+    ({"kind": "float64", "shape": [1], "data": [1.0]}, False),
+    ({"kind": "float64", "shape": [], "data": float("nan")}, False),
+    ({"kind": "float64", "shape": [], "data": float("inf")}, False),
+])
+def test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple(monkeypatch, readback, accepted):
     from comsol_mcp import _g3_ops, _g3_results, _g3_w16
 
     backend, executor = _configured_executor()
@@ -425,7 +441,7 @@ def test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tu
     monkeypatch.setattr(_g2_checkpoint_ops, "run_owned", run_owned)
     monkeypatch.setattr(_g3_w16, "bound_model", lambda _worker, tag: models[tag])
     monkeypatch.setattr(convergence, "property_get", lambda *_args: {
-        "properties": [{"name": "numrefine", "value": {"kind": "integer", "shape": [], "data": 1}}]})
+        "properties": [{"name": "numrefine", "value": readback}]})
     monkeypatch.setattr(_g3_results, "dataset_solution_indices", lambda *_args, **_kwargs: axes)
     monkeypatch.setitem(_g3_ops.DISPATCH, "mesh.feature_create",
                         lambda *_args: calls.append("mesh.feature_create") or {"status": "APPLIED", "ok": True})
@@ -447,8 +463,14 @@ def test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tu
                                                      "definition": {"solution": {"dataset": "dset1"}}}],
                                        metric_sha256=[METRIC_SHA], operation_id="outer-op")
     except ExecutionContractError as exc:
-        pytest.fail(f"successful branch case failed: {exc.code} details={exc.details!r}; cause={exc.__cause__!r}")
+        if accepted:
+            pytest.fail(f"successful branch case failed: {exc.code} details={exc.details!r}; cause={exc.__cause__!r}")
+        assert exc.code == "READBACK_MISMATCH"
+        assert exc.details["case_evidence"]["phase"] == "create_refine"
+        assert calls == ["mesh.feature_create"]
+        return
 
+    assert accepted, f"invalid readback was accepted: {readback!r}"
     assert result["status"] == "SUCCEEDED"
     assert result["observations"][METRIC_SHA]["value"] == {"value": 2.5, "unit": "m"}
     assert result["study_readback"]["selected_solution_tuples"][METRIC_SHA]["actual_binding"]["solution_mesh"] == "mesh1"
