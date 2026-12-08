@@ -16822,11 +16822,11 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 281,
+      "line": 282,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
-      "line": 281,
+      "line": 282,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -16865,15 +16865,15 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 344,
-     "def_line": 288,
+     "def_end_line": 360,
+     "def_line": 304,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 444,
-     "def_line": 368,
+     "def_end_line": 460,
+     "def_line": 384,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -17163,11 +17163,11 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 304,
+      "line": 305,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
-      "line": 304,
+      "line": 305,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -17220,15 +17220,15 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 344,
-     "def_line": 288,
+     "def_end_line": 360,
+     "def_line": 304,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 444,
-     "def_line": 368,
+     "def_end_line": 460,
+     "def_line": 384,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -17516,7 +17516,7 @@
     "implementation_site_count": 4,
     "implementation_sites": [
      {
-      "line": 313,
+      "line": 314,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      },
      {
@@ -17559,15 +17559,15 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 344,
-     "def_line": 288,
+     "def_end_line": 360,
+     "def_line": 304,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 444,
-     "def_line": 368,
+     "def_end_line": 460,
+     "def_line": 384,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -21505,7 +21505,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "job.cancel",
-   "regression_test_count": 23,
+   "regression_test_count": 24,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -21524,57 +21524,57 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 428,
-     "def_line": 407,
+     "def_end_line": 432,
+     "def_line": 411,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_requires_project_host_control"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 457,
-     "def_line": 431,
+     "def_end_line": 461,
+     "def_line": 435,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_refuses_missing_or_foreign_project_before_process_probe"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 487,
-     "def_line": 460,
+     "def_end_line": 491,
+     "def_line": 464,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_refuses_binding_change_before_termination"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 522,
-     "def_line": 491,
+     "def_end_line": 526,
+     "def_line": 495,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_does_not_record_result_after_binding_change"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 553,
-     "def_line": 525,
+     "def_end_line": 557,
+     "def_line": 529,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_does_not_overwrite_concurrent_terminal_result"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 577,
-     "def_line": 556,
+     "def_end_line": 581,
+     "def_line": 560,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_scoped_force_stop_rejects_wrong_registered_backend_lease"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 602,
-     "def_line": 580,
+     "def_end_line": 606,
+     "def_line": 584,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_scoped_force_stop_retains_unknown_when_owned_termination_unconfirmed"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 628,
-     "def_line": 605,
+     "def_end_line": 632,
+     "def_line": 609,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_scoped_force_stop_rejects_pid_reuse_even_when_caller_matches_new_birth"
     }
@@ -22736,22 +22736,22 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 285,
-     "def_line": 232,
+     "def_end_line": 301,
+     "def_line": 243,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_preflight_pins_checkpoint_and_validates_mesh_study_and_datasets_before_branch"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 344,
-     "def_line": 288,
+     "def_end_line": 360,
+     "def_line": 304,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_execute_case_stops_and_freezes_after_study_run_uncertainty"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 444,
-     "def_line": 368,
+     "def_end_line": 460,
+     "def_line": 384,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -26179,7 +26179,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 359,
+      "line": 360,
       "path": "comsol_mcp/_g3_mesh_convergence_executor.py"
      }
     ],
@@ -26224,8 +26224,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 444,
-     "def_line": 368,
+     "def_end_line": 460,
+     "def_line": 384,
      "test_file": "tests/test_g3_mesh_convergence_executor.py",
      "test_function": "test_successful_case_binds_selected_mesh_on_owned_branch_and_records_real_tuple"
     },
@@ -44108,11 +44108,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "cdf1fa6a2bf4d585b1c16d3c944c592233d399cd",
+   "candidate_commit": "2bea9fffabef7fe3a39cc2b9c7a69a3de92e0ff0",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "0d0a7c996698314d06b13773b606c2917a89de24eccbdb08fb8bafdb4531eec8"
+   "sha256": "a98ae01180a7f1d67d288e3bf08984bcfdd4956119a00338ac8052da8f3c2487"
   },
   "registration_test_sha256": "9f66c2e4905940fee4ac77795cdc195afac4309e06b8a57b0b214aacc716ce84",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44122,10 +44122,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "3fa64d428311e565ab3faf8e71b513b0288f0696dadb0ed07c040e1e64533a96"
+   "sha256": "53b8dc759cce4695d6fb7f001f1c7530cc7e28eb67520a9359ca8a0bb048c2aa"
   },
-  "source_candidate_commit": "cdf1fa6a2bf4d585b1c16d3c944c592233d399cd",
-  "source_candidate_tree": "6568dffa0e4ca67946244a0c11b0edb79250416e",
+  "source_candidate_commit": "2bea9fffabef7fe3a39cc2b9c7a69a3de92e0ff0",
+  "source_candidate_tree": "616a1eeb15c5179de3c544ad985bb2b2996d2f48",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",

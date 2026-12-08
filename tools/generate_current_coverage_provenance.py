@@ -205,7 +205,7 @@ EXPECTED_CONTRACT_HASHES = {
     # closed on this entry; a preview run that substitutes the pin for such an
     # old candidate is an explicit old-candidate override, never freeze evidence.
     "comsol_mcp/worker_java/PersistentComsolWorker.java":
-        "40b9947f9e04b528d635148d7e447e34196a9fc4e4c224fef007bf7f69a34a94",
+        "1523b0165bc0d19559a307583f0716735d160956a3319a71046c36cf6b71dc31",
 }
 
 

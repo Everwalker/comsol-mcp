@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "cdf1fa6a2bf4d585b1c16d3c944c592233d399cd",
-  "candidate_tree": "6568dffa0e4ca67946244a0c11b0edb79250416e",
+  "candidate_commit": "2bea9fffabef7fe3a39cc2b9c7a69a3de92e0ff0",
+  "candidate_tree": "616a1eeb15c5179de3c544ad985bb2b2996d2f48",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1240,
+    "files_scanned": 1242,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -306,8 +306,8 @@
         {
           "path": "tests/test_g3_r02_discovery.py",
           "test": "test_find_separates_same_tag_in_custom_named_components_and_paths_readdress",
-          "def_line": 709,
-          "end_line": 731,
+          "def_line": 737,
+          "end_line": 759,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5286,7 +5286,7 @@
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 3179,
+            "line": 3191,
             "excerpt": "* Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05)."
           }
         ],
