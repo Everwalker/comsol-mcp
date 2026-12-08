@@ -1,14 +1,14 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-12-07",
+  "updated_local_date": "2026-12-08",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CODE_COMMIT_5702FC48_SD_POLICY_AND_BOOTSTRAP_AF_PASS_IN_FA5_17013_PASS_0_FAIL; LEDGERS_863E7E61_15091_PASS_0_FAIL; WIN_192_168_100_2_W7_JUNCTION_58_OF_58_W8_CONFIG_SD_8_OF_8_W9_UNSHIMMED_BOOTSTRAP_LIFECYCLE_PASS; WIN_PART_B_NATIVE_READER_DEFECT_G_PROGRAM_FILES_GAP2_LABEL_LOOPBACK_STUDY_RUN_U11_BLOCKED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
+  "candidate_status": "CODE_COMMIT_234041A7_WIN_SCM_COLD_START_FIX; LEDGERS_4D13927D_20742_PASS_0_FAIL; W20_FINAL_WHEEL_6649ECF7; MAC_ARM64_6_4_W20B_T44_T46_PASS_SCOPED_T45_529_OF_529_SOFTWARE_PASS_AX_BLOCKED; WIN_6_3_6_4_W20_UI_T43_T44_PASS_T45_SCOPED_PASS_UNSUPPORTED_CONTROL; WIN_SESSION0_SCM_T46_U11_PAUSED_BY_USER_USING_WINDOWS; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "基于最新代码提交 5702fc48442bdf5e3c1f5a3fbd0d563f9430686b（账本同步至 863e7e619e97c4b57e42e3c1158d385ca7e2e9f6）推进剩余阻塞项：(1) Item 1（仓库 Windows 修复、W5/W6/W7/W9 与非实机全量基线）：独立审查 final_audit_v5 在完整 Git 克隆 + 17 字符短路径 --basetemp=/private/tmp/c2/fa 下验收为 PASS（17,013 passed / 320 skipped / 0 failed / 0 errors / 1,058 subtests，82 warnings，耗时 1,879.04 s；drift.py 67/67 unresolved=0；静态账本 15,091 checks PASS / 0 failed；wheelhouse/w9 213/213 逐字节一致）；其中 POSIX _remove_private_tree 使用 dir_fd 句柄而 Windows _remove_private_tree_by_path 受限于缺乏 O_NOFOLLOW/O_DIRECTORY 保持路径遍历边界。(2) Item 2（Windows 192.168.100.2）：已完成 w7_win_w6（Medium IL 22/21 NTFS junction 与 _remove_private_tree_by_path 58/58 PASS）、w8_win_apply（W3-B-F1/F2/F3 与 8/8 前缀内 descriptor_hex 实机字节一致）与 w9_win_unshimmed（零补丁 wheelhouse/w9 完成 Bootstrap.prepare 1.02s -> apply 38.23s -> handoff_runtime 72.48s -> restore 151.37s，实机验证 Defects A-F，峰值专有内存 10.85 GB during restore；g5_lifecycle.py 存在后补探测口径边界与 0x400=CREATE_UNICODE_ENVIRONMENT 标签校正）。Item 2 Part B 仍 PARTIAL/BLOCKED：Defect G（apply 态 NativeTargetReader 对 8/8 前缀内目标仍触发 0xC0000043，handoff 后虽 10/10 打开链路仍因父目录策略阻塞且未做真实 Program Files）、真实 COMSOL Program Files W3-B-GAP-2（TrustedInstaller）/ W3-B-LABEL（缺失 NO_WRITE_UP 完整性标签）、Windows 11 26300 AppContainerLoopback（UINT64_MAX 阻断宿主->Worker 回环）、_windows_t037.py:557-570 三项未实现校验器，以及 study.run 与 U11（0/4）。(3) Item 3（macos-x64-6.4）按用户要求暂缓，保持 WAITING_EXTERNAL（暂缓不等于通过）。(4) 总体 DOD：NOT_CLOSED，actual_qualified_candidate 保持 null，REVIEW.json 保持 NOT_RUN；继续严禁触碰 b63（27276/35300/8448）、D7 探针、UNKNOWN_FROZEN 及任何证书/凭据。",
+  "next_action": "基于 w20 代码提交 234041a772b3177103d5e11ed62d86786741e85f 与账本提交 4d13927d7ab022f17f51aed043bde2f93fc4dcae（wheelhouse/w20_final/comsol_mcp-0.1.16-py3-none-any.whl，3,588,213 bytes，SHA-256 6649ecf72577e95e5337a85b61ef0be153683b728445a4e4c491aa0442d489b4）：(1) 本地 macOS ARM64 6.4 已完成 w20b_mac_final_verify：T44 PASS_SCOPED，T46 PASS_SCOPED（114 工具、3 点误差 1.454e-6 <= 0.001、800x600 PNG、4 负向控制、新 Worker 零 solve 重开 3844 doubles 逐字节一致），T45 软件全量 529/529 PASS、实机 desktop.status 诚实返回 BLOCKED_PERMISSION（accessibility_trusted=false），U10 离线 venv pip check == 0（verify_wheel_install.py 退出 0 / OFFLINE_PARTIAL_IMPORT_LIMITED）。(2) Windows 6.3.0.290 与 6.4.0.293 已完成 w20_win_t43_t44_t45：T43 PASS，T44 PASS（0.1.9<->0.1.16 升降级与卸载后 DB/模型哈希一致），T45 作用域检查 PASS（CreateDesktopW、Save As UIA、1140x800 BMP、诚实返回 UNSUPPORTED_CONTROL / selector_profile=UNAVAILABLE；因真实 COMSOL WPF TreeBlock AutomationId 为空，未削弱严格选择器策略）。(3) Windows Session-0 SCM（w20_win_scm_t46_u11）已验证 216/216 暂存与 -B -I 导入并确认服务名需使用 ComsolMCP_* 前缀后零残留清理；应用户要求（\"我正在使用那台windows电脑，暂时跳过所有会对我工作造成影响的内容\"），暂缓继续向 192.168.100.2 下发 ComsolMCP_W20_SCM_SVC64/63 的实机 SCM/WFP/T46/U11 验证，待用户释放 Windows 主机后再恢复或由用户决定范围。(4) u11_reviewer_freeze（gpt-6.1-terra max）已重冻结至 w20_final；macos-x64-6.4 保持 WAITING_EXTERNAL；overall DOD 保持 ACTIVE_NOT_COMPLETE、actual_qualified_candidate 为 null、REVIEW.json 为 NOT_RUN。",
   "independent_review": {
     "status": "COMPLETED_FINAL_AUDIT_V5_ITEM1_PASS_ITEM2_PARTIAL_BLOCKED_OVERALL_DOD_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -915,10 +915,13 @@
   },
   "target_checks": {
     "T43/windows-x64-6.3": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t43_t44_63/result.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS on w20_final wheel (6649ecf7...): installed stdio initialize + 114 unique tools + runtime.discover (comsol_started=false) + pip check == 0.",
       "partial_evidence_refs": [
         "references/CURRENT_20261123.json#/recent_review_findings/T43",
         "references/CURRENT_20261123.json#/recent_scoped_changes/T42_r16"
@@ -926,10 +929,13 @@
       "partial_scope": "Historical Windows offline installs and executable file-version observations exist; current public MCP, runtime binding, license and native behavior remain unverified. A specific win63 attempt is UNKNOWN_FROZEN."
     },
     "T43/windows-x64-6.4": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t43_t44_64/result.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS on w20_final wheel (6649ecf7...): installed stdio initialize + 114 unique tools + runtime.discover (comsol_started=false) + pip check == 0.",
       "partial_evidence_refs": [
         "references/CURRENT_20261123.json#/recent_review_findings/T43",
         "references/CURRENT_20261123.json#/recent_scoped_changes/T42_r16"
@@ -937,75 +943,110 @@
       "partial_scope": "Historical Windows offline installs and executable file-version observations exist; current public MCP, runtime binding, license and native behavior remain unverified. A specific win63 attempt is UNKNOWN_FROZEN."
     },
     "T44/windows-x64-6.3": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t44_63/result.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS for offline 0.1.9 -> 0.1.16 (6649ecf7...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with byte-identical DB and model hashes immediately before/after uninstall (model preservation copy; not a live solve).",
       "partial_evidence_refs": [
         "references/CURRENT_20261123.json#/recent_scoped_changes/T42_r16"
       ],
       "partial_scope": "Offline import/install evidence is narrower than the full lifecycle check; do not convert it to DONE."
     },
     "T44/windows-x64-6.4": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t44_64/result.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS for offline 0.1.9 -> 0.1.16 (6649ecf7...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with byte-identical DB and model hashes immediately before/after uninstall (model preservation copy; not a live solve).",
       "partial_evidence_refs": [
         "references/CURRENT_20261123.json#/recent_scoped_changes/T42_r16"
       ],
       "partial_scope": "Offline import/install evidence is narrower than the full lifecycle check; do not convert it to DONE."
     },
     "T44/macos-arm64-6.4": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/report.md#t44-offline-migration-and-uninstall--pass_scoped",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/evidence/t44/summary.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS_SCOPED on w20_final wheel (6649ecf7...): offline 0.1.9 -> 0.1.16 -> 0.1.9 -> 0.1.16 -> uninstall (legacy-certs retry succeeded cleanly) with byte-identical DB and model hashes.",
       "partial_evidence_refs": [
         "references/CURRENT_20261123.json#/recent_scoped_changes/T42_r16"
       ],
       "partial_scope": "Offline import/install evidence is narrower than the full lifecycle check; do not convert it to DONE."
     },
     "T45/windows-x64-6.3": {
-      "status": "TODO",
+      "status": "PARTIAL",
       "evidence_refs": [],
-      "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
-      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
+      "blocker": "Real COMSOL WPF TreeBlock (Untitled.mph) exposes AutomationId=''; strict selector validator rightly refuses synthesized profiles and public desktop.status returns UNSUPPORTED_CONTROL (selector_profile=UNAVAILABLE). Secondary CreateDesktopW, Save As UIA, _desktop_capture 1140x800 BMP and 3 negative probes PASS.",
+      "status_scope": "Scoped T45 PASS on w20_final (6649ecf7...) with EnumWindows filtered to task-owned HWND; live public bind_window/capture blocked by upstream COMSOL WPF missing AutomationId (fail-closed preserved).",
+      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger.",
+      "partial_evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t45--pass-for-the-requested-scoped-checks",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t45/public_probe_63.json",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t45/local_verify_63.json"
+      ]
     },
     "T45/windows-x64-6.4": {
-      "status": "TODO",
+      "status": "PARTIAL",
       "evidence_refs": [],
-      "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
-      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
+      "blocker": "Real COMSOL WPF TreeBlock (Untitled.mph) exposes AutomationId=''; strict selector validator rightly refuses synthesized profiles and public desktop.status returns UNSUPPORTED_CONTROL (selector_profile=UNAVAILABLE). Secondary CreateDesktopW, Save As UIA, _desktop_capture 1140x800 BMP and 3 negative probes PASS.",
+      "status_scope": "Scoped T45 PASS on w20_final (6649ecf7...) with EnumWindows filtered to task-owned HWND; live public bind_window/capture blocked by upstream COMSOL WPF missing AutomationId (fail-closed preserved).",
+      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger.",
+      "partial_evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t45--pass-for-the-requested-scoped-checks",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t45/public_probe_64.json",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/evidence/t45/local_verify_64.json"
+      ]
     },
     "T45/macos-arm64-6.4": {
-      "status": "TODO",
+      "status": "PARTIAL",
       "evidence_refs": [],
-      "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
-      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
+      "blocker": "macOS Accessibility permission untrusted in headless launch context (live public stdio desktop.status -> BLOCKED_PERMISSION, accessibility_trusted=false).",
+      "status_scope": "Full 18-module macOS Desktop pytest suite against installed w20_final wheel passed 529/529 in one single pass (--ignore=test_windows_w15_desktop.py); live AX GUI control remains BLOCKED_PERMISSION.",
+      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger.",
+      "partial_evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/report.md#t45-desktop--software-pass-live-control-blocked_permission",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/evidence/t45_pytest.json",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/evidence/t45_live_status.json"
+      ]
     },
     "T46/windows-x64-6.3": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
-      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
+      "blocker": "PAUSED_BY_USER_USING_WINDOWS_HOST (冷启动修复 234041a7 已就绪并已定位服务名需用 ComsolMCP_* 前缀；因用户正在使用 192.168.100.2，暂缓下发实机 Session-0 SCM / T46)",
+      "status_scope": "Staging 216/216 parity and -B -I imports passed; live Session-0 StartServiceW + OriginalQualificationRun + COMSOL solve deferred while user actively uses Windows.",
+      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger.",
+      "partial_evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_fix_scm_cold_start/report.md"
+      ]
     },
     "T46/windows-x64-6.4": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
-      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
+      "blocker": "PAUSED_BY_USER_USING_WINDOWS_HOST (冷启动修复 234041a7 已就绪并已定位服务名需用 ComsolMCP_* 前缀；因用户正在使用 192.168.100.2，暂缓下发实机 Session-0 SCM / T46)",
+      "status_scope": "Staging 216/216 parity and -B -I imports passed; live Session-0 StartServiceW + OriginalQualificationRun + COMSOL solve deferred while user actively uses Windows.",
+      "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger.",
+      "partial_evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_fix_scm_cold_start/report.md"
+      ]
     },
     "T46/macos-arm64-6.4": {
-      "status": "TODO",
-      "evidence_refs": [],
+      "status": "DONE",
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/report.md#t46-public-stdio-native-lifecycle--pass_scoped",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/evidence/t46_summary.json"
+      ],
       "blocker": null,
-      "status_scope": "Required acceptance check remains unaccepted. The latest public CURRENT has no structured target_checks rows; this is a conservative carry-forward gate, not a claim that no partial work happened.",
+      "status_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w20_final wheel (6649ecf7...): 114 unique tools, Java compile + 1 study.run (3-point max abs err 1.454e-6 <= 0.001), 800x600 valid PNG, save, fresh Worker reopen (0 study.run, 3844 big-endian binary64 doubles byte-identical), 4 negative controls, 0 surviving owned PIDs, 11/11 protected PIDs intact.",
       "partial_scope": "No applicable completed acceptance row supplied in the latest public ledger."
     }
   },
@@ -1013,22 +1054,34 @@
     "reviewer_family_A/windows-x64-6.3": {
       "status": "TODO",
       "actual_candidate": null,
-      "evidence_refs": []
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+      ],
+      "note": "Paused pending available Windows host window per user request; freeze_spec.json bound to w20_final (6649ecf7...)."
     },
     "reviewer_family_A/windows-x64-6.4": {
       "status": "TODO",
       "actual_candidate": null,
-      "evidence_refs": []
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+      ],
+      "note": "Paused pending available Windows host window per user request; freeze_spec.json bound to w20_final (6649ecf7...)."
     },
     "reviewer_family_B/windows-x64-6.3": {
       "status": "TODO",
       "actual_candidate": null,
-      "evidence_refs": []
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+      ],
+      "note": "Paused pending available Windows host window per user request; freeze_spec.json bound to w20_final (6649ecf7...)."
     },
     "reviewer_family_B/windows-x64-6.4": {
       "status": "TODO",
       "actual_candidate": null,
-      "evidence_refs": []
+      "evidence_refs": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+      ],
+      "note": "Paused pending available Windows host window per user request; freeze_spec.json bound to w20_final (6649ecf7...)."
     }
   },
   "notes": [
@@ -2273,6 +2326,31 @@
         "w9_win_unshimmed": "wheelhouse/w9 (8ee7d176...) ZERO-SHIM clean-input lifecycle PASS: prepare 1.02s -> apply 38.23s -> handoff_runtime 72.48s -> restore 151.37s (peak private bytes 10.85 GB during restore; 674 nodes; javac 0x80404 rc=0 -> 23 classes; 1344 SetSecurityInfo 0 failures; 8/8 in-prefix descriptor parity; clean host scrub with b63 & C:\\v54* intact). Final audit notes post-run harness script mismatch on attribute inspection and 0x400=CREATE_UNICODE_ENVIRONMENT."
       },
       "remaining": "Defect G (apply-state 0xC0000043 in NativeTargetReader), real Program Files W3-B-GAP-2/W3-B-LABEL, AppContainerLoopback UINT64_MAX, _windows_t037.py unimplemented verifiers, study.run, Windows U11 (0/4), and Item 3 macos-x64-6.4 (WAITING_EXTERNAL). actual_qualified_candidate stays null, global_status stays ACTIVE_NOT_COMPLETE, REVIEW.json stays NOT_RUN."
+    },
+    {
+      "id": "20261208-w18-w20-scm-capture-and-final-wheel-verification",
+      "scope": "W18/W19/W20 Windows SCM grant/capture/cold-start fixes, ledger rebinds (20,742 checks PASS / 0 fail), U11 re-freeze (gpt-6.1-terra max), Mac ARM64 6.4 w20b final verify, Windows 6.3/6.4 T43/T44/T45 parity on w20_final, and pausing Windows Session-0 SCM/T46/U11 while user uses Windows.",
+      "commits": {
+        "f4aaf754f6d85c9897a560d10aa9c01a0362dd85": "fix(windows-scm,packaging): add typed managed qualification grants and narrow packaging/licenses rule (w18)",
+        "d613bd0b4475efd25338fc2a5718b3f85f6c3f37": "docs(ledgers): rebind coverage provenance and gate ledgers to f4aaf754 (20,734 checks PASS)",
+        "82f5b0b44df5f57aeade2d205f8d5379959e2a12": "fix(desktop-capture,windows-scm): fix pywin32 QueryFullProcessImageNameW capture and add managed loopback grants (w19)",
+        "9a9b310a7e33c428995b8e341cc7720d8a2e9598": "docs(ledgers): rebind coverage provenance and gate ledgers to 82f5b0b4 (20,742 checks PASS)",
+        "234041a772b3177103d5e11ed62d86786741e85f": "fix(windows-scm): wire trusted cold-start project root, permissions, and profile project seeding (w20; 200 pytest PASS)",
+        "4d13927d7ab022f17f51aed043bde2f93fc4dcae": "docs(ledgers): rebind coverage provenance and gate ledgers to 234041a7 (20,742 checks PASS, 0 failures, 0 worktree drift)"
+      },
+      "wheel_w20_final": {
+        "path": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/wheelhouse/w20_final/comsol_mcp-0.1.16-py3-none-any.whl",
+        "size_bytes": 3588213,
+        "sha256": "6649ecf72577e95e5337a85b61ef0be153683b728445a4e4c491aa0442d489b4",
+        "parity": "216/216 package files byte-identical to 234041a7^{tree}:comsol_mcp per u11_reviewer_freeze and w20b_mac_final_verify"
+      },
+      "verification_reports": [
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20b_mac_final_verify/report.md sha256=1d77af18bb8ace73c386e75e4e41585ff21491c2bc2e74ba5ce08e43c054b305",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md sha256=dd4d35f3d7797794307bff5a02ab24e0fe6d1063ea72683967cb3380044658b5",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/report.md sha256=5122a58a25b9493a0e1ae0fd5de63e7b7122137836b1b1a5cfca7ff6e2e67c2a",
+        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_scm_t46_u11/report.md sha256=4ab9bdece4e242099c60866add9be032e37a69214735f0c7a9432ca73b5e5186"
+      ],
+      "remaining": "Windows Session-0 SCM (using ComsolMCP_* service prefix), OriginalQualificationRun, T46/windows-x64-6.3 & 6.4, and U11 4/4 cells are paused because user is actively using 192.168.100.2; macos-x64-6.4 stays WAITING_EXTERNAL; REVIEW.json stays NOT_RUN."
     }
   ]
 }
