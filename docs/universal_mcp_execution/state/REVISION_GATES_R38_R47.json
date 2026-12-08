@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "2bea9fffabef7fe3a39cc2b9c7a69a3de92e0ff0",
-  "candidate_tree": "616a1eeb15c5179de3c544ad985bb2b2996d2f48",
+  "candidate_commit": "bad36dcdb29e371707108de183fab209ee099f9b",
+  "candidate_tree": "bddfabebf8225d509e501e077f2713b66d8cdd07",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -3389,7 +3389,7 @@
         {
           "token": "STOPPED",
           "definition_sites": [],
-          "reference_count": 108,
+          "reference_count": 109,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
@@ -3449,6 +3449,13 @@
           "test": "test_verified_interrupted_start_resolution_survives_restart_and_reopens_admission",
           "def_line": 5052,
           "end_line": 5145,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_g3_6_defects_d01_d06.py",
+          "test": "test_force_stop_quarantines_and_updates_matching_lifecycle",
+          "def_line": 698,
+          "end_line": 726,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3576,16 +3583,9 @@
           "def_line": 821,
           "end_line": 846,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_session_server_control.py",
-          "test": "test_daemon_close_retires_attached_worker_before_owned_server",
-          "def_line": 1093,
-          "end_line": 1147,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 38,
+      "test_binding_total": 39,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
