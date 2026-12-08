@@ -2122,8 +2122,13 @@ public final class PersistentComsolWorker {
       }
       Object container;
       try { container = invoke(node, node.getClass(), method, Collections.emptyList()); }
-      catch (NoSuchMethodException notApplicable) { continue; } // this node does not expose the collection
+      catch (NoSuchMethodException absentOrFault) {
+        if (!declaresPublicZeroArgMethod(node.getClass(), method)) continue; // this node does not expose the collection
+        if (errors.size() < 50) errors.add(map("collection", collection, "code", "COLLECTION_PROBE_FAILED", "message", absentOrFault.getClass().getSimpleName()));
+        continue;
+      }
       catch (Exception exc) {
+        if (inapplicableCollectionAccessor(exc)) continue;
         if (errors.size() < 50) errors.add(map("collection", collection, "code", "COLLECTION_PROBE_FAILED", "message", exc.getClass().getSimpleName() + ": " + String.valueOf(exc.getMessage())));
         continue;
       }
@@ -2151,6 +2156,13 @@ public final class PersistentComsolWorker {
       }
     }
     return rows;
+  }
+
+  private static boolean inapplicableCollectionAccessor(Exception exc) {
+    if (exc.getClass() != FlException.class) return false;
+    String message = exc.getMessage();
+    return "This_method_is_not_allowed_in_this_context".equals(message)
+        || "Entity_has_no_selection".equals(message);
   }
 
   private void requireGeneration(Map<String, Object> request) {

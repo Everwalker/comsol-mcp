@@ -16,7 +16,8 @@ METRIC_SHA = "a" * 64
 MESH_PATH = {"segments": [{"collection": "component", "tag": "comp1"},
                            {"collection": "mesh", "tag": "mesh1"}]}
 STUDY_PATH = {"segments": [{"collection": "study", "tag": "std1"}]}
-DATASET_PATH = {"segments": [{"collection": "dataset", "tag": "dset1"}]}
+DATASET_PATH = {"segments": [{"accessor": "result"},
+                              {"collection": "dataset", "tag": "dset1"}]}
 
 
 class _State:
@@ -198,6 +199,16 @@ def test_solution_tuple_selection_uses_metric_selectors_and_refuses_ambiguity():
     assert exc.value.details["case_evidence"]["available_pairs"] == axes["solnum_pairs"]
 
 
+def test_solution_tuple_selection_refuses_stationary_empty_outer_axis():
+    _backend, executor = _configured_executor()
+    executor.plan["branch_started"] = True
+    axes = {"binding_complete": False, "solution": "sol1", "study": "std1",
+            "pair_mapping_complete": False, "solnum_pairs": []}
+    with pytest.raises(ExecutionContractError) as exc:
+        executor._select_solution_tuple({}, {"dataset": "dset1"}, axes, None, case_id="case1")
+    assert exc.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+
+
 def test_solution_and_mesh_binding_uses_real_study_solver_and_tuple_mesh(monkeypatch):
     from comsol_mcp import _g3_w16
 
@@ -267,7 +278,11 @@ def test_preflight_pins_checkpoint_and_validates_mesh_study_and_datasets_before_
 
     monkeypatch.setattr(_g3_w16, "_call", call)
     monkeypatch.setattr(convergence, "_call", call)
-    monkeypatch.setattr(_g3_w16, "resolve_path", lambda *_args, **_kwargs: (DATASET_PATH, dataset_node))
+    def resolve_dataset(_worker, _model_tag, path, **_kwargs):
+        assert path == DATASET_PATH
+        return DATASET_PATH, dataset_node
+
+    monkeypatch.setattr(_g3_w16, "resolve_path", resolve_dataset)
     monkeypatch.setattr(_g3_results, "dataset_solution_indices", lambda *_args, **_kwargs: {})
     definition = {"mesh_path": MESH_PATH, "study_path": STUDY_PATH,
                   "source_checkpoint_id": "cp1",
@@ -280,6 +295,7 @@ def test_preflight_pins_checkpoint_and_validates_mesh_study_and_datasets_before_
                                 source_checkpoint_id="cp1", level_count=2)
     assert result["status"] == "PREFLIGHTED"
     assert result["study"]["source_step_meshes"][0]["source_mesh_readback"] == "auto"
+    assert result["metric_datasets"][METRIC_SHA]["path"] == DATASET_PATH
     assert set(executor.plan["refine_tags"]) == {"one", "two"}
     assert executor.budget.status()["max_cases"] == 2
     assert backend.service.calls == []

@@ -147,7 +147,8 @@ class MeshConvergenceExecutor:
             dataset_tag = solution.get("dataset") if isinstance(solution, Mapping) else None
             if not isinstance(dataset_tag, str) or not dataset_tag:
                 raise PreWriteRefusal("SOLUTION_AXIS_METADATA_UNAVAILABLE", "registered metric has no actual Solution dataset selector")
-            dataset_path = {"segments": [{"collection": "dataset", "tag": dataset_tag}]}
+            dataset_path = {"segments": [{"accessor": "result"},
+                                         {"collection": "dataset", "tag": dataset_tag}]}
             _canonical, dataset_node = _g3_w16.resolve_path(worker, model_tag, dataset_path,
                                                               label="registered metric Solution dataset")
             dataset_type = _call(dataset_node, "getType")

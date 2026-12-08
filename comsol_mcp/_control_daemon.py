@@ -15494,18 +15494,43 @@ class ControlDaemon:
                 data={"job_id": job_id, "cancel_accepted": False, "engine_stopped": False, "mode": "FORCE_STOP_REJECTED"},
             )
 
-        service = self.service
-        if service is None or getattr(service, "is_shared", True):
+        if not isinstance(scoped_project_id, str) or not scoped_project_id:
+            return self._error("PROJECT_IDENTITY_REQUIRED", "force-stop requires outer execution.project_id")
+
+        metadata = job.get("metadata")
+        execution = metadata.get("execution") if isinstance(metadata, Mapping) else None
+        job_project_id = execution.get("project_id") if isinstance(execution, Mapping) else None
+        job_session_id = execution.get("session_id") if isinstance(execution, Mapping) else None
+        if (job_project_id not in (None, scoped_project_id)
+                or not isinstance(job_session_id, str) or not job_session_id):
+            return self._error("PROCESS_IDENTITY_UNKNOWN", "job project or session identity is missing or mismatched")
+
+        # Resolve the durable Worker epoch even if a different session happens
+        # to be active on this thread.  The registry lookup inside this helper
+        # also rejects a replacement Worker for the same project/session.
+        active_context = active_session_context()
+        try:
+            registered_context = self._resolve_job_runtime_context(
+                job, {"project_id": scoped_project_id, "session_id": job_session_id})
+        except ExecutionContractError:
+            registered_context = None
+        context = active_context if active_context is registered_context else registered_context
+        backend = context.backend if context is not None else self._default_backend
+        service = getattr(backend, "service", None)
+        shared = getattr(service, "is_shared", None)
+        if service is None or shared is True or (context is not None and context.server_ownership == "shared"):
             return self._error(
                 "CANNOT_TERMINATE_SHARED_SERVER",
                 "force-stop is strictly forbidden on shared, external, or unverified servers",
                 data={"job_id": job_id, "cancel_accepted": False, "engine_stopped": False, "mode": "FORCE_STOP_REJECTED"},
             )
 
-        context = active_session_context()
         owned_process = getattr(getattr(context, "endpoint", None), "owned_process", None)
         observed_peer = getattr(getattr(context, "endpoint", None), "observed_peer", None)
-        if (context is None or context.server_ownership != "mcp_managed"
+        if (context is None or context.project_id != scoped_project_id
+                or context.session_id != job_session_id
+                or (shared is not None and shared is not False)
+                or context.server_ownership != "mcp_managed"
                 or owned_process is None or observed_peer is None
                 or not owned_process.attests_peer(observed_peer)
                 or context.process_identity != owned_process):
@@ -15527,7 +15552,8 @@ class ControlDaemon:
                     data={"job_id": job_id, "cancel_accepted": False, "engine_stopped": False, "mode": "FORCE_STOP_REJECTED"},
                 )
 
-        managed_pid = getattr(service, "server_pid", None) or getattr(service, "pid", None)
+        managed_pid = (getattr(service, "server_pid", None) or getattr(service, "pid", None)
+                       or owned_process.pid)
         target_pid = server_scope.get("pid")
         if (not managed_pid or managed_pid != owned_process.pid
                 or target_pid != owned_process.pid):
@@ -15557,9 +15583,10 @@ class ControlDaemon:
                 data={"job_id": job_id, "cancel_accepted": False, "engine_stopped": False, "mode": "IDENTITY_REJECTED"},
             )
 
-        if not isinstance(scoped_project_id, str) or not scoped_project_id:
-            return self._error("PROJECT_IDENTITY_REQUIRED", "force-stop requires outer execution.project_id")
-        self.project_authority.authorize_operation(scoped_project_id, "host_control")
+        # Permission ceilings are session-scoped too; do not consult an
+        # unrelated thread-local session while stopping this job's server.
+        with use_session_context(context):
+            self.project_authority.authorize_operation(scoped_project_id, "host_control")
         with self.store.project_job_read_snapshot(job_id, scoped_project_id) as bound:
             current = self.store.job(job_id) if bound else None
         if not current:

@@ -16,6 +16,9 @@ nothing about incompleteness.  These tests pin the replacement contract:
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -172,6 +175,31 @@ class _WalkWorker(_BatchWorker):
 
 
 K_VALID_BUDGET = {"max_nodes": 2000, "max_seconds": 20.0}
+
+
+def test_java_collection_probe_classifies_only_known_inapplicable_accessors(tmp_path):
+    """Exercise the real reflective probe without creating a Worker or connecting COMSOL."""
+    from comsol_mcp._java_worker import JavaWorkerPaths
+
+    root = Path("/Applications/COMSOL64/Multiphysics")
+    jdk = Path("/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home")
+    if not (root / "bin/comsolclientpath.txt").is_file() or not (jdk / "bin/javac").is_file():
+        pytest.skip("COMSOL 6.4 client jars and JDK 11 are required for the Java probe")
+    classpath = JavaWorkerPaths(root, jdk, project_root=tmp_path).classpath()[0]
+    repo = Path(__file__).resolve().parents[1]
+    worker = repo / "comsol_mcp/worker_java/PersistentComsolWorker.java"
+    harness = repo / "tests/java/PersistentComsolWorkerCollectionProbeHarness.java"
+    stub = repo / "tests/java/stubs/com/comsol/util/exceptions/FlException.java"
+    classes = tmp_path / "classes"
+    classes.mkdir()
+    compile_result = subprocess.run(
+        [str(jdk / "bin/javac"), "-cp", classpath, "-encoding", "UTF-8", "-d", str(classes),
+         str(stub), str(worker), str(harness)], capture_output=True, text=True, timeout=120)
+    assert compile_result.returncode == 0, compile_result.stderr
+    run_result = subprocess.run(
+        [str(jdk / "bin/java"), "-cp", str(classes) + os.pathsep + classpath,
+         "PersistentComsolWorkerCollectionProbeHarness"], capture_output=True, text=True, timeout=30)
+    assert run_result.returncode == 0, run_result.stderr
 
 
 def test_children_lists_new_collections_and_reports_rpc_efficiency():

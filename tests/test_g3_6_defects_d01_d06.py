@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from comsol_mcp._session_context import (
     SessionEndpointIdentity,
     SessionRuntimeConfig,
     SessionRuntimeContext,
+    use_session_context,
 )
 from comsol_mcp._platform_process import (
     validate_windows_path_security,
@@ -325,7 +327,7 @@ def test_scoped_force_stop_unbound_job_does_not_terminate_default_process(monkey
 
 
 def _registered_force_stop_fixture(tmp_path, *, lease_id="lease-authorized-123", process_start_epoch_ms=1000,
-                                   grant_host_control=True):
+                                   grant_host_control=True, real_service=False, ownership="mcp_managed"):
     project_root = tmp_path / "projects"
     project_root.mkdir()
     socket = CanonicalSocket("127.0.0.1", 24567)
@@ -344,6 +346,8 @@ def _registered_force_stop_fixture(tmp_path, *, lease_id="lease-authorized-123",
         "ledger": SessionLedger("force-stop-session", "force-stop-server",
                                 permissions={"inspect", "project_write", "compute", "host_control"}),
     })()
+    if real_service:
+        service = ExecutionService(service.ledger, SimpleNamespace(), project_root=tmp_path)
     worker = SimpleNamespace()
     backend = SimpleNamespace(
         service=service,
@@ -384,7 +388,7 @@ def _registered_force_stop_fixture(tmp_path, *, lease_id="lease-authorized-123",
         backend=backend,
         worker_instance_id="force-stop-worker",
         worker=worker,
-        server_ownership="mcp_managed",
+        server_ownership=ownership,
         process_identity=process,
     )
     daemon.session_registry.register(context)
@@ -676,6 +680,87 @@ def test_scoped_force_stop_accepts_exact_backend_owned_birth_match(tmp_path, mon
         assert result["success"] is True, result
         assert calls == [process.pid]
         assert daemon.store.job(job_id)["status"] == "CANCELLED"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("route", ["no_active_session", "different_active_session", "public_dispatch"])
+def test_real_execution_service_force_stop_uses_registered_job_context(tmp_path, monkeypatch, route):
+    daemon, service, process, job_id, project = _registered_force_stop_fixture(tmp_path, real_service=True)
+    assert not hasattr(service, "is_shared") and not hasattr(service, "server_pid")
+    stopped = []
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree",
+                        lambda pid, timeout_s=5.0: stopped.append(pid) or True)
+    scope = {"authorized": True, "pid": process.pid, "process_start_epoch_ms": 1000}
+    try:
+        if route == "public_dispatch":
+            result = daemon.dispatch({"operation": "job.cancel", "arguments": {
+                "job_id": job_id, "force_stop": True, "server_scope": scope},
+                "execution": {"project_id": project, "session_id": "force-stop-session"}})
+        else:
+            job = daemon.store.job(job_id)
+            if route == "different_active_session":
+                context = daemon.session_registry.get(project, "force-stop-session")
+                other = replace(context, session_id="other-session",
+                                backend=SimpleNamespace(service=SimpleNamespace(is_shared=True)))
+                with use_session_context(other):
+                    result = daemon._scoped_force_stop(job, reason="test", server_scope=scope,
+                                                       scoped_project_id=project)
+            else:
+                result = daemon._scoped_force_stop(job, reason="test", server_scope=scope,
+                                                   scoped_project_id=project)
+        assert result["success"] is True, result
+        assert stopped == [process.pid]
+        assert daemon.store.job(job_id)["status"] == "CANCELLED"
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("shared", "CANNOT_TERMINATE_SHARED_SERVER"),
+    ("user_owned", "PROCESS_IDENTITY_UNKNOWN"),
+    ("missing_context", "PROCESS_IDENTITY_UNKNOWN"),
+    ("wrong_session", "PROCESS_IDENTITY_UNKNOWN"),
+    ("missing_session", "PROCESS_IDENTITY_UNKNOWN"),
+    ("wrong_project", "PROCESS_IDENTITY_UNKNOWN"),
+    ("wrong_epoch", "PROCESS_IDENTITY_UNKNOWN"),
+    ("wrong_pid", "PROCESS_IDENTITY_MISMATCH"),
+    ("wrong_birth", "PROCESS_IDENTITY_MISMATCH"),
+])
+def test_real_execution_service_force_stop_refuses_unverified_identity(tmp_path, monkeypatch, case, expected):
+    ownership = case if case in {"shared", "user_owned"} else "mcp_managed"
+    daemon, _service, process, job_id, project = _registered_force_stop_fixture(
+        tmp_path, real_service=True, ownership=ownership)
+    stopped = []
+    monkeypatch.setattr("comsol_mcp._control_daemon.process_identity",
+                        lambda _pid: {"alive": True, "start_epoch_ms": 1000})
+    monkeypatch.setattr("comsol_mcp._control_daemon.terminate_process_tree",
+                        lambda pid, timeout_s=5.0: stopped.append(pid) or True)
+    scope = {"authorized": True, "pid": process.pid, "process_start_epoch_ms": 1000}
+    try:
+        job = daemon.store.job(job_id)
+        if case == "missing_context":
+            context = daemon.session_registry.get(project, "force-stop-session")
+            daemon.session_registry.remove(project, "force-stop-session", expected=context)
+        elif case == "wrong_session":
+            job["metadata"]["execution"]["session_id"] = "other-session"
+        elif case == "missing_session":
+            del job["metadata"]["execution"]["session_id"]
+        elif case == "wrong_project":
+            job["metadata"]["execution"]["project_id"] = "other-project"
+        elif case == "wrong_epoch":
+            job["metadata"]["runtime_binding"]["worker_epoch"] += 1
+        elif case == "wrong_pid":
+            scope["pid"] += 1
+        elif case == "wrong_birth":
+            scope["process_start_epoch_ms"] += 1
+        result = daemon._scoped_force_stop(job, reason="test", server_scope=scope,
+                                          scoped_project_id=project)
+        assert result["error"]["code"] == expected, result
+        assert stopped == []
+        assert daemon.store.job(job_id)["status"] == "RUNNING"
     finally:
         daemon.close()
 
