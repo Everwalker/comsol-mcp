@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "234041a772b3177103d5e11ed62d86786741e85f",
-  "candidate_tree": "dbc87c4147c0f761c6007900e5c1e69f7db9c8a4",
+  "candidate_commit": "e65316c5aae25e2f5b8b24228a477735f595016d",
+  "candidate_tree": "a04e8cb73ae4ed2ff6b3b924dfc3ee1126b673a5",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -6141,8 +6141,8 @@
               "path": "comsol_mcp/_managed_backend.py",
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
-              "line": 3121,
-              "end_line": 3589,
+              "line": 3135,
+              "end_line": 3603,
               "decorators": []
             }
           ],
@@ -6150,17 +6150,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 1742,
+              "line": 1756,
               "excerpt": "return self._invoke_g2_model(operation, arguments, execution, operation_id, event_callback)"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3121,
+              "line": 3135,
               "excerpt": "def _invoke_g2_model(self, operation, arguments, execution, operation_id, event_callback):"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3479,
+              "line": 3493,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
