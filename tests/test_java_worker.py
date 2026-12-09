@@ -1896,13 +1896,13 @@ WITHHELD_PENDING_TABLE_REPAIR = {
 WITHHELD_PENDING_TABLE_REPAIR_SITES = {
     "objects": {
         "_g3_common.py:1335",
-        "_g3_results.py:8657",
+        "_g3_results.py:8716",
         "_g3_results.py:557",
         "_g3_model_domains.py:447",
     },
     "object": {
         "_g3_common.py:1338",
-        "_g3_results.py:8661",
+        "_g3_results.py:8720",
         "_g3_results.py:557",
     },
 }
@@ -2019,7 +2019,7 @@ _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_g2_public_api.py": (488,),
     "_g3_common.py": (782, 797, 1765),
     "_g3_model_domains.py": (594, 849, 471),
-    "_g3_results.py": (636, 12301, 597, 690, 701, 2659, 7100, 12959, 13253, 13653, 557, 3746),
+    "_g3_results.py": (636, 12476, 597, 690, 701, 2659, 7100, 13134, 13428, 13828, 557, 3746),
     "_g3_solver_ops.py": (265,),
     "_g3_w13.py": (2365, 312, 316, 2581, 2291, 3075),
     "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
@@ -4562,7 +4562,7 @@ class _DispatchBindingScanner:
                     and spec_assignment.lineno < validated_spec_store.lineno < spec_retrieved.lineno < line):
                 return getters
 
-        if path == "_g3_results.py" and line == 12959:
+        if path == "_g3_results.py" and line == 13134:
             if (function is None or function["name"] != "_direct_binding_properties"
                     or site["expression"] != "method"):
                 return None
@@ -4612,7 +4612,7 @@ class _DispatchBindingScanner:
     def _private_worker_helper_exemption(self, site: dict[str, object]) -> str | None:
         """Exempt only the RemoteJava same-worker identity call after its type guard."""
         function = site["function"]
-        if (site["path"] != "_g3_results.py" or site["line"] != 13433
+        if (site["path"] != "_g3_results.py" or site["line"] != 13608
                 or site["helper"] != "_call" or site["expression"] != "'entity_identity'"
                 or function is None or function["name"] != "_require_direct_entity_reference"):
             return None
@@ -5446,7 +5446,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
             f"{site['path']}:{site['line']}": sorted(site["value"])
             for site in sites if site.get("classification") == "private_worker_helper"
         }
-        assert private_helper_sites == {"_g3_results.py:13433": ["entity_identity"]}, (
+        assert private_helper_sites == {"_g3_results.py:13608": ["entity_identity"]}, (
             f"private Worker helper exemptions changed: {private_helper_sites}"
         )
         for name, expected in KNOWN_NON_ENGINE_CALL_SITES.items():

@@ -48,6 +48,7 @@ import pty
 import re
 import select
 import subprocess
+import sys
 import threading
 import time
 import tty
@@ -349,8 +350,14 @@ class PipeWorker:
         environment["COMSOL_MCP_WORKER_TOKEN"] = TOKEN
         self.generation = generation
         with self.stderr_log.open("w", encoding="utf-8") as log:
+            # Emulating a Windows named pipe with a POSIX pty in a session leader
+            # causes close(master) to send SIGHUP when the JVM opens the slave path
+            # without O_NOCTTY; ignore SIGHUP here so channel retirement behaves
+            # like closing a real duplex pipe instance.
             self.process = subprocess.Popen(
-                [str(JDK11 / "bin" / "java"), "-cp",
+                [sys.executable, "-c",
+                 "import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])",
+                 str(JDK11 / "bin" / "java"), "-cp",
                  str(classes) + os.pathsep + classpath,
                  "comsol_mcp.worker_java.PersistentComsolWorker", "--pipe", self.channel.dial_path,
                  "--endpoint-file", str(self.endpoint_file), "--server-lock-root",
