@@ -26,19 +26,26 @@ from comsol_mcp._session_server import (
 
 
 _HARMLESS_ORIGINAL_CHILDREN = []
+_HARMLESS_ORIGINAL_LOGS = []
 
 
 @pytest.fixture(autouse=True)
 def _retain_and_finalize_harmless_original_children(request, record_property):
     first = len(_HARMLESS_ORIGINAL_CHILDREN)
+    first_log = len(_HARMLESS_ORIGINAL_LOGS)
     yield
     observations = []
-    for process in _HARMLESS_ORIGINAL_CHILDREN[first:]:
-        if process.poll() is None:
-            process.terminate()  # Only this test's exact original Popen.
-        code = process.wait(timeout=15)
-        observations.append({"pid": process.pid, "returncode": code,
-                             "original_popen_reaped": True})
+    try:
+        for process in _HARMLESS_ORIGINAL_CHILDREN[first:]:
+            if process.poll() is None:
+                process.terminate()  # Only this test's exact original Popen.
+            code = process.wait(timeout=15)
+            observations.append({"pid": process.pid, "returncode": code,
+                                 "original_popen_reaped": True})
+    finally:
+        for log in _HARMLESS_ORIGINAL_LOGS[first_log:]:
+            if not log.closed:
+                log.close()
     record_property("harmless_original_child_cleanup", json.dumps(observations, sort_keys=True))
 
 
@@ -134,6 +141,9 @@ class _LoopbackComsolCommand:
         process = subprocess.Popen(
             [sys.executable, "-c", child, port_file], **options,
         )
+        log = options.get("stdout")
+        if hasattr(log, "close") and hasattr(log, "closed"):
+            _HARMLESS_ORIGINAL_LOGS.append(log)
         _HARMLESS_ORIGINAL_CHILDREN.append(process)
         self.processes.append(process)
         return process

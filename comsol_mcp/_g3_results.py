@@ -764,9 +764,11 @@ def _solver_sequence_parameter_observation(
             errors.append({"method": "getSize", "code": "SOLVER_SEQUENCE_SOLNUM_COUNT_UNSUPPORTED",
                            "message": "documented getSize()[1] solution count must be in 1..4096"})
             solnum_count = None
-    if not stationary_count_candidate and names is not None and any(not isinstance(name, str) or not name for name in names):
+    if not stationary_count_candidate and names is not None and any(
+            not isinstance(name, str) or (not name and index != len(names) - 1)
+            for index, name in enumerate(names)):
         errors.append({"method": "getPNames", "code": "SOLVER_SEQUENCE_PARAMETER_NAMES_INVALID",
-                       "message": "parameter names must be nonempty strings"})
+                       "message": "parameter names must be strings with at most one trailing empty placeholder"})
         names = None
     elif not stationary_count_candidate and names is None and raw_names is not None:
         errors.append({"method": "getPNames", "code": "SOLVER_SEQUENCE_PARAMETER_NAMES_SHAPE_INVALID",
@@ -791,6 +793,8 @@ def _solver_sequence_parameter_observation(
     unit_observations: list[dict[str, Any]] = []
     if not stationary_count_candidate and names is not None and solution_info is not None:
         for name in names:
+            if name == "":
+                continue  # COMSOL's trailing placeholder is not a parameter name.
             unit = read(solution_info, "getUnit", name)
             units_by_name[name] = unit if isinstance(unit, str) and unit else None
             unit_observations.append({"name": name, "method": "SolutionInfo.getUnit(String)",

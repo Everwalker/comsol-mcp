@@ -803,15 +803,18 @@ def _run_module_identity_probe(tmp_path, script_body):
     The probe must print exactly one JSON report object as its final stdout
     line so an argparse usage block or interpreter warning cannot be parsed.
     """
-    import json, subprocess, sys
+    import json, os, subprocess, sys
     from pathlib import Path
     probe = tmp_path / "module_identity_probe.py"
     probe.write_text(script_body, encoding="utf-8")
     repository_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(repository_root), env.get("PYTHONPATH"))))
     completed = subprocess.run(
         [sys.executable, "-B", str(probe)],
-        cwd=repository_root, capture_output=True, text=True, timeout=180,
+        cwd=repository_root, env=env, capture_output=True, text=True, timeout=180,
     )
+    assert completed.returncode == 0, completed.stderr
     return completed, json.loads(completed.stdout.strip().splitlines()[-1])
 
 

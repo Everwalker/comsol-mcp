@@ -318,9 +318,10 @@ def test_remote_addr_valve_accepts_server_access_log_when_java_exception_has_no_
 def test_server_access_log_segment_remains_valid_when_log_appends_after_capture(tmp_path, monkeypatch):
     receipt_path, receipt, _sha = _fixture(tmp_path, monkeypatch)
     log_path = _add_server_access_log_proof(receipt_path, receipt)
-    log_path.open("ab").write(
-        b'127.0.0.1 - - [20/Sep/2026:08:00:02 +0800] "GET /webbridge/websocket HTTP/1.1" 101 -\n'
-    )
+    with log_path.open("ab") as stream:
+        stream.write(
+            b'127.0.0.1 - - [20/Sep/2026:08:00:02 +0800] "GET /webbridge/websocket HTTP/1.1" 101 -\n'
+        )
     monkeypatch.setattr(isolation, "_socket_rows", lambda _port: _socket_rows())
 
     result = isolation.verify_owned_server(receipt_path, endpoint=f"127.0.0.1:{PORT}", worker_pid=WORKER_PID)

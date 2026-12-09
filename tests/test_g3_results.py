@@ -2168,6 +2168,58 @@ def test_solver_sequence_observation_fails_closed_on_vector_shape_or_unit_gaps()
     assert no_unit_data["parameters_complete"] is False
 
 
+@pytest.mark.parametrize(
+    "names, real, units",
+    [(("",), (0.0,), {}), (("k", ""), (2.0, 0.0), {"k": "1"})],
+    ids=["stationary-placeholder", "named-parameter-trailing-placeholder"],
+)
+def test_solver_sequence_observation_accepts_trailing_placeholder(names, real, units):
+    tree = build_tree(
+        solver_parameter_names=names,
+        solver_parameter_rows={1: (real, tuple(0.0 for _ in real))},
+        solver_parameter_units=units,
+        solver_size=(100, 1),
+    )
+    data = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})
+    observation = data["solver_sequence_parameter_observation"]
+    assert observation["pnames"] == list(names)
+    assert observation["read_errors"] == []
+    assert observation["status"] == "OBSERVED_VALUES_UNITS_UNAVAILABLE"
+    assert [row["name"] for row in observation["parameter_rows"]] == list(names)
+    assert observation["parameters_complete"] is False
+    assert ("getUnit", ("",)) not in tree.solver.solution_info.calls
+    assert all(row["name"] != "" for row in observation["unit_observations"])
+
+
+@pytest.mark.parametrize(
+    "names", [("freq", 7), ("", "freq"), ("freq", "", "lambda"), ("freq", "", "")],
+    ids=["non-string", "leading-empty", "middle-empty", "repeated-empty"],
+)
+def test_solver_sequence_observation_rejects_malformed_parameter_names(names):
+    tree = build_tree(
+        solver_parameter_names=names,
+        solver_parameter_rows={1: (tuple(1.0 for _ in names), tuple(0.0 for _ in names))},
+        solver_size=(100, 1),
+    )
+    observation = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})[
+        "solver_sequence_parameter_observation"]
+    assert observation["status"] == "UNVERIFIED_WITH_READ_ERRORS"
+    assert observation["pnames"] is None
+    assert any(row.get("code") == "SOLVER_SEQUENCE_PARAMETER_NAMES_INVALID"
+               for row in observation["read_errors"])
+
+
+def test_solver_sequence_observation_rejects_non_array_parameter_names():
+    tree = build_tree(solver_parameter_names=("freq",), solver_size=(100, 1))
+    tree.solver.props["getPNames"] = "freq"
+    observation = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})[
+        "solver_sequence_parameter_observation"]
+    assert observation["status"] == "UNVERIFIED_WITH_READ_ERRORS"
+    assert observation["pnames"] is None
+    assert any(row.get("code") == "SOLVER_SEQUENCE_PARAMETER_NAMES_SHAPE_INVALID"
+               for row in observation["read_errors"])
+
+
 def java_allow_lists() -> tuple[set[str], set[str]]:
     text = JAVA_WORKER.read_text(encoding="utf-8")
     methods_block = re.search(

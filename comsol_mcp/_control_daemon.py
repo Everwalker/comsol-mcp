@@ -11921,7 +11921,8 @@ class ControlDaemon:
                 result = self._error("EXECUTION_STATE_UNKNOWN", "session is UNKNOWN; recover the original Worker before disconnecting",
                                      data={"session_id": session_id, "state": "UNKNOWN", "safe_retry": False},
                                      safe_retry=False, execution_state_unknown=True)
-                return self._finish(record, result, "UNKNOWN")
+                # The session stays quarantined, but this job dispatched no disconnect.
+                return self._finish(record, result, "FAILED")
             if lifecycle["state"] != "CONNECTED":
                 return self._finish(record, self._error(
                     "INVALID_STATE_TRANSITION", f"cannot disconnect session in state {lifecycle['state']}",
