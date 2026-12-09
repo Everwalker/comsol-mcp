@@ -67,7 +67,9 @@ def _wheel_bytes(spec: dict) -> tuple[str, bytes, dict]:
     output = BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path, payload in members.items():
-            archive.writestr(path, payload)
+            # Pin DOS timestamps so repeated builds of the same synthetic wheel spec keep one hash across second boundaries.
+            member = zipfile.ZipInfo(path, date_time=(2026, 1, 1, 0, 0, 0))
+            archive.writestr(member, payload)
     payload = output.getvalue()
     metadata_message = BytesParser().parsebytes(members[f"{dist_info}/METADATA"])
     info = {
