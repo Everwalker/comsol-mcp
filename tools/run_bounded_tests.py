@@ -646,8 +646,9 @@ def run_capped(command: list[str], cwd: Path, env: dict[str, str], log_path: Pat
         process.kill()
         process.wait()
     thread.join(timeout=5)
-    if thread.is_alive() and process.stdout:
+    if process.stdout is not None:
         process.stdout.close()
+    if thread.is_alive():
         thread.join(timeout=1)
     return {"returncode": process.returncode, "timeout": timed_out, "bytes_seen": total,
             "log_truncated": False, "log_error": log_error or None, "start_error": None}
