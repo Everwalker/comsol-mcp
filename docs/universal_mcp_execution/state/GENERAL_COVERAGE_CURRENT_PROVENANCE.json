@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
-    "tree": "d8824987821b58d8a1d3b9d30e96b6ca0e7651bb",
+    "commit": "d2bb0837c3f61981af5b27167a23849f46b7d0fb",
+    "tree": "202e185d5781267c57a7f5d03d3c657079c17ec7",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -491,10 +491,10 @@
     },
     {
       "path": "comsol_mcp/_control_daemon.py",
-      "candidate_sha256": "074aab18c6dd96017a65af7cb673d2e600aa197079c03a380db69aaa7f3a776b",
-      "candidate_bytes": 1030924,
-      "worktree_sha256": "074aab18c6dd96017a65af7cb673d2e600aa197079c03a380db69aaa7f3a776b",
-      "worktree_bytes": 1030924,
+      "candidate_sha256": "5dc471d7ce18ee348ad68f4d1c084cc9730c01b00ab755ef8f89a7a8c449d39c",
+      "candidate_bytes": 1043005,
+      "worktree_sha256": "5dc471d7ce18ee348ad68f4d1c084cc9730c01b00ab755ef8f89a7a8c449d39c",
+      "worktree_bytes": 1043005,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "5f9f21bc4b6c685107353695c4f2ccf09503e2d278c12b022d3d193842b70bbd",
       "changed_since_historical_baseline": true
@@ -541,10 +541,10 @@
     },
     {
       "path": "comsol_mcp/_desktop_capture.py",
-      "candidate_sha256": "41cf583eb9ae555227cb53805028cfee91962f0e5fac6c7f4e732ca80d8118bd",
-      "candidate_bytes": 24675,
-      "worktree_sha256": "41cf583eb9ae555227cb53805028cfee91962f0e5fac6c7f4e732ca80d8118bd",
-      "worktree_bytes": 24675,
+      "candidate_sha256": "a18386fe18fb9716eefd8f051cbacda10947614b76a3f4808c6b0b18ea904da3",
+      "candidate_bytes": 25382,
+      "worktree_sha256": "a18386fe18fb9716eefd8f051cbacda10947614b76a3f4808c6b0b18ea904da3",
+      "worktree_bytes": 25382,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -1081,10 +1081,10 @@
     },
     {
       "path": "comsol_mcp/_host_scoped_provider.py",
-      "candidate_sha256": "fdd8e62c9a11ddbb54f850eb7c28470b6ea1cb76458d81c2b573178e041d028f",
-      "candidate_bytes": 92046,
-      "worktree_sha256": "fdd8e62c9a11ddbb54f850eb7c28470b6ea1cb76458d81c2b573178e041d028f",
-      "worktree_bytes": 92046,
+      "candidate_sha256": "3133e5cf3bc4ee3be9d80d47696effa809ca6631dfab915be2024aee274187a2",
+      "candidate_bytes": 93543,
+      "worktree_sha256": "3133e5cf3bc4ee3be9d80d47696effa809ca6631dfab915be2024aee274187a2",
+      "worktree_bytes": 93543,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -1841,10 +1841,10 @@
     },
     {
       "path": "comsol_mcp/_windows_host_bootstrap.py",
-      "candidate_sha256": "570c769281541fd6c67a4d7b18845be0f7bca0f55bf20025ba093fdecf1c9186",
-      "candidate_bytes": 134055,
-      "worktree_sha256": "570c769281541fd6c67a4d7b18845be0f7bca0f55bf20025ba093fdecf1c9186",
-      "worktree_bytes": 134055,
+      "candidate_sha256": "e6f8da440226162e565c71fe3a59c881a07fb657282e0cfc4d11ee26405cf796",
+      "candidate_bytes": 138666,
+      "worktree_sha256": "e6f8da440226162e565c71fe3a59c881a07fb657282e0cfc4d11ee26405cf796",
+      "worktree_bytes": 138666,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -1901,10 +1901,10 @@
     },
     {
       "path": "comsol_mcp/_windows_loopback_exemption.py",
-      "candidate_sha256": "ad505e8f067cf7000e684f82fba4fc45547cd63499df982d0469e3368d877478",
-      "candidate_bytes": 55100,
-      "worktree_sha256": "ad505e8f067cf7000e684f82fba4fc45547cd63499df982d0469e3368d877478",
-      "worktree_bytes": 55100,
+      "candidate_sha256": "1eeeb0a25a8b1c39b045a675d12a060be83b9958a6a915cc5caf54463fcac253",
+      "candidate_bytes": 55875,
+      "worktree_sha256": "1eeeb0a25a8b1c39b045a675d12a060be83b9958a6a915cc5caf54463fcac253",
+      "worktree_bytes": 55875,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2001,20 +2001,20 @@
     },
     {
       "path": "comsol_mcp/_windows_scm_publisher.py",
-      "candidate_sha256": "5c23678507f665b7a4f22ec1044677a9b71307a053275b7ed9ecc8ee30d8a5dd",
-      "candidate_bytes": 18466,
-      "worktree_sha256": "5c23678507f665b7a4f22ec1044677a9b71307a053275b7ed9ecc8ee30d8a5dd",
-      "worktree_bytes": 18466,
+      "candidate_sha256": "e9b30f46c56b89ed5aa7f91f7cceee7f29b25baceb8f414fe4ea6cb978048a2f",
+      "candidate_bytes": 18742,
+      "worktree_sha256": "e9b30f46c56b89ed5aa7f91f7cceee7f29b25baceb8f414fe4ea6cb978048a2f",
+      "worktree_bytes": 18742,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "comsol_mcp/_windows_scm_publisher_native.py",
-      "candidate_sha256": "426bd251536fdc5d7c4e7970287cafbd89d5cc32e35947e61419d36c44636827",
-      "candidate_bytes": 22842,
-      "worktree_sha256": "426bd251536fdc5d7c4e7970287cafbd89d5cc32e35947e61419d36c44636827",
-      "worktree_bytes": 22842,
+      "candidate_sha256": "b7709e0994466487bff930fe8d8b80e1dcc7cc7a1b41a74d53d7ed55167d31b2",
+      "candidate_bytes": 25398,
+      "worktree_sha256": "b7709e0994466487bff930fe8d8b80e1dcc7cc7a1b41a74d53d7ed55167d31b2",
+      "worktree_bytes": 25398,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2131,10 +2131,10 @@
     },
     {
       "path": "comsol_mcp/_windows_t037_child_evidence.py",
-      "candidate_sha256": "6f8f97796db89c4c10c450618311b46512c5a4b87579db0d8cfdbd1f6c1f1663",
-      "candidate_bytes": 39487,
-      "worktree_sha256": "6f8f97796db89c4c10c450618311b46512c5a4b87579db0d8cfdbd1f6c1f1663",
-      "worktree_bytes": 39487,
+      "candidate_sha256": "3cf587860a2aa1eb6c09995216d9a39ff5f93020112c4c7e22ba889512b84815",
+      "candidate_bytes": 39641,
+      "worktree_sha256": "3cf587860a2aa1eb6c09995216d9a39ff5f93020112c4c7e22ba889512b84815",
+      "worktree_bytes": 39641,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2181,10 +2181,10 @@
     },
     {
       "path": "comsol_mcp/_windows_t037_mic.py",
-      "candidate_sha256": "badf8821c9099773fbd764ab678b8b0916045acedb1d1c16470197adcfa124b6",
-      "candidate_bytes": 22727,
-      "worktree_sha256": "badf8821c9099773fbd764ab678b8b0916045acedb1d1c16470197adcfa124b6",
-      "worktree_bytes": 22727,
+      "candidate_sha256": "a047c6904aadbf1166959dd3f29d7eab8bdbbd7fca5822b4691c7e6fbb20945b",
+      "candidate_bytes": 22901,
+      "worktree_sha256": "a047c6904aadbf1166959dd3f29d7eab8bdbbd7fca5822b4691c7e6fbb20945b",
+      "worktree_bytes": 22901,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2633,8 +2633,8 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "1bb9c60e2aa234d3b3e57c208f71b5ba8fa9d7f7d60dbeb522f16629c33df1eb",
-      "candidate_bytes": 1727221,
+      "candidate_sha256": "688992d9cf8df7d4856e8cbe021e1230ad55bf2d987c166740fc76b2a73fc697",
+      "candidate_bytes": 1729346,
       "worktree_sha256": null,
       "worktree_bytes": null,
       "worktree_status": "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY",
@@ -3233,10 +3233,10 @@
     },
     {
       "path": "tests/test_control_daemon.py",
-      "candidate_sha256": "80439bcdba6287d117608d6ba103b6a664d40ae735dafdcb95fcb6bc505faf51",
-      "candidate_bytes": 9670,
-      "worktree_sha256": "80439bcdba6287d117608d6ba103b6a664d40ae735dafdcb95fcb6bc505faf51",
-      "worktree_bytes": 9670,
+      "candidate_sha256": "ab8afb42bea43671dceb6f221477c66f4a3c531e1d41b04ff240d9baf79a537e",
+      "candidate_bytes": 45238,
+      "worktree_sha256": "ab8afb42bea43671dceb6f221477c66f4a3c531e1d41b04ff240d9baf79a537e",
+      "worktree_bytes": 45238,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3253,10 +3253,10 @@
     },
     {
       "path": "tests/test_control_daemon_sessions.py",
-      "candidate_sha256": "37cc47791a9ed899238b87b5e626963748da42bf28a6d8f5e230af8de190386a",
-      "candidate_bytes": 332821,
-      "worktree_sha256": "37cc47791a9ed899238b87b5e626963748da42bf28a6d8f5e230af8de190386a",
-      "worktree_bytes": 332821,
+      "candidate_sha256": "a2757c8f9b461e68e52b461d9b415b85034769928975dae0abd489634c53a4f7",
+      "candidate_bytes": 334230,
+      "worktree_sha256": "a2757c8f9b461e68e52b461d9b415b85034769928975dae0abd489634c53a4f7",
+      "worktree_bytes": 334230,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3353,10 +3353,10 @@
     },
     {
       "path": "tests/test_desktop_capture.py",
-      "candidate_sha256": "9d65cfaeb1c6b1d619267bd5724e61d16327e6f706917133ff5be175f2e58daa",
-      "candidate_bytes": 8115,
-      "worktree_sha256": "9d65cfaeb1c6b1d619267bd5724e61d16327e6f706917133ff5be175f2e58daa",
-      "worktree_bytes": 8115,
+      "candidate_sha256": "520fe5de1366aacd7eafda849b2536a0ceaa95d6be1e4bd597c297e1a99b1f8a",
+      "candidate_bytes": 11775,
+      "worktree_sha256": "520fe5de1366aacd7eafda849b2536a0ceaa95d6be1e4bd597c297e1a99b1f8a",
+      "worktree_bytes": 11775,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3403,10 +3403,10 @@
     },
     {
       "path": "tests/test_desktop_managed_load_phase2b.py",
-      "candidate_sha256": "aa40be8dbd5d81548468c4c9ca752c9323eede10ac1e729f78a62ddc3cfe7ff5",
-      "candidate_bytes": 39030,
-      "worktree_sha256": "aa40be8dbd5d81548468c4c9ca752c9323eede10ac1e729f78a62ddc3cfe7ff5",
-      "worktree_bytes": 39030,
+      "candidate_sha256": "245eb71fb6c128572fe049133dc481571da5c78129e894742f5e55912d6a6b14",
+      "candidate_bytes": 39332,
+      "worktree_sha256": "245eb71fb6c128572fe049133dc481571da5c78129e894742f5e55912d6a6b14",
+      "worktree_bytes": 39332,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3453,10 +3453,10 @@
     },
     {
       "path": "tests/test_desktop_w15e_authorization.py",
-      "candidate_sha256": "47babe2fb3074725d297f35fd363b799ccf7dc2d19a657298c13d966eaa3a775",
-      "candidate_bytes": 66877,
-      "worktree_sha256": "47babe2fb3074725d297f35fd363b799ccf7dc2d19a657298c13d966eaa3a775",
-      "worktree_bytes": 66877,
+      "candidate_sha256": "e4b99b11ffddcf51c2d3bd307b6b5d9bca297661ba010f1deb366ffd111cf25d",
+      "candidate_bytes": 67332,
+      "worktree_sha256": "e4b99b11ffddcf51c2d3bd307b6b5d9bca297661ba010f1deb366ffd111cf25d",
+      "worktree_bytes": 67332,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -4383,10 +4383,10 @@
     },
     {
       "path": "tests/test_host_scoped_provider.py",
-      "candidate_sha256": "791076a69f63c9de54c5c2fb442f93028d6d13a8e49753888cdc1bf9d09b0910",
-      "candidate_bytes": 60507,
-      "worktree_sha256": "791076a69f63c9de54c5c2fb442f93028d6d13a8e49753888cdc1bf9d09b0910",
-      "worktree_bytes": 60507,
+      "candidate_sha256": "ff313d15627f278ab8ec8813ef19d3a0fcc97557a263ee5768a39841abdc914c",
+      "candidate_bytes": 72822,
+      "worktree_sha256": "ff313d15627f278ab8ec8813ef19d3a0fcc97557a263ee5768a39841abdc914c",
+      "worktree_bytes": 72822,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -9583,20 +9583,20 @@
     },
     {
       "path": "tests/test_windows_host_bootstrap.py",
-      "candidate_sha256": "3d8c4b64abf395b2ae388dcd0f2a8efd0eb23c3807a6d7e84ec55c14de905525",
-      "candidate_bytes": 128736,
-      "worktree_sha256": "3d8c4b64abf395b2ae388dcd0f2a8efd0eb23c3807a6d7e84ec55c14de905525",
-      "worktree_bytes": 128736,
+      "candidate_sha256": "c3b02e8b732f16170fe9350b5216706fc358152b1dd27dea814c3777d4f4c507",
+      "candidate_bytes": 141212,
+      "worktree_sha256": "c3b02e8b732f16170fe9350b5216706fc358152b1dd27dea814c3777d4f4c507",
+      "worktree_bytes": 141212,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "tests/test_windows_host_change.py",
-      "candidate_sha256": "0d1c6ee9ab8a61ee3835ca70d214812adf1c212187e680fd1f2f310354485abc",
-      "candidate_bytes": 68262,
-      "worktree_sha256": "0d1c6ee9ab8a61ee3835ca70d214812adf1c212187e680fd1f2f310354485abc",
-      "worktree_bytes": 68262,
+      "candidate_sha256": "adcfeee23b5a91e5ce5d87d22b466e15f970b9ca7ed357eb88702082fa9be336",
+      "candidate_bytes": 68441,
+      "worktree_sha256": "adcfeee23b5a91e5ce5d87d22b466e15f970b9ca7ed357eb88702082fa9be336",
+      "worktree_bytes": 68441,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -9703,20 +9703,20 @@
     },
     {
       "path": "tests/test_windows_model_publish.py",
-      "candidate_sha256": "95cd115513e29d923cc6ae1f989337814bd6c43844c05ca25a51c4bb75be8f16",
-      "candidate_bytes": 10444,
-      "worktree_sha256": "95cd115513e29d923cc6ae1f989337814bd6c43844c05ca25a51c4bb75be8f16",
-      "worktree_bytes": 10444,
+      "candidate_sha256": "963216272e1ba42439d1f42d2b1fa92601e8a1ded16b3899e01c9de602258bce",
+      "candidate_bytes": 11169,
+      "worktree_sha256": "963216272e1ba42439d1f42d2b1fa92601e8a1ded16b3899e01c9de602258bce",
+      "worktree_bytes": 11169,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "tests/test_windows_native_child_lifecycle.py",
-      "candidate_sha256": "78544e24a54b2ff876fb31eead4c7779dac02eee72ef68ca73397f3b676f7d80",
-      "candidate_bytes": 30326,
-      "worktree_sha256": "78544e24a54b2ff876fb31eead4c7779dac02eee72ef68ca73397f3b676f7d80",
-      "worktree_bytes": 30326,
+      "candidate_sha256": "c094f1e287a484af71f09d84a02cebeabaf32c26604bafba5ce5cce462ce77e3",
+      "candidate_bytes": 30710,
+      "worktree_sha256": "c094f1e287a484af71f09d84a02cebeabaf32c26604bafba5ce5cce462ce77e3",
+      "worktree_bytes": 30710,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -9793,10 +9793,10 @@
     },
     {
       "path": "tests/test_windows_ownership_repair.py",
-      "candidate_sha256": "c81e72c804fd428a3691df42081ab3e86d1829c2ce7de7182af9fc3f7037e15c",
-      "candidate_bytes": 11612,
-      "worktree_sha256": "c81e72c804fd428a3691df42081ab3e86d1829c2ce7de7182af9fc3f7037e15c",
-      "worktree_bytes": 11612,
+      "candidate_sha256": "f8f363b318aa1161b88e8a5fce389552381747c8118aedd28c5fcb34cc21fbc8",
+      "candidate_bytes": 12240,
+      "worktree_sha256": "f8f363b318aa1161b88e8a5fce389552381747c8118aedd28c5fcb34cc21fbc8",
+      "worktree_bytes": 12240,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10013,10 +10013,10 @@
     },
     {
       "path": "tests/test_windows_resource_owner.py",
-      "candidate_sha256": "19b6581f045a4b4de46c40edc4432515a6f9922c83f97cd7236c7a7ae182e10a",
-      "candidate_bytes": 10481,
-      "worktree_sha256": "19b6581f045a4b4de46c40edc4432515a6f9922c83f97cd7236c7a7ae182e10a",
-      "worktree_bytes": 10481,
+      "candidate_sha256": "0b8f8015193b95b797686404aeaec5ed09b24241bd6c4580bcf589936d998fc5",
+      "candidate_bytes": 10944,
+      "worktree_sha256": "0b8f8015193b95b797686404aeaec5ed09b24241bd6c4580bcf589936d998fc5",
+      "worktree_bytes": 10944,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10033,20 +10033,20 @@
     },
     {
       "path": "tests/test_windows_restore_native_cycle_binding.py",
-      "candidate_sha256": "d7945a0afe2026b855f55270eced3da002cae4b31a0d25f5ab796ec306865a1f",
-      "candidate_bytes": 7119,
-      "worktree_sha256": "d7945a0afe2026b855f55270eced3da002cae4b31a0d25f5ab796ec306865a1f",
-      "worktree_bytes": 7119,
+      "candidate_sha256": "afee4bc43c9e0bd81ede9c9e76d5fb647e81a335a69fec66a73c8b07a1191a5e",
+      "candidate_bytes": 7320,
+      "worktree_sha256": "afee4bc43c9e0bd81ede9c9e76d5fb647e81a335a69fec66a73c8b07a1191a5e",
+      "worktree_bytes": 7320,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "tests/test_windows_restore_native_cycle_r11.py",
-      "candidate_sha256": "0353a749e22e7b8616db5e1b347f038874a4646dbe9c72085000a9c1acd7e546",
-      "candidate_bytes": 2503,
-      "worktree_sha256": "0353a749e22e7b8616db5e1b347f038874a4646dbe9c72085000a9c1acd7e546",
-      "worktree_bytes": 2503,
+      "candidate_sha256": "0ccef5ec98568486485ebb2831f0da2856e133c61be53f59c9ae1f0af5e0a44a",
+      "candidate_bytes": 2740,
+      "worktree_sha256": "0ccef5ec98568486485ebb2831f0da2856e133c61be53f59c9ae1f0af5e0a44a",
+      "worktree_bytes": 2740,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10063,10 +10063,10 @@
     },
     {
       "path": "tests/test_windows_scm_cold_start_wiring.py",
-      "candidate_sha256": "316556ba2ce0b65a832c28d15aacec35694dda5f5073e74481d5978583cc2fcc",
-      "candidate_bytes": 21045,
-      "worktree_sha256": "316556ba2ce0b65a832c28d15aacec35694dda5f5073e74481d5978583cc2fcc",
-      "worktree_bytes": 21045,
+      "candidate_sha256": "8af6bf25c5ec4970ecef063b6f70c32842a94bc076dccd783f188ac40288069b",
+      "candidate_bytes": 22632,
+      "worktree_sha256": "8af6bf25c5ec4970ecef063b6f70c32842a94bc076dccd783f188ac40288069b",
+      "worktree_bytes": 22632,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10123,20 +10123,20 @@
     },
     {
       "path": "tests/test_windows_scm_publisher.py",
-      "candidate_sha256": "8b2ccd0321102df9e0f780dd848fed479a111a276015924688220bda0079049d",
-      "candidate_bytes": 43372,
-      "worktree_sha256": "8b2ccd0321102df9e0f780dd848fed479a111a276015924688220bda0079049d",
-      "worktree_bytes": 43372,
+      "candidate_sha256": "6a0f760c97cf73cf2d017d858512ceb73b5b432f7e3fde3b5cca68c0524871b1",
+      "candidate_bytes": 49661,
+      "worktree_sha256": "6a0f760c97cf73cf2d017d858512ceb73b5b432f7e3fde3b5cca68c0524871b1",
+      "worktree_bytes": 49661,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
     },
     {
       "path": "tests/test_windows_scm_publisher_native.py",
-      "candidate_sha256": "d5da352617cfcde4c868801e3a72cc2f5df1f066ad027e339a9ff9881038add1",
-      "candidate_bytes": 6126,
-      "worktree_sha256": "d5da352617cfcde4c868801e3a72cc2f5df1f066ad027e339a9ff9881038add1",
-      "worktree_bytes": 6126,
+      "candidate_sha256": "66a1eefec6947a981557060fb38adf23a497d9a0f21e36dcc2830a46443e682a",
+      "candidate_bytes": 7854,
+      "worktree_sha256": "66a1eefec6947a981557060fb38adf23a497d9a0f21e36dcc2830a46443e682a",
+      "worktree_bytes": 7854,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10233,10 +10233,10 @@
     },
     {
       "path": "tests/test_windows_suspended_ownership.py",
-      "candidate_sha256": "3908f011adf5277074b53bd4c9e304596502db90d92d142911959db4d986f49b",
-      "candidate_bytes": 22978,
-      "worktree_sha256": "3908f011adf5277074b53bd4c9e304596502db90d92d142911959db4d986f49b",
-      "worktree_bytes": 22978,
+      "candidate_sha256": "26a7764063a5783f4f17f6e8ce73cf846bb4301b8f7283cb5ba37dd46f393438",
+      "candidate_bytes": 24321,
+      "worktree_sha256": "26a7764063a5783f4f17f6e8ce73cf846bb4301b8f7283cb5ba37dd46f393438",
+      "worktree_bytes": 24321,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10303,10 +10303,10 @@
     },
     {
       "path": "tests/test_windows_t037_child_evidence.py",
-      "candidate_sha256": "14f6649fe64e31e046cf7cdb2c791578e70cec6de7433c4e32ba5263bd7c6a8f",
-      "candidate_bytes": 23697,
-      "worktree_sha256": "14f6649fe64e31e046cf7cdb2c791578e70cec6de7433c4e32ba5263bd7c6a8f",
-      "worktree_bytes": 23697,
+      "candidate_sha256": "dd20592db90b20932f760e0b7c97db8d073936b88fb85850e0cef2211cd9761e",
+      "candidate_bytes": 23789,
+      "worktree_sha256": "dd20592db90b20932f760e0b7c97db8d073936b88fb85850e0cef2211cd9761e",
+      "worktree_bytes": 23789,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10483,10 +10483,10 @@
     },
     {
       "path": "tests/test_windows_w15_bootstrap_sequence.py",
-      "candidate_sha256": "a5599dbdb08fd36b25a2499c2bf9b24640698441f38d4642ad11ed60397ee08f",
-      "candidate_bytes": 32450,
-      "worktree_sha256": "a5599dbdb08fd36b25a2499c2bf9b24640698441f38d4642ad11ed60397ee08f",
-      "worktree_bytes": 32450,
+      "candidate_sha256": "30e16daff6c41f17f72414a5886fc9190085d38a233a92742bc44a4fa8c1ee50",
+      "candidate_bytes": 32998,
+      "worktree_sha256": "30e16daff6c41f17f72414a5886fc9190085d38a233a92742bc44a4fa8c1ee50",
+      "worktree_bytes": 32998,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10513,10 +10513,10 @@
     },
     {
       "path": "tests/test_windows_w15_loopback.py",
-      "candidate_sha256": "9d927656a4a1d7af15562cb28849605caf8abfe8dede14f45b97fba34a7eddaa",
-      "candidate_bytes": 48418,
-      "worktree_sha256": "9d927656a4a1d7af15562cb28849605caf8abfe8dede14f45b97fba34a7eddaa",
-      "worktree_bytes": 48418,
+      "candidate_sha256": "c81ed695b10f1ac82b44729533a187e81104c1ed532a71fdf628200a6745c970",
+      "candidate_bytes": 54097,
+      "worktree_sha256": "c81ed695b10f1ac82b44729533a187e81104c1ed532a71fdf628200a6745c970",
+      "worktree_bytes": 54097,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -11685,30 +11685,8 @@
       "tests/w26_r9_source_fixture.py",
       "tests/windows_netsh_query_fake_sdk.py"
     ],
-    "candidate_commit_changed_paths": [
-      "comsol_mcp/_desktop_selector_profile.py",
-      "comsol_mcp/_desktop_uia.py",
-      "comsol_mcp/_g3_mesh_convergence_executor.py",
-      "comsol_mcp/_g3_metrics.py",
-      "comsol_mcp/_g3_model_domains.py",
-      "comsol_mcp/_g3_results.py",
-      "comsol_mcp/_windows_host_bootstrap.py",
-      "comsol_mcp/_windows_t037.py",
-      "comsol_mcp/_windows_t037_targets.py",
-      "comsol_mcp/_windows_worker_bootstrap.py",
-      "tests/test_desktop_native_adapters_w25.py",
-      "tests/test_desktop_uia_wpf_selectors.py",
-      "tests/test_fix13a_stationary.py",
-      "tests/test_g3_mesh_convergence_executor.py",
-      "tests/test_g3_metrics.py",
-      "tests/test_g3_model_domains.py",
-      "tests/test_g3_results.py",
-      "tests/test_t044_r10_stationary_count_only.py",
-      "tests/test_windows_host_bootstrap.py",
-      "tests/test_windows_t037.py",
-      "tests/test_windows_t037_targets.py"
-    ],
-    "candidate_commit_changed_path_count": 21,
+    "candidate_commit_changed_paths": [],
+    "candidate_commit_changed_path_count": 0,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1001,
@@ -11742,8 +11720,8 @@
         "symbol": "ControlDaemon._authorize_project_execution",
         "historical_line": 12010,
         "historical_end_line": null,
-        "current_line": 13770,
-        "current_end_line": 13851,
+        "current_line": 13981,
+        "current_end_line": 14062,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -11754,8 +11732,8 @@
         "symbol": "ControlDaemon._authorize_project_execution",
         "historical_line": 12032,
         "historical_end_line": null,
-        "current_line": 13770,
-        "current_end_line": 13851,
+        "current_line": 13981,
+        "current_end_line": 14062,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.probe"
@@ -11766,8 +11744,8 @@
         "symbol": "ControlDaemon._cached_registry_control",
         "historical_line": 1263,
         "historical_end_line": null,
-        "current_line": 1838,
-        "current_end_line": 1928,
+        "current_line": 2049,
+        "current_end_line": 2139,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -11778,8 +11756,8 @@
         "symbol": "ControlDaemon._cached_registry_control",
         "historical_line": 1267,
         "historical_end_line": null,
-        "current_line": 1838,
-        "current_end_line": 1928,
+        "current_line": 2049,
+        "current_end_line": 2139,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11791,8 +11769,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4802,
         "historical_end_line": null,
-        "current_line": 5674,
-        "current_end_line": 5718,
+        "current_line": 5885,
+        "current_end_line": 5929,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11803,8 +11781,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4803,
         "historical_end_line": null,
-        "current_line": 5674,
-        "current_end_line": 5718,
+        "current_line": 5885,
+        "current_end_line": 5929,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11815,8 +11793,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4805,
         "historical_end_line": null,
-        "current_line": 5674,
-        "current_end_line": 5718,
+        "current_line": 5885,
+        "current_end_line": 5929,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11827,8 +11805,8 @@
         "symbol": "ControlDaemon._desktop_engine_queue",
         "historical_line": 4819,
         "historical_end_line": null,
-        "current_line": 5674,
-        "current_end_line": 5718,
+        "current_line": 5885,
+        "current_end_line": 5929,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11839,8 +11817,8 @@
         "symbol": "ControlDaemon._desktop_owned_ref_guard",
         "historical_line": 4543,
         "historical_end_line": null,
-        "current_line": 5416,
-        "current_end_line": 5432,
+        "current_line": 5627,
+        "current_end_line": 5643,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt"
@@ -11851,8 +11829,8 @@
         "symbol": "ControlDaemon._desktop_parent_claim",
         "historical_line": 4405,
         "historical_end_line": null,
-        "current_line": 5277,
-        "current_end_line": 5298,
+        "current_line": 5488,
+        "current_end_line": 5509,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11863,8 +11841,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4845,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11875,8 +11853,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4846,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11887,8 +11865,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4849,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11899,8 +11877,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4873,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11911,8 +11889,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4879,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -11923,8 +11901,8 @@
         "symbol": "ControlDaemon._desktop_queued_read",
         "historical_line": 4889,
         "historical_end_line": null,
-        "current_line": 5732,
-        "current_end_line": 5907,
+        "current_line": 5943,
+        "current_end_line": 6118,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -11935,8 +11913,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1041,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11948,8 +11926,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1053,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -11960,8 +11938,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1054,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.inspect"
@@ -11972,8 +11950,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1071,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.adopt",
@@ -11985,8 +11963,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 1072,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.execute_java"
@@ -11997,8 +11975,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 803,
         "historical_end_line": 1184,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "solver.log_read"
@@ -12009,8 +11987,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 847,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12021,8 +11999,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 866,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.compare",
@@ -12038,8 +12016,8 @@
         "symbol": "ControlDaemon._dispatch_admitted",
         "historical_line": 878,
         "historical_end_line": null,
-        "current_line": 1419,
-        "current_end_line": 1836,
+        "current_line": 1630,
+        "current_end_line": 2047,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "api.invoke"
@@ -12050,8 +12028,8 @@
         "symbol": "ControlDaemon._dispatch_artifact_control_read",
         "historical_line": 1278,
         "historical_end_line": 1284,
-        "current_line": 1930,
-        "current_end_line": 1936,
+        "current_line": 2141,
+        "current_end_line": 2147,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.list",
@@ -12065,8 +12043,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_control_impl",
         "historical_line": 11586,
         "historical_end_line": 11678,
-        "current_line": 13288,
-        "current_end_line": 13405,
+        "current_line": 13499,
+        "current_end_line": 13616,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.list",
@@ -12085,8 +12063,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12074,
         "historical_end_line": null,
-        "current_line": 13942,
-        "current_end_line": 14126,
+        "current_line": 14153,
+        "current_end_line": 14337,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12097,8 +12075,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12078,
         "historical_end_line": null,
-        "current_line": 13942,
-        "current_end_line": 14126,
+        "current_line": 14153,
+        "current_end_line": 14337,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12109,8 +12087,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12082,
         "historical_end_line": null,
-        "current_line": 13942,
-        "current_end_line": 14126,
+        "current_line": 14153,
+        "current_end_line": 14337,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12121,8 +12099,8 @@
         "symbol": "ControlDaemon._dispatch_catalog_job_resume_impl",
         "historical_line": 12090,
         "historical_end_line": null,
-        "current_line": 13942,
-        "current_end_line": 14126,
+        "current_line": 14153,
+        "current_end_line": 14337,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "job.resume"
@@ -12133,8 +12111,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4322,
         "historical_end_line": 4369,
-        "current_line": 4995,
-        "current_end_line": 5044,
+        "current_line": 5206,
+        "current_end_line": 5255,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.status",
@@ -12152,8 +12130,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4351,
         "historical_end_line": null,
-        "current_line": 4995,
-        "current_end_line": 5044,
+        "current_line": 5206,
+        "current_end_line": 5255,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12164,8 +12142,8 @@
         "symbol": "ControlDaemon._dispatch_desktop_control",
         "historical_line": 4362,
         "historical_end_line": null,
-        "current_line": 4995,
-        "current_end_line": 5044,
+        "current_line": 5206,
+        "current_end_line": 5255,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12176,8 +12154,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_durable_read",
         "historical_line": 3897,
         "historical_end_line": 4320,
-        "current_line": 4570,
-        "current_end_line": 4993,
+        "current_line": 4781,
+        "current_end_line": 5204,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.inspect",
@@ -12189,8 +12167,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_stage_define",
         "historical_line": 2435,
         "historical_end_line": 2671,
-        "current_line": 3087,
-        "current_end_line": 3329,
+        "current_line": 3298,
+        "current_end_line": 3540,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.stage_define"
@@ -12201,8 +12179,8 @@
         "symbol": "ControlDaemon._dispatch_experiment_stage_run",
         "historical_line": 2673,
         "historical_end_line": 3064,
-        "current_line": 3331,
-        "current_end_line": 3739,
+        "current_line": 3542,
+        "current_end_line": 3950,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "experiment.stage_run"
@@ -12213,8 +12191,8 @@
         "symbol": "ControlDaemon._dispatch_project_control",
         "historical_line": 11680,
         "historical_end_line": 11772,
-        "current_line": 13407,
-        "current_end_line": 13499,
+        "current_line": 13618,
+        "current_end_line": 13710,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "project.create",
@@ -12230,8 +12208,8 @@
         "symbol": "ControlDaemon._dispatch_session_control",
         "historical_line": 11283,
         "historical_end_line": 11376,
-        "current_line": 12927,
-        "current_end_line": 13020,
+        "current_line": 13138,
+        "current_end_line": 13231,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "session.list",
@@ -12250,8 +12228,8 @@
         "symbol": "ControlDaemon._dispatch_session_control",
         "historical_line": 11333,
         "historical_end_line": null,
-        "current_line": 12927,
-        "current_end_line": 13020,
+        "current_line": 13138,
+        "current_end_line": 13231,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "registry.list"
@@ -12262,8 +12240,8 @@
         "symbol": "ControlDaemon._publish_desktop_capture",
         "historical_line": 5040,
         "historical_end_line": null,
-        "current_line": 6158,
-        "current_end_line": 6264,
+        "current_line": 6369,
+        "current_end_line": 6475,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.capture"
@@ -12274,8 +12252,8 @@
         "symbol": "ControlDaemon._publish_desktop_capture",
         "historical_line": 5041,
         "historical_end_line": null,
-        "current_line": 6158,
-        "current_end_line": 6264,
+        "current_line": 6369,
+        "current_end_line": 6475,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.capture"
@@ -12286,8 +12264,8 @@
         "symbol": "ControlDaemon._publish_desktop_save_copy",
         "historical_line": 5128,
         "historical_end_line": null,
-        "current_line": 6275,
-        "current_end_line": 6344,
+        "current_line": 6486,
+        "current_end_line": 6555,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -12298,8 +12276,8 @@
         "symbol": "ControlDaemon._resolve_desktop_artifact",
         "historical_line": 5004,
         "historical_end_line": null,
-        "current_line": 6082,
-        "current_end_line": 6156,
+        "current_line": 6293,
+        "current_end_line": 6367,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.shell_execute"
@@ -12310,8 +12288,8 @@
         "symbol": "ControlDaemon.dispatch",
         "historical_line": 568,
         "historical_end_line": 587,
-        "current_line": 1006,
-        "current_end_line": 1025,
+        "current_line": 1217,
+        "current_end_line": 1236,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "project.create",

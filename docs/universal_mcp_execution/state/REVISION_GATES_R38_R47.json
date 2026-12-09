@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "496c9cfcfff112ecb91be38691db726d14faf8eb",
-  "candidate_tree": "d8824987821b58d8a1d3b9d30e96b6ca0e7651bb",
+  "candidate_commit": "d2bb0837c3f61981af5b27167a23849f46b7d0fb",
+  "candidate_tree": "202e185d5781267c57a7f5d03d3c657079c17ec7",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1825,57 +1825,57 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_propagates_unknown_from_error_path_health",
-          "def_line": 525,
-          "end_line": 549,
+          "def_line": 559,
+          "end_line": 583,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_fix9a_prepublication_failure_does_not_freeze_session",
-          "def_line": 1785,
-          "end_line": 1816,
+          "def_line": 1819,
+          "end_line": 1850,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_fix8_unknown_exception_preserves_model_evidence_for_recovery",
-          "def_line": 2915,
-          "end_line": 2949,
+          "def_line": 2949,
+          "end_line": 2983,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_read_exception_preserves_bound_evidence_without_inventing_revision_or_replay",
-          "def_line": 2953,
-          "end_line": 2998,
+          "def_line": 2987,
+          "end_line": 3032,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_disconnect_preflight_identity_mismatch_fences_context_and_records_unknown",
-          "def_line": 5373,
-          "end_line": 5401,
+          "def_line": 5407,
+          "end_line": 5435,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_disconnected_health_conflict_is_unknown_without_worker_birth",
-          "def_line": 5404,
-          "end_line": 5442,
+          "def_line": 5438,
+          "end_line": 5476,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_keeps_unknown_health_before_attach",
-          "def_line": 5445,
-          "end_line": 5479,
+          "def_line": 5479,
+          "end_line": 5513,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_reconnect_credentials_failure_happens_before_any_worker_rpc",
-          "def_line": 5891,
-          "end_line": 5933,
+          "def_line": 5925,
+          "end_line": 5967,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 350,
+      "test_binding_total": 352,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -1967,12 +1967,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 611,
+              "line": 822,
               "excerpt": "carries the sealed in-process carrier that ``ExecutionService.execute_legacy``"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5831,
+              "line": 6042,
               "excerpt": "reply = service.execute_legacy("
             },
             {
@@ -3393,22 +3393,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1132,
+              "line": 1343,
               "excerpt": "\"SCM_BOOTSTRAP_SEQUENCE_STOPPED\","
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6571,
+              "line": 6782,
               "excerpt": "or lifecycle.get(\"state\") in {\"STOPPED\", \"LOST\"}):"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6650,
+              "line": 6861,
               "excerpt": "and lifecycle.get(\"state\") not in {\"STOPPED\", \"LOST\"})"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 7014,
+              "line": 7225,
               "excerpt": "project_id=project_id, session_id=session_id, state=\"STOPPED\","
             }
           ]
@@ -3426,29 +3426,29 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_resolves_abandoned_unknown_stop_from_current_host_quiescence",
-          "def_line": 4627,
-          "end_line": 4682,
+          "def_line": 4661,
+          "end_line": 4716,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_retains_unknown_connect_after_restart_with_exact_host_quiescence",
-          "def_line": 4859,
-          "end_line": 4915,
+          "def_line": 4893,
+          "end_line": 4949,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_abandons_only_exact_interrupted_start_after_complete_host_observation",
-          "def_line": 5088,
-          "end_line": 5139,
+          "def_line": 5122,
+          "end_line": 5173,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_verified_interrupted_start_resolution_survives_restart_and_reopens_admission",
-          "def_line": 5142,
-          "end_line": 5235,
+          "def_line": 5176,
+          "end_line": 5269,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3585,7 +3585,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 39,
+      "test_binding_total": 40,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3676,7 +3676,7 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5861,
+              "line": 6072,
               "excerpt": "and reply_data.get(\"execution_state_unknown\") is not True"
             }
           ]
@@ -3771,85 +3771,85 @@
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_propagates_unknown_from_error_path_health",
-          "def_line": 525,
-          "end_line": 549,
+          "def_line": 559,
+          "end_line": 583,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_connect_does_not_publish_unknown_health_as_connected",
-          "def_line": 552,
-          "end_line": 577,
+          "def_line": 586,
+          "end_line": 611,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_attach_rejects_unknown_connect_identity",
-          "def_line": 581,
-          "end_line": 609,
+          "def_line": 615,
+          "end_line": 643,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_saved_unknown_connect_reply_is_not_terminal_recovery_evidence",
-          "def_line": 613,
-          "end_line": 626,
+          "def_line": 647,
+          "end_line": 660,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_saved_ordinary_result_is_not_mistaken_for_worker_uncertainty",
-          "def_line": 629,
-          "end_line": 640,
+          "def_line": 663,
+          "end_line": 674,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_queries_original_after_saved_unknown_connect_success",
-          "def_line": 643,
-          "end_line": 665,
+          "def_line": 677,
+          "end_line": 699,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_keeps_unknown_when_another_request_is_active",
-          "def_line": 668,
-          "end_line": 690,
+          "def_line": 702,
+          "end_line": 724,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_reconcile_and_session_recovery_observe_original_worker_status",
-          "def_line": 694,
-          "end_line": 752,
+          "def_line": 728,
+          "end_line": 786,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_public_reconcile_retains_invalid_historical_evidence",
-          "def_line": 757,
-          "end_line": 794,
+          "def_line": 791,
+          "end_line": 828,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_public_reconcile_projects_ordinary_result_without_reading_it_as_protocol_unknown",
-          "def_line": 815,
-          "end_line": 835,
+          "def_line": 849,
+          "end_line": 869,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_recover_refuses_inexact_or_nonquiescent_connect_abandonment",
-          "def_line": 4941,
-          "end_line": 5049,
+          "def_line": 4975,
+          "end_line": 5083,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_daemon_sessions.py",
           "test": "test_session_disconnect_preflight_identity_mismatch_fences_context_and_records_unknown",
-          "def_line": 5373,
-          "end_line": 5401,
+          "def_line": 5407,
+          "end_line": 5435,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -4919,22 +4919,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 65,
+              "line": 123,
               "excerpt": "from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5312,
+              "line": 5523,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5348,
+              "line": 5559,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5355,
+              "line": 5566,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -5111,22 +5111,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 65,
+              "line": 123,
               "excerpt": "from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5312,
+              "line": 5523,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5348,
+              "line": 5559,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 5355,
+              "line": 5566,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
