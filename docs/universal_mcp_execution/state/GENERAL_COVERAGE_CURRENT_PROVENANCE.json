@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "14eaf39ba61fc544827e23af0f09a3d675469489",
-    "tree": "865fe888d8264343e7b2b3962e960aea966004ca",
+    "commit": "33a4c74e6040c24157e19de13ffbc554aecc0e0c",
+    "tree": "92b233b2531abd3c5f6552a63b012e9a7c426d5a",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -2633,7 +2633,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "3889e4202ce5b8c9c20528152b1514b7cd969af6f76ced6f39804472d25ed6a9",
+      "candidate_sha256": "4a32b1372c82a9aab85c9ae7b8bc292062adac8184fb584c72897e636b64def1",
       "candidate_bytes": 1729343,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -3153,10 +3153,10 @@
     },
     {
       "path": "tests/test_artifact_verify.py",
-      "candidate_sha256": "e633be9d6d8e92526ce66d84f63eee7697d867aa3b38167d7cdffb2f547e2276",
-      "candidate_bytes": 28367,
-      "worktree_sha256": "e633be9d6d8e92526ce66d84f63eee7697d867aa3b38167d7cdffb2f547e2276",
-      "worktree_bytes": 28367,
+      "candidate_sha256": "a22a0ff9bbee98dd4b818076e28bf16beaa948aa1558cd2c981cf9d8fa4d891e",
+      "candidate_bytes": 28570,
+      "worktree_sha256": "a22a0ff9bbee98dd4b818076e28bf16beaa948aa1558cd2c981cf9d8fa4d891e",
+      "worktree_bytes": 28570,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -11686,10 +11686,9 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "tests/test_java_worker.py",
-      "tests/test_java_worker_w15_ipc.py"
+      "tests/test_artifact_verify.py"
     ],
-    "candidate_commit_changed_path_count": 2,
+    "candidate_commit_changed_path_count": 1,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1001,
