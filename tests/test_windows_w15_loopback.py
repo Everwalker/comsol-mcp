@@ -340,6 +340,84 @@ def test_write_failure_keeps_unknown_and_compensates_when_effect_took(tmp_path, 
     assert host.state == BASELINE
 
 
+def test_native_set_hresult_canonicalizes_into_the_durable_unknown_result(tmp_path, monkeypatch):
+    env = environment(tmp_path, monkeypatch)
+    _, _, _, _, host, store, _, _, _, _, _ = env
+
+    def native_failure(entries):
+        # Mirrors the real native failure: the field carries the uint32 while
+        # its message contains descriptive text that must not be persisted.
+        raise loopback.LoopbackApiError(
+            "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE",
+            "NetworkIsolationSetAppContainerConfig failed with DWORD status 0x8007042A",
+            hresult=0x8007042A)
+
+    host._loopback_set = native_failure
+    first = dispatch(env)
+    assert "error" in first and isinstance(first["error"], loopback.LoopbackApiError)
+    assert store.db.execute("SELECT status FROM jobs").fetchone()[0] == "UNKNOWN"
+    raw = store.db.execute(
+        "SELECT result FROM operations WHERE operation='host.change.apply'").fetchone()[0]
+    recorded = json.loads(raw)
+    assert recorded["cause_code"] == "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE"
+    assert recorded["hresult"] == "0x8007042A"
+    assert recorded["execution_state"] == "UNKNOWN" and recorded["safe_retry"] is False
+    assert recorded["host_change_state"] == "RECOVERY_REQUIRED"
+    assert recorded["loopback_write_attempted"] is True
+    assert recorded["loopback_compensation_state"] == "NO_EFFECT_CONFIRMED"
+    # The durable record carries only the canonical integer, never the
+    # exception message or any other cause text.
+    assert "DWORD" not in raw and "failed with" not in raw
+    assert host.state == BASELINE and host.set_calls == []
+
+
+class _UnknownResultExecutor:
+    software_only = True
+
+
+@pytest.mark.parametrize("hresult,canonical", [
+    (0x8007042A, "0x8007042A"),
+    (-2147023830, "0x8007042A"),
+    (0x80070005, "0x80070005"),
+    (-2147024891, "0x80070005"),
+    (5, "0x00000005"),  # Firewallapi ERROR_ACCESS_DENIED observed in Session 0.
+    (0, "0x00000000"),
+    (-2**31, "0x80000000"),
+    (2**32 - 1, "0xFFFFFFFF"),
+])
+def test_unknown_result_canonicalizes_signed_and_unsigned_hresult(hresult, canonical):
+    cause = loopback.LoopbackApiError("HOST_CHANGE_LOOPBACK_NATIVE_FAILURE",
+                                      "NetworkIsolationSetAppContainerConfig failed",
+                                      hresult=hresult)
+    result = loopback._unknown_result(_UnknownResultExecutor(), "APPLY", cause=cause,
+                                      compensation="NO_EFFECT_CONFIRMED")
+    assert result["hresult"] == canonical
+    assert result["cause_code"] == "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE"
+    # Only the masked integer is emitted; no cause message text can leak.
+    assert "failed" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("hresult", [None, True, 1.0, "0x8007042A", 2**32, -2**31 - 1])
+def test_unknown_result_omits_absent_or_malformed_hresult(hresult):
+    cause = loopback.LoopbackApiError("HOST_CHANGE_LOOPBACK_NATIVE_FAILURE",
+                                      "failed", hresult=hresult)
+    result = loopback._unknown_result(_UnknownResultExecutor(), "APPLY", cause=cause,
+                                      compensation=None)
+    assert "hresult" not in result
+    assert result["cause_code"] == "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE"
+    assert result["execution_state"] == "UNKNOWN" and result["safe_retry"] is False
+
+
+def test_unknown_result_ignores_hresult_carried_by_a_non_loopback_cause():
+    cause = ExecutionContractError("HOST_CHANGE_LOOPBACK_READBACK_MISMATCH", "readback differs")
+    cause.hresult = 0x8007042A
+    result = loopback._unknown_result(_UnknownResultExecutor(), "RESTORE", cause=cause,
+                                      compensation=None)
+    assert "hresult" not in result
+    assert result["cause_code"] == "HOST_CHANGE_LOOPBACK_READBACK_MISMATCH"
+    assert result["operation"] == "host.change.restore"
+
+
 def test_restore_refuses_external_drift_without_effects(tmp_path, monkeypatch):
     env = environment(tmp_path, monkeypatch)
     profile, plan, _, _, host, store, _, _, _, daemon, wrapper = env
@@ -875,6 +953,8 @@ def test_firewallapi_argument_order_sid_fidelity_and_opaque_retention(monkeypatc
     api._bind()
     assert api.get_config.argtypes == (C.POINTER(loopback.DWORD), C.POINTER(C.POINTER(loopback._SidAttributes)))
     assert api.set_config.argtypes == (loopback.DWORD, C.POINTER(loopback._SidAttributes))
+    assert api.get_config.restype is loopback.DWORD
+    assert api.set_config.restype is loopback.DWORD
     assert api.read() == [dict(ADMIN), dict(SYSTEM)]
     assert len(api.keepalive) == 1
     target = loopback.target_entry(_profile().windows_isolation)
@@ -883,6 +963,23 @@ def test_firewallapi_argument_order_sid_fidelity_and_opaque_retention(monkeypatc
     assert api.read() == [dict(ADMIN), dict(SYSTEM), target]
     assert api.keepalive[0][1] is not None
     assert not any(item == "CoTaskMemFree" for _, item in accessed)
+
+
+@pytest.mark.parametrize("status", [5, 0x80070005, 0xFFFFFFFF])
+def test_firewallapi_dword_failure_preserves_exact_status(status):
+    api = loopback.FirewallapiLoopbackApi.__new__(loopback.FirewallapiLoopbackApi)
+    with pytest.raises(loopback.LoopbackApiError) as caught:
+        api._hresult(status, "NetworkIsolationSetAppContainerConfig")
+    assert caught.value.code == "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE"
+    assert caught.value.hresult == status
+
+
+@pytest.mark.parametrize("status", [True, -1, 2**32, "5"])
+def test_firewallapi_rejects_invalid_dword_status(status):
+    api = loopback.FirewallapiLoopbackApi.__new__(loopback.FirewallapiLoopbackApi)
+    with pytest.raises(loopback.LoopbackApiError) as caught:
+        api._hresult(status, "NetworkIsolationSetAppContainerConfig")
+    assert caught.value.code == "HOST_CHANGE_LOOPBACK_NATIVE_RETURN"
 
 
 def test_sid_codec_matches_the_memory_layout():

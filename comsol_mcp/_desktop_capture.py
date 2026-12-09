@@ -1,9 +1,14 @@
 """Bounded, Windows-only capture of one verified HWND.
 
-This is a low-level pixel source, not a Desktop action adapter.  In particular,
-it does not establish which COMSOL model a window displays and is not wired to
-``desktop.capture``.  The native PrintWindow call runs in a short-lived helper
-process because Microsoft documents that it can block synchronously.
+This is the low-level pixel source used by the Windows Desktop adapter; it
+does not establish which COMSOL model a window displays.  The native
+PrintWindow call runs in a short-lived helper process because Microsoft
+documents that it can block synchronously.
+
+On a non-switched private desktop, hardware-accelerated COMSOL WPF content can
+be blank even when capture succeeds.  Launching COMSOL with
+``-disablehwacceleration`` produced rendered content on the tested host; the
+captured image still needs a content check.
 """
 from __future__ import annotations
 

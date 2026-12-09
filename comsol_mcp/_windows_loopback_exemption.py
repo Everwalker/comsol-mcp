@@ -33,10 +33,10 @@ ADD_TARGET apply/restore semantics are unchanged, and an apply journal written
 before this mode exists validates as ADD_TARGET.
 
 ABI: Microsoft netfw.h
-  HRESULT NetworkIsolationGetAppContainerConfig(DWORD* sidCount,
-                                                SID_AND_ATTRIBUTES** sids);
-  HRESULT NetworkIsolationSetAppContainerConfig(DWORD sidCount,
-                                                const SID_AND_ATTRIBUTES* sids);
+  DWORD NetworkIsolationGetAppContainerConfig(DWORD* sidCount,
+                                              SID_AND_ATTRIBUTES** sids);
+  DWORD NetworkIsolationSetAppContainerConfig(DWORD sidCount,
+                                              SID_AND_ATTRIBUTES* sids);
 Win64 natural alignment; PSID is a raw pointer and Attributes is a DWORD.
 """
 from __future__ import annotations
@@ -199,9 +199,9 @@ class FirewallapiLoopbackApi:
         self.get_config = self.firewall.NetworkIsolationGetAppContainerConfig
         self.set_config = self.firewall.NetworkIsolationSetAppContainerConfig
         self.get_config.argtypes = (C.POINTER(DWORD), C.POINTER(C.POINTER(_SidAttributes)))
-        self.get_config.restype = C.c_int32
+        self.get_config.restype = DWORD
         self.set_config.argtypes = (DWORD, C.POINTER(_SidAttributes))
-        self.set_config.restype = C.c_int32
+        self.set_config.restype = DWORD
         self.is_valid_sid = self.advapi.IsValidSid
         self.is_valid_sid.argtypes = (C.c_void_p,)
         self.is_valid_sid.restype = C.c_int
@@ -212,12 +212,12 @@ class FirewallapiLoopbackApi:
 
     def _hresult(self, raw: Any, function: str) -> int:
         value = getattr(raw, "value", raw)
-        if type(value) is not int or not -2**31 <= value < 2**31:
+        if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
             raise LoopbackApiError("HOST_CHANGE_LOOPBACK_NATIVE_RETURN",
-                                   f"{function} did not return a strict HRESULT")
+                                   f"{function} did not return a strict DWORD status")
         if value != 0:
             raise LoopbackApiError("HOST_CHANGE_LOOPBACK_NATIVE_FAILURE",
-                                   f"{function} failed with HRESULT 0x{value & 0xFFFFFFFF:08X}",
+                                   f"{function} failed with DWORD status 0x{value:08X}",
                                    hresult=value & 0xFFFFFFFF)
         return 0
 
@@ -511,6 +511,18 @@ def _unknown_result(executor: Any, phase: str, *, cause: BaseException,
                                           else "WINDOWS_NATIVE_READBACK_ONLY")}
     if compensation is not None:
         result["loopback_compensation_state"] = compensation
+    if isinstance(cause, LoopbackApiError) and cause.hresult is not None:
+        # Canonical bounded diagnostic: the native 32-bit return code, kept in
+        # the existing hresult field, as a fixed 8-digit uppercase hex literal.
+        # Firewallapi returns DWORD Windows error values. Signed int32 and
+        # unsigned uint32 representations of the same value canonicalize
+        # identically; non-int or out-of-int32/uint32-range values are
+        # malformed and omitted. Only the masked integer is emitted, never the
+        # exception message or any other cause text, so no credential-bearing
+        # string can enter the durable result.
+        raw = cause.hresult
+        if type(raw) is int and -2**31 <= raw < 2**32:
+            result["hresult"] = f"0x{raw & 0xFFFFFFFF:08X}"
     return result
 
 
