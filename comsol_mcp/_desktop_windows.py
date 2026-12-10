@@ -17,6 +17,7 @@ import ntpath
 import os
 from pathlib import Path
 import platform
+import posixpath
 import sys
 import threading
 from typing import Any
@@ -52,17 +53,25 @@ _FULL_IMAGE_NAME_LIMIT_CHARS = 32767
 #: COMSOL 6.3.0.290 and 6.4.0.293 private-desktop hosts.
 COMSOL_WPF_HWACCELERATION_DISABLE_FLAG = "-disablehwacceleration"
 
-#: Windows images that render the COMSOL desktop UI.  On the observed 6.3/6.4
-#: hosts the comsol.exe launcher starts comsolmphclient.exe as the desktop UI
-#: child, so both image names belong to the private-desktop WPF launch tree.
+#: Windows images that render the COMSOL desktop UI.  On the observed 6.3
+#: host comsol.exe starts comsolmphclient.exe; on 6.4 it starts ComsolUI.exe.
+#: All three image names belong to the private-desktop WPF launch tree.
 #: The w26 field evidence launched comsol.exe directly with the option below;
-#: launching comsolmphclient.exe directly with that option has not been
+#: launching either UI child directly with that option has not been
 #: field-verified, and this set only classifies which image names the
 #: desktop-side argv enforcement governs.  Headless or batch images such as
 #: comsolmphserver.exe and comsolbatch.exe render no WPF window, their argv is
 #: pinned by the trusted startup profile digests elsewhere, and this
 #: desktop-side enforcement must not rewrite them.
-WPF_DESKTOP_COMSOL_IMAGE_NAMES = frozenset({"comsol.exe", "comsolmphclient.exe"})
+WPF_DESKTOP_COMSOL_IMAGE_NAMES = frozenset({"comsol.exe", "comsolmphclient.exe", "comsolui.exe"})
+
+
+def wpf_desktop_tree_allowed_images(launcher_image_path: str) -> tuple[str, ...]:
+    """Return the launcher and observed UI children in its own directory."""
+    path = ntpath if "\\" in launcher_image_path or "/" not in launcher_image_path else posixpath
+    directory = path.dirname(launcher_image_path)
+    return (launcher_image_path, path.join(directory, "comsolmphclient.exe"),
+            path.join(directory, "ComsolUI.exe"))
 
 
 def enforce_comsol_wpf_launch_command(command: Sequence[str]) -> list[str]:
@@ -358,7 +367,7 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
                 image, sid = source.get("image_path"), source.get("owner_sid")
                 if not desktop or not job or not image or not sid or owner._launch_unix is None:
                     return []
-                allowed = (str(image), ntpath.join(ntpath.dirname(str(image)), "comsolmphclient.exe"))
+                allowed = wpf_desktop_tree_allowed_images(str(image))
                 allowed_keys = {_normalize_path(value) for value in allowed}
                 members = {int(pid) for pid in owner.gateway.job_member_pids(job)}
                 if not members or len(members) > 512 or any(pid <= 0 for pid in members):

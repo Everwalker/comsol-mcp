@@ -83,6 +83,7 @@ from ._desktop_windows import (
     COMSOL_WPF_HWACCELERATION_DISABLE_FLAG,
     WPF_DESKTOP_COMSOL_IMAGE_NAMES,
     enforce_comsol_wpf_launch_command,
+    wpf_desktop_tree_allowed_images,
 )
 from ._desktop_windows_workspace import WindowsGuiImageAncestorPins
 
@@ -92,8 +93,8 @@ from ._desktop_windows_workspace import WindowsGuiImageAncestorPins
 GUI_LAUNCH_PROFILE_ENV = "COMSOL_MCP_WINDOWS_GUI_LAUNCH_PROFILE"
 
 #: Only the field-verified launcher image may be started by the product.  The
-#: comsolmphclient.exe UI image belongs to the same WPF tree but is reached as
-#: a Job-inherited child, never as a directly launched image.
+#: comsolmphclient.exe (6.3) and ComsolUI.exe (6.4) UI images belong to the
+#: same WPF tree as Job-inherited children, never directly launched here.
 WINDOWS_GUI_LAUNCHER_IMAGE = "comsol.exe"
 
 _PROFILE_SCHEMA = "comsol-mcp.windows-gui-launch-profile/v1"
@@ -1490,6 +1491,18 @@ class WindowsGuiNativeGateway:
                 except Exception:
                     row.update(proven=False, reason="process_close_unknown")
 
+    @staticmethod
+    def _enum_desktop_windows(user32, desktop_handle, visit, callback_errors, callback_message):
+        import ctypes
+
+        ctypes.set_last_error(0)
+        enumerated = user32.EnumDesktopWindows(int(desktop_handle), visit, 0)
+        err = ctypes.get_last_error()
+        if callback_errors:
+            raise OSError(callback_message) from callback_errors[0]
+        if not enumerated and err != 0:
+            raise OSError("EnumDesktopWindows failed: " + str(err))
+
     def post_close_windows(self, desktop_handle, pids) -> int:
         """Post WM_CLOSE to every window of these pids on this private desktop only."""
         import ctypes
@@ -1523,12 +1536,8 @@ class WindowsGuiNativeGateway:
                 callback_errors.append(exc)
                 return False
 
-        ctypes.set_last_error(0)
-        enumerated = user32.EnumDesktopWindows(int(desktop_handle), visit, 0)
-        if callback_errors:
-            raise OSError("private desktop close callback failed") from callback_errors[0]
-        if not enumerated:
-            raise OSError("EnumDesktopWindows failed: " + str(ctypes.get_last_error()))
+        self._enum_desktop_windows(user32, desktop_handle, visit, callback_errors,
+                                   "private desktop close callback failed")
         return posted
 
     def enumerate_desktop_windows(self, desktop_handle, pids) -> list[dict[str, Any]]:
@@ -1559,12 +1568,8 @@ class WindowsGuiNativeGateway:
                 callback_errors.append(exc)
                 return False
 
-        ctypes.set_last_error(0)
-        enumerated = user32.EnumDesktopWindows(int(desktop_handle), visit, 0)
-        if callback_errors:
-            raise OSError("private desktop observation callback failed") from callback_errors[0]
-        if not enumerated:
-            raise OSError("EnumDesktopWindows failed: " + str(ctypes.get_last_error()))
+        self._enum_desktop_windows(user32, desktop_handle, visit, callback_errors,
+                                   "private desktop observation callback failed")
         return rows
 
 
@@ -2227,7 +2232,7 @@ class WindowsSessionOneGuiLaunchOwner:
         if not image_path or not owner_sid:
             self._phase, self._hold_reason = "HELD", "release_original_identity_missing"
             raise _held_refusal("release", "original_image_or_owner_sid_missing")
-        allowed_images = (image_path, str(Path(image_path).with_name("comsolmphclient.exe")))
+        allowed_images = wpf_desktop_tree_allowed_images(image_path)
         proofs, posted = self._signal_proven_members(
             job, desktop, members, allowed_images, min_birth, owner_sid, before_close)
         deadline = self._clock() + self.policy.release_wait_s
@@ -2382,8 +2387,8 @@ class WindowsSessionOneGuiLaunchOwner:
         """Find one visible window owned by a current Job member on this desktop.
 
         The window may belong to the launcher PID or to the Job-inherited
-        comsolmphclient.exe child, so membership is re-read each poll; a window
-        is never accepted from outside this launch's desktop or Job.
+        comsolmphclient.exe or ComsolUI.exe child, so membership is re-read
+        each poll; a window is never accepted outside this launch's desktop or Job.
         """
         deadline = self._clock() + self.policy.window_wait_s
         while True:

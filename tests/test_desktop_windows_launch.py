@@ -1483,6 +1483,40 @@ def test_release_proves_members_then_closes_handles_and_refuses_new_launch(tmp_p
     assert len(gateway.create_process_calls) == 1
 
 
+@pytest.mark.parametrize("member_image,accepted", [
+    ("ComsolUI.exe", True), ("comsolmphclient.exe", True),
+    ("cmd.exe", False), ("comsolmphserver.exe", False), ("other/ComsolUI.exe", False),
+])
+@pytest.mark.parametrize("windows_path", [False, True])
+def test_release_requires_allowed_member_image(tmp_path, member_image, accepted, windows_path):
+    class MemberImageGateway(FakeGuiGateway):
+        def member_proof(self, pid, allowed_images, session_id, min_birth_unix=None, expected_owner_sid=None):
+            row = super().member_proof(pid, allowed_images, session_id, min_birth_unix, expected_owner_sid)
+            if int(pid) == self.child_pid:
+                row["image"] = (directory + "\\" + member_image.replace("/", "\\")
+                                if windows_path else str(tmp_path / member_image))
+            else:
+                row["image"] = image
+            return row
+
+    gateway = MemberImageGateway()
+    owner = _owner(gateway, _policy(tmp_path))
+    owner.launch({"project_id": "project-test", "operation_id": "launch-image"}, lambda: None)
+    directory = r"C:\Program Files\COMSOL\bin\win64"
+    image = directory + r"\comsol.exe" if windows_path else str(tmp_path / "comsol.exe")
+    owner._launch_identity["image_path"] = image
+    request = {"project_id": "project-test", "operation_id": "release-image"}
+    if accepted:
+        assert owner.release(request, lambda: None)["release_state"] == "RELEASED"
+        assert gateway.close_posted
+    else:
+        with pytest.raises(DesktopOperationError) as raised:
+            owner.release(request, lambda: None)
+        assert raised.value.code == "DESKTOP_RELEASE_MEMBER_UNPROVEN"
+        assert gateway.close_posted is None and gateway.closed == []
+        assert owner.state()["phase"] == "HELD"
+
+
 def test_adapter_constructs_only_one_gui_owner_under_concurrent_launch(monkeypatch):
     import time
     import comsol_mcp._desktop_windows as adapter_module
@@ -1667,12 +1701,43 @@ def test_native_window_close_propagates_callback_failure(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace(
         IsWindow=lambda _hwnd: True, PostMessage=fail_post))
-    with pytest.raises(OSError, match="close callback failed"):
+    with pytest.raises(OSError, match="^private desktop close callback failed$"):
         launch_module.WindowsGuiNativeGateway().post_close_windows(99, {4242})
     monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace(
         IsWindowVisible=lambda _hwnd: True, GetWindowText=fail_post))
-    with pytest.raises(OSError, match="observation callback failed"):
+    with pytest.raises(OSError, match="^private desktop observation callback failed$"):
         launch_module.WindowsGuiNativeGateway().enumerate_desktop_windows(99, {4242})
+    assert user32.EnumDesktopWindows.argtypes[2] is wintypes.LPARAM
+
+
+@pytest.mark.parametrize("method,empty", [("enumerate_desktop_windows", []), ("post_close_windows", 0)])
+@pytest.mark.parametrize("error", [0, 6])
+def test_native_empty_desktop_and_invalid_handle(monkeypatch, method, empty, error):
+    import ctypes
+    from ctypes import wintypes
+
+    last_error = [123]
+
+    class EnumFunction:
+        def __call__(self, desktop, _callback, parameter):
+            assert (desktop, parameter, last_error[0]) == (99, 0, 0)
+            last_error[0] = error
+            return 0
+
+    user32 = types.SimpleNamespace(EnumDesktopWindows=EnumFunction())
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_kw: user32, raising=False)
+    monkeypatch.setattr(ctypes, "set_last_error", lambda value: last_error.__setitem__(0, value), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: last_error[0], raising=False)
+    monkeypatch.setitem(sys.modules, "win32con", types.SimpleNamespace(WM_CLOSE=0x10))
+    monkeypatch.setitem(sys.modules, "win32process", types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace())
+    call = getattr(launch_module.WindowsGuiNativeGateway(), method)
+    if error:
+        with pytest.raises(OSError, match=r"^EnumDesktopWindows failed: 6$"):
+            call(99, {4242})
+    else:
+        assert call(99, {4242}) == empty
     assert user32.EnumDesktopWindows.argtypes[2] is wintypes.LPARAM
 
 

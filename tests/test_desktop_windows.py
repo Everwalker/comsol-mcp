@@ -6,20 +6,27 @@ content in the w26 production captures on COMSOL 6.3.0.290 and 6.4.0.293,
 with the option as the first token after comsol.exe.  Every Windows
 private-desktop COMSOL WPF launch path must carry that option exactly at that
 verified token position, so the shared enforcement point in
-comsol_mcp._desktop_windows is pinned here.  These tests are pure argv policy
-and run on any platform; the Session-1 launch owner in
+comsol_mcp._desktop_windows is pinned here.  These software-only tests run on
+any platform; the Session-1 launch owner in
 comsol_mcp._desktop_windows_launch routes its measured argv through this
 enforcement before pinning, granting, and Process Create.
 """
 from __future__ import annotations
 
+import sys
+import threading
+import types
+
 import pytest
 
-from comsol_mcp._desktop_service import DesktopOperationError
+from comsol_mcp._desktop_service import DesktopOperationError, WindowIdentity
 from comsol_mcp._desktop_windows import (
     COMSOL_WPF_HWACCELERATION_DISABLE_FLAG as FLAG,
+    WindowsDesktopAdapter,
     enforce_comsol_wpf_launch_command,
+    wpf_desktop_tree_allowed_images,
 )
+import comsol_mcp._desktop_capture as capture
 
 COMSOL_EXE = r"C:\Program Files\COMSOL\COMSOL64\Multiphysics\bin\win64\comsol.exe"
 CLIENT_EXE = r"C:\Program Files\COMSOL\COMSOL64\Multiphysics\bin\win64\comsolmphclient.exe"
@@ -84,6 +91,56 @@ def test_case_variant_after_the_target_is_moved_and_canonicalized():
 
 def test_client_image_is_also_an_enforced_wpf_desktop_launch_path():
     assert enforce_comsol_wpf_launch_command([CLIENT_EXE]) == [CLIENT_EXE, FLAG]
+    ui = CLIENT_EXE.replace("comsolmphclient.exe", "ComsolUI.exe")
+    assert enforce_comsol_wpf_launch_command([ui]) == [ui, FLAG]
+
+
+def test_tree_allowed_images_preserves_windows_and_posix_paths(tmp_path):
+    assert wpf_desktop_tree_allowed_images(COMSOL_EXE) == (
+        COMSOL_EXE, CLIENT_EXE, CLIENT_EXE.replace("comsolmphclient.exe", "ComsolUI.exe"))
+    assert wpf_desktop_tree_allowed_images(str(tmp_path / "comsol.exe")) == (
+        str(tmp_path / "comsol.exe"), str(tmp_path / "comsolmphclient.exe"),
+        str(tmp_path / "ComsolUI.exe"))
+    assert wpf_desktop_tree_allowed_images("comsol.exe") == (
+        "comsol.exe", "comsolmphclient.exe", "ComsolUI.exe")
+
+
+@pytest.mark.parametrize("member_image,accepted", [
+    ("ComsolUI.exe", True), ("comsolmphclient.exe", True),
+    ("cmd.exe", False), ("comsolmphserver.exe", False), ("other/ComsolUI.exe", False),
+])
+def test_owned_private_windows_checks_each_member_image(monkeypatch, tmp_path, member_image, accepted):
+    image = str(tmp_path / "comsol.exe")
+    sid = "S-1-5-21-111"
+    birth = "UTC:2026-01-01T00:00:00.000000Z"
+    identity = WindowIdentity("windows", "HWND:abc", 321, birth, sid, "WTS:1", "6.4.0.293")
+    proof = {"pid": 321, "proven": True, "image": str(tmp_path / member_image),
+             "session": 1, "birth_utc": birth, "token_user_sid": sid}
+    allowed_seen = []
+
+    def member_proof(_pid, allowed, *_args):
+        allowed_seen.append(allowed)
+        return dict(proof)
+
+    gateway = types.SimpleNamespace(
+        job_member_pids=lambda _job: {321}, member_proof=member_proof,
+        enumerate_desktop_windows=lambda *_args: [{"hwnd": 0xABC, "pid": 321, "title": "COMSOL"}])
+    owner = types.SimpleNamespace(
+        _owner_lock=threading.RLock(), _phase="ACTIVE", _owner_project_id="project-a",
+        _handles={"desktop": 4, "job": 5}, _launch_identity={"image_path": image, "owner_sid": sid},
+        _launch_unix=1.0, gateway=gateway)
+    closed = []
+    monkeypatch.setitem(sys.modules, "win32api", types.SimpleNamespace(
+        OpenProcess=lambda *_args: 101, CloseHandle=closed.append))
+    monkeypatch.setitem(sys.modules, "win32con", types.SimpleNamespace(PROCESS_QUERY_LIMITED_INFORMATION=0x1000))
+    monkeypatch.setattr(capture, "_observe_hwnd", lambda _hwnd: identity)
+    adapter = WindowsDesktopAdapter()
+    adapter._gui_launch_owner = owner
+    rows = adapter._owned_private_windows("project-a")
+    assert bool(rows) is accepted
+    assert not accepted or rows[0].identity == identity
+    assert allowed_seen == [wpf_desktop_tree_allowed_images(image)]
+    assert closed == [101]
 
 
 def test_tuple_commands_return_an_independent_list():
