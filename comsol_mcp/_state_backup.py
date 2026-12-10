@@ -28,7 +28,7 @@ from typing import Any, Iterator, Mapping
 from uuid import uuid4
 
 from ._managed_backend import ProcessLock
-from ._platform_win_fs import private_mkdir
+from ._platform_win_fs import private_mkdir, private_mkdtemp
 
 
 DATABASE_NAME = "operations.sqlite3"
@@ -343,7 +343,7 @@ def _private_readonly_connection(path: Path) -> sqlite3.Connection:
         from ._windows_state_restore import private_copy_root
         root, identity = private_copy_root()
     else:
-        root = Path(tempfile.mkdtemp(prefix=".sqlite-readonly-copy-")).resolve(strict=True)
+        root = Path(private_mkdtemp(prefix=".sqlite-readonly-copy-")).resolve(strict=True)
         os.chmod(root, 0o700)
         value = root.lstat()
         identity = (value.st_dev, value.st_ino, value.st_uid, value.st_mode)
@@ -1128,11 +1128,15 @@ def create_full_backup(
         raise StateBackupError("DESTINATION_IN_CONTROL_HOME", "full backup manifest must be outside the control home")
     if any(type(value) is not int or value <= 0 for value in (max_files, max_file_bytes, max_total_bytes)):
         raise StateBackupError("INVALID_REQUEST", "full backup limits must be positive integers")
-    scratch = Path(tempfile.mkdtemp(prefix=".comsol-full-backup-", dir=target.parent))
+    scratch = Path(private_mkdtemp(prefix=".comsol-full-backup-", dir=target.parent))
     snapshot = scratch / "operations.sqlite3"
     staged_archive = scratch / "full-state.tar"
     published = False
     try:
+        if os.name == "nt":
+            # An arbitrary destination parent may have a permissive inherited ACL.
+            from ._host_scoped_provider import verify_private_path_security
+            verify_private_path_security(scratch, directory=True)
         with _locked_home(normalized_home) as locked:
             assert_no_pending_restore(locked)
             database = _database_paths(locked, required=True)["database"]
@@ -1416,8 +1420,29 @@ def _model_publication_journals(home: Path) -> list[tuple[str, Any]]:
     if not database.exists():
         return []
     _reject_symlink_components(database, "operation database")
-    scratch = Path(tempfile.mkdtemp(prefix=".model-publication-check-", dir=home))
-    scratch_identity = _directory_identity(scratch)
+    scratch = Path(private_mkdtemp(prefix=".model-publication-check-", dir=home))
+    birth = None
+    try:
+        birth = scratch.lstat()
+        scratch_identity = _directory_identity(scratch)
+    except BaseException as original_failure:
+        # No files have been written yet. Remove only the same empty directory;
+        # never recursively remove a name whose identity could not be verified.
+        try:
+            current = scratch.lstat()
+            if (birth is None or not birth.st_ino or stat.S_ISLNK(current.st_mode)
+                    or not stat.S_ISDIR(current.st_mode)
+                    or (current.st_dev, current.st_ino) != (birth.st_dev, birth.st_ino)):
+                raise OSError("temporary directory identity is unverified")
+            scratch.rmdir()
+        except BaseException as cleanup_failure:
+            failure = StateBackupError("MODEL_PUBLICATION_CHECK_UNKNOWN",
+                                       "temporary model-publication check cleanup is unverified",
+                                       recovery_path=str(scratch))
+            failure.original_cause = original_failure
+            failure.cleanup_failure = cleanup_failure
+            raise failure from original_failure
+        raise
     try:
         snapshot = scratch / DATABASE_NAME
         _copy_file_exclusive(database, snapshot)
@@ -1444,10 +1469,19 @@ def _model_publication_journals(home: Path) -> list[tuple[str, Any]]:
         finally:
             connection.close()
     finally:
-        if _directory_identity(scratch) != scratch_identity:
-            raise StateBackupError("MODEL_PUBLICATION_CHECK_UNKNOWN",
-                                   "temporary model-publication check directory changed identity")
-        shutil.rmtree(scratch)
+        original_failure = sys.exc_info()[1]
+        try:
+            if _directory_identity(scratch) != scratch_identity:
+                raise StateBackupError("MODEL_PUBLICATION_CHECK_UNKNOWN",
+                                       "temporary model-publication check directory changed identity")
+            shutil.rmtree(scratch)
+        except BaseException as cleanup_failure:
+            failure = StateBackupError("MODEL_PUBLICATION_CHECK_UNKNOWN",
+                                       "temporary model-publication check cleanup is unverified",
+                                       recovery_path=str(scratch))
+            failure.original_cause = original_failure
+            failure.cleanup_failure = cleanup_failure
+            raise failure from (original_failure or cleanup_failure)
 
 
 def assert_no_pending_restore(home: str | os.PathLike[str]) -> None:

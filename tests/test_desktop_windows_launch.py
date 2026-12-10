@@ -1349,6 +1349,26 @@ def test_gui_launch_uses_an_unnamed_job_that_cannot_adopt_an_existing_name(tmp_p
         launch_module.WindowsGuiNativeGateway().create_kill_on_close_job("named-job")
 
 
+def test_native_unnamed_job_uses_empty_string_for_pywin32(monkeypatch):
+    calls = []
+    job = object()
+    limits = {"BasicLimitInformation": {"LimitFlags": 4}}
+    fake = types.SimpleNamespace(
+        JobObjectExtendedLimitInformation=9,
+        CreateJobObject=lambda security, name: calls.append((security, name)) or job,
+        QueryInformationJobObject=lambda handle, kind: limits,
+        SetInformationJobObject=lambda handle, kind, value: calls.append((handle, kind, value)),
+    )
+    monkeypatch.setitem(sys.modules, "win32job", fake)
+    gateway = launch_module.WindowsGuiNativeGateway()
+    assert gateway.create_kill_on_close_job(None) is job
+    assert calls == [(None, ""), (job, 9, limits)]
+    assert limits["BasicLimitInformation"]["LimitFlags"] == 0x2004
+    with pytest.raises(ValueError, match="fresh unnamed Job"):
+        gateway.create_kill_on_close_job("named")
+    assert len(calls) == 2
+
+
 def test_release_refuses_a_different_project_without_touching_the_owned_gui(tmp_path):
     gateway = FakeGuiGateway()
     owner = _owner(gateway, _policy(tmp_path))

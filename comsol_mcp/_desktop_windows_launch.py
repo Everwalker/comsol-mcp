@@ -1197,7 +1197,7 @@ class WindowsGuiNativeGateway:
             raise ValueError("the GUI owner requires a fresh unnamed Job")
         import win32job
 
-        job = win32job.CreateJobObject(None, None)
+        job = win32job.CreateJobObject(None, "")
         limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
         limits["BasicLimitInformation"]["LimitFlags"] |= 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)

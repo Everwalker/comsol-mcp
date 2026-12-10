@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import secrets
+import tempfile
 
 _PRIVATE_MODE_POSIX = 0o700
 _PRIVATE_MODE_WINDOWS = 0o750
@@ -48,3 +50,22 @@ def private_mkdir(path, *, parents: bool = False, exist_ok: bool = False,
         path.mkdir(mode=mode, parents=parents, exist_ok=exist_ok)
         return
     os.mkdir(path, mode, dir_fd=dir_fd)
+
+
+def private_mkdtemp(prefix: str = "tmp", dir: str | os.PathLike[str] | None = None) -> str:
+    """Create an exclusive random directory; Windows inherits its parent's ACL.
+
+    Inheritance alone does not prove privacy: callers must use a private parent
+    or verify the resulting ACL before placing sensitive data in the directory.
+    """
+    parent = os.fsdecode(os.fspath(dir)) if dir is not None else tempfile.gettempdir()
+    if os.path.basename(prefix) != prefix or not prefix:
+        raise ValueError("prefix must be a nonempty filename component")
+    for _ in range(100):
+        candidate = os.path.join(parent, prefix + secrets.token_hex(6))
+        try:
+            private_mkdir(candidate, parents=False, exist_ok=False)
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError("could not create a unique private temporary directory")
