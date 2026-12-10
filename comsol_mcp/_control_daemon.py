@@ -119,6 +119,7 @@ from ._operation_store import (
 )
 from ._platform_process import process_identity, terminate_process_tree
 from ._platform_win_fs import private_mkdir
+from ._windows_system import windows_system_executable
 from ._desktop_platforms import create_native_metadata_adapter
 from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError
 from ._project_authority import ProjectAuthority, PROJECT_OPERATIONS
@@ -11139,7 +11140,8 @@ class ControlDaemon:
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         try:
             completed = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                [windows_system_executable("WindowsPowerShell", "v1.0", "powershell.exe"),
+                 "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                 capture_output=True, text=True, timeout=20, check=False,
             )
         except Exception as exc:

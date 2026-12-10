@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Mapping
 from ._platform_process import process_identity
 from ._platform_win_fs import private_mkdir
 from ._process_diagnostics import write_startup_diagnostic
+from ._windows_system import windows_system_executable
 from ._session_context import (
     CanonicalSocket,
     OwnedServerProcessIdentity,
@@ -958,7 +959,8 @@ def _windows_listener_rows(port: int) -> list[ListenerRow]:
         "}"
     )
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        [windows_system_executable("WindowsPowerShell", "v1.0", "powershell.exe"),
+         "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True, text=True, check=False, timeout=8,
     )
     if result.returncode != 0:

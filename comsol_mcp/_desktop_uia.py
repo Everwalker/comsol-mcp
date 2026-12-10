@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from typing import Any, Callable, Mapping
 
 from ._desktop_service import DesktopOperationError, WindowIdentity
 from ._desktop_selector_profile import validate_uia_properties
+from ._windows_system import windows_system_executable
 
 
 _MAX_REQUEST_BYTES = 1024 * 1024
@@ -343,7 +343,7 @@ def _run_powershell(request: Mapping[str, Any], *, timeout_s: float = 65.0) -> M
     raw = json.dumps(dict(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(raw) > _MAX_REQUEST_BYTES:
         raise DesktopOperationError("UIA_REQUEST_LIMIT", "UI Automation request exceeds its fixed size limit", safe_retry=True)
-    executable = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+    executable = windows_system_executable("WindowsPowerShell", "v1.0", "powershell.exe")
     try:
         completed = subprocess.run(
             [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", _encode_powershell()],

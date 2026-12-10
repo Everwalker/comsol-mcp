@@ -12,6 +12,8 @@ import sys
 from functools import lru_cache
 from typing import TypedDict
 
+from ._windows_system import windows_system_executable
+
 
 class ProcessIdentity(TypedDict):
     alive: bool
@@ -207,7 +209,7 @@ def terminate_process_tree(pid: int, *, timeout_s: float = 5.0, platform_name: s
 
         # Use taskkill /PID <pid> /T /F to kill the specific process tree on Windows
         try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+            subprocess.run([windows_system_executable("taskkill.exe"), "/PID", str(pid), "/T", "/F"],
                            capture_output=True, timeout=timeout_s, check=False)
         except Exception:
             # Fallback to direct TerminateProcess

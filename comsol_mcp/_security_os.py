@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from ._platform_process import validate_windows_path_security
+from ._windows_system import windows_system_executable
 
 
 def set_private_directory_permissions(path: Path | str) -> None:
@@ -32,7 +33,7 @@ def set_private_directory_permissions(path: Path | str) -> None:
         import csv
         import io
         sid_proc = subprocess.run(
-            ["whoami", "/user", "/fo", "csv", "/nh"],
+            [windows_system_executable("whoami.exe"), "/user", "/fo", "csv", "/nh"],
             capture_output=True, timeout=10, check=True,
             text=True,
         )
@@ -57,7 +58,7 @@ def set_private_directory_permissions(path: Path | str) -> None:
     # Apply DACL: remove inherited ACEs, grant full control only to trusted SID
     try:
         result = subprocess.run(
-            ["icacls", str(p), "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F"],
+            [windows_system_executable("icacls.exe"), str(p), "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F"],
             capture_output=True, timeout=10, text=True,
         )
         if result.returncode != 0:
@@ -73,7 +74,7 @@ def set_private_directory_permissions(path: Path | str) -> None:
     # Readback: verify the DACL actually contains only our SID/account
     try:
         readback = subprocess.run(
-            ["icacls", str(p)],
+            [windows_system_executable("icacls.exe"), str(p)],
             capture_output=True, timeout=10, text=True,
         )
         if readback.returncode != 0:

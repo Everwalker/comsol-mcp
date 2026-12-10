@@ -50,6 +50,25 @@ from comsol_mcp._process_diagnostics import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _close_synthetic_server_logs(monkeypatch, request):
+    """The fake launchers own no real child; release retained log handles after each test."""
+    original_start = OwnedServerLauncher.start
+
+    def start(*args, **kwargs):
+        try:
+            handle = original_start(*args, **kwargs)
+        except OwnedServerError as exc:
+            if exc.handle is not None and exc.handle.log_handle is not None:
+                request.addfinalizer(exc.handle.log_handle.close)
+            raise
+        if handle.log_handle is not None:
+            request.addfinalizer(handle.log_handle.close)
+        return handle
+
+    monkeypatch.setattr(OwnedServerLauncher, "start", start)
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

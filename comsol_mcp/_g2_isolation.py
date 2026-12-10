@@ -22,6 +22,7 @@ import sys
 from typing import Any, Mapping
 
 from ._execution_contract import ExecutionContractError
+from ._windows_system import windows_system_executable
 
 
 # The RemoteAddrValve proof is tied to the one reviewed COMSOL 6.4 Mac
@@ -125,7 +126,8 @@ def _windows_process_snapshot(pid: int) -> dict[str, Any] | None:
     if not ident["alive"]:
         return None
     cmd = [
-        "powershell", "-NoProfile", "-NonInteractive", "-Command",
+        windows_system_executable("WindowsPowerShell", "v1.0", "powershell.exe"),
+        "-NoProfile", "-NonInteractive", "-Command",
         f"Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' | Select-Object ProcessId, CommandLine, CreationDate | ConvertTo-Json -Compress"
     ]
     try:
@@ -192,7 +194,7 @@ def _windows_socket_rows(port: int) -> list[dict[str, Any]]:
     _require_isolation_adapter()
     try:
         result = subprocess.run(
-            ["netstat", "-ano", "-p", "tcp"],
+            [windows_system_executable("netstat.exe"), "-ano", "-p", "tcp"],
             text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
