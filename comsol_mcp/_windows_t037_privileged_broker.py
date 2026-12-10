@@ -6527,6 +6527,21 @@ NATIVE_EXPORTS: tuple[tuple[str, str, str], ...] = (
 NATIVE_SIGNATURE_NAMES = tuple(sorted({key for _, key, _ in NATIVE_EXPORTS}))
 
 
+def _native_table(dlls: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind the pinned exports, rejecting missing libraries or conflicting keys."""
+    missing = {"kernel32", "advapi32"} - dlls.keys()
+    if missing:
+        raise ValueError("missing native DLLs: " + ", ".join(sorted(missing)))
+    bindings: dict[str, tuple[str, str]] = {}
+    for dll_name, key, export_name in NATIVE_EXPORTS:
+        binding = (dll_name, export_name)
+        if key in bindings and bindings[key] != binding:
+            raise ValueError(f"conflicting native export for {key}")
+        bindings[key] = binding
+    return {key: getattr(dlls[dll_name], export_name)
+            for dll_name, key, export_name in NATIVE_EXPORTS}
+
+
 def configure_broker_native_signatures(fn: Mapping[str, Any]) -> None:
     # Declare every native prototype before any call.  Handles are c_void_p
     # and sizes are c_uint32: an undeclared varargs call truncates a 64-bit
