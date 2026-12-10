@@ -194,6 +194,8 @@ _JOB_RECONCILIATION_EVIDENCE_MAX_BYTES = JOB_LOG_RESPONSE_MAX_BYTES
 DESKTOP_OPERATIONS = frozenset({
     "desktop.status", "desktop.bind", "desktop.show_model", "desktop.select_node",
     "desktop.capture", "desktop.action", "desktop.shell_execute", "desktop.migrate_standalone",
+    "desktop.launch_session1_gui",
+    "desktop.release_session1_gui",
 })
 SESSION_OPERATIONS = frozenset({
     "session.list", "session.connect", "session.start", "session.inspect",
@@ -1018,7 +1020,72 @@ class ControlDaemon:
             os.fspath(windows_t037_profile) if windows_t037_profile is not None else None
         )
         self._windows_t037_scm_runtime = None
+        # Receive side of the owner's W30 two-service startup fence for THIS
+        # daemon process.  None means this start declared no barrier switch in its
+        # own launch command.  Once bound, host mutations and session launches
+        # refuse until the owner proved this process and asserted ADMIT, and they
+        # refuse again once the owner asserts CLOSE.
+        self._startup_admission = None
+        # What the fence acknowledged at close: drained/UNKNOWN/refused, kept for
+        # observation.  It is never retried after the process is closing.
+        self._startup_admission_drain = None
+        # The receipt-only RESTORE transfer lane (see _windows_bootstrap_receipt_
+        # authority.build_daemon_receipt_stack).  It is deliberately NOT part of the
+        # startup fence and NOT part of ordinary host dispatch admission: the owner's
+        # staged stop order freezes both gates, stops the companion broker, and keeps
+        # this primary service alive to accept the RESTORE receipt AFTER the fence was
+        # drained.  Binding it here is only the lifetime half -- the pipe instance,
+        # its pinned DACL read-back, the kernel proof that the instance is hosted by
+        # this process, and the peer proof all stay inside the receipt transport and
+        # sink, which this daemon neither replaces nor re-derives.
+        self._receipt_lane_guard = threading.Lock()
+        self._receipt_lane_condition = threading.Condition(self._receipt_lane_guard)
+        self._receipt_lane_stack: Any = None
+        self._receipt_lane_transport_factory: Any = None
+        self._receipt_lane_state = "UNBOUND"
+        self._receipt_lane_inflight = 0
+        self._receipt_lane_sessions = 0
+        self._receipt_lane_answer: dict[str, Any] | None = None
+        self._receipt_lane_failures: list[dict[str, Any]] = []
+        self._receipt_lane_close_unknown: list[Any] = []
+        self._receipt_lane_thread: Any = None
+        # Set the first time the lane proves a pinned pipe instance is open AND
+        # holding a pending connect, and it stays true only while that held
+        # instance is still pending (see run_service_receipt_lane).  The SCM
+        # startup path waits on this before it lets the fence reach ADMIT,
+        # because the owner opens the receipt channel exactly once and sends
+        # APPLY straight away: readiness must mean "a connect is pending right
+        # now", never "a pipe existed once".
+        self._receipt_lane_ready = threading.Event()
+        self._receipt_lane_listen_ready = False
+        self._receipt_lane_listening = False
+        # What kind of availability this lane can actually claim.  A held pending
+        # instance makes the WAITING phase gap-free; a connected session is still
+        # busy until DisconnectNamedPipe + ConnectNamedPipe re-arm it, so a
+        # re-arm that happens after the session's ACK leaves a real window for the
+        # owner's NEXT one-shot CreateFileW.  Only a transport that proves the
+        # re-arm happened before the ACK (or keeps a pre-armed spare instance)
+        # moves this to PRE_ACK_REARM_PROVEN.
+        self._receipt_lane_cross_session = "UNPROVEN"
+        self._receipt_lane_unproven_windows = 0
+        # rounds entered while the held instance provably had a connect pending
+        self._receipt_lane_rounds_proved = 0
+        # served sessions whose RESULT the owner was never proved to have read:
+        # each one is a re-arm this lane refused to perform
+        self._receipt_lane_result_unproven = 0
+        # pinned instances this process could NOT settle at shutdown: the cancel
+        # answer was unsettled, so the handle was retained and never closed
+        self._receipt_lane_retained_unsettled = 0
+        # one-shot reservation for the durable ledger close: UNRESERVED until a
+        # drain reserves it, IN_PROGRESS while that caller holds it, DONE once the
+        # single attempt is spent (success or UNKNOWN) -- never re-reserved
+        self._receipt_lane_ledger_close = "UNRESERVED"
         self._windows_t037_scm_binding = None
+        # The pinned companion broker client is installed lazily on the first
+        # host-control operation whose trusted profile pins a broker; the
+        # daemon owns that install and clears it on close. Desktop and session
+        # routes are untouched by this lifecycle.
+        self._host_broker_client_owner = None
         self.backend.project_authorizer = self.project_authority.authorize_operation
         self.backend.scoped_host_provider = scoped_host_provider
         self._disk_resource_coordinator = None
@@ -1110,6 +1177,833 @@ class ControlDaemon:
         self.closed = threading.Event()
         self.monitor = threading.Thread(target=self._monitor, name="comsol-cached-control", daemon=True)
         self.monitor.start()
+
+    def _startup_admission_blocks(self, what: str):
+        """Refuse a dangerous effect while the startup fence is not open.
+
+        Returns None when this process has no fence to honour, so a start that
+        declared no barrier switch keeps its existing behaviour; otherwise the
+        refusal names the fence state and is never retryable.
+        """
+        admission = getattr(self, "_startup_admission", None)
+        if admission is None or admission.effects_allowed():
+            return None
+        status = admission.status()
+        return ("HOST_CONTROL_SERVICE_ADMISSION_CLOSED",
+                "this daemon was started for the pinned startup barrier and is "
+                + str(status["state"]) + " (" + str(status["reason"])
+                + "), so " + what + " refuses before any effect is attempted",
+                status["state"])
+
+    def _startup_admission_take(self, what: str, error_type):
+        """Take one fence effect slot before dangerous work, or refuse without queueing.
+
+        The fence decision and the counter registration are one operation inside
+        the receiver (state check and slot take share its lock), which is what makes
+        this race-safe: a CLOSE observed by the drain cannot land between "the fence
+        looked open" and "this work is counted", so the drain can never answer
+        DRAINED with a task this process had already accepted.
+
+        The refusal is translated into the route's own error type and always says
+        safe_retry=False; when the fence itself is UNKNOWN it additionally reports
+        RECOVERY_REQUIRED, so a broken handoff is never mistaken for a routine
+        refusal an ordinary retry could clear.
+        """
+        admission = getattr(self, "_startup_admission", None)
+        if admission is None:
+            return None
+        from ._windows_service_admission import ServiceAdmissionError
+        try:
+            return admission.open_effect(what)
+        except ServiceAdmissionError as refused:
+            status = admission.status()
+            state = str(status["state"])
+            unknown = state == "UNKNOWN"
+            details = {"fence_state": state, "safe_retry": False,
+                       "effect_attempted": False, "queued": False, "replayed": False}
+            if unknown:
+                details.update(execution_state="UNKNOWN",
+                               host_change_state="RECOVERY_REQUIRED")
+            raise error_type(
+                "HOST_CONTROL_SERVICE_ADMISSION_UNKNOWN" if unknown
+                else "HOST_CONTROL_SERVICE_ADMISSION_CLOSED",
+                refused.message + " [" + what + "]",
+                safe_retry=False, stage="pre_dispatch",
+                details=details) from None
+
+    def _startup_admission_release(self, slot) -> None:
+        """Give one fence slot back; the drain waits on the count, not on this call."""
+        if slot is None:
+            return
+        admission = getattr(self, "_startup_admission", None)
+        if admission is not None:
+            admission.close_effect(slot)
+
+    def _startup_admission_hold_until(self, future, slot) -> None:
+        """Keep a fence slot until a queued lane job has really settled.
+
+        A future that cannot take a done-callback keeps the slot: an uncounted lane
+        job would let this process acknowledge an empty fence while it still has
+        work behind it.
+        """
+        if slot is None:
+            return
+        if future is None or not hasattr(future, "add_done_callback"):
+            return
+
+        def released(_done):
+            self._startup_admission_release(slot)
+
+        future.add_done_callback(released)
+
+    # ------------------------------------------------------- receipt-only lane
+
+    RECEIPT_LANE_ACCEPT_WAIT_MS = 250
+    RECEIPT_LANE_DRAIN_LIMIT_S = 30.0
+    RECEIPT_LANE_FAILURE_RECORD_MAX = 32
+    # How long the SCM startup path waits for the lane's first pinned pipe
+    # instance to be created and verified before it refuses to continue.  It is a
+    # bounded wait on an event, not a poll of the owner's transfer: nothing here
+    # re-opens, re-sends or re-listens.
+    RECEIPT_LANE_READY_LIMIT_S = 30.0
+    # The lane holds ONE pinned pipe instance for its whole life, so the accept
+    # wait inside that instance IS the idle wait: no sleep, no between-rounds
+    # window without a pipe, and no hot spin.  A transport that cannot keep one
+    # pending instance is refused before any pipe is created
+    # (see _require_gap_free_listen) rather than run one that closes and recreates
+    # its pinned instance between rounds.  This removes idle close/recreate windows
+    # only; it says nothing about availability while a session holds the instance.
+    RECEIPT_LANE_LISTEN_CAPABILITY = ("listen_proved", "end_session",
+                                      "cancel_pending")
+    # The other half of the session contract, and the reason there is exactly ONE
+    # client-read witness per session.  The sink returns the moment its RESULT frame
+    # is handed to the pipe buffer, which does NOT mean the owner read it, and
+    # DisconnectNamedPipe discards what the client has not consumed -- while a
+    # RESTORE receipt transfer is never replayed.  So the witness belongs to
+    # result_read_proven() (one bounded FlushFileBuffers, answered while the session
+    # is still connected), and end_session() only CONSUMES that recorded proof: it
+    # performs no settle of its own, because a second witness would be a second
+    # attempt at an effect whose outcome is unknown.  A transport without this split
+    # is refused before any pipe object exists.
+    RECEIPT_LANE_SESSION_CAPABILITY = ("result_read_proven",)
+    # The closed set of accept() answers.  A boolean is this module's own dialect;
+    # the persistent-accept receipt transport answers the named tokens instead.
+    # CONNECTED means one local client connected on the held instance, STOPPED
+    # means the outstanding connect was definitively cancelled with no client and
+    # the SAME instance went back to pending, and UNKNOWN means the connect
+    # outcome cannot be proved.  Nothing else is a known answer, and UNKNOWN never
+    # buys a further round.
+    RECEIPT_LANE_ACCEPT_CONNECTED = ("CONNECTED",)
+    RECEIPT_LANE_ACCEPT_NO_CLIENT = ("STOPPED",)
+    RECEIPT_LANE_ACCEPT_UNKNOWN_ANSWER = ("UNKNOWN",)
+    # Shutdown answer dialect for cancel_pending().  Only the exact STOPPED token
+    # means the outstanding connect was provably settled (CancelIoEx plus
+    # GetOverlappedResult) and the handle is safe to release.  CONNECTED means a
+    # client is attached, UNKNOWN means the cancellation itself is unsettled, and
+    # any other value -- including no answer at all -- proves nothing.
+    RECEIPT_LANE_CANCEL_STOPPED = ("STOPPED",)
+
+    def bind_service_receipt_lane(self, *, stack: Any, transport_factory: Any) -> None:
+        """Bind the receipt-only transfer lane; bound once, never from the wire.
+
+        Both arguments come from the integrated config-pinned lane, not from this
+        process.  The stack is the already-built authority/plan/ledger/sink object from
+        build_daemon_receipt_stack, which itself refuses without the profile-pinned
+        CORE digest and the trusted identity map; the transport factory must return a
+        the ONE pinned receipt pipe server transport this process will hold for its
+        whole listen life: that transport proves its own DACL read-back, keeps a
+        connect pending on the pinned instance between rounds, and refuses reuse
+        after an uncertain accept.  This daemon adds no trust pins of its own and
+        cannot substitute either argument.
+        """
+        from ._windows_bootstrap_receipt_authority import CompanionReceiptDaemonStack
+        from ._windows_t037_broker import WindowsScmError
+        if not isinstance(stack, CompanionReceiptDaemonStack):
+            raise WindowsScmError(
+                "HOST_CONTROL_RECEIPT_LANE_STACK_INVALID",
+                "only the built receipt stack (authority, pinned plan, durable ledger, "
+                "sink) may be bound as the daemon's receipt lane",
+                safe_retry=False, stage="validation")
+        if not callable(transport_factory):
+            raise WindowsScmError(
+                "HOST_CONTROL_RECEIPT_LANE_TRANSPORT_UNBOUND",
+                "the receipt lane needs a factory for the pinned pipe transport this "
+                "process will hold for its whole listen life; without it no RESTORE "
+                "receipt can be accepted",
+                safe_retry=False, stage="validation")
+        with self._receipt_lane_guard:
+            if self._receipt_lane_stack is not None:
+                raise WindowsScmError(
+                    "HOST_CONTROL_RECEIPT_LANE_ALREADY_BOUND",
+                    "this daemon process already bound its receipt lane",
+                    safe_retry=False, stage="validation")
+            self._receipt_lane_stack = stack
+            self._receipt_lane_transport_factory = transport_factory
+            self._receipt_lane_state = "IDLE"
+
+    def service_receipt_lane_status(self) -> dict[str, Any] | None:
+        """Observation only: what lane this process holds and how far it got."""
+        with self._receipt_lane_guard:
+            if self._receipt_lane_stack is None:
+                return None
+            return {"state": self._receipt_lane_state,
+                    "sessions_served": self._receipt_lane_sessions,
+                    "inflight": self._receipt_lane_inflight,
+                    "listen_ready": self._receipt_lane_listen_ready,
+                    # LIVE answer: is a pinned instance pending a connect right
+                    # now.  listen_ready is the historical first-proof latch; this
+                    # is the field an operator should read for availability.
+                    "listening": self._receipt_lane_listening,
+                    "receipt_channel_core_sha256":
+                        self._receipt_lane_stack.receipt_channel_core_sha256,
+                    "answer": (None if self._receipt_lane_answer is None
+                               else dict(self._receipt_lane_answer)),
+                    "failures": [dict(item) for item in self._receipt_lane_failures],
+                    "close_unknown_retained": len(self._receipt_lane_close_unknown),
+                    # honest availability split
+                    "rounds_proved": self._receipt_lane_rounds_proved,
+                    "cross_session_readiness": self._receipt_lane_cross_session,
+                    "unproven_cross_session_windows":
+                        self._receipt_lane_unproven_windows,
+                    # LIVE answer: which drain caller (if any) owns the one ledger
+                    # close, so an operator can see a close already in flight rather
+                    # than guess whether the ledger was released twice
+                    "ledger_close_reservation": self._receipt_lane_ledger_close,
+                    # sessions where the RESULT read was never proved, so the lane
+                    # refused to disconnect rather than discard the receipt
+                    "result_delivery_unproven": self._receipt_lane_result_unproven,
+                    # pinned instances retained (never closed) because their
+                    # outstanding connect was never proved settled
+                    "retained_unsettled_instances":
+                        self._receipt_lane_retained_unsettled,
+                    "safe_retry": False}
+
+    def run_service_receipt_lane(self, *, stop_check,
+                                 accept_wait_ms: int | None = None,
+                                 max_sessions: int = 0) -> dict[str, Any]:
+        """Hold one pending pinned pipe instance until a receipt arrives.
+
+        This loop is deliberately outside the startup fence and outside ordinary
+        dispatch admission: the owner needs the lane reachable BEFORE the primary's
+        ADMIT and still reachable after that fence was closed and drained.  One
+        session is live at a time.
+
+        WAITING WITHOUT A WINDOW, FOR THE TRANSFER THE OWNER MAKES ONCE.  The owner
+        connects and sends APPLY exactly once, so a moment in which no pinned
+        instance is listening is a lost transfer, not a retriable condition.  The
+        lane keeps ONE transport instance for its whole listen life: open() proves
+        the pinned instance (creation, pinned DACL read-back,
+        hosted-by-this-process), that instance carries a pending connect, and every
+        no-client round goes back to that SAME instance rather than closing and
+        recreating it.  The accept wait inside the instance IS the idle wait -- no
+        sleep, no window, no hot spin -- and a round is never started unless the
+        transport says a connect is pending on that instance right now.
+        cancel_pending() and close() are reached only when this lane exits, and
+        cancel_pending() ANSWERS rather than merely surviving.  The exact STOPPED
+        token is the only answer that says the outstanding overlapped connect was
+        settled, and only then is this process allowed its single close().  A
+        CONNECTED answer (a client is attached), an UNKNOWN answer (the cancellation
+        itself is unsettled), a raise, or no answer at all leaves the pinned instance
+        RETAINED: no CloseHandle is attempted, because releasing a handle while its
+        connect may still be in flight is how a recycled HANDLE gets touched.  Each
+        such instance is counted in retained_unsettled_instances and fences the lane.
+
+        WHAT THIS LOOP DOES NOT PROVE, AND SAYS SO.  A connected session makes the
+        held instance BUSY: through the identity proof, the frames and the ACK, and
+        until DisconnectNamedPipe + ConnectNamedPipe re-arm it, that one instance
+        cannot accept another CreateFileW.  A held instance therefore buys
+        availability for the waiting phase, NOT automatically for the next transfer
+        after a session.  This loop re-arms immediately after the session returns
+        and requires the pending proof again, then reports what the transport
+        asserts about ordering: cross_session_readiness is PRE_ACK_REARM_PROVEN only
+        when the transport proves its re-arm happened before that session's ACK (or
+        it keeps a pre-armed spare instance whose pending state the session does not
+        consume); otherwise UNPROVEN, with each such session counted in
+        unproven_cross_session_windows.  Nothing here claims gap-free service across
+        sessions without that evidence.
+
+        A SESSION ALSO ENDS ONLY ON EVIDENCE.  The sink returns when the RESULT
+        frame reached the pipe buffer, not when the owner read it, and the
+        DisconnectNamedPipe inside end_session() discards whatever is still unread --
+        for a RESTORE receipt that is never replayed.  So this loop takes the one
+        bounded client-read witness through result_read_proven() and re-arms only on
+        a True answer; end_session() then consumes that recorded proof and performs no
+        settle of its own.  A False answer, or a raising one, ends the lane at stage
+        "drain" with no disconnect, no re-arm and no retry, and is counted in
+        result_delivery_unproven.  The witness is asked exactly once per session, so
+        it is never repeated and never attempted a second time.
+
+        accept() answers exactly three ways: True (one local client connected),
+        False (the wait was definitively cancelled with no client AND the instance
+        is still pending), or a raise (the connect outcome is UNKNOWN).  Only those
+        two exact answers authorize another round, and every round re-reads the
+        transport's own listen proof first -- an instance that is no longer pending
+        would leave the owner's single APPLY facing no pipe, so a lapsed proof
+        fences rather than being papered over with a new instance.  Any other accept
+        answer, any identity or IPC failure inside a session, any re-arm that does
+        not leave a pending instance, any answer the transport reports about the
+        pipe object itself, and any cancel or close it could not prove all fence the
+        lane as UNKNOWN with RECOVERY_REQUIRED: recorded once, never attempted a
+        second time, and a later call gets the recorded answer.
+        """
+        from ._windows_t037_broker import WindowsScmError
+        if not callable(stop_check):
+            raise WindowsScmError(
+                "HOST_CONTROL_RECEIPT_LANE_STOP_CHECK_INVALID",
+                "the receipt lane needs a callable stop check, not a captured value",
+                safe_retry=False, stage="validation")
+        with self._receipt_lane_guard:
+            stack = self._receipt_lane_stack
+            factory = self._receipt_lane_transport_factory
+            if stack is None or factory is None:
+                raise WindowsScmError(
+                    "HOST_CONTROL_RECEIPT_LANE_UNBOUND",
+                    "no receipt lane was bound, so no RESTORE receipt may be accepted "
+                    "by this process", safe_retry=False, stage="validation")
+            if self._receipt_lane_state in ("DRAINED", "UNKNOWN"):
+                return dict(self._receipt_lane_answer or {})
+            if self._receipt_lane_state == "FROZEN":
+                # a drain already froze this lane and owns the ledger close; a lane
+                # that started listening again behind that drain could leave a pipe
+                # instance held after the ledger was released
+                return dict(self._receipt_lane_answer or {
+                    "running": False, "state": "FROZEN", "drained": False,
+                    "code": "RECEIPT_LANE_FROZEN_FOR_DRAIN", "safe_retry": False,
+                    "execution_state": "UNKNOWN",
+                    "host_change_state": "RECOVERY_REQUIRED", "replayed": False})
+            self._receipt_lane_state = "RUNNING"
+            # One counted unit for the whole listen life: the drain must wait out
+            # the round that is in flight (bounded by accept_wait_ms) or the
+            # session that is live, and it must never close the ledger while a
+            # pipe instance is still held.
+            self._receipt_lane_inflight += 1
+        wait_ms = (self.RECEIPT_LANE_ACCEPT_WAIT_MS if accept_wait_ms is None
+                   else int(accept_wait_ms))
+        transport = None
+        stage = "capability"
+        holding = False
+        try:
+            transport = factory()
+            self._require_gap_free_listen(transport)
+            stage = "open"
+            transport.open()
+            # from here on, the instance is THIS process's to release, exactly once
+            holding = True
+            # A clean open() from the shipped transport is the pinned-instance
+            # proof: first local-only instance, pinned DACL read-back equal to the
+            # authority's canonical descriptor, and GetNamedPipeServerProcessId
+            # naming this process.  Readiness additionally requires that the
+            # instance is now PENDING a connect, and it is reported live.
+            stage = "listen"
+            if transport.listen_proved() is not True:
+                raise WindowsScmError(
+                    "RECEIPT_LANE_NOT_LISTENING",
+                    "the receipt transport opened without proving a pending pinned "
+                    "pipe instance, so the owner's single APPLY would meet no "
+                    "listener", safe_retry=False, stage="listen")
+            with self._receipt_lane_guard:
+                self._receipt_lane_listening = True
+                first_listen = not self._receipt_lane_listen_ready
+                self._receipt_lane_listen_ready = True
+            if first_listen:
+                self._receipt_lane_ready.set()
+            while True:
+                with self._receipt_lane_guard:
+                    if (stop_check() or self._receipt_lane_state != "RUNNING"
+                            or (max_sessions
+                                and self._receipt_lane_sessions >= max_sessions)):
+                        break
+                stage = "listen"
+                if transport.listen_proved() is not True:
+                    raise WindowsScmError(
+                        "RECEIPT_LANE_NOT_LISTENING",
+                        "the held receipt pipe instance no longer reports a pending "
+                        "connect, so another round here would leave the owner's one "
+                        "APPLY with no pipe to connect to",
+                        safe_retry=False, stage="listen")
+                with self._receipt_lane_guard:
+                    # this round was entered on a proved pending instance, which is
+                    # the only readiness evidence the waiting phase can offer
+                    self._receipt_lane_rounds_proved += 1
+                stage = "accept"
+                connected = transport.accept(wait_ms)
+                if connected is True or connected in self.RECEIPT_LANE_ACCEPT_CONNECTED:
+                    # Client identity proof and the frame IPC live inside the
+                    # stack's session handling (kernel peer pid first, then the
+                    # authenticated HELLO/TRANSFER exchange against the ledger).
+                    stage = "serve"
+                    stack.serve_next(transport)
+                    with self._receipt_lane_guard:
+                        self._receipt_lane_sessions += 1
+                    # The sink answers as soon as its RESULT frame was handed to the
+                    # pipe buffer.  That is not evidence the owner READ it, and
+                    # DisconnectNamedPipe discards whatever the client has not
+                    # consumed, while this transfer is never replayed.  The transport's
+                    # result_read_proven() is the single place that witness is taken
+                    # (one bounded FlushFileBuffers on the still-connected session), and
+                    # end_session() below only consumes the recorded answer -- it never
+                    # settles again, so nothing here repeats a native effect whose
+                    # outcome was unknown.  Without a proved read this loop performs no
+                    # disconnect at all: the unread bytes stay where the owner can still
+                    # read them.
+                    stage = "drain"
+                    if transport.result_read_proven() is not True:
+                        raise WindowsScmError(
+                            "RECEIPT_LANE_SESSION_RESULT_UNPROVEN",
+                            "the receipt transport's one settle witness did not prove "
+                            "that the owner read this session's RESULT frame, so "
+                            "DisconnectNamedPipe would risk discarding a receipt that "
+                            "is never replayed: no disconnect, no re-arm, no retry",
+                            safe_retry=False, stage="drain")
+                    # The same instance goes back to pending; releasing and
+                    # recreating it here would open exactly the gap this rule
+                    # forbids.
+                    stage = "rearm"
+                    transport.end_session()
+                    if transport.listen_proved() is not True:
+                        raise WindowsScmError(
+                            "RECEIPT_LANE_NOT_LISTENING",
+                            "the receipt pipe instance did not return to a pending "
+                            "connect after the session, so a later receipt would "
+                            "meet no listener", safe_retry=False, stage="rearm")
+                    self._note_cross_session_readiness(transport)
+                elif not (connected is False
+                          or connected in self.RECEIPT_LANE_ACCEPT_NO_CLIENT):
+                    # An explicit UNKNOWN token is a different fact from an
+                    # unrecognised value: both fence, but the record says which.
+                    refused = ("RECEIPT_LANE_ACCEPT_UNKNOWN"
+                               if connected in self.RECEIPT_LANE_ACCEPT_UNKNOWN_ANSWER
+                               else "RECEIPT_LANE_ACCEPT_ANSWER_INVALID")
+                    raise WindowsScmError(
+                        refused,
+                        "accept() answered " + repr(connected) + "; only a connected "
+                        "answer (True / CONNECTED) or an exact cancelled-with-no-"
+                        "client answer (False / STOPPED) is a known answer, and only "
+                        "if the held instance is still pending a connect",
+                        safe_retry=False, stage="accept")
+                # An exact False is the only no-client answer, and it leaves THIS
+                # instance pending: the next round re-arms the same object, with no
+                # close, no create and therefore no window.
+        except BaseException as error:
+            self._receipt_lane_fence(stage, error)
+        finally:
+            with self._receipt_lane_guard:
+                self._receipt_lane_listening = False
+            if holding:
+                # Shutdown only.  The outstanding connect is cancelled before the
+                # instance is released, and each of those two answers that this
+                # process could not prove is retained and never repeated: a second
+                # cancel or close could touch a HANDLE the kernel recycled.
+                # A transport whose open() never succeeded is NOT closed here: the
+                # shipped transport releases whatever it created before it raises,
+                # and a second release could touch a recycled HANDLE.
+                # cancel_pending() ANSWERS: the exact STOPPED token is the only
+                # answer that says the outstanding connect was settled and the
+                # handle may be released.  CONNECTED means a client is attached,
+                # UNKNOWN means the cancellation is unsettled, and a raise or any
+                # other value (including None) proves nothing.  In every one of
+                # those cases the instance is RETAINED and never closed: closing a
+                # handle whose overlapped connect is still in flight is exactly the
+                # recycled-HANDLE hazard this lane refuses to create.
+                unproven = None
+                cancel_error: BaseException | None = None
+                try:
+                    cancel_answer = transport.cancel_pending()
+                    if cancel_answer not in self.RECEIPT_LANE_CANCEL_STOPPED:
+                        if cancel_answer in self.RECEIPT_LANE_ACCEPT_CONNECTED:
+                            named = "RECEIPT_LANE_CANCEL_ANSWER_CONNECTED"
+                        elif cancel_answer in self.RECEIPT_LANE_ACCEPT_UNKNOWN_ANSWER:
+                            named = "RECEIPT_LANE_CANCEL_ANSWER_UNKNOWN"
+                        else:
+                            named = "RECEIPT_LANE_CANCEL_ANSWER_INVALID"
+                        cancel_error = WindowsScmError(
+                            named,
+                            "cancel_pending() answered " + repr(cancel_answer)
+                            + "; only the exact STOPPED token proves the pending "
+                            "connect was settled, so this pinned instance is "
+                            "retained and never closed",
+                            safe_retry=False, stage="cancel")
+                except BaseException as raised:
+                    cancel_error = raised
+                if cancel_error is not None:
+                    self._receipt_lane_close_unknown.append(cancel_error)
+                    with self._receipt_lane_guard:
+                        self._receipt_lane_retained_unsettled += 1
+                    unproven = ("cancel", cancel_error)
+                else:
+                    try:
+                        transport.close()
+                    except BaseException as close_error:
+                        self._receipt_lane_close_unknown.append(close_error)
+                        unproven = ("close", close_error)
+                if unproven is not None:
+                    # A pinned pipe instance whose cancel or release this process
+                    # could not prove is an unproven host-object release: the lane
+                    # is not allowed to be reported as if it stopped cleanly.  The
+                    # suspect handle stays retained and is never touched again.
+                    with self._receipt_lane_guard:
+                        clean = (self._receipt_lane_state != "UNKNOWN"
+                                 and self._receipt_lane_answer is None)
+                    if clean:
+                        self._receipt_lane_fence(unproven[0], unproven[1])
+            with self._receipt_lane_condition:
+                self._receipt_lane_inflight -= 1
+                self._receipt_lane_condition.notify_all()
+        return dict(self._receipt_lane_answer
+                    or {"running": False, "state": self._receipt_lane_state,
+                        "sessions_served": self._receipt_lane_sessions,
+                        "safe_retry": False})
+
+    RECEIPT_LANE_STAGE_CODES = {
+        # the transport cannot hold one pending pinned instance at all
+        "capability": "RECEIPT_LANE_TRANSPORT_CAPABILITY_UNKNOWN",
+        "open": "RECEIPT_LANE_OPEN_UNKNOWN",
+        # an instance that is open but not pending a connect is a gap
+        "listen": "RECEIPT_LANE_NOT_LISTENING",
+        "accept": "RECEIPT_LANE_ACCEPT_UNKNOWN",
+        "serve": "RECEIPT_LANE_SESSION_UNKNOWN",
+        # the RESULT frame was never proved read, so no disconnect was attempted
+        "drain": "RECEIPT_LANE_SESSION_RESULT_UNPROVEN",
+        "rearm": "RECEIPT_LANE_NOT_LISTENING",
+        # the outstanding connect could not be cancelled at shutdown
+        "cancel": "RECEIPT_LANE_TRANSPORT_CANCEL_UNKNOWN",
+        "close": "RECEIPT_LANE_TRANSPORT_CLOSE_UNKNOWN",
+    }
+
+    def _require_gap_free_listen(self, transport: Any) -> None:
+        """Refuse a transport that cannot hold one pending instance across rounds.
+
+        Pinned receipt pipe instances are created once and released once, so only
+        the transport itself can put its own instance back into a pending connect
+        without destroying it.  Without that surface, "keep listening" degenerates
+        into close-then-recreate, and the window between the two is precisely where
+        the owner's single APPLY would find no pipe.  Such a transport is refused
+        BEFORE any pipe object is created: the lane never runs an idle
+        close/recreate window, the SCM start fails closed with this cause, and
+        nothing is retried.  What this does NOT buy is availability while a session
+        is live: that instance is busy until it is re-armed, which is a separate,
+        recorded fact (cross_session_readiness).
+
+        The contract this daemon relies on is exactly four calls on top of the
+        shipped transport surface (open / accept / peer_pid / read_frame /
+        write_frame / close):
+          listen_proved() -> True only while this instance is open AND a connect
+            request is outstanding on it right now; never a once-was-open latch
+          result_read_proven()
+                          -> the ONE bounded client-read witness for the session just
+            served, answered while that session is still connected (a successful
+            FlushFileBuffers means the peer consumed the buffered RESULT, so no
+            DisconnectNamedPipe or CloseHandle can destroy an unread receipt).  True
+            only on that proof; False or a raise proves nothing, and a failed witness
+            is never taken a second time.
+          end_session()   -> consumes the recorded read proof and performs NO settle of
+            its own: on a proved read it does DisconnectNamedPipe plus a new pending
+            connect on the SAME instance (after it, listen_proved() must be True), and
+            with no proved read it disconnects nothing, re-arms nothing and refuses, so
+            the unread RESULT stays readable by the owner.
+          cancel_pending()-> cancel the outstanding connect and ANSWER what the
+            kernel proved: the exact "STOPPED" token only once the cancellation is
+            settled (CancelIoEx plus GetOverlappedResult), "CONNECTED" when a client
+            is attached, "UNKNOWN" when the cancellation outcome is unsettled.  This
+            loop calls it only when exiting; STOPPED buys the single close(), and any
+            other answer -- or a raise -- retains the instance and skips close().
+
+        The split is what keeps exactly one native witness per session: this loop
+        asks result_read_proven() once, and end_session() must not settle again, since
+        a second FlushFileBuffers would be a second attempt at an effect whose outcome
+        may already be unknown.  A transport that puts its witness inside
+        end_session(), or that disconnects before a proved read, is refused here
+        rather than argued about at session end.
+
+        Optional, and the only way cross-session availability can be claimed:
+          rearmed_before_ack() -> True only if this transport's re-arm (or a spare
+            pre-armed pending instance) was already in place BEFORE the session's
+            ACK was written, so the owner's next one-shot CreateFileW cannot land in
+            a busy-instance window.  Absent or False means the lane reports
+            cross_session_readiness UNPROVEN; it does not fence, because this
+            session completed and only a FUTURE transfer could meet the window.
+        """
+        from ._windows_t037_broker import WindowsScmError
+        missing = [name for name in self.RECEIPT_LANE_LISTEN_CAPABILITY
+                   + self.RECEIPT_LANE_SESSION_CAPABILITY
+                   if not callable(getattr(transport, name, None))]
+        if missing:
+            raise WindowsScmError(
+                "RECEIPT_LANE_TRANSPORT_CAPABILITY_UNKNOWN",
+                "the receipt transport carries no " + ", ".join(missing)
+                + ", so it cannot both keep one pinned pipe instance pending across "
+                "idle rounds and give exactly one proved read witness before any "
+                "DisconnectNamedPipe; such a lane would either leave a window with no "
+                "pipe for the owner's single APPLY or discard a committed receipt, so "
+                "no lane is started",
+                safe_retry=False, stage="capability")
+
+    def _note_cross_session_readiness(self, transport: Any) -> None:
+        """Record what the transport proves about readiness AFTER a session's ACK.
+
+        Re-arming after the session returns is the earliest this loop can do it,
+        and it is later than the ACK the client already received -- so on its own it
+        is not proof for the owner's next one-shot connect.  Only an explicit True
+        from rearmed_before_ack() (pre-ack re-arm, or a pre-armed spare instance)
+        earns PRE_ACK_REARM_PROVEN; anything else is recorded as UNPROVEN and
+        counted, and the lane still keeps serving.
+
+        Reaching this method at all already means the RESULT drain proof held for
+        this session, because the lane refuses to disconnect without it; both facts
+        are required before any cross-session readiness is claimed.
+        """
+        probe = getattr(transport, "rearmed_before_ack", None)
+        proven = False
+        if callable(probe):
+            try:
+                proven = probe() is True
+            except BaseException as error:
+                # an unprovable answer about ordering is recorded, never trusted
+                with self._receipt_lane_guard:
+                    self._receipt_lane_cross_session = "UNPROVEN"
+                    self._receipt_lane_unproven_windows += 1
+                    self._receipt_lane_failures.append(
+                        {"stage": "rearm", "code": "RECEIPT_LANE_REARM_ORDER_UNKNOWN",
+                         "cause_code": str(getattr(error, "code", None)
+                                           or type(error).__name__),
+                         "safe_retry": False, "replayed": False})
+                return
+        with self._receipt_lane_guard:
+            if proven:
+                self._receipt_lane_cross_session = "PRE_ACK_REARM_PROVEN"
+            else:
+                self._receipt_lane_cross_session = "UNPROVEN"
+                self._receipt_lane_unproven_windows += 1
+
+    def _receipt_lane_fence(self, stage: str, error: BaseException) -> None:
+        """One ambiguous answer ends the lane: recorded once, never replayed.
+
+        A suspect pipe object, an accept whose outcome is UNKNOWN (or answered
+        outside True/False), an identity or IPC failure inside the session, and
+        a close the transport could not prove all end the lane identically:
+        UNKNOWN with host_change_state RECOVERY_REQUIRED, safe_retry False and
+        replayed False.  Only the drain path later closes the ledger, and only
+        once; the lane never listens again behind an ambiguous answer, and a
+        second run_service_receipt_lane call on this process returns the stored
+        answer without touching the factory.
+        """
+        code = self.RECEIPT_LANE_STAGE_CODES.get(stage, "RECEIPT_LANE_SESSION_UNKNOWN")
+        cause = str(getattr(error, "code", None) or type(error).__name__)
+        with self._receipt_lane_guard:
+            if stage == "drain":
+                # every unproven RESULT read is counted, including one whose proof
+                # call itself raised, which is how an operator sees that a
+                # committed receipt may never have reached the owner
+                self._receipt_lane_result_unproven += 1
+            if (len(self._receipt_lane_failures)
+                    < self.RECEIPT_LANE_FAILURE_RECORD_MAX):
+                self._receipt_lane_failures.append(
+                    {"stage": stage, "code": code, "cause_code": cause,
+                     "safe_retry": False, "replayed": False})
+            if self._receipt_lane_state == "UNKNOWN":
+                # already fenced: the FIRST ambiguous answer is the one this
+                # process reports, so a later unproven cancel or close only adds a
+                # record -- the original stage is never replaced or replayed
+                return
+            self._receipt_lane_answer = {
+                "drained": False, "safe_retry": False, "code": code,
+                "cause_code": cause, "stage": stage,
+                "execution_state": "UNKNOWN",
+                "host_change_state": "RECOVERY_REQUIRED", "replayed": False}
+            self._receipt_lane_state = "UNKNOWN"
+
+    def _lane_publish_drain_answer_locked(self, answer: dict) -> dict:
+        """Publish a drain answer, keeping the FIRST ambiguous one already latched.
+
+        The caller holds the lane lock.  If another drain caller already latched this
+        drain UNKNOWN -- for example its bound expired while this caller was still
+        inside the ledger close -- that answer stays the process answer.  A close that
+        later succeeds is real information, but it does not retroactively prove the
+        outcome to a caller that had to give up on it, and nothing here is replayed to
+        make an unresolved drain look clean.
+        """
+        stored = self._receipt_lane_answer
+        if stored is not None and self._receipt_lane_state == "UNKNOWN":
+            if (len(self._receipt_lane_failures)
+                    < self.RECEIPT_LANE_FAILURE_RECORD_MAX):
+                self._receipt_lane_failures.append(
+                    {"stage": "drain", "code": "RECEIPT_LANE_DRAIN_LATCHED_UNKNOWN",
+                     "cause_code": str(stored.get("code")),
+                     "later_close_answer": str(answer.get("code")
+                                                 or "drained"),
+                     "safe_retry": False, "replayed": False})
+            return dict(stored)
+        self._receipt_lane_answer = dict(answer)
+        self._receipt_lane_state = ("DRAINED" if answer.get("drained") is True
+                                    else "UNKNOWN")
+        return dict(answer)
+
+    def drain_service_receipt_lane(self, *, limit_s: float | None = None):
+        """Stop accepting receipts, wait out one live session, close the ledger once.
+
+        A session that does not settle inside the bound, or a ledger close the kernel
+        did not confirm, is reported as UNKNOWN and recorded: this process never
+        claims a receipt lane it did not drain, and it never closes the ledger twice.
+
+        FOUR RACES, ALL DECIDED UNDER THE LANE LOCK.  (1) The lane can fence UNKNOWN
+        while this drain waits on the in-flight unit (unsettled cancel, undelivered
+        RESULT, unproven close): the lane answer is re-read after every wait, kept, and
+        the ledger is retained instead of being closed behind an unresolved receipt.
+        (2) The ledger close is RESERVED (UNRESERVED -> IN_PROGRESS) in the SAME lock
+        hold that observed zero in-flight work, and the reservation is re-read after
+        every wait, so two callers that both entered while a session was live cannot
+        both reserve and both close.  (3) A caller that finds the close already
+        reserved waits for that answer; if its own bound expires first, it LATCHES this
+        drain UNKNOWN (RECOVERY_REQUIRED, no replay) rather than returning a merely
+        transient "still running" answer.  (4) The reserving caller then publishes
+        through _lane_publish_drain_answer_locked, which refuses to turn a latched
+        UNKNOWN into DRAINED, so the ambiguous outcome stays ambiguous for this
+        process and a second close is never attempted to settle it.
+        """
+        bound = self.RECEIPT_LANE_DRAIN_LIMIT_S if limit_s is None else float(limit_s)
+        deadline = time.monotonic() + bound
+        stack = None
+        with self._receipt_lane_condition:
+            if self._receipt_lane_stack is None:
+                return None
+            while True:
+                # (1) already answered, cleanly or ambiguously -- the first answer wins
+                if (self._receipt_lane_answer is not None
+                        and self._receipt_lane_state in ("DRAINED", "UNKNOWN")):
+                    return dict(self._receipt_lane_answer)
+                reservation = self._receipt_lane_ledger_close
+                if reservation == "DONE":
+                    # (4) the single close attempt this process makes is spent
+                    stored = self._receipt_lane_answer
+                    if stored is None:
+                        stored = {"drained": False, "safe_retry": False,
+                                  "code": "RECEIPT_LANE_LEDGER_CLOSE_UNKNOWN",
+                                  "execution_state": "UNKNOWN",
+                                  "host_change_state": "RECOVERY_REQUIRED",
+                                  "replayed": False}
+                        self._receipt_lane_answer = stored
+                        self._receipt_lane_state = "UNKNOWN"
+                    return dict(stored)
+                if reservation == "IN_PROGRESS":
+                    # (3) another caller holds the one close; waiting is not a second
+                    # attempt, and giving up on it is latched, not merely reported
+                    if time.monotonic() >= deadline:
+                        latched = {"drained": False, "safe_retry": False,
+                                   "code": "RECEIPT_LANE_DRAIN_WAIT_UNKNOWN",
+                                   "ledger_close": "IN_PROGRESS_ELSEWHERE",
+                                   "execution_state": "UNKNOWN",
+                                   "host_change_state": "RECOVERY_REQUIRED",
+                                   "replayed": False}
+                        self._receipt_lane_answer = latched
+                        self._receipt_lane_state = "UNKNOWN"
+                        return dict(latched)
+                    self._receipt_lane_condition.wait(0.05)
+                    continue
+                # UNRESERVED: freeze the lane so no further listen round starts, then
+                # wait out whatever is in flight (one round, or one live session)
+                self._receipt_lane_state = "FROZEN"
+                self._receipt_lane_condition.notify_all()
+                if self._receipt_lane_inflight:
+                    if time.monotonic() >= deadline:
+                        latched = {"drained": False, "safe_retry": False,
+                                   "code": "RECEIPT_LANE_DRAIN_UNKNOWN",
+                                   "inflight_sessions": self._receipt_lane_inflight,
+                                   "execution_state": "UNKNOWN",
+                                   "host_change_state": "RECOVERY_REQUIRED",
+                                   "replayed": False}
+                        self._receipt_lane_answer = latched
+                        self._receipt_lane_state = "UNKNOWN"
+                        return dict(latched)
+                    self._receipt_lane_condition.wait(0.05)
+                    continue
+                # (2) still holding the lock: re-read BOTH the reservation and the
+                # lane answer before claiming the close.  Another caller may have
+                # reserved during that wait, and the lane may have fenced UNKNOWN.
+                if self._receipt_lane_ledger_close != "UNRESERVED":
+                    continue
+                if (self._receipt_lane_state != "FROZEN"
+                        or self._receipt_lane_answer is not None):
+                    stored = self._receipt_lane_answer
+                    if stored is None:
+                        stored = {"drained": False, "safe_retry": False,
+                                  "code": "RECEIPT_LANE_DRAIN_UNKNOWN",
+                                  "execution_state": "UNKNOWN",
+                                  "host_change_state": "RECOVERY_REQUIRED",
+                                  "replayed": False}
+                        self._receipt_lane_answer = stored
+                        self._receipt_lane_state = "UNKNOWN"
+                    return dict(stored)
+                self._receipt_lane_ledger_close = "IN_PROGRESS"
+                stack = self._receipt_lane_stack
+                break
+        try:
+            stack.close()
+        except BaseException as error:
+            self._receipt_lane_close_unknown.append(error)
+            answer = {"drained": False, "safe_retry": False,
+                      "code": "RECEIPT_LANE_LEDGER_CLOSE_UNKNOWN",
+                      "cause_code": str(getattr(error, "code", None)
+                                        or type(error).__name__),
+                      "execution_state": "UNKNOWN",
+                      "host_change_state": "RECOVERY_REQUIRED", "replayed": False}
+            with self._receipt_lane_condition:
+                answer = self._lane_publish_drain_answer_locked(answer)
+                # the attempt is spent even unresolved: a second close could touch
+                # ledger state the kernel already moved past
+                self._receipt_lane_ledger_close = "DONE"
+                self._receipt_lane_condition.notify_all()
+            return answer
+        answer = {"drained": True, "safe_retry": False, "code": None,
+                  "sessions_served": self._receipt_lane_sessions, "replayed": False}
+        with self._receipt_lane_condition:
+            answer = self._lane_publish_drain_answer_locked(answer)
+            self._receipt_lane_ledger_close = "DONE"
+            self._receipt_lane_condition.notify_all()
+        return answer
+
+    def bind_startup_admission(self, admission):
+        """Bind the receive side of the startup fence; never bindable from the wire."""
+        from ._windows_service_admission import WindowsServiceStartupAdmission
+        from ._windows_t037_broker import WindowsScmError
+        if not isinstance(admission, WindowsServiceStartupAdmission):
+            raise WindowsScmError("HOST_CONTROL_SERVICE_ADMISSION_INVALID",
+                                  "only the shared receive-side admission object may be "
+                                  "bound to the daemon",
+                                  safe_retry=False, stage="validation")
+        with self._admission_lock:
+            if self._startup_admission is not None:
+                raise WindowsScmError("HOST_CONTROL_SERVICE_ADMISSION_ALREADY_BOUND",
+                                      "this daemon process already bound its startup "
+                                      "admission",
+                                      safe_retry=False, stage="validation")
+            self._startup_admission = admission
+
+    def startup_admission_status(self):
+        admission = getattr(self, "_startup_admission", None)
+        return None if admission is None else admission.status()
+
+    def startup_admission_drain(self):
+        """The drain answer this daemon gave at close, or None while it runs."""
+        return getattr(self, "_startup_admission_drain", None)
+
+    def _drain_startup_admission_for_close(self):
+        """Acknowledge the startup fence exactly once, or record why it cannot be.
+
+        A CLOSE that never arrived, or a birth slot that never emptied, stays
+        recorded as refused or UNKNOWN: this process never claims an empty fence it
+        did not observe, and nothing here retries the acknowledgement.
+        """
+        admission = getattr(self, "_startup_admission", None)
+        if admission is None:
+            return None
+        try:
+            answer = admission.ack_drain()
+        except BaseException as drain_error:
+            answer = {"drained": False, "safe_retry": False,
+                      "code": str(getattr(drain_error, "code",
+                                          type(drain_error).__name__))}
+        self._startup_admission_drain = answer
+        return answer
 
     @property
     def backend(self):
@@ -1322,12 +2216,19 @@ class ControlDaemon:
                         authorization_ref=step.authorization_ref, receipt=step.receipt)
                     result = future.result()
                 except BaseException as cause:
+                    cause_details = getattr(cause, "details", None)
+                    reason = getattr(cause, "code", None) or type(cause).__name__
+                    unknown = (reason == "HOST_CHANGE_RECOVERY_REQUIRED"
+                               or (isinstance(cause_details, Mapping)
+                                   and (cause_details.get("execution_state") == "UNKNOWN"
+                                        or cause_details.get("host_change_state") == "RECOVERY_REQUIRED")))
                     stop = {"step_index": step.step_index,
-                            "reason_code": getattr(cause, "code", None) or type(cause).__name__}
+                            "reason_code": reason, "unknown": unknown}
                     break
                 if not confirmed_terminal(step.phase, result):
                     stop = {"step_index": step.step_index,
-                            "reason_code": "SCM_BOOTSTRAP_STEP_TERMINAL_UNCONFIRMED"}
+                            "reason_code": "SCM_BOOTSTRAP_STEP_TERMINAL_UNCONFIRMED",
+                            "unknown": True}
                     break
                 completed.append({"step_index": step.step_index, "phase": step.phase,
                                   "plan_sha256": step.plan.sha256,
@@ -1339,14 +2240,17 @@ class ControlDaemon:
                     "completed_steps": completed,
                 })
                 return
+            stop_details = {"stopped_at_step": stop["step_index"], "reason_code": stop["reason_code"],
+                            "completed_step_count": len(completed), "completed_steps": completed,
+                            "dispatched_after_stop": False, "cancelled": False, "replayed": False}
+            if stop.get("unknown"):
+                stop_details.update(execution_state="UNKNOWN", host_change_state="RECOVERY_REQUIRED")
             composite.set_exception(WindowsScmError(
                 "SCM_BOOTSTRAP_SEQUENCE_STOPPED",
                 "ordered SCM bootstrap stopped before the next dispatch; the stopping step "
                 "keeps its durable admission and executor owner and automatic replay is forbidden",
                 safe_retry=False, stage="execution",
-                details={"stopped_at_step": stop["step_index"], "reason_code": stop["reason_code"],
-                         "completed_step_count": len(completed), "completed_steps": completed,
-                         "dispatched_after_stop": False, "cancelled": False, "replayed": False},
+                details=stop_details,
             ))
 
         def guarded_run():
@@ -1360,7 +2264,8 @@ class ControlDaemon:
                         "remain owned by their original durable records",
                         safe_retry=False, stage="execution",
                         details={"cause_code": getattr(internal, "code", None)
-                                 or type(internal).__name__},
+                                 or type(internal).__name__, "execution_state": "UNKNOWN",
+                                 "host_change_state": "RECOVERY_REQUIRED", "replayed": False},
                     ))
                 except Exception:
                     pass  # The composite was already resolved; never overwrite an owner.
@@ -1370,7 +2275,27 @@ class ControlDaemon:
         return composite
 
     def _submit_internal_host_control(self, request):
-        """Queue one sealed SCM-issued host mutation on the existing serial lane."""
+        """Queue one sealed SCM-issued host mutation inside the startup fence.
+
+        The slot is taken before anything is queued and is handed to the lane
+        future, so it is released only when the queued job settles.  Checking the
+        fence here and counting the work there are one operation: a CLOSE that
+        arrives after this call cannot answer DRAINED while an accepted mutation is
+        still waiting in the serial lane.  A refusal queues nothing.
+        """
+        from ._windows_t037_broker import WindowsScmError
+        slot = self._startup_admission_take("one SCM-issued host mutation",
+                                            WindowsScmError)
+        try:
+            future = self._submit_internal_host_control_unfenced(request)
+        except BaseException:
+            self._startup_admission_release(slot)
+            raise
+        self._startup_admission_hold_until(future, slot)
+        return future
+
+    def _submit_internal_host_control_unfenced(self, request):
+        """The original serial-lane submit; only entered holding a fence slot."""
         from ._host_scoped_provider import HostScopedProvider
         from ._w26_os_resources import HostChangePlan, AppliedHostChangeReceipt, HostChangeApproval, validate_host_change_plan
         from ._windows_t037 import WindowsT037ProfileV2
@@ -1494,6 +2419,36 @@ class ControlDaemon:
                 or current.source_sha256 != profile.source_sha256):
             raise ExecutionContractError("HOST_CONTROL_PROFILE_CHANGED", "trusted T037 profile changed before serial dispatch")
         self.project_authority.authorize_operation(request.project_id, "host_control")
+        # Every native executor for a broker-pinned profile resolves the
+        # client at construction, even when this particular leaf (for
+        # example a service-SID change) does not use its pipe.  Install the
+        # inert client for those leaves too; opening a session remains scoped
+        # to the WFP/loopback effects that actually need it.
+        broker_client = None
+        broker_preflight = None
+        broker_policy = current.host_resource_profile.windows_isolation
+        if broker_policy is not None and broker_policy.broker is not None:
+            broker_routed = self._host_change_plan_uses_broker(request.plan)
+            if broker_routed:
+                # Reserve before resolving the companion as well as before
+                # its first pipe exchange: a pinned-client identity mismatch
+                # must not let the same reference silently start over.
+                broker_preflight = ControlDaemon._claim_host_broker_preflight(self, request)
+            try:
+                pinned_client = self._ensure_host_broker_client(current.host_resource_profile)
+                if broker_routed and pinned_client is None:
+                    raise RuntimeError("the pinned broker client is unavailable")
+            except BaseException as exc:
+                if not broker_routed:
+                    raise
+                raise ExecutionContractError(
+                    "HOST_CHANGE_BROKER_SESSION_UNKNOWN",
+                    "the pinned companion identity could not be resolved; automatic replay is forbidden",
+                    safe_retry=False, stage="execution",
+                    details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED",
+                             "cause_code": getattr(exc, "code", None) or type(exc).__name__}) from exc
+            if broker_routed:
+                broker_client = pinned_client
         executor = WindowsHostChangeExecutor.from_trusted_profile_path(
             store=self.store, authority=self.project_authority,
             trusted_profile_path=self._windows_t037_profile_path,
@@ -1510,6 +2465,19 @@ class ControlDaemon:
             record["key"] = actual_key
             from ._windows_t037_qualification import bind_admission as bind_qualification
             bind_qualification(executor, admission)
+            if broker_client is not None:
+                # The preflight-id-owned scope now names the exact committed
+                # host admission.  The hop is only valid inside this daemon's
+                # own held scope, once per operation, and only against the
+                # admission id the executor just committed and noted on this
+                # same session; the client re-checks all of that fail closed.
+                # The APPLY verifier below binds any nested birth LAUNCH scope
+                # to this original admission from durable store state, so scope
+                # ownership never rides on a caller-supplied string.
+                broker_client.host_scope_takeover(
+                    broker_preflight[0], admission.admission_id, phase=request.phase,
+                    nested_verifier=(self._qualified_launch_scope_verifier(admission)
+                                     if request.phase == "APPLY" else None))
         executor._on_original_host_admission = bind_admission
 
         def retain_appcontainer_effect(actual_executor, admission, action, subject):
@@ -1546,14 +2514,341 @@ class ControlDaemon:
                 or executor.authority is not request.authority):
             raise ExecutionContractError("HOST_CONTROL_EXECUTOR_BINDING_MISMATCH",
                                          "native executor did not retain the exact daemon/profile/provider binding")
-        if request.phase == "APPLY":
-            from ._windows_t037_qualification import enroll_executor
-            enroll_executor(self, request, record, executor)
-            return executor.apply(request.plan, approval=request.approval)
-        if request.phase == "RESTORE":
-            return executor.restore(request.plan, request.receipt,
-                                    authorization_ref=request.authorization_ref)
-        raise ExecutionContractError("HOST_CONTROL_PHASE_UNSUPPORTED", "internal host-control phase is unsupported")
+        # One authenticated broker session spans exactly this admitted host-
+        # control operation. Opening happens before any executor effect; every
+        # session-establishment failure is reported as an unknown broker state
+        # (UNKNOWN + RECOVERY_REQUIRED + safe_retry=false), never as a retryable
+        # failure. The session must close before the executor commits its
+        # terminal success: a close error then leaves the operation UNKNOWN
+        # rather than hiding behind an already committed success receipt. The
+        # finally close covers failures before that boundary without replaying
+        # any effect or retrying a close whose outcome is unknown.
+        broker_scope = None
+        broker_preflight_settled = False
+        if broker_client is not None:
+            # The reservation above precedes the authenticated pipe exchange.
+            # It is not mutation authority: the host admission and broker's
+            # independent claim journal remain mandatory for every effect.
+            # The session is claimed inside the client's process-wide session-
+            # scope lock, under the durable preflight row's operation id, because
+            # the observation preflights run before any host admission id exists.
+            # An ordinary Session-0 child launch can therefore neither interleave
+            # its scoped requests inside this host operation's authenticated
+            # session nor race its own scoped open/close against it: the child
+            # either waits behind the claim or is refused before a request leaves.
+            # bind_admission below moves the claim exactly once onto the
+            # committed admission's own id, which then stays immutable.
+            broker_scope = self._open_host_broker_scope(broker_client, broker_preflight[0])
+
+            def close_before_terminal(actual_executor, admission):
+                nonlocal broker_preflight_settled
+                admission_key = ("admission", getattr(admission, "job_id", None),
+                                 getattr(admission, "operation_id", None))
+                if (actual_executor is not executor or record["executor"] is not executor
+                        or record.get("key") != admission_key
+                        or self._retained_host_control_executors.get(admission_key) is not record
+                        or broker_scope is None):
+                    raise ExecutionContractError(
+                        "HOST_CONTROL_OWNER_UNKNOWN",
+                        "the exact original broker session is not available for terminal settlement",
+                        safe_retry=False)
+                # An ambiguous close must never be repeated in the finally
+                # block: the original handle may already have been released.
+                self._close_host_broker_scope(broker_scope)
+                ControlDaemon._settle_host_broker_preflight(self, broker_preflight)
+                broker_preflight_settled = True
+
+            executor._on_before_broker_terminal = close_before_terminal
+        try:
+            if request.phase == "APPLY":
+                from ._windows_t037_qualification import enroll_executor
+                enroll_executor(self, request, record, executor)
+                result = executor.apply(request.plan, approval=request.approval)
+            elif request.phase == "RESTORE":
+                result = executor.restore(request.plan, request.receipt,
+                                          authorization_ref=request.authorization_ref)
+            else:
+                raise ExecutionContractError("HOST_CONTROL_PHASE_UNSUPPORTED", "internal host-control phase is unsupported")
+        finally:
+            if broker_scope is not None:
+                self._close_host_broker_scope(broker_scope)
+        if broker_client is not None and not broker_preflight_settled:
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_SESSION_UNKNOWN",
+                "the original broker session did not pass its terminal settlement boundary",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"})
+        return result
+
+    @staticmethod
+    def _claim_host_broker_preflight(owner, request):
+        """Persist a one-use reservation before the first broker IPC.
+
+        A generic operation never grants host mutation permission; the normal
+        exact host-control admission and broker journal remain mandatory.
+        Only the SHA-256 of the authorization reference is stored. A prior
+        reservation in *any* state rejects reuse, including after restart.
+        """
+        reference = request.authorization_ref
+        plan_sha = getattr(request.plan, "sha256", None)
+        if (not isinstance(reference, str) or not reference
+                or not isinstance(plan_sha, str) or len(plan_sha) != 64
+                or request.phase not in {"APPLY", "RESTORE"}):
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_UNKNOWN", "broker preflight binding is incomplete",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"})
+        reference_sha = hashlib.sha256(reference.encode("utf-8")).hexdigest()
+        binding = {"schema": "comsol-mcp.windows-broker-preflight/1",
+                   "phase": request.phase, "project_id": request.project_id,
+                   "profile_sha256": request.profile_sha256, "plan_sha256": plan_sha,
+                   "source_receipt_sha256": getattr(request.receipt, "receipt_sha256", None),
+                   "authorization_ref_sha256": reference_sha}
+        digest = hashlib.sha256(json.dumps(
+            binding, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+            allow_nan=False).encode("utf-8")).hexdigest()
+        try:
+            row, reused = owner.store.begin(
+                request_id="broker-preflight:" + reference_sha,
+                idempotency_key="broker-preflight:" + reference_sha,
+                request_hash=digest, operation="host.broker.preflight", metadata=binding)
+        except IdempotencyConflict as exc:
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_REPLAY",
+                "this authorization reference already has another broker preflight",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"}) from exc
+        except Exception as exc:
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_UNKNOWN",
+                "the broker preflight reservation could not be persisted; no pipe was opened",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"}) from exc
+        if reused is not False or not isinstance(row, dict):
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_REPLAY",
+                "this authorization reference already has a broker preflight; inspect its original outcome",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"})
+        operation_id, job_id = row.get("operation_id"), row.get("job_id")
+        if not all(isinstance(value, str) and value for value in (operation_id, job_id)):
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_UNKNOWN",
+                "the broker preflight reservation returned no exact operation/job identity",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"})
+        unknown = {"success": False, "execution_state": "UNKNOWN",
+                   "host_change_state": "RECOVERY_REQUIRED", "safe_retry": False}
+        reservation_id = "broker-preflight:" + reference_sha
+        try:
+            accepted, status = owner.store.finish(operation_id, status="UNKNOWN", result=unknown)
+            actual, job = owner.store.get_operation(operation_id), owner.store.job(job_id)
+            if (not accepted or status != "UNKNOWN" or actual is None or job is None
+                    or actual.get("operation") != "host.broker.preflight"
+                    or actual.get("request_id") != reservation_id
+                    or actual.get("idempotency_key") != reservation_id
+                    or actual.get("request_hash") != digest or actual.get("metadata") != binding
+                    or actual.get("status") != "UNKNOWN" or actual.get("result") != unknown
+                    or job.get("operation_id") != operation_id or job.get("metadata") != binding
+                    or job.get("status") != "UNKNOWN"):
+                raise RuntimeError("broker preflight UNKNOWN reservation did not read back exactly")
+        except Exception as exc:
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_UNKNOWN",
+                "the broker preflight reservation is uncertain; no pipe was opened",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"}) from exc
+        return operation_id, job_id, digest, binding
+
+    @staticmethod
+    def _settle_host_broker_preflight(owner, claim):
+        """Record only the known session close, before host terminal success."""
+        operation_id, job_id, digest, binding = claim
+        settled = {"success": True, "broker_preflight_state": "CLOSED",
+                   "safe_retry": False}
+        try:
+            owner.store.settle_windows_broker_preflight(
+                operation_id=operation_id, job_id=job_id, request_hash=digest, binding=binding)
+            actual, job = owner.store.get_operation(operation_id), owner.store.job(job_id)
+            if (actual is None or job is None
+                    or actual.get("operation") != "host.broker.preflight"
+                    or actual.get("request_hash") != digest or actual.get("metadata") != binding
+                    or actual.get("status") != "SUCCEEDED" or actual.get("result") != settled
+                    or job.get("operation_id") != operation_id or job.get("status") != "SUCCEEDED"):
+                raise RuntimeError("broker preflight close did not read back exactly")
+        except Exception as exc:
+            raise ExecutionContractError(
+                "HOST_CHANGE_BROKER_PREFLIGHT_UNKNOWN",
+                "the original broker preflight settlement is unknown; automatic replay is forbidden",
+                safe_retry=False, stage="execution",
+                details={"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"}) from exc
+
+    _HOST_BROKER_EFFECT_KINDS = frozenset({
+        "wfp_provider", "wfp_sublayer", "wfp_filter", "windows_loopback_exemption"})
+
+    @classmethod
+    def _host_change_plan_uses_broker(cls, plan) -> bool:
+        """True only for the effect families the pinned companion executes.
+
+        WFP provider/sublayer/filter and the Firewallapi loopback list are the
+        families the sid_type=1 broker performs on this daemon's behalf; the
+        service-SID, AppContainer and SCM-broker-SID leaves still run inside
+        this daemon with its own natives, so they must not be gated on a broker
+        session they never use.  A manifest that cannot be read stays on the
+        broker side: the executor's own plan validation still refuses it before
+        any admission or effect, and no session is skipped on a plan whose
+        effects cannot be classified.
+        """
+        try:
+            payload = plan.as_dict()
+        except Exception:
+            return True
+        manifest = payload.get("change_manifest") if isinstance(payload, dict) else None
+        if not isinstance(manifest, list) or not manifest:
+            return True
+        return any(isinstance(item, dict)
+                   and str(item.get("resource_kind")) in cls._HOST_BROKER_EFFECT_KINDS
+                   for item in manifest)
+
+    def _ensure_host_broker_client(self, profile):
+        """Return the process-wide pinned broker client, installing it once.
+
+        Only the companion identity pinned inside the trusted startup profile
+        is used, so the install is inert until a host-control operation opens
+        and authenticates a session. A pinned profile must never proceed with
+        an in-process privileged WFP or loopback fallback, so any resolution
+        problem other than a missing install keeps raising the broker client
+        error unchanged.
+        """
+        from ._execution_contract import ExecutionContractError
+        from ._windows_t037_privileged_broker import (
+            CtypesBrokerIdentityApi, WindowsHostBrokerClient, WindowsPipeBrokerTransport,
+            host_broker_client_for_profile, install_host_broker_client)
+        policy = profile.windows_isolation
+        if policy is None or policy.broker is None:
+            # Nothing to install and nothing to route: a profile that names no
+            # companion keeps its existing in-process behaviour.  This owner
+            # never builds a broker client from a profile without a pinned
+            # companion identity, so a call-site change cannot turn the
+            # resolver's None into a misbuilt client.
+            return None
+        try:
+            client = host_broker_client_for_profile(profile)
+        except ExecutionContractError as exc:
+            if getattr(exc, "code", None) != "HOST_BROKER_CLIENT_NOT_INSTALLED":
+                raise
+            client = None
+        if client is None:
+            identity = policy.broker
+            client = WindowsHostBrokerClient(
+                profile,
+                transport_factory=lambda broker_identity=identity: WindowsPipeBrokerTransport(
+                    broker_identity.pipe_name, CtypesBrokerIdentityApi()))
+            install_host_broker_client(client)
+            self._host_broker_client_owner = client
+            client = host_broker_client_for_profile(profile)
+        return client
+
+    def _open_host_broker_scope(self, client, scope_owner):
+        """Claim one scoped authenticated broker session with UNKNOWN fail-closed.
+
+        The claim runs on the durable broker-preflight row's operation id, so
+        the observation preflights can precede any host admission, and it enters
+        the client-wide session-scope lock so no ordinary child launch can open,
+        interleave, or close a broker session around this host operation. The
+        single takeover below binds the claim to the committed admission. Pipe
+        loss, a busy single-session lock, SCM identity mismatch, sid_type drift,
+        image/descriptor pin failure or any other session-establishment error is
+        reported with the same no-retry danger signal as a lost mutation:
+        execution UNKNOWN, RECOVERY_REQUIRED, safe_retry=false. The broker is
+        never probed again from this operation and nothing is replayed.
+        """
+        from ._windows_host_change import WindowsHostChangeError
+        try:
+            scope = client.session_scope(scope_owner)
+            scope.__enter__()
+        except BaseException as exc:
+            raise WindowsHostChangeError(
+                "HOST_CHANGE_BROKER_SESSION_UNKNOWN",
+                "the pinned companion broker session could not be established; broker IPC/identity "
+                "state is unproven, this daemon dispatched no host effect in this session, and "
+                "automatic replay is forbidden",
+                safe_retry=False, stage="execution",
+                details={"cause_code": getattr(exc, "code", None) or type(exc).__name__,
+                         "execution_state": "UNKNOWN",
+                         "host_change_state": "RECOVERY_REQUIRED"}) from exc
+        return scope
+
+    def _close_host_broker_scope(self, scope):
+        """Release the host operation's scoped session at most once, fenced on doubt.
+
+        The scope's release is close-once: after a first completion, normal or
+        ambiguous, it is a no-op, so the finally block can never re-attempt a
+        close whose outcome is unknown.  A successful mutation may already have
+        a durable result, but a failed transport close still makes the original
+        session's ownership unknown.  Report that uncertainty without repeating
+        the operation or altering any previously recorded result.
+        """
+        from ._windows_host_change import WindowsHostChangeError
+        try:
+            scope.release()
+        except BaseException as exc:
+            raise WindowsHostChangeError(
+                "HOST_CHANGE_BROKER_SESSION_UNKNOWN",
+                "the pinned companion broker session could not be closed with a known outcome; "
+                "the original operation must be inspected and automatic replay is forbidden",
+                safe_retry=False, stage="execution",
+                details={"cause_code": getattr(exc, "code", None) or type(exc).__name__,
+                         "execution_state": "UNKNOWN",
+                         "host_change_state": "RECOVERY_REQUIRED"}) from exc
+
+    def _qualified_launch_scope_verifier(self, admission):
+        """Build this APPLY's durable proof for one nested birth LAUNCH scope.
+
+        The T037 birth route mints the per-birth launch admission in the pinned
+        store before any broker desktop request, and the store itself refuses a
+        birth whose origin admission reference is not a committed APPLY with an
+        active host.change.apply operation/job pair.  This callback reads that
+        stored row back for the requested owner: exactly one row for the birth
+        digest, still PENDING, naming this exact host-control admission, and the
+        APPLY admission itself must still be live (ADMITTED/APPLIED) with
+        matching plan/profile/project/host digests on both rows.  A missing,
+        ambiguous, closed or drifted row proves nothing and the scope is refused
+        before any request leaves.  This arbitrates the daemon-side broker
+        session scope only; the broker independently re-verifies the full
+        birth/host lineage server-side before any native effect.
+        """
+        import re as _lineage_re
+        birth_owner = _lineage_re.compile(r"birth:[0-9a-f]{32}")
+
+        def prove(candidate):
+            try:
+                if not isinstance(candidate, str) or not birth_owner.fullmatch(candidate):
+                    return False
+                rows = self.store.db.execute(
+                    "SELECT host_admission_id,project_id,host_id,profile_sha256,"
+                    " plan_sha256,birth_state FROM launch_birth_admissions"
+                    " WHERE substr(birth_sha256,1,32)=?",
+                    (candidate[len("birth:"):],)).fetchall()
+                if len(rows) != 1:
+                    return False
+                row = rows[0]
+                if (row["host_admission_id"] != admission.admission_id
+                        or row["birth_state"] != "PENDING"):
+                    return False
+                host = self.store.db.execute(
+                    "SELECT phase,state,plan_sha256,profile_sha256,project_id,host_id"
+                    " FROM host_control_admissions WHERE admission_id=?",
+                    (admission.admission_id,)).fetchone()
+            except Exception:
+                return False
+            if (host is None or host["phase"] != "APPLY"
+                    or host["state"] not in {"ADMITTED", "APPLIED"}):
+                return False
+            return all(row[column] == host[column] for column in
+                       ("project_id", "host_id", "profile_sha256", "plan_sha256"))
+
+        return prove
 
     def _retain_appcontainer_profile_effect(self, *, request, record, executor,
                                             admission, action, subject):
@@ -5204,6 +6499,28 @@ class ControlDaemon:
         }
 
     def _dispatch_desktop_control(self, operation: str, arguments: dict[str, Any], execution: dict[str, Any]) -> dict[str, Any]:
+        """Hold one startup-fence slot across a mutating Desktop effect.
+
+        desktop.status stays a read: the owner still has to be able to observe this
+        service while the fence is frozen or already drained.  Every other Desktop
+        operation creates or joins a desktop object or drives a GUI process, so it
+        takes a fence slot before any catalog work and gives it back only when the
+        effect has settled.
+        """
+        if operation == "desktop.status":
+            return self._dispatch_desktop_control_unfenced(operation, arguments,
+                                                           execution)
+        slot = self._startup_admission_take("Desktop operation " + str(operation),
+                                            ExecutionContractError)
+        try:
+            return self._dispatch_desktop_control_unfenced(operation, arguments,
+                                                           execution)
+        finally:
+            self._startup_admission_release(slot)
+
+    def _dispatch_desktop_control_unfenced(self, operation: str,
+                                           arguments: dict[str, Any],
+                                           execution: dict[str, Any]) -> dict[str, Any]:
         """Validate catalog shape, then use the durable Desktop coordinator."""
         from . import _g2_registry
 
@@ -5218,11 +6535,40 @@ class ControlDaemon:
                 raise ExecutionContractError("INVALID_REQUEST", f"Desktop {field} differs from the execution envelope")
             if field not in routed or (field == "request_id" and routed[field] == ""):
                 routed[field] = execution[field]
-        _g2_registry.validate_call(
-            operation,
-            routed,
-            allow_coordinator_only=True,
-        )
+        if operation in {"desktop.launch_session1_gui", "desktop.release_session1_gui"}:
+            # The frozen 272-action catalog predates these durable GUI-owner
+            # routes, and this wave does not extend that catalog (registry_describe
+            # therefore refuses them); the route carries its own closed-shape
+            # validation instead: identity fields only, bound to the execution
+            # envelope, and no session, model, or revision selection.  The
+            # durable coordinator repeats the same closed field check before it
+            # claims, and the platform owner accepts no other input.
+            unexpected = sorted(set(routed) - {"project_id", "idempotency_key", "request_id"})
+            if unexpected:
+                raise ExecutionContractError(
+                    "INVALID_REQUEST",
+                    operation + " accepts only identity fields: " + ", ".join(unexpected),
+                )
+            # Desktop catalog routes carry identity in the operation body; the
+            # merge loop above has already required any envelope copy to agree.
+            if not isinstance(routed.get("project_id"), str) or not routed["project_id"]:
+                raise ExecutionContractError(
+                    "PROJECT_IDENTITY_REQUIRED", operation + " requires execution.project_id")
+            if not isinstance(routed.get("idempotency_key"), str) or not routed["idempotency_key"]:
+                raise ExecutionContractError(
+                    "INVALID_REQUEST", operation + " requires an idempotency key")
+            for selected_field in ("session_id", "model_ref", "expected_revision"):
+                if execution.get(selected_field) is not None:
+                    raise ExecutionContractError(
+                        "INVALID_REQUEST",
+                        f"{operation} is project-scoped and cannot select {selected_field}",
+                    )
+        else:
+            _g2_registry.validate_call(
+                operation,
+                routed,
+                allow_coordinator_only=True,
+            )
         frozen = json.dumps(routed, sort_keys=True, allow_nan=False)
         semantic = {k: v for k, v in routed.items() if k not in {"request_id", "idempotency_key"}}
         scope = {"operation": operation, "arguments_json": frozen,
@@ -5286,6 +6632,18 @@ class ControlDaemon:
             if not isinstance(permissions, set):
                 return False
             return "inspect" in permissions
+        if permission == "HOST_LAUNCH":
+            # The Session-1 private-desktop GUI launch starts a fresh GUI
+            # tree; there is no existing session ledger to consult, so its
+            # authority is the two narrowing ceilings plus current project
+            # policy (see _desktop_launch_authorization).  A request scope
+            # for any other operation can never carry this grant, and an
+            # unrouted probe cannot resolve or hold it either.
+            scope = self._desktop_request_scope.get()
+            if scope is None or scope.get("operation") not in {
+                    "desktop.launch_session1_gui", "desktop.release_session1_gui"}:
+                return False
+            return self._desktop_launch_authorization(project_id)
         required = self._DESKTOP_EFFECT_PERMISSIONS.get(permission)
         if required is None:
             return False
@@ -5334,6 +6692,35 @@ class ControlDaemon:
         # project-policy callback therefore cannot supply an intersection that
         # the host configuration itself withholds.
         return set(ledger_permissions) & set(current) & set(default_ceiling) & set(startup)
+
+    def _desktop_launch_authorization(self, project_id: str) -> bool:
+        """Authority for the Session-1 GUI launch: both ceilings plus project policy.
+
+        The launch selects no session, so the per-session ledger intersection
+        used by the window effects cannot apply; instead the host_control
+        capability must sit inside the frozen daemon-start grant ceiling and
+        inside the daemon default backend's current host permission ceiling,
+        both of which can only narrow over time, and the current project
+        policy must itself authorize host_control and return a project
+        record. Any exception, a missing ceiling, or a non-record result is
+        no authorization, and no session, model, or revision is consulted.
+        """
+        required = "host_control"
+        startup = getattr(self.project_authority, "grant_ceiling", None)
+        current = getattr(self.backend, "host_permission_ceiling", None)
+        default_backend = getattr(self, "_default_backend", None)
+        default_ceiling = getattr(default_backend, "host_permission_ceiling", None) if default_backend is not None else None
+        ceilings = [startup, current] + ([default_ceiling] if default_backend is not None else [])
+        if any(not isinstance(ceiling, (set, frozenset)) or any(not isinstance(item, str) for item in ceiling)
+               for ceiling in ceilings):
+            return False
+        if any(required not in ceiling for ceiling in ceilings):
+            return False
+        try:
+            admitted = self.project_authority.authorize_operation(project_id, required)
+        except Exception:
+            return False
+        return isinstance(admitted, Mapping)
 
     def _desktop_capture_for_ref(self, project_id, model_ref):
         """Capture the exact session backend for one full typed ModelRef.
@@ -6950,7 +8337,46 @@ class ControlDaemon:
             )
         return origin, origin.audit_digests(authorization_ref)
 
+    def _capture_broker_qualification(self, runtime_id: str, profile: Any):
+        """Capture the original C owner that a brokered PROJECT birth must bind.
+
+        This is an identity capture, not a substitute for the live policy
+        revalidation in bind_project_factory.  The durable session metadata
+        records the original APPLY admission; no caller supplies that value.
+        """
+        from ._windows_t037_qualification_run import require_live_c
+        live_c = require_live_c(self, runtime_id=runtime_id, live=False)
+        operation = live_c.operation
+        admission = operation.admission
+        admission_id = getattr(admission, "admission_id", None)
+        if (live_c.profile is not profile or operation.plan is not live_c.plan
+                or operation.enrollment.daemon is not self
+                or not isinstance(admission_id, str) or not 0 < len(admission_id) <= 256
+                or not isinstance(getattr(operation.plan, "sha256", None), str)
+                or re.fullmatch(r"[0-9a-f]{64}", operation.plan.sha256) is None):
+            raise ExecutionContractError(
+                "T037_POLICY_UNVERIFIED", "the original qualification admission is unbound",
+                safe_retry=False, stage="pre_dispatch")
+        return live_c, admission_id
+
     def _dispatch_session_start(self, routed: dict[str, Any], execution: dict[str, Any]) -> dict[str, Any]:
+        """One session launch, with the fence slot held for the whole attempt.
+
+        A session start is a child-process birth, so the slot covers the durable job
+        row, the launcher's private directories and the process API itself, and is
+        released only once the launch has settled.  Taking it is the fence check:
+        there is no window where a passed check and an uncounted birth can sit on
+        either side of a CLOSE.
+        """
+        slot = self._startup_admission_take("a COMSOL session launch",
+                                            ExecutionContractError)
+        try:
+            return self._dispatch_session_start_unfenced(routed, execution)
+        finally:
+            self._startup_admission_release(slot)
+
+    def _dispatch_session_start_unfenced(self, routed: dict[str, Any],
+                                         execution: dict[str, Any]) -> dict[str, Any]:
         project_id, runtime_id = routed["project_id"], routed["runtime_id"]
         self._authorize_server_control(project_id)
         options, resources = routed.get("options", {}), routed.get("resources", {})
@@ -6967,6 +8393,8 @@ class ControlDaemon:
             raise ExecutionContractError("INVALID_REQUEST", "session.start request_id must be a non-empty string")
         session_id = "session-" + uuid4().hex
         t037_factory = None
+        broker_qualification = None
+        broker_qualification_id = None
         if self._windows_t037_profile is not None:
             # T037 configuration is an opt-in security boundary. It must
             # refuse before the durable job and before the launcher creates
@@ -6993,19 +8421,29 @@ class ControlDaemon:
                 except BaseException:
                     self._discard_empty_t037_session_factory((project_id, session_id))
                     raise
+            elif getattr(profile.host_resource_profile.windows_isolation, "broker", None) is not None:
+                try:
+                    broker_qualification, broker_qualification_id = self._capture_broker_qualification(
+                        runtime_id, profile)
+                except BaseException:
+                    self._discard_empty_t037_session_factory((project_id, session_id))
+                    raise
         from ._execution_contract import canonical_request_hash
         semantic_arguments = {"runtime_id": runtime_id, "options": {}, "resources": {}}
         request_hash = canonical_request_hash(
             "session.start", semantic_arguments, None, None, project_id=project_id,
         )
+        session_metadata = {"project_id": project_id, "session_id": session_id,
+                            "runtime_id": runtime_id, "arguments": semantic_arguments}
+        if broker_qualification_id is not None:
+            session_metadata["qualification_admission_id"] = broker_qualification_id
         try:
             record, reused = self.store.begin(
                 request_id=request_id,
                 idempotency_key=idempotency_key,
                 request_hash=request_hash,
                 operation="session.start",
-                metadata={"project_id": project_id, "session_id": session_id,
-                          "runtime_id": runtime_id, "arguments": semantic_arguments},
+                metadata=session_metadata,
                 timeouts=self._timeouts(execution),
             )
         except IdempotencyConflict as exc:
@@ -7068,7 +8506,16 @@ class ControlDaemon:
                 runtime = self._resolve_session_runtime(runtime_id, project_id, session_id, project_root)
                 self._session_runtime_configs[key] = runtime
                 from ._windows_t037_qualification import bind_project_factory
-                bind_project_factory(self, t037_factory, record, runtime)
+                project_owner = bind_project_factory(self, t037_factory, record, runtime)
+                if (broker_qualification is not None
+                        and (project_owner.live_c is not broker_qualification
+                             or project_owner.operation is not broker_qualification.operation
+                             or project_owner.operation.admission.admission_id != broker_qualification_id
+                             or record["metadata"].get("qualification_admission_id") != broker_qualification_id)):
+                    raise ExecutionContractError(
+                        "T037_POLICY_UNVERIFIED",
+                        "the original live qualification changed across the session admission",
+                        safe_retry=False, stage="pre_dispatch")
                 t037_factory.preflight()
             except ExecutionContractError as exc:
                 return self._finish_session_start(record, self._exception(exc), "FAILED")
@@ -16316,6 +17763,32 @@ class ControlDaemon:
                             close_provider()
                         except Exception:
                             pass
+                if self._host_broker_client_owner is not None:
+                    # Drop only the broker client this daemon installed; every
+                    # accepted host-control lane has already drained above, so
+                    # closing the (already per-operation closed) client and
+                    # clearing the process scope releases no in-flight effect.
+                    from ._windows_t037_privileged_broker import install_host_broker_client
+                    try:
+                        self._host_broker_client_owner.close()
+                    except Exception:
+                        pass
+                    install_host_broker_client(None)
+                    self._host_broker_client_owner = None
+                # Every accepted lane, owned worker and owned Server has been
+                # drained above, so this is where the fence's DRAINED gate may
+                # honestly be asserted -- exactly once.
+                # The receipt lane is drained first: it is the one lane the owner can
+                # still use after the startup fence was closed, and its ledger belongs
+                # to this process, so it has to be closed before this process does.
+                self.drain_service_receipt_lane()
+                lane_thread = getattr(self, "_receipt_lane_thread", None)
+                if lane_thread is not None:
+                    # The drain answered for the last live session; the listen
+                    # loop must be out of its round before this process exits,
+                    # so its final close and inflight accounting really landed.
+                    lane_thread.join(timeout=5.0)
+                self._drain_startup_admission_for_close()
                 with self._dispatch_condition:
                     self._close_complete = True
                     self._dispatch_condition.notify_all()
@@ -16376,6 +17849,424 @@ def _seed_scm_profile_project(daemon):
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
+
+
+def _start_scm_receipt_lane(daemon, profile, *, config_loader=None,
+                            stack_builder=None, transport_factory=None):
+    """Bind and start the receipt-only RESTORE lane from pinned config, pre-ADMIT.
+
+    The lane is built only from the trusted profile chain:
+    profile broker pins (config_path + config_sha256) -> load_broker_config ->
+    config_core_sha256(document) must equal the profile-pinned CORE digest
+    (the CORE covers the nested receipt_channel publication, so the profile
+    pins the publication without hashing the profile into it) -> the nested
+    publication -> build_daemon_receipt_stack with the receipt CORE digest
+    recomputed from that same pinned document and the broker/primary identity
+    taken from the profile pins.  A core-digest mismatch is a trust-chain
+    break: the daemon start fails closed, it never degrades the lane.  A
+    pinned broker config that carries no receipt_channel field published no
+    receipt namespace: the lane stays UNBOUND and every RESTORE receipt stays
+    refused for this process.
+
+    The listen thread starts here, BEFORE the startup admission fence can
+    reach ADMIT, and the loop is deliberately outside the fence: the owner
+    keeps the lane reachable after the fence was CLOSEd and drained, and
+    ControlDaemon.close() drains the lane exactly once before exit.  It does
+    NOT return until the lane has proved a pinned pipe instance is open AND
+    pending a connect right now (creation, pinned-DACL read-back,
+    hosted-by-this-process, and an outstanding ConnectNamedPipe), and that
+    instance is then HELD pending: the owner sends APPLY and opens the channel
+    exactly once, so a lane that is not listening yet -- or that would stop
+    listening between rounds -- is a startup failure, not something to retry.  A
+    transport that cannot hold one pending instance is refused before any pipe is
+    created, and its cause is named in the refusal.  Returns the nested
+    publication (the independently pinned owner
+    source for the admission consumer's owner pin) or None when there is no
+    lane.
+
+    config_loader / stack_builder / transport_factory are offline seams only:
+    production passes nothing and gets load_broker_config,
+    build_daemon_receipt_stack (with the real Windows identity api and store
+    IO) and the ONE shipped pinned WindowsReceiptPipeServerTransport instance the
+    lane holds for its whole listen life.
+    """
+    from ._windows_t037_broker import WindowsScmError
+    from ._windows_t037_privileged_broker import (
+        config_core_sha256, load_broker_config)
+    policy = profile.host_resource_profile.windows_isolation
+    broker = getattr(policy, "broker", None)
+    if broker is None:
+        # No pinned broker pairing at all: no receipt namespace for this
+        # install, and no barrier owner either.
+        return None
+    config_path = getattr(broker, "config_path", None)
+    config_pin = getattr(broker, "config_sha256", None)
+    if (not isinstance(config_path, str) or not config_path
+            or not isinstance(config_pin, str)
+            or re.fullmatch(r"[0-9a-f]{64}", config_pin) is None):
+        raise WindowsScmError(
+            "SCM_RECEIPT_LANE_CONFIG_UNPINNED",
+            "the trusted profile pins no broker config path and CORE digest, "
+            "so no nested receipt-channel publication could be trusted here",
+            safe_retry=False, stage="validation")
+    document, _raw_sha = (config_loader or load_broker_config)(config_path)
+    if config_core_sha256(document) != config_pin:
+        raise WindowsScmError(
+            "SCM_RECEIPT_LANE_CONFIG_CORE_UNBOUND",
+            "the broker config on disk does not hash to the CORE digest pinned "
+            "by the trusted profile, so nothing nested in it is trusted and the "
+            "receipt lane is never constructed",
+            safe_retry=False, stage="validation")
+    publication = document.get("receipt_channel")
+    if publication is None:
+        # No receipt namespace was published for this install.
+        return None
+    from . import _windows_bootstrap_receipt_authority as receipt_authority
+    expected_core = receipt_authority.receipt_channel_core_sha256(publication)
+    trusted_identity = {
+        "primary_service_name": policy.service_name,
+        "primary_service_sid": policy.service_sid,
+        "broker_service_name": broker.service_name,
+        "broker_service_sid": broker.service_sid,
+        "broker_binary_path": broker.binary_path,
+        "broker_binary_sha256": broker.binary_sha256,
+        "broker_service_security_sha256":
+            broker.service_security_descriptor_sha256,
+    }
+    identity_api = None
+    if stack_builder is None:
+        from . import _windows_bootstrap_receipt_store as receipt_store
+        from ._windows_t037_privileged_broker import CtypesBrokerIdentityApi
+        # Both constructors refuse closed off Windows: a production lane is
+        # never half-present.
+        identity_api = CtypesBrokerIdentityApi()
+        store_native = receipt_store.WindowsNativeReceiptStoreIO()
+
+        def stack_builder(**kwargs):
+            return receipt_authority.build_daemon_receipt_stack(
+                identity_api=identity_api, store_native=store_native, **kwargs)
+    stack = stack_builder(receipt_channel_document=publication,
+                          expected_receipt_core_sha256=expected_core,
+                          trusted_broker_identity=trusted_identity)
+    if transport_factory is None:
+        from . import _windows_bootstrap_receipt_channel as receipt_channel
+        from ._windows_t037_privileged_broker import CtypesBrokerIdentityApi
+        channel_native = receipt_channel.WindowsReceiptChannelNative()
+        if identity_api is None:
+            identity_api = CtypesBrokerIdentityApi()
+
+        def transport_factory():
+            # ONE transport held for the lane's whole listen life.  The shipped
+            # transport proves its own DACL read-back and hosted-by-this-process
+            # identity on open and refuses reuse after an uncertain accept; the
+            # lane additionally requires it to keep that same pinned instance
+            # pending a connect between rounds (listen_proved / end_session /
+            # cancel_pending) and to prove the owner actually read a served
+            # session's RESULT exactly once before any DisconnectNamedPipe
+            # (result_read_proven, whose recorded proof end_session consumes without
+            # settling again).  Until the receipt-channel owner ships that
+            # surface the lane is refused closed here, rather than run with a
+            # window in which no pipe exists -- see _require_gap_free_listen.
+            return receipt_channel.WindowsReceiptPipeServerTransport(
+                authority=stack.authority, native=channel_native,
+                identity_api=identity_api)
+    daemon.bind_service_receipt_lane(stack=stack, transport_factory=transport_factory)
+    lane_thread = threading.Thread(target=daemon.run_service_receipt_lane,
+                                   kwargs={"stop_check": lambda: False},
+                                   name="w30-receipt-lane", daemon=True)
+    daemon._receipt_lane_thread = lane_thread
+    lane_thread.start()
+    # Bounded readiness handshake.  The owner delivers APPLY and opens the
+    # receipt channel ONCE, so returning here before the first pinned pipe
+    # instance existed would race the owner against a socket that does not
+    # exist yet.  This waits for the lane's own signal -- set only after a clean
+    # transport.open() proved creation, pinned-DACL read-back and
+    # hosted-by-this-process -- and fails closed if that proof never arrives.
+    # Nothing here re-listens, re-opens or re-sends a transfer.
+    if not daemon._receipt_lane_ready.wait(
+            timeout=float(daemon.RECEIPT_LANE_READY_LIMIT_S)):
+        status = daemon.service_receipt_lane_status() or {}
+        failures = status.get("failures") or []
+        cause = (failures[-1].get("code") if failures else None) or "never-listened"
+        if status.get("state") == "UNKNOWN":
+            raise WindowsScmError(
+                "SCM_RECEIPT_LANE_LISTEN_UNKNOWN",
+                "the receipt lane's first pinned pipe instance did not come up "
+                "cleanly (" + str(cause) + "), so the owner's single APPLY would "
+                "meet no listener: this start is refused rather than letting the "
+                "fence reach ADMIT over an unproven lane",
+                safe_retry=False, stage="listen")
+        raise WindowsScmError(
+            "SCM_RECEIPT_LANE_LISTEN_TIMEOUT",
+            "the receipt lane produced no proven pinned pipe instance within "
+            + str(daemon.RECEIPT_LANE_READY_LIMIT_S) + "s: the start is refused "
+            "closed and no listen or transfer is attempted a second time",
+            safe_retry=False, stage="listen")
+    return publication
+
+
+def _start_scm_startup_admission(daemon, profile, *, native=None,
+                                 owner_publication=None, bootstrap_request=None):
+    """Bind the daemon's receive side when THIS process' argv declares the barrier.
+
+    The switch has to be in the launch command this process was actually started
+    with, so a config string alone never opens anything and a pre-W30 start keeps
+    its existing behaviour unchanged.  A start that does declare the switch also
+    needs the pinned service name and its read-back service SID: without them the
+    handoff could not be verified against this identity, so the start is refused
+    rather than run unfenced.  The barrier start also needs the owner image pin
+    taken from the profile-pinned broker config (the nested receipt_channel
+    publication, whose installer_* fields the ORIGINAL owner measured at
+    install): the consumer must be able to check the kernel-measured owner
+    against something the frame cannot influence.  Without that publication
+    the start is refused closed.  Nothing here is retried.
+
+    A barrier launch may also declare the private request switch.  It is then
+    pinned twice over before anything runs: the live launch command's value
+    token after the switch must name EXACTLY the request path this serve was
+    wired to defer, and the receiver re-proves that same pairing from its own
+    GetCommandLineW against this constructor's pin.  A request wired without a
+    declared switch (or the reverse) is refused.  The request itself is only
+    ever dispatched by the serve loop after the fence reaches CONFIRMED -- see
+    _run_post_admission_bootstrap -- so a barrier start that carries the
+    switch still produces no effect and no child before admission.
+    """
+    from . import _windows_service_admission as receiver
+    from ._control_privacy import _is_windows
+    if native is None:
+        if not _is_windows():
+            # There is no SCM service path off Windows, and building the pinned
+            # kernel table here would fail before it could prove anything.
+            return None
+        native = receiver.WindowsAdmissionNative()
+    line = native.command_line()
+    if receiver.flag_token(receiver.BARRIER_FLAG).search(line) is None:
+        if bootstrap_request is not None:
+            from ._windows_t037_broker import WindowsScmError
+            raise WindowsScmError("SCM_ADMISSION_REQUEST_UNPINNED",
+                                  "a request path was wired into this SCM start but the "
+                                  "launch command this process was started with declares "
+                                  "no request switch, so the request is not argv-pinned "
+                                  "and nothing is deferred or run",
+                                  safe_retry=False, stage="validation")
+        return None
+    from ._windows_t037_broker import WindowsScmError
+    request_value = receiver.request_flag_value(line)
+    pinned_request = None
+    if request_value is not None or bootstrap_request is not None:
+        import ntpath
+        wired = (None if bootstrap_request is None
+                 else ntpath.normcase(os.fspath(bootstrap_request)))
+        if wired is None:
+            raise WindowsScmError("SCM_ADMISSION_AUTOSTART_FLAG_PRESENT",
+                                  "the launch command declares the request switch but "
+                                  "this SCM start wired no request path, so the request "
+                                  "could only run before any fence could bind",
+                                  safe_retry=False, stage="validation")
+        if not request_value or ntpath.normcase(request_value) != wired:
+            raise WindowsScmError("SCM_ADMISSION_REQUEST_UNPINNED",
+                                  "the request token in this process' launch command does "
+                                  "not name the exact path this start was wired to defer, "
+                                  "so the request is not fully pinned and nothing runs",
+                                  safe_retry=False, stage="validation")
+        pinned_request = os.fspath(bootstrap_request)
+    policy = profile.host_resource_profile.windows_isolation
+    service_name = getattr(policy, "service_name", None)
+    service_sid = getattr(policy, "service_sid", None)
+    if not isinstance(service_name, str) or not service_name \
+            or not isinstance(service_sid, str) or not service_sid:
+        raise WindowsScmError("SCM_ADMISSION_IDENTITY_UNPINNED",
+                              "the trusted profile pins no service name and service SID, "
+                              "so a startup handoff could not be verified against this "
+                              "process identity",
+                              safe_retry=False, stage="validation")
+    from . import _windows_bootstrap_service_quiescence as owner
+    from ._windows_t037_privileged_broker import BrokerBirthAdmissionBarrier
+    gate_api = receiver.AdmissionGateApi(native)
+
+    def build(record):
+        # The barrier re-validates protocol, the role/right split and the gate
+        # name derivation on its own; neither side trusts the other's copy.
+        return BrokerBirthAdmissionBarrier(
+            gate_api, integration=dict(record),
+            gate_names=owner.gate_names(str(record["plan_sha256"]),
+                                        str(record["service_name"])))
+
+    admission = receiver.WindowsServiceStartupAdmission(
+        native=native, service_name=service_name, service_sid=service_sid,
+        barrier_builder=build, owner_pin=_admission_owner_pin(owner_publication),
+        pinned_request_path=pinned_request)
+    daemon.bind_startup_admission(admission)
+    admission.start()
+    return admission
+
+
+def _admission_owner_pin(owner_publication):
+    """The consumer's independently trusted owner pin, or a closed refusal.
+
+    The nested publication names the owner process INSTANCE (pid plus full-
+    precision creation FILETIME), the image it runs, and what its bytes and
+    canonical descriptor measured to -- authored by the ORIGINAL owner and
+    published into the broker config CORE the service profile pins.  The one
+    agreed construction is receiver.owner_pin_from_receipt_channel, which the
+    companion broker calls the same way; validate_receipt_channel_document
+    already ran when the config was read, so this is defense in depth, not the
+    trust decision.
+    """
+    from . import _windows_service_admission as receiver
+    from ._windows_t037_broker import WindowsScmError
+    try:
+        return receiver.owner_pin_from_receipt_channel(owner_publication)
+    except receiver.ServiceAdmissionRefused as refused:
+        raise WindowsScmError(
+            "SCM_ADMISSION_OWNER_PIN_UNPINNED",
+            "a barrier start needs the owner pin the trusted chain names "
+            "independently of the handoff: " + refused.message,
+            safe_retry=False, stage="validation") from refused
+
+
+POST_ADMISSION_REQUEST_LIMIT_S = 250.0
+# Stays above the receiver's own 120s channel + 120s admit bounds: a timeout
+# here can only mean the fence itself never answered.  The wait is bounded,
+# single-shot, and a closed settle or timeout never replays the request.
+
+
+def _run_post_admission_bootstrap(daemon, runtime, path, pinned_source_sha256):
+    """Start the deferred dispatch and return its handle WITHOUT blocking serving.
+
+    The serve path calls this between publishing the control endpoint and
+    entering serve_forever().  The fence can legitimately take the receiver's
+    full 120s channel window plus its 120s admit window, so waiting for it here
+    would leave the already-published endpoint with no acceptor: the daemon
+    would be unreachable exactly while it is waiting to become allowed to act.
+    The wait and the single dispatch therefore run on their own bounded lane,
+    and the returned handle is drained by the existing SCM stop observer, which
+    already reports a raising bootstrap future as a serve failure.
+
+    The record on the daemon is written before the wait starts, so an operator
+    inspecting a live service can tell "deferred and waiting" from "never
+    wired"; it is replaced by the terminal outcome of the lane.
+    """
+    from concurrent.futures import Future
+
+    composite = Future()
+    daemon._post_admission_bootstrap = {
+        "dispatched": False, "reason": "awaiting-admission",
+        "effect_attempted": False, "dispatched_count": 0, "replayed": False}
+
+    def lane():
+        try:
+            inner = _dispatch_post_admission_bootstrap(
+                daemon, runtime, path, pinned_source_sha256)
+            result = inner.result() if hasattr(inner, "result") else inner
+            composite.set_result(result)
+        except BaseException as exc:
+            composite.set_exception(exc)
+
+    threading.Thread(target=lane, name="windows-scm-post-admission-bootstrap",
+                     daemon=True).start()
+    return composite
+
+
+def _dispatch_post_admission_bootstrap(daemon, runtime, path, pinned_source_sha256):
+    """Dispatch the pinned startup request only after the fence is open.
+
+    The serve path already read, parsed and digest-pinned the document before
+    this listener came up (validate_bootstrap_document at startup).  Here the
+    request waits once on the receiver's terminal state, re-reads the pinned
+    private file once and requires its digest to still match, and only then
+    dispatches exactly once through the sealed SCM issuer route: APPLY or
+    RESTORE, one ordered sequence, or an APPLY-then-RESTORE pair whose second
+    half runs only after the first half reported confirmed terminal success.
+    A fence that stays CLOSED past the bound, one that settles REFUSED /
+    UNKNOWN / FROZEN / DRAINED, or a document whose bytes changed all fail
+    closed: nothing is queued, nothing is retried, and an UNKNOWN fence adds
+    RECOVERY_REQUIRED so the answer is never mistaken for a routine refusal.
+    """
+    from ._windows_t037_broker import WindowsScmError
+    admission = getattr(daemon, "_startup_admission", None)
+    if admission is None:
+        raise WindowsScmError("SCM_BOOTSTRAP_ADMISSION_UNBOUND",
+                              "the deferred request route requires the startup fence this "
+                              "process bound at startup, so nothing is dispatched",
+                              safe_retry=False, stage="pre_dispatch")
+    if pinned_source_sha256 is None:
+        raise WindowsScmError("SCM_BOOTSTRAP_REQUEST_UNPINNED",
+                              "the deferred request has no startup digest capture, so no "
+                              "post-admission re-read could be bound to it",
+                              safe_retry=False, stage="pre_dispatch")
+    already = getattr(daemon, "_post_admission_bootstrap", None)
+    if isinstance(already, dict) and already.get("dispatched") is True:
+        # Exactly-once belongs to this route, not only to its single call site:
+        # a second attempt against the same admitted daemon is refused before
+        # the fence is asked again or the private file is read again, and it
+        # never re-dispatches the half that already went out.
+        raise WindowsScmError(
+            "SCM_BOOTSTRAP_POST_ADMISSION_ALREADY_DISPATCHED",
+            "this process already dispatched its pinned startup request once, so a "
+            "second dispatch is refused without a new fence wait or a new read; the "
+            "first dispatch keeps its own durable admission and executor owner for "
+            "operator reconciliation",
+            safe_retry=False, stage="pre_dispatch",
+            details={"dispatched": False, "effect_attempted": False, "replayed": False,
+                     "dispatched_once_before": True,
+                     "previous_source_sha256": already.get("source_sha256"),
+                     "previous_phase": already.get("phase")})
+    outcome = admission.await_admission_open(
+        limit_s=POST_ADMISSION_REQUEST_LIMIT_S)
+    if not outcome["open"]:
+        unknown_fence = outcome["state"] == "UNKNOWN"
+        daemon._post_admission_bootstrap = {"dispatched": False,
+                                            "reason": "fence-not-open",
+                                            "fence_state": outcome["state"],
+                                            "settled": outcome["settled"]}
+        details = {"fence_state": outcome["state"], "settled": outcome["settled"],
+                   "effect_attempted": False, "dispatched": False, "replayed": False,
+                   "safe_retry": False}
+        if unknown_fence:
+            details.update(execution_state="UNKNOWN",
+                           host_change_state="RECOVERY_REQUIRED")
+        raise WindowsScmError(
+            "SCM_BOOTSTRAP_POST_ADMISSION_UNKNOWN" if unknown_fence
+            else "SCM_BOOTSTRAP_POST_ADMISSION_CLOSED",
+            "the pinned startup request stays unrun because " + outcome["reason"],
+            safe_retry=False, stage="pre_dispatch", details=details)
+    # A startup-observed digest is not an owner-approved digest: substitution
+    # before the first read would otherwise become the new comparison baseline.
+    # The receiver gets the approval from the authenticated owner frame, not
+    # from the startup request or the unauthenticated listener arguments.
+    approved = getattr(admission, "_owner_approved_bootstrap_sha256", None)
+    if (type(approved) is not str or type(pinned_source_sha256) is not str
+            or not secrets.compare_digest(approved, pinned_source_sha256)):
+        daemon._post_admission_bootstrap = {
+            "dispatched": False, "reason": "owner-digest-unproven"}
+        raise WindowsScmError(
+            "SCM_BOOTSTRAP_OWNER_DIGEST_UNPROVEN",
+            "the request digest observed at startup is not bound to an "
+            "authenticated owner-approved digest; no request is dispatched",
+            safe_retry=False, stage="pre_dispatch",
+            details={"effect_attempted": False, "dispatched": False,
+                     "replayed": False, "safe_retry": False})
+    from ._windows_t037_bootstrap import (submit_parsed_bootstrap,
+                                          validate_bootstrap_document)
+    request = validate_bootstrap_document(path, daemon._windows_t037_profile)
+    if request.source_sha256 != pinned_source_sha256:
+        daemon._post_admission_bootstrap = {
+            "dispatched": False, "reason": "digest-drift",
+            "pinned_source_sha256": pinned_source_sha256,
+            "re_read_source_sha256": request.source_sha256}
+        raise WindowsScmError(
+            "SCM_BOOTSTRAP_REQUEST_CHANGED",
+            "the pinned bootstrap document changed between startup validation and "
+            "post-admission dispatch, so neither half runs, the file is not read a "
+            "second time, and no replay is attempted",
+            safe_retry=False, stage="pre_dispatch",
+            details={"effect_attempted": False, "dispatched": False,
+                     "replayed": False, "safe_retry": False})
+    daemon._post_admission_bootstrap = {"dispatched": True,
+                                        "source_sha256": request.source_sha256,
+                                        "phase": request.phase}
+    return submit_parsed_bootstrap(daemon, runtime, request)
 
 
 def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_resource_config=None,
@@ -16439,6 +18330,9 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
     if project_root is not None:
         daemon_options["project_root"] = project_root
     scm_profile = None
+    # Digest captured when the pinned private request is first read and
+    # validated; the post-admission dispatch must reproduce it exactly.
+    bootstrap_source_sha256 = None
     try:
         token = (scm_publisher.transport_secret() if scm_publisher is not None
                  else secrets.token_urlsafe(32))
@@ -16461,7 +18355,8 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
                 env_host_control = "host_control" in ceiling
                 if _scm_bootstrap_request is not None:
                     from ._windows_t037_bootstrap import validate_bootstrap_document
-                    validate_bootstrap_document(_scm_bootstrap_request, candidate)
+                    bootstrap_source_sha256 = validate_bootstrap_document(
+                        _scm_bootstrap_request, candidate).source_sha256
                     if selected_provider_config is not None:
                         ceiling.add("host_control")
                 if "host_control" in ceiling:
@@ -16491,11 +18386,27 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
             scm_publisher.bind_original(daemon, _scm_profile_source_sha256)
             if getattr(daemon, "_windows_t037_profile", None) is not None:
                 _seed_scm_profile_project(daemon)
+            if scm_profile is not None:
+                # Same fence as the companion broker: this daemon refuses host
+                # mutations and session launches until the owner proves this
+                # process and asserts ADMIT.  A start with no pinned T037 profile
+                # has no broker pair to be fenced with, so it keeps its existing
+                # (non-barrier) route.
+                # The receipt lane binds and starts BEFORE the fence can reach
+                # ADMIT, and it stays outside the fence afterwards: the owner
+                # delivers RESTORE receipts after CLOSE, and close() drains it
+                # once.  Its pinned publication is also what names the owner
+                # image for the admission consumer.
+                receipt_publication = _start_scm_receipt_lane(daemon, scm_profile)
+                _start_scm_startup_admission(daemon, scm_profile,
+                                             owner_publication=receipt_publication,
+                                             bootstrap_request=_scm_bootstrap_request)
         if _owner_observer is not None:
             _owner_observer(daemon)
         return _serve_control_listener(home, daemon, token, _scm_runtime,
                                        _scm_bootstrap_request, _scm_profile_source_sha256,
-                                       scm_publisher)
+                                       scm_publisher,
+                                       _scm_bootstrap_source_sha256=bootstrap_source_sha256)
     except Exception as error:
         from ._control_privacy import ControlPrivacyError, retain_operation
         if _scm_runtime is None and isinstance(error, ControlPrivacyError):
@@ -16526,7 +18437,7 @@ def serve(home, *, host_provider_config=None, disk_resource_config=None, memory_
 
 
 def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, profile_source_sha256,
-                            scm_publisher=None):
+                            scm_publisher=None, _scm_bootstrap_source_sha256=None):
     if _scm_runtime is not None:
         from ._windows_t037 import WindowsT037ProfileV2
         from ._windows_t037_broker import ScmServiceRuntime, WindowsScmError
@@ -16629,8 +18540,20 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
                 daemon._retain_t037_scm_runtime(_scm_runtime)
                 bootstrap_future = None
                 if bootstrap_path is not None:
-                    from ._windows_t037_bootstrap import submit_bootstrap
-                    bootstrap_future = submit_bootstrap(daemon, _scm_runtime, bootstrap_path)
+                    if daemon._startup_admission is not None:
+                        # Barrier start: the pinned request never runs here.  It
+                        # waits for the owner's ADMIT, re-reads under the startup
+                        # digest, and dispatches once -- see
+                        # _run_post_admission_bootstrap.
+                        bootstrap_future = _run_post_admission_bootstrap(
+                            daemon, _scm_runtime, bootstrap_path,
+                            _scm_bootstrap_source_sha256)
+                    else:
+                        # Pre-barrier (non-barrier) starts keep the original
+                        # immediate single-submit behaviour unchanged.
+                        from ._windows_t037_bootstrap import submit_bootstrap
+                        bootstrap_future = submit_bootstrap(daemon, _scm_runtime,
+                                                            bootstrap_path)
                     # Retain the actual accepted handle throughout shutdown.
                     # Polling bounds observation only; it does not cancel the
                     # serial lane or infer that a host effect did not happen.
@@ -16734,10 +18657,27 @@ def main(argv=None):
     parser.add_argument("--windows-scm-service-name", default=None,
                         help="explicit own-process SCM entrypoint; must match the trusted v2 profile")
     parser.add_argument("--windows-scm-bootstrap-request", default=None,
-                        help="one explicitly configured pinned private request; SCM entrypoint only")
+                        help="one explicitly configured pinned private request; SCM entrypoint "
+                             "only; on a barrier start it runs ONLY after the startup fence "
+                             "admits this process, digest-bound and exactly once")
+    parser.add_argument("--windows-scm-admission-barrier", action="store_true",
+                        help="the installed binPath selects the pinned startup admission "
+                             "barrier; a bare switch, SCM entrypoint only")
     arguments = parser.parse_args(argv)
     if arguments.windows_scm_bootstrap_request is not None and arguments.windows_scm_service_name is None:
         parser.error("--windows-scm-bootstrap-request requires --windows-scm-service-name")
+    if getattr(arguments, "windows_scm_admission_barrier", False):
+        if arguments.windows_scm_service_name is None:
+            parser.error("--windows-scm-admission-barrier requires --windows-scm-service-name")
+        # The request switch on a barrier start no longer auto-starts: the
+        # serve loop defers the pinned document until the startup admission
+        # fence proves this process and the owner asserts ADMIT, dispatches it
+        # once behind a digest-bound re-read, and fails closed without replay
+        # if the fence settles closed or the bytes changed.  The switch token
+        # and its value are re-pinned in-process against the live launch
+        # command by _start_scm_startup_admission and by the receiver's own
+        # command-line proof; a switch with no usable value there is refused
+        # before anything is wired.
     if arguments.windows_scm_service_name is not None:
         return serve_windows_scm_service(
             arguments.home, service_name=arguments.windows_scm_service_name,

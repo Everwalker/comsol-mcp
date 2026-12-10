@@ -8,14 +8,17 @@ managed-server Java calls.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import ctypes
 from ctypes import wintypes
 import hashlib
 import json
+import ntpath
 import os
 from pathlib import Path
 import platform
 import sys
+import threading
 from typing import Any
 
 from ._desktop_service import (
@@ -40,6 +43,87 @@ from ._desktop_uia import WindowsUIAutomationGateway
 # 32767 characters covers Windows extended-length paths, so a long image
 # path is never truncated into a wrong identity.
 _FULL_IMAGE_NAME_LIMIT_CHARS = 32767
+
+
+#: The COMSOL process-launch option that disables WPF hardware acceleration.
+#: On a non-switched private desktop, hardware-accelerated COMSOL WPF content
+#: can be blank even when the capture itself succeeds; launching with this
+#: option produced rendered content for capture_windows_window on the observed
+#: COMSOL 6.3.0.290 and 6.4.0.293 private-desktop hosts.
+COMSOL_WPF_HWACCELERATION_DISABLE_FLAG = "-disablehwacceleration"
+
+#: Windows images that render the COMSOL desktop UI.  On the observed 6.3/6.4
+#: hosts the comsol.exe launcher starts comsolmphclient.exe as the desktop UI
+#: child, so both image names belong to the private-desktop WPF launch tree.
+#: The w26 field evidence launched comsol.exe directly with the option below;
+#: launching comsolmphclient.exe directly with that option has not been
+#: field-verified, and this set only classifies which image names the
+#: desktop-side argv enforcement governs.  Headless or batch images such as
+#: comsolmphserver.exe and comsolbatch.exe render no WPF window, their argv is
+#: pinned by the trusted startup profile digests elsewhere, and this
+#: desktop-side enforcement must not rewrite them.
+WPF_DESKTOP_COMSOL_IMAGE_NAMES = frozenset({"comsol.exe", "comsolmphclient.exe"})
+
+
+def enforce_comsol_wpf_launch_command(command: Sequence[str]) -> list[str]:
+    """Return the canonical Windows private-desktop COMSOL WPF launch argv.
+
+    The returned argv carries COMSOL_WPF_HWACCELERATION_DISABLE_FLAG exactly
+    once as its own argument, positioned as the first token after the image.
+    That token position is the exact launch shape verified by the w26
+    private-desktop captures, which started comsol.exe with the option
+    immediately after the launcher through the pinned host launch harness.
+    It is not a documented ordering requirement: the COMSOL command syntax
+    also admits options after the target, and the effect of this option in a
+    later position was never field-verified on the private desktop.  An
+    existing case-insensitive occurrence at any position is therefore moved
+    to the first token after the image, and every other token keeps its
+    relative order.  Re-applying the result to itself changes nothing, so a
+    private-desktop launch path may pass through this enforcement repeatedly
+    without duplicating or dropping the token.  Malformed argv, and
+    executables that are not observed WPF desktop COMSOL images, are refused
+    without any modification.
+
+    The product Session-1 launch owner in comsol_mcp._desktop_windows_launch
+    passes the launch argv through this enforcement before it binds image or
+    argv digests, before the launch permission grant is re-checked, and before
+    the OS process-creation call; no other Windows COMSOL GUI launch path is
+    authorized in the product.
+    """
+    if (isinstance(command, (str, bytes, bytearray))
+            or not isinstance(command, Sequence) or not len(command)):
+        raise DesktopOperationError(
+            "DESKTOP_LAUNCH_COMMAND_INVALID",
+            "a Windows private-desktop COMSOL launch requires a nonempty string argv sequence",
+            safe_retry=True,
+        )
+    argv = list(command)
+    if any(not isinstance(value, str) or "\x00" in value for value in argv):
+        raise DesktopOperationError(
+            "DESKTOP_LAUNCH_COMMAND_INVALID",
+            "a Windows private-desktop COMSOL launch requires NUL-free string arguments",
+            safe_retry=True,
+        )
+    launcher_name = argv[0].replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    if launcher_name not in WPF_DESKTOP_COMSOL_IMAGE_NAMES:
+        raise DesktopOperationError(
+            "DESKTOP_LAUNCH_NOT_WPF_DESKTOP",
+            "the Windows COMSOL launch executable is not an observed WPF desktop image; "
+            "headless Server and batch images keep their profile-pinned argv",
+            safe_retry=True,
+        )
+    positions = [index for index, token in enumerate(argv)
+                 if index > 0 and token.lower() == COMSOL_WPF_HWACCELERATION_DISABLE_FLAG]
+    if len(positions) > 1:
+        raise DesktopOperationError(
+            "DESKTOP_LAUNCH_COMMAND_INVALID",
+            "the launch argv already repeats the WPF hardware-acceleration option",
+            safe_retry=True,
+        )
+    if positions:
+        del argv[positions[0]]
+    argv.insert(1, COMSOL_WPF_HWACCELERATION_DISABLE_FLAG)
+    return argv
 
 
 def _query_full_process_image_name_via_kernel32(process_handle: Any) -> str:
@@ -186,6 +270,8 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
         self.profile_path = os.fspath(profile_path) if profile_path is not None else os.environ.get("COMSOL_MCP_DESKTOP_SELECTOR_PROFILE")
         self.gateway = gateway or WindowsUIAutomationGateway()
         self._capture_fn = capture_fn
+        self._gui_launch_owner = None
+        self._gui_launch_owner_guard = threading.Lock()
 
     @staticmethod
     def _os_build() -> str:
@@ -216,17 +302,108 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
                 "profile_security": evidence, "control_note": "each window is separately checked against exact product/build and observed selectors"}
 
     def enumerate_windows(self, runtime_id: str | None = None) -> list[WindowObservation]:
-        rows = super().enumerate_windows(runtime_id)
+        return self._decorate_windows(super().enumerate_windows(runtime_id))
+
+    def _decorate_windows(self, rows: Sequence[WindowObservation]) -> list[WindowObservation]:
         result = []
         for row in rows:
             try:
                 profile = self._profile(row.identity)
                 if "active_model_label" not in profile["selectors"]:
                     raise DesktopOperationError("DESKTOP_PROFILE_INVALID", "profile lacks the active-model label observation required for binding", safe_retry=True)
-                result.append(WindowObservation(row.identity, row.title, "AVAILABLE"))
+                result.append(WindowObservation(row.identity, row.title, "AVAILABLE", row.owner_project_id))
             except DesktopOperationError:
-                result.append(WindowObservation(row.identity, row.title, UNSUPPORTED_CONTROL))
+                result.append(WindowObservation(row.identity, row.title, UNSUPPORTED_CONTROL, row.owner_project_id))
         return result
+
+    def enumerate_windows_for_project(self, project_id: str,
+                                      runtime_id: str | None = None) -> list[WindowObservation]:
+        """Include this project's retained private desktop, with ordinary observations."""
+        rows = list(super().enumerate_windows(runtime_id))
+        rows.extend(self._owned_private_windows(project_id))
+        return self._decorate_windows(rows)
+
+    def revalidate_window(self, identity: WindowIdentity) -> WindowObservation | None:
+        normal = super().revalidate_window(identity)
+        if normal is not None:
+            return normal
+        # The coordinator binds the window lease to its originating project.
+        # Revalidation still repeats Job, desktop, birth and token checks.
+        return next((row for row in self._decorate_windows(self._owned_private_windows(None))
+                     if row.identity == identity), None)
+
+    def _owned_private_windows(self, project_id: str | None) -> list[WindowObservation]:
+        """Observe only current Job members on our retained private desktop.
+
+        Process handles remain open until the private desktop has been
+        enumerated and each HWND's creation-time identity has been compared.
+        Unreadable or changing membership yields no private observation.
+        """
+        with self._gui_launch_owner_guard:
+            owner = self._gui_launch_owner
+        if owner is None:
+            return []
+        try:
+            import win32api
+            import win32con
+            from ._desktop_capture import _observe_hwnd
+            from ._desktop_windows_launch import _normalize_path
+
+            with owner._owner_lock:
+                if (owner._phase != "ACTIVE" or not owner._owner_project_id
+                        or (project_id is not None and owner._owner_project_id != project_id)):
+                    return []
+                desktop, job = owner._handles.get("desktop"), owner._handles.get("job")
+                source = owner._launch_identity
+                image, sid = source.get("image_path"), source.get("owner_sid")
+                if not desktop or not job or not image or not sid or owner._launch_unix is None:
+                    return []
+                allowed = (str(image), ntpath.join(ntpath.dirname(str(image)), "comsolmphclient.exe"))
+                allowed_keys = {_normalize_path(value) for value in allowed}
+                members = {int(pid) for pid in owner.gateway.job_member_pids(job)}
+                if not members or len(members) > 512 or any(pid <= 0 for pid in members):
+                    return []
+                handles = []
+                try:
+                    for pid in sorted(members):
+                        handles.append(win32api.OpenProcess(
+                            win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
+                    proofs = {pid: dict(owner.gateway.member_proof(
+                        pid, allowed, 1, float(owner._launch_unix) - 5.0, sid))
+                              for pid in members}
+                    if any(row.get("proven") is not True or row.get("pid") != pid
+                           or row.get("session") != 1 or row.get("token_user_sid") != sid
+                           or not isinstance(row.get("birth_utc"), str)
+                           or _normalize_path(str(row.get("image") or "")) not in allowed_keys
+                           for pid, row in proofs.items()):
+                        return []
+                    candidates = owner.gateway.enumerate_desktop_windows(desktop, members)
+                    observations = []
+                    for row in candidates:
+                        pid, hwnd = int(row.get("pid") or 0), int(row.get("hwnd") or 0)
+                        if pid not in members or hwnd <= 0:
+                            continue
+                        identity = _observe_hwnd(hwnd)
+                        if (identity.platform != "windows" or identity.native_window_id != f"HWND:{hwnd:x}"
+                                or identity.process_id != pid or identity.process_birth != proofs[pid]["birth_utc"]
+                                or identity.login_id != sid or identity.desktop_session_id != "WTS:1"):
+                            continue
+                        observations.append(WindowObservation(identity, str(row.get("title") or ""),
+                                                              UNSUPPORTED_CONTROL, owner._owner_project_id))
+                    if {int(pid) for pid in owner.gateway.job_member_pids(job)} != members:
+                        return []
+                    fresh = {(int(row.get("hwnd") or 0), int(row.get("pid") or 0))
+                             for row in owner.gateway.enumerate_desktop_windows(desktop, members)}
+                    if any((int(row.identity.native_window_id[5:], 16), row.identity.process_id) not in fresh
+                           for row in observations):
+                        return []
+                    return observations
+                finally:
+                    for handle in reversed(handles):
+                        win32api.CloseHandle(handle)
+        except Exception:
+            # No identity or window lease is minted from a partial proof.
+            return []
 
     def _selector(self, identity: WindowIdentity, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
         profile = self._profile(identity)
@@ -366,6 +543,91 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
                 "sha256": capture.sha256, "size": len(capture.data), "image_bytes": capture.data,
                 "target_identity_fingerprint": identity.fingerprint(),
                 "profile_id": "comsol-mcp.windows-window-capture/v1"}
+
+    def launch_session1_gui(self, request, before_process_create):
+        """Start the pinned COMSOL GUI on one fresh Session-1 private desktop.
+
+        This is the product launch owner behind desktop.launch_session1_gui.
+        The trusted launch profile names the exact pinned comsol.exe launcher,
+        its ProductVersion, its image sha256, and the owner-managed workspace;
+        it is verified with the host private-path security helper before it is
+        parsed, and the owner then enforces the WPF launch argv, pins the
+        image/argv digests, and calls back into the coordinator to reauthorize
+        and mark the effect immediately before Process Create.  The owner is
+        cached for the process lifetime so its ACTIVE/HELD handle-holding state
+        survives across coordinator dispatches.
+
+        Deployment precondition: the owner only proceeds when the process
+        hosting this adapter (i.e. the control daemon itself) runs inside the
+        interactive Session-1 user session.  When the control daemon is the
+        Session-0 SCM service, this route is refused before any desktop, Job, or
+        process is created, because a Session-0 service station is never the
+        Session-1 WinSta0 and this build ships no authorized Session-0 to
+        Session-1 owner relay.
+        """
+        if sys.platform != "win32":
+            raise DesktopOperationError(
+                "UNSUPPORTED_CONTROL",
+                "the Session-1 private-desktop COMSOL GUI launch owner is Windows-only; "
+                "the GUI stays attach-first here and no process was created",
+                category=UNSUPPORTED_CONTROL, safe_retry=True,
+            )
+        from ._desktop_windows_launch import (
+            GUI_LAUNCH_PROFILE_ENV,
+            WindowsGuiNativeGateway,
+            WindowsSessionOneGuiLaunchOwner,
+            load_trusted_windows_gui_launch_profile,
+        )
+        profile_path = os.environ.get(GUI_LAUNCH_PROFILE_ENV)
+        if not profile_path:
+            raise DesktopOperationError(
+                "DESKTOP_LAUNCH_NOT_CONFIGURED",
+                "no trusted Windows GUI launch profile is installed "
+                f"({GUI_LAUNCH_PROFILE_ENV} is unset); the GUI stays attach-first and nothing was created",
+                safe_retry=False,
+            )
+        try:
+            from ._host_scoped_provider import verify_private_path_security
+            verify_private_path_security(profile_path, directory=False)
+        except Exception as exc:
+            raise DesktopOperationError(
+                "DESKTOP_LAUNCH_PROFILE_UNTRUSTED",
+                f"the GUI launch profile failed private-path security: {getattr(exc, 'code', type(exc).__name__)}",
+                safe_retry=False,
+            ) from exc
+        with self._gui_launch_owner_guard:
+            if self._gui_launch_owner is None:
+                policy = load_trusted_windows_gui_launch_profile(profile_path)
+                self._gui_launch_owner = WindowsSessionOneGuiLaunchOwner(policy, WindowsGuiNativeGateway())
+            owner = self._gui_launch_owner
+        return owner.launch(request, before_process_create)
+
+    def release_session1_gui(self, request, before_close):
+        """Release the private-desktop GUI tree this adapter's owner holds.
+
+        The same owner instance that performed the launch reconciles it: member
+        and exit proofs first, then the coordinator reauthorizes and marks the
+        effect through before_close, then WM_CLOSE plus a bounded natural-exit
+        wait, and only then the handle closes with the desktop absence re-checked.
+        Nothing here terminates a process or a Job.
+        """
+        if sys.platform != "win32":
+            raise DesktopOperationError(
+                "UNSUPPORTED_CONTROL",
+                "the Session-1 private-desktop COMSOL GUI release owner is Windows-only; "
+                "no handle was closed",
+                category=UNSUPPORTED_CONTROL, safe_retry=True,
+            )
+        with self._gui_launch_owner_guard:
+            owner = self._gui_launch_owner
+        if owner is None:
+            raise DesktopOperationError(
+                "DESKTOP_RELEASE_NOT_ACTIVE",
+                "this adapter never launched a Session-1 private-desktop GUI tree, so it holds "
+                "no desktop, Job, or child handle to release",
+                safe_retry=True,
+            )
+        return owner.release(request, before_close)
 
     def save_copy(self, identity: WindowIdentity, destination: Path, source=None):
         profile = self._profile(identity)

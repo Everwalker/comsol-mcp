@@ -105,7 +105,13 @@ class ConfigWindows(FakeWindows):
     """Original Bootstrap/_Call/_Handle with only the actual SDK edges replaced."""
     def __init__(self, source, server_bytes):
         super().__init__(source)
-        self.sdk.update(GetKernelObjectSecurity=self._label_read, SetSecurityInfo=self._security,
+        # Per-node LABEL reads go through the documented file/directory query:
+        # GetSecurityInfo(SE_FILE_OBJECT, LABEL) + GetSecurityDescriptorLength +
+        # one LocalFree per returned LocalAlloc. label_allocations/label_frees
+        # keep the same ownership bookkeeping the real sequence must show.
+        self.label_allocations, self.label_frees = {}, []
+        self.sdk.update(GetSecurityInfo=self._label_read, GetSecurityDescriptorLength=self._label_length,
+            LocalFree=self._label_free, SetSecurityInfo=self._security,
             WriteFile=self._write_config, FlushFileBuffers=self._flush, CreateFileW=self._create_or_open)
         self.token_user = b.SY
         self.write_counts = []
@@ -129,14 +135,37 @@ class ConfigWindows(FakeWindows):
             self.add(path, False, sd=C.string_at(sa.descriptor, sd_length(sa.descriptor)))
         return super()._open_node(path, access, share, security, 3, flags, template)
 
-    def _label_read(self, arg, flags, buffer, size, needed):
-        assert flags == 0x10
+    def _label_read(self, arg, object_type, mask, owner_out, group_out, dacl_out, sacl_out, sd_out):
+        # DWORD GetSecurityInfo(HANDLE, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+        # NULL, NULL, NULL, NULL, &descriptor): the only GetSecurityInfo user in
+        # this fixture is the per-node LABEL read.
+        assert object_type == 1 and mask == 0x10
+        assert owner_out is group_out is dacl_out is sacl_out is None
         path = self.target(arg)
         self.calls.append(('LABEL_READ', path))
         raw = self.tree[path].get('label', struct.pack('<BBHIIII',1,0,0x8000,0,0,0,0))
-        C.memmove(buffer, raw, len(raw))
-        C.cast(needed, C.POINTER(b.DWORD))[0] = len(raw)
-        return self.fault('LABEL_READ', 1)
+        buffer = C.create_string_buffer(raw, len(raw))  # synthetic LocalAlloc, kept until freed
+        self.label_allocations[C.addressof(buffer)] = buffer
+        C.cast(sd_out, C.POINTER(C.c_void_p))[0] = C.c_void_p(C.addressof(buffer))
+        self.error = 0
+        return self.fault('LABEL_READ', 0)
+
+    def _label_length(self, descriptor):
+        # DWORD GetSecurityDescriptorLength(PSECURITY_DESCRIPTOR) on the adopted pointer.
+        self.calls.append(('LABEL_LENGTH', descriptor.value))
+        buffer = self.label_allocations.get(descriptor.value)
+        return 0 if buffer is None else C.sizeof(buffer)
+
+    def _label_free(self, pointer):
+        # HLOCAL LocalFree(HLOCAL): NULL on success; a second free of the same
+        # address (or a foreign pointer) is a production ownership bug, so the
+        # fixture refuses loudly instead of absorbing it.
+        address = pointer.value
+        self.calls.append(('LABEL_FREE', address))
+        if address not in self.label_allocations or address in self.label_frees:
+            raise AssertionError('SOFTWARE_ONLY LABEL allocation freed twice or never locally allocated')
+        self.label_frees.append(address)
+        return None
 
     def _security(self, *args):
         if len(args) != 7:
@@ -176,8 +205,9 @@ class ConfigWindows(FakeWindows):
 class Windows11ConfigWindows(ConfigWindows):
     """SOFTWARE_ONLY model of the measured Windows 11 26300 SD re-serialization.
 
-    Every image this fixture stores is what GetKernelObjectSecurity reports for
-    that node: the SDK string conversion emits an ACL-first descriptor, the
+    Every image this fixture stores is what the actual file/directory descriptor
+    readback reports for that node: the SDK string conversion emits an
+    ACL-first descriptor, the
     create paths keep an owner-first image, and a DACL assigned through
     SetSecurityInfo reads back owner-first with SE_DACL_AUTO_INHERITED added.
     """
@@ -754,7 +784,14 @@ def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True, win
     # Real Python stdio on disposable local files; Windows source names and
     # fds are translated only at the filesystem/export seams, never as proof.
     local=tmp_path/'profiles';local.mkdir(mode=0o700)
-    mapping={original.intent.destination(p):local/ntpath.basename(p) for p in m.CONFIG_PATHS}
+    # One local file per config this installer actually generated: the four static ones,
+    # plus the pinned broker config only when this recipe actually materialized one.  The
+    # borrowed-fd seam below stats every mapping entry, so an entry for a config that was
+    # never written would fabricate a phantom file.
+    generated={path for path,_raw in original._configuration.resolved.files}
+    assert generated <= set(m.CONFIG_PATHS) | {m.BROKER_CONFIG_PATH}
+    paths=list(m.CONFIG_PATHS)+([m.BROKER_CONFIG_PATH] if m.BROKER_CONFIG_PATH in generated else [])
+    mapping={original.intent.destination(p):local/ntpath.basename(p) for p in paths}
     mapping[original.intent.destination('profiles')]=local
     for path,raw in original._configuration.resolved.files:
         output=mapping[original.intent.destination(path)];output.write_bytes(raw);output.chmod(0o600)

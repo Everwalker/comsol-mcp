@@ -731,8 +731,9 @@ def test_serve_listener_takeover_prevents_startup_record_overwrite(tmp_path, mon
         return state["publisher"]
 
     def fake_listener(_home, daemon, token, runtime, bootstrap_path, profile_sha,
-                      publisher_arg):
+                      publisher_arg, *, _scm_bootstrap_source_sha256=None):
         # Stand in for the real listener after it enters its serve loop.
+        assert _scm_bootstrap_source_sha256 is None
         daemon._control_serve_loop_reporting_owned = True
         raise RuntimeError("loop-owned refusal s3cr3t-loop")
 
@@ -803,14 +804,18 @@ def _run_module_identity_probe(tmp_path, script_body):
     The probe must print exactly one JSON report object as its final stdout
     line so an argparse usage block or interpreter warning cannot be parsed.
     """
-    import json, subprocess, sys
+    import json, os, subprocess, sys
     from pathlib import Path
     probe = tmp_path / "module_identity_probe.py"
     probe.write_text(script_body, encoding="utf-8")
     repository_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        path for path in (str(repository_root), env.get("PYTHONPATH", "")) if path
+    )
     completed = subprocess.run(
         [sys.executable, "-B", str(probe)],
-        cwd=repository_root, capture_output=True, text=True, timeout=180,
+        cwd=repository_root, env=env, capture_output=True, text=True, timeout=180,
     )
     return completed, json.loads(completed.stdout.strip().splitlines()[-1])
 

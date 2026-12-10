@@ -528,13 +528,7 @@ def _unknown_result(executor: Any, phase: str, *, cause: BaseException,
 
 def _compensate(bridge: Any, baseline_entries: list[dict[str, Any]],
                 desired_entries: list[dict[str, Any]]) -> str:
-    """Best-effort exact-baseline compensation, never overwriting third parties.
-
-    The journaled baseline replaces the live list only when the live list is
-    exactly the baseline (no effect took hold) or exactly this plan's applied
-    state. Any other live shape mixes foreign entries with our effect, so no
-    write is attempted and the durable state stays RECOVERY_REQUIRED.
-    """
+    """Observe a failed readback without issuing another privileged write."""
     try:
         observed = bridge.read()
     except BaseException:
@@ -543,24 +537,12 @@ def _compensate(bridge: Any, baseline_entries: list[dict[str, Any]],
         return "NO_EFFECT_CONFIRMED"
     if observed != desired_entries:
         return "INTERFERENCE_PRESERVED"
-    try:
-        bridge.write(baseline_entries)
-        if bridge.read() == baseline_entries:
-            return "BASELINE_RESTORED_VERIFIED"
-        return "BASELINE_RESTORE_UNVERIFIED"
-    except BaseException:
-        return "COMPENSATION_FAILED"
+    return "EFFECT_PRESENT_RECOVERY_REQUIRED"
 
 
 def _restore_recovery(bridge: Any, baseline_entries: list[dict[str, Any]],
                       expected_post_entries: list[dict[str, Any]]) -> str:
-    """Recover after a restore whose immediate post-Set readback failed.
-
-    The restore is retried only while the live list is still exactly the
-    receipt-bound applied state, so a mixed or foreign list is never rewritten.
-    A successful recovery still leaves the durable state RECOVERY_REQUIRED: the
-    first verification attempt failed, and that is reported rather than hidden.
-    """
+    """Observe a failed restore readback without replaying the Set."""
     try:
         observed = bridge.read()
     except BaseException:
@@ -569,13 +551,7 @@ def _restore_recovery(bridge: Any, baseline_entries: list[dict[str, Any]],
         return "BASELINE_RESTORED_VERIFIED"
     if observed != expected_post_entries:
         return "INTERFERENCE_PRESERVED"
-    try:
-        bridge.write(baseline_entries)
-        if bridge.read() == baseline_entries:
-            return "BASELINE_RESTORED_VERIFIED"
-        return "BASELINE_RESTORE_UNVERIFIED"
-    except BaseException:
-        return "COMPENSATION_FAILED"
+    return "APPLIED_STATE_RECOVERY_REQUIRED"
 
 
 def receipt_body(plan: Any, profile: Any, actions: Any) -> dict[str, Any]:
@@ -667,8 +643,8 @@ def apply(executor: Any, plan: Any, approval: Any) -> Any:
                 result=_unknown_result(executor, "APPLY", cause=cause, compensation=compensation))
             raise ExecutionContractError(
                 "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED",
-                "loopback exemption apply failed verification; the journaled exact baseline was compensated "
-                f"to state {compensation} and automatic replay is forbidden",
+                "loopback exemption apply failed verification; no automatic compensation was attempted; "
+                f"observation state is {compensation} and automatic replay is forbidden",
                 safe_retry=False, stage="execution",
                 details={"admission_id": admission.admission_id, "job_id": admission.job_id,
                          "cause_code": cause.code, "compensation_state": compensation})
@@ -705,14 +681,23 @@ def apply(executor: Any, plan: Any, approval: Any) -> Any:
     except BaseException as error:
         if getattr(error, "code", None) == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED":
             raise
-        compensation = None
-        if write_attempted and not compensated:
-            compensation = _compensate(bridge, baseline_entries, desired_entries)
+        # An exception at or after Set can mean that a native or IPC effect
+        # completed without a trustworthy acknowledgement. Do not contact the
+        # uncertain bridge again or issue a compensating write.
+        compensation = "NOT_ATTEMPTED" if write_attempted and not compensated else None
         executor._finish_unknown_sequence(
             admission, phase="APPLY", action=action, step_index=0, cause=error,
             result=_unknown_result(executor, "APPLY", cause=error, compensation=compensation,
                                    write_attempted=write_attempted))
-        raise
+        if not isinstance(error, Exception):
+            raise
+        raise ExecutionContractError(
+            "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED",
+            "loopback apply has an uncertain result; automatic replay is forbidden",
+            safe_retry=False, stage="execution",
+            details={"admission_id": admission.admission_id, "job_id": admission.job_id,
+                     "cause_code": getattr(error, "code", type(error).__name__),
+                     "write_attempted": write_attempted}) from error
 
 
 def _durable_apply(store: Any, receipt: Any, profile: Any) -> dict[str, Any]:
@@ -965,7 +950,15 @@ def restore(executor: Any, plan: Any, receipt: Any, *, approval: Any = None,
             admission, phase="RESTORE", action=action, step_index=0, cause=error,
             result=_unknown_result(executor, "RESTORE", cause=error, compensation=None,
                                    write_attempted=write_attempted))
-        raise
+        if not isinstance(error, Exception):
+            raise
+        raise ExecutionContractError(
+            "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED",
+            "loopback restore has an uncertain result; automatic replay is forbidden",
+            safe_retry=False, stage="execution",
+            details={"admission_id": admission.admission_id, "job_id": admission.job_id,
+                     "cause_code": getattr(error, "code", type(error).__name__),
+                     "write_attempted": write_attempted}) from error
 
 
 __all__ = ["DESIRED_SCHEMA", "FirewallapiLoopbackApi", "LoopbackApiError",

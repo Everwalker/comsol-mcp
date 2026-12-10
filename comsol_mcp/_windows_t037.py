@@ -46,6 +46,7 @@ ERROR_UNSUPPORTED = "T037_UNSUPPORTED"
 ERROR_PROFILE_INVALID = "T037_PROFILE_INVALID"
 ERROR_POLICY_UNVERIFIED = "T037_POLICY_UNVERIFIED"
 ERROR_HOST_MISMATCH = "T037_HOST_MISMATCH"
+ERROR_BIRTH_ADMISSION_UNBOUND = "T037_BIRTH_ADMISSION_UNBOUND"
 
 
 class WindowsT037Error(ExecutionContractError):
@@ -1606,7 +1607,8 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
 
     def __init__(self, api, process_info, args, job, *, profile, role, session_factory,
                  parent, image_api, image_entry, call_storage, create_arguments,
-                 launch_inputs=None, birth_preparation=None, desktop=None, seal):
+                 launch_inputs=None, birth_preparation=None, desktop=None, seal,
+                 broker_launcher=None):
         if seal is not _NATIVE_SUSPENDED_CHILD_SEAL:
             _refuse(ERROR_POLICY_UNVERIFIED, "retained child requires native call storage")
         from ._windows_owned_resources import registry_for, handle_closer
@@ -1614,7 +1616,18 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
         self._process_info = process_info
         self._output_address = api.C.addressof(process_info)
         self._call_storage, self._create_arguments = tuple(call_storage), tuple(create_arguments)
-        self._native_create = api.a.CreateProcessAsUserW
+        if broker_launcher is not None:
+            # The sid_type=1 companion broker performs the real
+            # CreateProcessAsUserW against the broker-owned private desktop;
+            # the launcher re-fills this exact retained PROCESS_INFORMATION
+            # slot from the broker-authenticated response, so every original
+            # output/storage binding below still holds.  The client never
+            # claims handle ownership the broker did not actually duplicate.
+            if not callable(broker_launcher):
+                _refuse(ERROR_POLICY_UNVERIFIED, "broker launcher must be callable")
+            self._native_create = broker_launcher
+        else:
+            self._native_create = api.a.CreateProcessAsUserW
         self._native_closer, self._close_mode = handle_closer(api)
         self._original_poll, self._original_wait = api.poll_process, api.wait_process
         self._original_terminate, self._original_times = api.terminate_process, api.process_times
@@ -1990,6 +2003,13 @@ class _RetainedSuspendedChild(_Win32ChildProcess):
                 # private desktop may go: CloseDesktop then CloseWindowStation,
                 # each exactly once; an unconfirmed release fences the entries
                 # UNKNOWN and leaves this close incomplete instead of silent.
+                if hasattr(self._desktop_owner, "confirm_child_exit"):
+                    # Broker-owned desktop: attest this confirmed exit first;
+                    # the broker then re-proves it on its own original process
+                    # handle (same birth, real exit code) before releasing
+                    # CloseDesktop/CloseWindowStation.  Neither side trusts
+                    # the other's word alone.
+                    self._desktop_owner.confirm_child_exit(self)
                 self._desktop_owner.settle_owned()
             try:
                 getattr(self._api, "_g2_session_launch_owners", {}).pop(id(self), None)
@@ -2049,6 +2069,18 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
     WAIT_TIMEOUT = 258
     INFINITE = 0xFFFFFFFF
     MAX_IMAGE_BYTES = 2 * 1024 * 1024 * 1024
+    PROCESS_QUERY_INFORMATION = 0x0400
+    PROCESS_DUP_HANDLE = 0x0040
+    TOKEN_PRIVILEGES = 3
+    TOKEN_TYPE = 8
+    TOKEN_STATISTICS = 10
+    TOKEN_RESTRICTED_SIDS = 11
+    FILE_TYPE_UNKNOWN = 0x0000
+    FILE_TYPE_DISK = 0x0001
+    FILE_TYPE_CHAR = 0x0002
+    FILE_TYPE_PIPE = 0x0003
+    HANDLE_FLAG_INHERIT = 0x00000001
+
 
     def __init__(self):
         super().__init__()
@@ -2075,6 +2107,22 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
         self.k.DuplicateHandle.argtypes = [W.HANDLE, W.HANDLE, W.HANDLE,
             C.POINTER(W.HANDLE), W.DWORD, W.BOOL, W.DWORD]
         self.k.DuplicateHandle.restype = W.BOOL
+        self.k.GetCurrentProcessId.argtypes = []
+        self.k.GetCurrentProcessId.restype = W.DWORD
+        self.k.GetFileType.argtypes = [W.HANDLE]
+        self.k.GetFileType.restype = W.DWORD
+        self.k.GetHandleInformation.argtypes = [W.HANDLE, C.POINTER(W.DWORD)]
+        self.k.GetHandleInformation.restype = W.BOOL
+        self.k.GetFinalPathNameByHandleW.argtypes = [W.HANDLE, W.LPWSTR, W.DWORD, W.DWORD]
+        self.k.GetFinalPathNameByHandleW.restype = W.DWORD
+        # NtQueryInformationProcess(ProcessBasicInformation) is the only
+        # documented way to read the real inherited parent of the child this
+        # broker just created; no kernel32 export gives InheritedFromUniqueProcessId.
+        self.nt = C.WinDLL("ntdll", use_last_error=True)
+        self.nt.NtQueryInformationProcess.argtypes = [W.HANDLE, C.c_int32, C.c_void_p,
+            C.c_uint32, C.POINTER(C.c_uint32)]
+        self.nt.NtQueryInformationProcess.restype = C.c_int32
+
         self.k.InitializeProcThreadAttributeList.argtypes = [C.c_void_p, W.DWORD,
             W.DWORD, C.POINTER(C.c_size_t)]
         self.k.InitializeProcThreadAttributeList.restype = W.BOOL
@@ -2104,6 +2152,191 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
         # it cannot be constructed at all; see _windows_t037_desktop.
         from ._windows_t037_desktop import bind_user32_desktop_exports
         bind_user32_desktop_exports(self)
+
+    def current_process_id(self) -> int:
+        return int(self.k.GetCurrentProcessId())
+
+    def open_process_for_handoff(self, pid: int):
+        """Open the authenticated peer for handle pull; None on definite failure.
+
+        PROCESS_QUERY_INFORMATION is what OpenProcessToken on the peer needs
+        and PROCESS_DUP_HANDLE is what DuplicateHandle out of it needs.  A
+        FALSE OpenProcess is returned as None so the caller refuses before
+        any pull; no handle is owned here and a failure is never retried.
+        """
+        handle = self.k.OpenProcess(self.PROCESS_QUERY_INFORMATION | self.PROCESS_DUP_HANDLE,
+                                    False, pid)
+        value = int(getattr(handle, "value", handle) or 0)
+        return value or None
+
+    def open_process_token_for_query(self, process):
+        """Open a process primary token for TOKEN_QUERY, or None on failure."""
+        token = self.W.HANDLE()
+        if not self.a.OpenProcessToken(process, self.TOKEN_QUERY, self.C.byref(token)):
+            return None
+        value = int(getattr(token, "value", token) or 0)
+        return value or None
+
+    def duplicate_handle_from(self, source_process, handle_value: int, *,
+                              inheritable: bool):
+        """Duplicate one object out of source_process into this process.
+
+        handle_value is interpreted only inside the source process handle
+        table.  A FALSE DuplicateHandle becomes None: the named object is
+        not there (or not accessible) right now, and the caller refuses
+        rather than retrying or guessing.
+        """
+        output = self.W.HANDLE()
+        ok = self.k.DuplicateHandle(
+            source_process, self.W.HANDLE(int(handle_value)),
+            self.k.GetCurrentProcess(), self.C.byref(output),
+            0, bool(inheritable), self.DUPLICATE_SAME_ACCESS)
+        value = int(getattr(output, "value", output) or 0)
+        return value if ok and value else None
+
+    def handle_object_kind(self, handle):
+        kind = int(self.k.GetFileType(handle))
+        if kind == self.FILE_TYPE_DISK:
+            return "disk"
+        if kind == self.FILE_TYPE_CHAR:
+            return "char"
+        if kind == self.FILE_TYPE_PIPE:
+            return "pipe"
+        if kind == self.FILE_TYPE_UNKNOWN:
+            return "unknown"
+        return _refuse(ERROR_UNSUPPORTED, "GetFileType returned an unclassified object type")
+
+    def handle_is_inheritable(self, handle) -> bool:
+        flags = self.W.DWORD(0)
+        self._check(self.k.GetHandleInformation(handle, self.C.byref(flags)),
+                    "GetHandleInformation")
+        return bool(flags.value & 0x1)
+
+    def handle_object_path(self, handle) -> str:
+        """Final object path for a handle, such as a named-pipe device path.
+
+        The broker uses this to prove a pulled stdio object is not its own
+        authenticated pipe; an unbounded or count-mismatched answer refuses.
+        """
+        C, W = self.C, self.W
+        capacity = W.DWORD(32768)
+        buffer = C.create_unicode_buffer(capacity.value)
+        count = int(self.k.GetFinalPathNameByHandleW(handle, buffer, capacity, 0))
+        if count <= 0 or count >= capacity.value:
+            _refuse(ERROR_UNSUPPORTED, "GetFinalPathNameByHandleW returned an unbounded path")
+        value = buffer.value
+        if len(value) != count or chr(0) in value:
+            _refuse(ERROR_UNSUPPORTED, "GetFinalPathNameByHandleW path differs from its count")
+        return value
+
+    def inherited_parent_pid(self, process):
+        """InheritedFromUniqueProcessId from one ProcessBasicInformation query.
+
+        None means the query or its returned size is unproven; the caller
+        treats that as an unobservable parentage, never as a pass.
+        """
+        C = self.C
+
+        class PROCESS_BASIC_INFORMATION(C.Structure):
+            # NTSTATUS/KPRIORITY are 32-bit, while ULONG_PTR follows the
+            # process pointer width.  UniqueProcessId is a separate field:
+            # omitting it reads the child PID as its supposed parent and
+            # passes an undersized structure to NtQueryInformationProcess.
+            _fields_ = [("ExitStatus", C.c_int32),
+                        ("PebBaseAddress", C.c_void_p),
+                        ("AffinityMask", C.c_size_t),
+                        ("BasePriority", C.c_int32),
+                        ("UniqueProcessId", C.c_size_t),
+                        ("InheritedFromUniqueProcessId", C.c_size_t)]
+
+        info = PROCESS_BASIC_INFORMATION()
+        returned = C.c_uint32(0)
+        status = int(self.nt.NtQueryInformationProcess(
+            process, 0, C.byref(info), C.sizeof(info), C.byref(returned)))
+        if status != 0 or returned.value != C.sizeof(info):
+            return None
+        value = int(info.InheritedFromUniqueProcessId or 0)
+        return value if 0 < value <= 0xFFFFFFFF else None
+
+    def read_token_security(self, token) -> dict:
+        """Complete restricted-token observation from fresh OS reads only.
+
+        user, TOKEN_TYPE, TOKEN_STATISTICS (TokenId, AuthenticationId,
+        ModifiedId), full TokenGroups and TOKEN_RESTRICTED_SIDS rows, the
+        full privilege rows with resolved names, the integrity label and the
+        AppContainer flag.  Any missing or inconsistent structure is a hard
+        refusal: the broker reports the pull as unproven rather than
+        accepting a partial token picture.
+        """
+        C, W = self.C, self.W
+        observation = {"state": "OBSERVED"}
+        user = self._token_buffer(token, self.TOKEN_USER)
+        observation["user_sid"] = self._sid_and_attributes(C.addressof(user), user)[0]
+        kind = self._token_buffer(token, self.TOKEN_TYPE)
+        kind_raw = C.c_uint32.from_buffer(kind).value
+        if kind_raw == 1:
+            observation["token_kind"] = "primary"
+        elif kind_raw == 2:
+            observation["token_kind"] = "impersonation"
+        else:
+            _refuse(ERROR_UNSUPPORTED, "GetTokenInformation(TOKEN_TYPE) returned an invalid type")
+        statistics = self._token_buffer(token, self.TOKEN_STATISTICS)
+        if C.sizeof(statistics) != 56:
+            _refuse(ERROR_UNSUPPORTED, "TOKEN_STATISTICS ABI size differs from 56 bytes")
+        base = C.addressof(statistics)
+        observation["token_id"] = int(C.c_uint64.from_address(base).value)
+        observation["authentication_id"] = int(C.c_uint64.from_address(base + 8).value)
+        observation["modified_id"] = int(C.c_uint64.from_address(base + 48).value)
+        if (observation["token_id"] <= 0 or observation["authentication_id"] <= 0
+                or observation["modified_id"] <= 0):
+            _refuse(ERROR_UNSUPPORTED, "TOKEN_STATISTICS returned non-positive dynamic ids")
+        groups_buffer = self._token_buffer(token, self.TOKEN_GROUPS)
+        observation["groups"] = self._parse_token_group_rows(groups_buffer, maximum=4096)
+        restricted_buffer = self._token_buffer(token, self.TOKEN_RESTRICTED_SIDS)
+        observation["restricted_sids"] = self._parse_token_group_rows(restricted_buffer,
+                                                                      maximum=4096)
+        privileges_buffer = self._token_buffer(token, self.TOKEN_PRIVILEGES)
+        count = C.c_uint32.from_buffer(privileges_buffer).value
+        if count > 4096:
+            _refuse(ERROR_UNSUPPORTED, "token privilege count exceeds the bounded policy")
+        privilege_base = C.addressof(privileges_buffer)
+        if (count and privilege_base + 4 + count * 12
+                > privilege_base + C.sizeof(privileges_buffer)):
+            _refuse(ERROR_UNSUPPORTED, "token privilege count exceeds its returned buffer")
+        rows = []
+        seen_luids = set()
+        seen_names = set()
+        for index in range(count):
+            entry = privilege_base + 4 + index * 12
+            luid = int(C.c_uint64.from_address(entry).value)
+            attributes = int(C.c_uint32.from_address(entry + 8).value)
+            if not 0 < luid < (1 << 64) or luid in seen_luids:
+                _refuse(ERROR_UNSUPPORTED, "token privilege LUID is zero or duplicated")
+            seen_luids.add(luid)
+            luid_slot = C.c_uint64(luid)
+            name_buffer = C.create_unicode_buffer(512)
+            used = W.DWORD(0)
+            if not self.a.LookupPrivilegeNameW(None, C.byref(luid_slot), name_buffer,
+                                               C.byref(used)):
+                _refuse(ERROR_UNSUPPORTED, "LookupPrivilegeNameW failed for a token privilege LUID")
+            name = name_buffer.value
+            if (not name or len(name) > 256 or chr(0) in name or used.value != len(name)
+                    or name in seen_names):
+                _refuse(ERROR_UNSUPPORTED, "token privilege name is malformed or duplicated")
+            seen_names.add(name)
+            rows.append({"luid": luid, "name": name, "attributes": attributes})
+        observation["privileges"] = rows
+        app_value = self._token_buffer(token, self.TOKEN_IS_APPCONTAINER)
+        app_raw = C.c_uint32.from_buffer(app_value).value
+        if app_raw not in (0, 1):
+            _refuse(ERROR_UNSUPPORTED, "TokenIsAppContainer returned an invalid boolean")
+        observation["is_appcontainer"] = bool(app_raw)
+        integrity = self._token_buffer(token, self.TOKEN_INTEGRITY_LEVEL)
+        integrity_sid, integrity_attributes = self._sid_and_attributes(
+            C.addressof(integrity), integrity)
+        observation["integrity_sid"] = integrity_sid
+        observation["integrity_attributes"] = integrity_attributes
+        return observation
 
     def system_roots(self):
         """Use one bounded call per shared-root reader; never ambient environment."""
@@ -2453,9 +2686,48 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             # user32 or cannot exist, so only explicit software fixtures
             # (no user32 leaf) keep the historical NULL-lpDesktop path.
             desktop_owner = None
+            broker_client = None
             if getattr(self, "u", None) is not None:
-                from ._windows_t037_desktop import create_private_session0_desktop
-                desktop_owner = create_private_session0_desktop(self, profile)
+                # A profile that pins a companion broker must route the private
+                # Session-0 station/desktop through it; only a profile without a
+                # broker identity keeps the in-process desktop owner.
+                from ._windows_t037_privileged_broker import host_broker_client_for_profile
+                broker_client = host_broker_client_for_profile(profile)
+                if broker_client is not None:
+                    from ._windows_t037_desktop import create_private_session0_desktop_via_broker
+                    # The broker-routed desktop needs a durable, single-use
+                    # birth admission: the daemon's committed operation/job/
+                    # request identity plus a per-birth sequence and role/argv
+                    # binding.  profile_sha256 is identical for every child of
+                    # this profile, so it names no operation and is not
+                    # single-use; passing it would hand the broker a stand-in
+                    # digest it could never bind.  Until the primary birth
+                    # owner publishes launch_admission_sha256, this route
+                    # refuses instead of launching.
+                    birth_admission = getattr(preparation, "launch_admission_sha256", None)
+                    if birth_admission is None:
+                        _refuse(ERROR_BIRTH_ADMISSION_UNBOUND,
+                                "no durable per-birth launch admission exists for this child; "
+                                "the Session-0 broker desktop route is refused fail closed "
+                                "rather than bound to the profile digest",
+                                broker_service=broker_client.identity.service_name)
+                    try:
+                        desktop_owner = create_private_session0_desktop_via_broker(
+                            broker_client, self, birth_admission_sha256=birth_admission)
+                    except BaseException as error:
+                        # The broker answered (or its answer is unknown), so a
+                        # real window station and desktop may already exist for
+                        # this birth while this side cannot bind them.  That is
+                        # never "no effect": the durable birth leaves PENDING,
+                        # this preparation is poisoned, and no step of this
+                        # birth can be replayed.  The broker keeps its own
+                        # objects for a later RECOVERY reconciliation, and the
+                        # original error is what reaches the caller.
+                        preparation.fence_external_effect_unknown(
+                            "broker_desktop_create_unverified", error)
+                else:
+                    from ._windows_t037_desktop import create_private_session0_desktop
+                    desktop_owner = create_private_session0_desktop(self, profile)
 
             class STARTUPINFOW(C.Structure):
                 _fields_ = [("cb", W.DWORD), ("lpReserved", W.LPWSTR), ("lpDesktop", W.LPWSTR),
@@ -2496,6 +2768,96 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
             native_parent = pin_native_parent(self)
             creation_parameters = (image_path, tuple(command), command_line.value)
             require_configured_job(self, job, profile)
+            broker_launcher = None
+            if broker_client is not None:
+                if desktop_owner is None \
+                        or getattr(desktop_owner, "record_broker_launch_effect", None) is None:
+                    _refuse(ERROR_UNSUPPORTED,
+                            "a broker-pinned profile must launch through the broker-owned desktop")
+                broker_launch_api = broker_client.launch_api()
+                launch_command_line = command_line.value
+                if options.get("env") is None:
+                    launch_environment = [f"{key}={value}" for key, value in os.environ.items()]
+                else:
+                    launch_environment = []
+                    for key, value in options["env"].items():
+                        if (not isinstance(key, str) or not isinstance(value, str) or not key
+                                or "\x00" in key or "\x00" in value):
+                            _refuse(ERROR_PROFILE_INVALID,
+                                    "T037 broker launch environment contains an invalid key/value")
+                        launch_environment.append(f"{key}={value}")
+                launch_stdio = [int(stdio_map[name].value)
+                                for name in ("stdin", "stdout", "stderr")]
+                # The token locator is this birth's own original submitted
+                # primary slot, and the stdio locators are this process's own
+                # pipe handles.  They are integers only: the sid_type=1 broker
+                # resolves each one inside the handle table of the process the
+                # pipe authenticated by PID plus creation FILETIME, duplicates it
+                # into its own process and reads it back.  Nothing is pushed into
+                # the broker, and a locator that is not a live handle here is a
+                # refusal before the request leaves.
+                launch_token = int(preparation.primary_slot.value)
+                if launch_token <= 0 or any(value <= 0 for value in launch_stdio):
+                    _refuse(ERROR_POLICY_UNVERIFIED,
+                            "broker birth handoff locators are not live native handles")
+                launch_command_sha256 = hashlib.sha256(
+                    launch_command_line.encode("utf-16-le")).hexdigest()
+                # The effect row is recorded inside broker_create, in the same
+                # authenticated session as its dispatch: the session close()
+                # drops the admission note, so a note bound before the session
+                # existed could never reach the wire.
+
+                def broker_create(*_ignored,
+                                  _desktop=desktop_owner, _launch=broker_launch_api,
+                                  _app=image_path, _cmdline=launch_command_line,
+                                  _env=launch_environment, _flags=flags,
+                                  _stdio=launch_stdio, _slot=process_info,
+                                  _token=launch_token, _birth=preparation,
+                                  _cwd=cwd, _cmdhash=launch_command_sha256,
+                                  _client=broker_client,
+                                  _owner=broker_client.launch_admission_id(birth_admission)):
+                    # Immediately before the wire call: the original submitted
+                    # primary output must still be live and unchanged in the
+                    # registry, and the published locator must still name it.
+                    # A drift poisons this preparation, so the launch stays
+                    # UNKNOWN and is never re-dispatched.
+                    _birth.recheck_submitted()
+                    if int(_birth.primary_slot.value) != _token:
+                        _refuse(ERROR_POLICY_UNVERIFIED,
+                                "the published token locator is no longer this birth's "
+                                "original submitted primary handle")
+                    from ._windows_t037_privileged_broker import WindowsBrokerRefusedError
+                    try:
+                        # This step owns its authenticated IPC lifecycle on the
+                        # single-instance broker pipe: the scope opens its own
+                        # session, refuses (rather than rides) a live session
+                        # another admitted operation established, and closes the
+                        # session before returning, so no idle client parks the
+                        # pipe and no step runs over a foreign session.
+                        with _client.session_scope(_owner):
+                            _desktop.record_broker_launch_effect(
+                                application_path=_app, command_line_sha256=_cmdhash,
+                                command_line=_cmdline, environment=_env,
+                                creation_flags=_flags, stdio_handles=_stdio,
+                                token_handle=_token, working_directory=_cwd)
+                            created = _launch.create_suspended(
+                                desktop_id=_desktop.descriptor_id(),
+                                application_path=_app, command_line=_cmdline,
+                                environment=_env, creation_flags=_flags,
+                                stdio_handles=_stdio, token_handle=_token,
+                                working_directory=_cwd)
+                    except WindowsBrokerRefusedError:
+                        # The broker proved no process object was created:
+                        # mirror the CreateProcessAsUserW returning FALSE with
+                        # zeroed output, which keeps the retained no-effect
+                        # classification exactly as the in-process route.
+                        return 0
+                    _slot.hProcess = created["process_handle"]
+                    _slot.hThread = created["thread_handle"]
+                    _slot.dwProcessId = created["pid"]
+                    _slot.dwThreadId = created["thread_id"]
+                    return 1
+                broker_launcher = broker_create
             retained_child = _RetainedSuspendedChild(
                 self, process_info, command, job, profile=profile, role=role,
                 session_factory=session_factory, parent=native_parent, image_api=image_api,
@@ -2506,7 +2868,7 @@ class _Win32LaunchApi(_Win32ReadOnlyApi):
                     C.cast(environment, C.c_void_p) if environment is not None else None,
                     cwd, C.byref(startup), C.byref(process_info)),
                 launch_inputs=launch_inputs, birth_preparation=preparation, desktop=desktop_owner,
-                seal=_NATIVE_SUSPENDED_CHILD_SEAL)
+                seal=_NATIVE_SUSPENDED_CHILD_SEAL, broker_launcher=broker_launcher)
             preparation.bind_child(retained_child)
             if session_factory is not None and profile.wrapper_schema == PROFILE_SCHEMA_V4:
                 from ._windows_t037_targets import _require_held_finite_a

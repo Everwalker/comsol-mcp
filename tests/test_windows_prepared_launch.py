@@ -86,6 +86,39 @@ def v3_plan():
     return document, sources
 
 
+def v3_barrier_request_plan(request_bytes=b'{"schema":"SOFTWARE_ONLY"}',
+                            request_relative="profiles/bootstrap-request.json"):
+    """V3 broker plan whose request is one exact immutable inventory object."""
+    from tests.test_windows_bootstrap_broker_materialization import broker_doc, BARRIER_BYTES
+
+    document, sources = v3_plan()
+    broker_document, _broker_sources, server = broker_doc()
+    document["provisioning"]["broker"] = copy.deepcopy(
+        broker_document["provisioning"]["broker"])
+    state_relative = document["provisioning"]["broker"]["state_directory_relative"]
+    document["provisioning"]["owned_directories"].append(state_relative)
+    profile_path = config.CONFIG_PATHS[0]
+    document["provisioning"]["templates"][profile_path]["host_resource_profile"][
+        "windows_isolation"]["broker"] = copy.deepcopy(
+            broker_document["provisioning"]["templates"][profile_path][
+                "host_resource_profile"]["windows_isolation"]["broker"])
+    for path, raw in ((b.BARRIER_SOURCE_RELATIVE, BARRIER_BYTES),
+                      (request_relative, request_bytes)):
+        document["files"].append({"path": path, "size": len(raw),
+                                  "sha256": b.digest(raw), "role": "runtime"})
+        sources[path] = raw
+    document["bootstrap_request"] = {"path": request_relative,
+                                     "sha256": b.digest(request_bytes)}
+    argv = b.service_argv(document["prefix"], document["service_name"], version=3,
+                          bootstrap_request=request_relative, admission_barrier=True)
+    document["service_argv"] = list(argv)
+    document["quoted_command_line"] = subprocess.list2cmdline(argv)
+    launcher = next(row for row in document["provisioning"]["templates"][profile_path]
+                    ["host_resource_profile"]["launch_images"] if row["role"] == "launcher")
+    launcher["argv_sha256"] = b.digest(b.canonical(list(argv)))
+    return document, sources, server
+
+
 def test_v1_v2_remain_closed_and_v3_pins_published_worker_source():
     v1, _ = intent_doc()
     b.parse_plan(b.canonical(v1))
@@ -132,6 +165,41 @@ def test_v3_installed_service_pins_the_bound_bootstrap_request(monkeypatch):
     # fail-closed at read time, so the plan only binds where it must live.
     assert "profiles/bootstrap-request.json" not in original.nodes
     assert bound not in backend.tree
+
+
+def test_v3_barrier_request_is_bound_to_one_approved_path_and_digest():
+    document, _sources, _server = v3_barrier_request_plan()
+    intent = b.parse_plan(b.canonical(document))
+    relative = "profiles/bootstrap-request.json"
+    raw = b'{"schema":"SOFTWARE_ONLY"}'
+    assert intent.bootstrap_request == ntpath.join(PREFIX, *relative.split("/"))
+    assert intent.bootstrap_request_relative == relative
+    assert intent.bootstrap_request_sha256 == b.digest(raw)
+    assert intent.bootstrap_request_size == len(raw)
+    assert intent.argv[-3:] == ("--windows-scm-bootstrap-request", intent.bootstrap_request,
+                                b.ADMISSION_BARRIER_FLAG)
+
+    bad = copy.deepcopy(document)
+    bad["bootstrap_request"] = relative  # legacy path-only spelling cannot open a barrier
+    with pytest.raises(b.BootstrapError):
+        b.parse_plan(b.canonical(bad))
+    bad = copy.deepcopy(document)
+    bad["bootstrap_request"]["sha256"] = "0" * 64
+    with pytest.raises(b.BootstrapError, match="request path and digest"):
+        b.parse_plan(b.canonical(bad))
+    bad = copy.deepcopy(document)
+    bad["files"] = [row for row in bad["files"] if row["path"] != relative]
+    with pytest.raises(b.BootstrapError, match="request path and digest"):
+        b.parse_plan(b.canonical(bad))
+    bad = copy.deepcopy(document)
+    request_row = next(row for row in bad["files"] if row["path"] == relative)
+    request_row["role"] = "bundle_archive"
+    with pytest.raises(b.BootstrapError, match="request path and digest"):
+        b.parse_plan(b.canonical(bad))
+    bad = copy.deepcopy(document)
+    bad["bootstrap_request"]["path"] = "materials/request.json"
+    with pytest.raises(b.BootstrapError, match="profiles tree"):
+        b.parse_plan(b.canonical(bad))
 
 
 def _bound_plan_document():
@@ -1181,7 +1249,8 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
     kernel_names = (
         "GetCurrentProcess", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
         "ResumeThread", "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess", "CreateFileW",
-        "DuplicateHandle", "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute",
+        "DuplicateHandle", "GetCurrentProcessId", "GetFileType", "GetHandleInformation",
+        "GetFinalPathNameByHandleW", "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute",
         "DeleteProcThreadAttributeList", "GetSystemWindowsDirectoryW", "GetSystemDirectoryW",
     )
     kernel = NS(**{name: api_function(name) for name in kernel_names})
@@ -1192,14 +1261,18 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
         "ConvertStringSecurityDescriptorToSecurityDescriptorW")})
     user32 = NS(**{name: api_function(name) for name in (
         "GetProcessWindowStation", "CreateWindowStationW", "SetProcessWindowStation",
-        "CreateDesktopW", "CloseWindowStation", "CloseDesktop")})
+        "CreateDesktopW", "CloseWindowStation", "CloseDesktop", "SetUserObjectSecurity",
+        "GetUserObjectSecurity")})
+    ntdll = NS(NtQueryInformationProcess=api_function("NtQueryInformationProcess"))
     dll_loads = []
 
     def fake_win_dll(name, **options):
         dll_loads.append((name, options.get("use_last_error")))
-        if name != "user32":
-            raise AssertionError(f"native launch api constructor loaded unexpected DLL {name!r}")
-        return user32
+        if name == "user32":
+            return user32
+        if name == "ntdll":
+            return ntdll
+        raise AssertionError(f"native launch api constructor loaded unexpected DLL {name!r}")
 
     def bind_readonly_fixture(api):
         api.C, api.W, api.k, api.a = C, windows_types, kernel, advapi
@@ -1223,6 +1296,11 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
         "DuplicateHandle": ([windows_types.HANDLE, windows_types.HANDLE, windows_types.HANDLE,
                             C.POINTER(windows_types.HANDLE), windows_types.DWORD, windows_types.BOOL,
                             windows_types.DWORD], windows_types.BOOL),
+        "GetCurrentProcessId": ([], windows_types.DWORD),
+        "GetFileType": ([windows_types.HANDLE], windows_types.DWORD),
+        "GetHandleInformation": ([windows_types.HANDLE, C.POINTER(windows_types.DWORD)], windows_types.BOOL),
+        "GetFinalPathNameByHandleW": ([windows_types.HANDLE, windows_types.LPWSTR,
+                                       windows_types.DWORD, windows_types.DWORD], windows_types.DWORD),
         "InitializeProcThreadAttributeList": ([C.c_void_p, windows_types.DWORD, windows_types.DWORD,
                                                 C.POINTER(C.c_size_t)], windows_types.BOOL),
         "UpdateProcThreadAttribute": ([C.c_void_p, windows_types.DWORD, C.c_size_t, C.c_void_p,
@@ -1247,8 +1325,11 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
     assert api.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype is windows_types.BOOL
 
     # A constructed native launch api owns the whole private-desktop user32 leaf:
-    # exactly one user32 load happened, and every station/desktop export is bound.
-    assert dll_loads == [("user32", True)]
+    # The process parent probe and the station/desktop leaf each bind their DLL.
+    assert dll_loads == [("ntdll", True), ("user32", True)]
+    assert api.nt.NtQueryInformationProcess.argtypes == [
+        windows_types.HANDLE, C.c_int32, C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]
+    assert api.nt.NtQueryInformationProcess.restype is C.c_int32
     expected_user32 = {
         "GetProcessWindowStation": ([], windows_types.HANDLE),
         "CreateWindowStationW": ([windows_types.LPCWSTR, windows_types.DWORD, windows_types.DWORD,
@@ -1260,6 +1341,10 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
                             windows_types.DWORD, windows_types.DWORD, C.c_void_p], windows_types.HANDLE),
         "CloseWindowStation": ([windows_types.HANDLE], windows_types.BOOL),
         "CloseDesktop": ([windows_types.HANDLE], windows_types.BOOL),
+        "SetUserObjectSecurity": ([windows_types.HANDLE, C.POINTER(windows_types.DWORD),
+                                   C.c_void_p], windows_types.BOOL),
+        "GetUserObjectSecurity": ([windows_types.HANDLE, C.POINTER(windows_types.DWORD), C.c_void_p,
+                                   windows_types.DWORD, C.POINTER(windows_types.DWORD)], windows_types.BOOL),
     }
     for name, (arguments, result) in expected_user32.items():
         function = getattr(api.u, name)
@@ -1281,6 +1366,22 @@ def test_win32_launch_api_restores_constructor_abi_and_reads_only_two_shared_roo
     assert api.system_roots() == (WINROOT, SYSTEMROOT)
     assert [name for name, _args in calls[-2:]] == ["GetSystemWindowsDirectoryW", "GetSystemDirectoryW"]
     assert all(len(args) == 2 for _name, args in calls[-2:])
+
+
+def test_parent_pid_probe_uses_the_documented_win64_basic_information_layout():
+    assert C.sizeof(C.c_void_p) == 8
+
+    def query(handle, info_class, buffer, size, returned):
+        assert handle == 0x1234 and info_class == 0 and size == 48
+        assert C.sizeof(returned._obj) == 4  # PULONG, not size_t *
+        address = C.addressof(buffer._obj)
+        C.c_uint64.from_address(address + 32).value = 111  # UniqueProcessId
+        C.c_uint64.from_address(address + 40).value = 222  # parent PID
+        returned._obj.value = size
+        return 0
+
+    fake = NS(C=C, nt=NS(NtQueryInformationProcess=query))
+    assert t037._Win32LaunchApi.inherited_parent_pid(fake, 0x1234) == 222
 
 
 def test_normal_t037_server_command_uses_protected_image_and_separate_mutable_directories(monkeypatch):
@@ -1497,11 +1598,14 @@ def test_v3_handoff_compares_the_manifest_once_per_pass_not_once_per_node(monkey
 # Bulk ctypes scratch is transient, so every holder below must pin zero bytes once
 # its SDK call reached SUCCEEDED or KNOWN_FAILURE. That covers both release paths:
 # _Owner.call(release_buffers_on_terminal=True) in _windows_host_bootstrap.py and
-# the explicit call.release_buffers() in _windows_scm_config_native.py, which builds
-# its own GetKernelObjectSecurity _Call records for the per-node LABEL reads and
-# shares one generated-content buffer between its WriteFile and FlushFileBuffers
-# records. The only bulk scratch this lifecycle may still hold is the one-shot pair
-# of system root-path reads, which stay pinned by design.
+# the explicit call.release_buffers() in _windows_scm_config_native.py, which now
+# shares one generated-content buffer only between its WriteFile and
+# FlushFileBuffers records. The per-node LABEL read is
+# GetSecurityInfo(SE_FILE_OBJECT) + GetSecurityDescriptorLength + LocalFree: its
+# outputs are an 8-byte out-pointer slot and a LocalAlloc adopted into a _Handle
+# and freed exactly once, never bulk ctypes scratch, so those calls cannot appear
+# in the retained rows at all. The only bulk scratch this lifecycle may still
+# hold is the one-shot pair of system root-path reads, pinned by design.
 ZERO_BULK_HOLDERS = ("ReadFile", "WriteFile", "FlushFileBuffers", "GetFinalPathNameByHandleW",
                      "GetKernelObjectSecurity", "QueryServiceObjectSecurity",
                      "QueryServiceConfig", "EnumDependentServicesW", "GetTokenInformation")
@@ -1551,8 +1655,12 @@ def test_v3_full_lifecycle_pins_no_bulk_bootstrap_scratch_on_the_original_owner(
                          and not any(isinstance(value, C.Array) for value in call.args)
                          for call in reads)
     used = {call.name for call in backend.owner.calls}
+    # The config-native LABEL reads here use the selected documented
+    # file-object query: GetSecurityInfo(SE_FILE_OBJECT) sized by
+    # GetSecurityDescriptorLength and released by exactly one LocalFree per
+    # allocation.
     assert {"ReadFile", "WriteFile", "FlushFileBuffers",
-            "GetKernelObjectSecurity"} <= used  # the zero rows below are exercised
+            "GetSecurityInfo", "GetSecurityDescriptorLength", "LocalFree"} <= used
     rows = retained_bulk_scratch(backend.owner)
     assert all(pinned_bulk_bytes(rows, prefix) == 0 for prefix in ZERO_BULK_HOLDERS)
     assert {name for name, _state, _total in rows} == SYSTEM_ROOT_BULK_HOLDERS

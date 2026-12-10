@@ -15,8 +15,10 @@ from ._windows_t037_mic import parse_label_security_descriptor
 
 SDK_SOURCES = (
     "https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo",
+    "https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo",
+    "https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getsecuritydescriptorlength",
+    "https://learn.microsoft.com/en-us/windows/win32/api/memory/nf-memory-localfree",
     "https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information",
-    "https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getkernelobjectsecurity",
     "https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_mandatory_label_ace",
 )
 LABEL_SECURITY_INFORMATION = 0x10
@@ -106,9 +108,16 @@ class NativeCompanion:
         original._guard({"NEW"})
         self.original, self.backend, self.owner = original, original.backend, original.owner
         self.setter = self.backend.function("SetSecurityInfo")
-        self.getter = self.backend.function("GetKernelObjectSecurity")
-        self.bindings = (b._binding(self.setter), b._binding(self.getter))
-        self.signatures = (_signature(self.setter), _signature(self.getter))
+        # The selected documented file-object LABEL query for config nodes:
+        # GetSecurityInfo(SE_FILE_OBJECT), sized by GetSecurityDescriptorLength
+        # and released by LocalFree.
+        self.getter = self.backend.function("GetSecurityInfo")
+        self.length = self.backend.function("GetSecurityDescriptorLength")
+        self.closer = self.backend.function("LocalFree")
+        self.bindings = (b._binding(self.setter), b._binding(self.getter),
+                         b._binding(self.length), b._binding(self.closer))
+        self.signatures = (_signature(self.setter), _signature(self.getter),
+                           _signature(self.length), _signature(self.closer))
         self.label_calls = []
 
     def check(self):
@@ -119,12 +128,16 @@ class NativeCompanion:
                 or self.owner.api is not self.backend):
             b.fail("CONFIG_NATIVE_ORIGIN", "original Bootstrap SDK bindings required")
         setter = self.backend.function('SetSecurityInfo')
-        getter = self.backend.function('GetKernelObjectSecurity')
+        getter = self.backend.function('GetSecurityInfo')
+        length = self.backend.function('GetSecurityDescriptorLength')
+        closer = self.backend.function('LocalFree')
         if (self.setter is not setter or self.getter is not getter
-                or self.bindings != (b._binding(setter), b._binding(getter))
-                or type(self.signatures) is not tuple or len(self.signatures) != 2
+                or self.length is not length or self.closer is not closer
+                or self.bindings != (b._binding(setter), b._binding(getter),
+                                     b._binding(length), b._binding(closer))
+                or type(self.signatures) is not tuple or len(self.signatures) != 4
                 or not all(_same_signature(_signature(fn), frozen)
-                           for fn, frozen in zip((setter, getter), self.signatures))):
+                           for fn, frozen in zip((setter, getter, length, closer), self.signatures))):
             b.fail("CONFIG_NATIVE_ORIGIN", "original Bootstrap SDK bindings required")
         self.owner.check()
         return setter, getter
@@ -132,24 +145,46 @@ class NativeCompanion:
     def read_label(self, handle):
         _, getter = self.check()
         self.original._original_handle(handle)
-        storage, needed = C.create_string_buffer(b.MAX_SD), b.DWORD()
-        arguments = (handle.arg(), LABEL_SECURITY_INFORMATION, storage, len(storage), C.byref(needed))
+        # aclapi.h: DWORD GetSecurityInfo(HANDLE, SE_OBJECT_TYPE,
+        # SECURITY_INFORMATION, PSID*, PSID*, PACL*, PACL*,
+        # PSECURITY_DESCRIPTOR*). GetSecurityInfo(SE_FILE_OBJECT=1) is the
+        # selected documented route for the per-node LABEL query on file and
+        # directory HANDLEs. The four component outputs stay NULL because only
+        # the complete self-relative LABEL descriptor is wanted. Its LocalAlloc
+        # result is sized by GetSecurityDescriptorLength, copied exactly, and
+        # released exactly once by LocalFree through the adopted _Handle. A
+        # written out-pointer with an unreturned or refused call stays UNKNOWN
+        # with the partial allocation retained and never freed; a successful
+        # call that wrote nothing is UNKNOWN because an unseen allocation can
+        # never be safely released.
+        slot = b.HANDLE()
+        arguments = (handle.arg(), 1, LABEL_SECURITY_INFORMATION,
+                     None, None, None, None, C.byref(slot))
         self.check()
-        call = b._Call(self.owner, 'GetKernelObjectSecurity', getter, arguments, 'BOOL', (storage, needed))
+        call = b._Call(self.owner, 'GetSecurityInfo', getter, arguments, 'DWORD', (slot, self.closer))
         try:
             call.run()
-        finally:
-            # This 64 KiB read scratch is bulk transient storage and one LABEL read
-            # runs per node per LABEL pass, so it must not stay pinned by every
-            # successful record. release_buffers() only lets go at SUCCEEDED or
-            # KNOWN_FAILURE and marks the argument slots it empties; an OSError or
-            # malformed return leaves the call UNKNOWN with its original args and
-            # outputs intact. storage/needed stay local here until the SD bytes are
-            # copied out below, so the release cannot dangle anything.
-            call.release_buffers()
-        if not 20 <= needed.value <= len(storage):
-            b.fail("LABEL_BOUNDS", "original LABEL SD exceeds bounded output storage")
-        raw = bytes(storage.raw[:needed.value])
+        except BaseException:
+            if slot.value is not None:
+                call.state = "UNKNOWN"
+            raise
+        if slot.value is None:
+            call.state = "UNKNOWN"
+            b.fail("SD_ALLOCATION_UNKNOWN", "GetSecurityInfo success delivered no original allocation")
+        try:
+            allocation = b._Handle(self.owner, call, "LocalFree", self.closer,
+                                   slot=slot, result_from_output=True).adopt(slot.value)
+        except BaseException:
+            call.state = "UNKNOWN"
+            raise
+        self.check()
+        query = b._Call(self.owner, "GetSecurityDescriptorLength", self.length,
+                        (allocation.arg(),), "COUNT")
+        length = query.run()
+        if not 20 <= length <= b.MAX_SD:
+            b.fail("LABEL_BOUNDS", "original LABEL SD exceeds bounded size")
+        raw = C.string_at(allocation.arg(), length)
+        allocation.close()  # one GetSecurityInfo allocation, exactly one LocalFree
         parse_label_security_descriptor(raw)
         return raw
 

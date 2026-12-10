@@ -1919,16 +1919,16 @@ SPECIAL_CASED_WORKER_METHODS = {
 # This describe_public entry is retained by the scanner; the assertion below
 # identifies only _g2_public_api.py:432 as PersistentJavaWorker metadata.
 # DesktopService._engine_call literals are orchestration operation names. The
-# dynamic operation at _desktop_service.py:1366 is intentionally not inventoried.
+# dynamic operation at _desktop_service.py:1485 is intentionally not inventoried.
 KNOWN_NON_ENGINE_CALL_SITES = {
     "describe_public": {"_g2_public_api.py:432"},
-    "desktop.binding.label_get": {"_desktop_service.py:963"},
+    "desktop.binding.label_get": {"_desktop_service.py:1082"},
     "desktop.binding.label_set": {
-        "_desktop_service.py:975",
-        "_desktop_service.py:990",
+        "_desktop_service.py:1094",
+        "_desktop_service.py:1109",
     },
-    "model.load": {"_desktop_service.py:1227"},
-    "desktop.binding.resolve": {"_desktop_service.py:1371"},
+    "model.load": {"_desktop_service.py:1346"},
+    "desktop.binding.resolve": {"_desktop_service.py:1490"},
     "GetCurrentProcessId": {"_windows_installer_context.py:391"},
     "GetCurrentProcess": {"_windows_installer_context.py:392"},
     "GetProcessTimes": {"_windows_installer_context.py:394"},
@@ -2013,7 +2013,7 @@ _PRIVATE_WORKER_HELPERS = frozenset({
 })
 _NAMED_DISPATCH_HELPERS = frozenset({"_call", "_engine_call", "call_probe"})
 _EXPECTED_DYNAMIC_DISPATCH_LINES = {
-    "_desktop_service.py": (1366,),
+    "_desktop_service.py": (1485,),
     "_g2_engine.py": (132, 1714, 180, 1046, 1064, 2291, 195, 1016, 1450, 1661,
                        230, 1221, 389, 390, 1183, 1194),
     "_g2_public_api.py": (488,),
@@ -4743,7 +4743,7 @@ class _DispatchBindingScanner:
     def _local_helper_exemption(self, site: dict[str, object]) -> str | None:
         function = site["function"]
         class_node = function["class"] if function else None
-        if (site["path"] != "_desktop_service.py" or site["line"] != 1366
+        if (site["path"] != "_desktop_service.py" or site["line"] != 1485
                 or function is None or function["name"] != "_engine_snapshot"
                 or class_node is None or class_node.name != "DesktopCoordinator"
                 or site["expression"] != "operation"):
@@ -5426,7 +5426,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
     found, unresolved, sites, local_exemptions, open_proxy_sinks = _scan_dispatched_engine_sources(sources)
     if "_desktop_service.py" in sources:
         assert local_exemptions == {
-            "_desktop_service.py:1366":
+            "_desktop_service.py:1485":
                 "DesktopCoordinator forwards a managed queue operation, not a Java Worker method",
         }, f"local helper exemptions changed: {local_exemptions}"
         assert open_proxy_sinks == {
@@ -5520,8 +5520,8 @@ def _protected_excluded_package_sources() -> dict[str, str]:
             pattern in part.lower() for pattern in ("licenseinfo", ".lic", ".key", ".p12", ".pfx", "credential")
         ) for part in path.relative_to(package).parts)
     }
-    assert len(sources) == 192, (
-        f"expected all 192 eligible comsol_mcp Python files, found {len(sources)}"
+    assert len(sources) == 208, (
+        f"expected all 208 eligible comsol_mcp Python files, found {len(sources)}"
     )
     return sources
 

@@ -1338,8 +1338,12 @@ def test_live_c_refuses_a_loopback_admission_whose_effect_stayed_unverified(tmp_
         raise OSError("Set completed in the OS then the binding raised")
 
     host._loopback_set = applied_then_raise
+    previous_sets = len(host.set_calls)
     unknown = dispatch(env, "APPLY", None, "apply-again")
-    assert "error" in unknown and isinstance(unknown["error"], OSError)
+    assert "error" in unknown and unknown["error"].code == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED"
+    assert unknown["error"].safe_retry is False
+    assert unknown["error"].details["cause_code"] == "OSError"
+    assert len(host.set_calls) == previous_sets + 1
     assert store.db.execute("SELECT status FROM jobs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "UNKNOWN"
 
     monkeypatch.setattr(loopback, "FirewallapiLoopbackApi",
@@ -1425,8 +1429,12 @@ def test_a_superseded_unresolved_loopback_apply_still_blocks_live_c(tmp_path, mo
         raise OSError("Set completed in the OS then the binding raised")
 
     host._loopback_set = applied_then_raise
+    previous_sets = len(host.set_calls)
     unknown = dispatch(env, "APPLY", None, "apply-again")
-    assert "error" in unknown and isinstance(unknown["error"], OSError)
+    assert "error" in unknown and unknown["error"].code == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED"
+    assert unknown["error"].safe_retry is False
+    assert unknown["error"].details["cause_code"] == "OSError"
+    assert len(host.set_calls) == previous_sets + 1
     assert store.db.execute("SELECT status FROM jobs ORDER BY rowid DESC LIMIT 1"
                             ).fetchone()[0] == "UNKNOWN"
 

@@ -513,6 +513,32 @@ def _argv(owner,binary):
     return rows
 
 
+ADMISSION_BARRIER_SWITCH='--windows-scm-admission-barrier'
+
+
+def _options(rest,allowed,on_bad,code):
+    """Pair the value-bearing SCM switches; the barrier switch carries no value.
+
+    The startup admission barrier is a bare binPath switch: it selects code that is
+    already inside the pinned image, so it has no value and may appear at most once.
+    Every other switch keeps exactly the rules it had -- complete pairing, only the
+    allowed names, no duplicate key -- and nothing about the non-barrier command
+    shape is loosened.  A second copy of the switch is refused rather than absorbed,
+    because two copies would let one of them stand where a value belongs.
+    """
+    options={};barrier=0;index=0
+    while index<len(rest):
+        token=rest[index]
+        if token==ADMISSION_BARRIER_SWITCH:
+            barrier+=1
+            if barrier>1:on_bad(code)
+            index+=1
+            continue
+        if token not in allowed or index+1>=len(rest) or token in options:on_bad(code)
+        options[token]=rest[index+1];index+=2
+    return options,barrier
+
+
 def _service(owner,service,name,home):
     config=_buffer(owner,'QueryServiceConfigW',lambda buf,n,out:(service,buf,n,out))
     if len(config)<C.sizeof(Config):_bad('SCM_BUFFER')
@@ -521,12 +547,11 @@ def _service(owner,service,name,home):
     if row.service_type!=16 or account.casefold() not in ('localsystem','nt authority\\system'):
         _bad('SCM_IDENTITY')
     args=_argv(owner,binary)
-    if (len(args)<7 or args[1:5]!=['-B','-I','-m','comsol_mcp._control_daemon']
-            or len(args[5:])%2 or len(set(args[5::2]))!=len(args[5::2])
-            or any(k not in {'--home','--windows-scm-service-name','--windows-t037-profile','--host-provider-config',
-                            '--memory-resource-config','--disk-resource-config','--windows-scm-bootstrap-request'} for k in args[5::2])):
+    if len(args)<7 or args[1:5]!=['-B','-I','-m','comsol_mcp._control_daemon']:
         _bad('SCM_ARGV')
-    options=dict(zip(args[5::2],args[6::2]))
+    allowed={'--home','--windows-scm-service-name','--windows-t037-profile','--host-provider-config',
+             '--memory-resource-config','--disk-resource-config','--windows-scm-bootstrap-request'}
+    options,barrier=_options(args[5:],allowed,_bad,'SCM_ARGV')
     if options.get('--home')!=home or options.get('--windows-scm-service-name')!=name:
         _bad('SCM_ARGV')
     _path(args[0])

@@ -11,8 +11,18 @@ The windows_loopback_exemption leaf captures the complete live exemption list
 (every SID and Attributes value) into the durable admission baseline before any
 Set effect, restores that exact baseline on receipt-bound restore, re-reads the
 live list immediately before each Set so a foreign change aborts the effect
-instead of being overwritten, and still recovers the baseline when a post-Set
-readback check fails.
+instead of being overwritten. A failed or ambiguous post-Set readback records
+recovery required; it never triggers an automatic compensating Set.
+A profile that pins windows_isolation.broker routes every WFP observation,
+preflight and mutation, and every loopback exemption read and write, through
+the pinned companion broker client: the in-process WFP/loopback natives are
+never used for those two families, and a pinned profile without an installed
+matching broker client fails closed before any admission or effect. The
+executor binds each broker request to the exact phase, plan and admission id
+it just durably committed; the broker re-reads that row and its journal.
+Broker IPC loss, malformed responses, identity mismatches and ambiguous
+native results leave the durable admission UNKNOWN/RECOVERY_REQUIRED with
+safe_retry=false and no automatic replay.
 """
 from __future__ import annotations
 
@@ -39,6 +49,11 @@ _SOFTWARE_TEST_TOKEN = object()
 _NATIVE_PROFILE_LOADER_TOKEN = object()
 _MAX_SNAPSHOT_ROWS = 100_000
 _SHA = frozenset("0123456789abcdef")
+# Closed sequence schema for the broker-pinned legacy single-filter route:
+# exactly one wfp_filter step in each of APPLY and RESTORE, bound to the
+# already-present profile provider/sublayer rows. A /11 admission never
+# creates or deletes the provider or the sublayer.
+SINGLE_FILTER_SEQUENCE_SCHEMA = "comsol-mcp.host-control-mutation-sequence/11"
 
 
 class _TrustedProfileLoadOrigin:
@@ -182,6 +197,9 @@ def _normalize_supported_actions(plan: Any, trusted_profile: Any) -> tuple[dict[
     from ._windows_service_sid import is_leaf, normalize
     if is_leaf(payload["change_manifest"]):
         return payload, (normalize(payload, trusted_profile),)
+    from . import _windows_scm_broker_sid as broker_sid
+    if broker_sid.is_leaf(payload["change_manifest"]):
+        return payload, (broker_sid.normalize(payload, trusted_profile),)
     from . import _windows_loopback_exemption as loopback
     if loopback.is_leaf(payload["change_manifest"]):
         return payload, (loopback.normalize(payload, trusted_profile),)
@@ -283,6 +301,29 @@ def _normalize_supported_plan(plan: Any, trusted_profile: Any) -> tuple[dict[str
         _error("HOST_CHANGE_ACTION_SET_UNSUPPORTED",
                "this helper expects exactly one configured WFP filter action")
     return payload, dict(actions[0])
+
+
+def _broker_wfp_authority_baseline(baseline: Mapping[str, Any], plan: Any, *,
+                                   phase: str, plan_sha256: str,
+                                   source_plan_sha256: str | None) -> dict[str, Any]:
+    """Persist the exact approved source plan for independent broker validation."""
+    if (not isinstance(baseline, Mapping)
+            or baseline.get("schema") != "comsol-mcp.windows-wfp-plan-baseline/2"
+            or "broker_authority_plan" in baseline):
+        _error("HOST_CHANGE_BROKER_PLAN_UNBOUND", "broker WFP baseline is not the original closed baseline")
+    try:
+        resources.validate_host_change_plan(plan)
+    except resources.ResourcePolicyError as exc:
+        _error(exc.code, "the broker WFP source plan could not be authenticated",
+               safe_retry=False, details={"cause_code": exc.code})
+    expected = plan_sha256 if phase == "APPLY" else source_plan_sha256 if phase == "RESTORE" else None
+    if plan.sha256 != expected:
+        _error("HOST_CHANGE_BROKER_PLAN_UNBOUND", "broker WFP source plan differs from the admitted phase")
+    result = dict(baseline)
+    result["broker_authority_plan"] = {"payload_json": plan.payload_json, "sha256": plan.sha256}
+    if len(_canonical(result).encode("utf-8")) > min(resources.MAX_HOST_PLAN_BYTES, 1024 * 1024):
+        _error("HOST_CHANGE_GROUP_BYTES_UNSUPPORTED", "broker WFP baseline plus source plan exceeds its bound")
+    return result
 
 
 def _validated_wfp_snapshot(snapshot: Any) -> dict[str, Any]:
@@ -402,7 +443,8 @@ def _snapshot_sequence_dependencies(snapshot: Any, profile: Any,
                                     actions: tuple[Mapping[str, Any], ...], *,
                                     phase: str,
                                     expected_resources: Mapping[str, str] | None = None,
-                                    admitted_plan_sha256: str | None = None) -> dict[str, Any]:
+                                    admitted_plan_sha256: str | None = None,
+                                    sequence_schema: str | None = None) -> dict[str, Any]:
     rows = _validated_wfp_snapshot(snapshot)
     providers, sublayers, filters = rows["providers"], rows["sublayers"], rows["filters"]
     policy = profile.windows_isolation
@@ -529,7 +571,19 @@ def _snapshot_sequence_dependencies(snapshot: Any, profile: Any,
                                                         if phase == "RESTORE" else None)})
     from ._windows_filter_group import SCHEMA
     group = any(item.get("desired", {}).get("schema") == SCHEMA for item in actions)
-    sequence = {"schema": "comsol-mcp.host-control-mutation-sequence/3" if group else "comsol-mcp.host-control-mutation-sequence/2",
+    if sequence_schema is not None:
+        # The pinned-broker single-filter route is the only caller that names
+        # its sequence schema: /11 binds exactly one wfp_filter step and no
+        # provider/sublayer create.
+        if (sequence_schema != SINGLE_FILTER_SEQUENCE_SCHEMA or group
+                or len(actions) != 1 or actions[0]["resource_kind"] != "wfp_filter"):
+            _error("HOST_CHANGE_ACTION_SET_UNSUPPORTED",
+                   "sequence/11 binds exactly one WFP filter step and no provider/sublayer create")
+        named_schema = SINGLE_FILTER_SEQUENCE_SCHEMA
+    else:
+        named_schema = ("comsol-mcp.host-control-mutation-sequence/3" if group
+                        else "comsol-mcp.host-control-mutation-sequence/2")
+    sequence = {"schema": named_schema,
                 "phase": phase,
                 "plan_sha256": admitted_plan_sha256 or actions[0]["plan_sha256"],
                 "steps": step_rows}
@@ -620,6 +674,56 @@ class _ExecutionAdmission:
     admission_id: str
 
 
+class _BrokerEffectBoundary:
+    """Fail-closed call boundary around one pinned broker route adapter.
+
+    Once a request may have been dispatched through the broker client, every
+    error is ambiguous from this process's point of view: effect-unknown,
+    malformed or lost response, server refusal or identity failure. Closing
+    the client session at the boundary guarantees no further broker call can
+    follow an ambiguous response inside this operation; the surrounding
+    executor journal handling then persists the durable
+    UNKNOWN/RECOVERY_REQUIRED result. This wrapper never retries and never
+    substitutes an in-process native call.
+    """
+
+    __slots__ = ("_client", "_adapter")
+
+    def __init__(self, client: Any, adapter: Any):
+        self._client = client
+        self._adapter = adapter
+
+    def __getattr__(self, name: str):
+        target = getattr(self._adapter, name)
+        if not callable(target):
+            return target
+
+        def guarded(*args, **kwargs):
+            try:
+                return target(*args, **kwargs)
+            except BaseException as exc:
+                # An observation can fail before a host admission exists, so
+                # the executor's mutation-journal error handler cannot be the
+                # only place that labels broker uncertainty.  Preserve the
+                # original broker code while fencing the session and reporting
+                # UNKNOWN even on that pre-admission path.
+                cause_code = getattr(exc, "code", None) or type(exc).__name__
+                details = {"cause_code": cause_code, "execution_state": "UNKNOWN",
+                           "host_change_state": "RECOVERY_REQUIRED"}
+                try:
+                    self._client.close()
+                except BaseException as close_exc:
+                    details["close_cause_code"] = (getattr(close_exc, "code", None)
+                                                   or type(close_exc).__name__)
+                raise WindowsHostChangeError(
+                    cause_code,
+                    "the pinned broker request or its session could not be verified; "
+                    "automatic replay is forbidden",
+                    safe_retry=False, stage="execution", details=details) from exc
+
+        return guarded
+
+
 class WindowsHostChangeExecutor:
     """Internal apply/restore lifecycle bound to trusted profile and provider."""
 
@@ -658,6 +762,30 @@ class WindowsHostChangeExecutor:
         self.software_only = software_only
         self._trusted_profile_load_origin = _trusted_profile_load_origin
         self._software_test_seal = (_SOFTWARE_TEST_TOKEN if software_only else None)
+        # A profile that pins the companion broker must route WFP and loopback
+        # effects through the pinned broker client. The native adapter remains
+        # self.api because the in-daemon service-SID and AppContainer leaves
+        # keep using it; the broker route replaces only the WFP and loopback
+        # families. Resolution is fail closed: a pinned profile with no
+        # installed matching client never proceeds to an admission or to a
+        # native WFP/loopback fallback.
+        self._host_broker_client = None
+        self._wfp_api = api
+        if not software_only and profile.windows_isolation.broker is not None:
+            from ._windows_t037_privileged_broker import host_broker_client_for_profile
+            try:
+                client = host_broker_client_for_profile(profile)
+            except ExecutionContractError as exc:
+                _error("HOST_CHANGE_BROKER_CLIENT_UNINSTALLED",
+                       "the profile pins a companion broker; WFP and loopback effects must route "
+                       "through the pinned broker client and in-process native fallback is forbidden",
+                       details={"cause_code": getattr(exc, "code", None) or type(exc).__name__})
+            if client is None:
+                _error("HOST_CHANGE_BROKER_CLIENT_UNINSTALLED",
+                       "the profile pins a companion broker but no pinned client is installed")
+            self._host_broker_client = client
+            self._wfp_api = _BrokerEffectBoundary(client, client.wfp_mutation_api())
+            self._loopback_native_api = _BrokerEffectBoundary(client, client.loopback_api())
 
     @classmethod
     def from_trusted_profile_path(cls, *, store: OperationStore, authority: ProjectAuthority,
@@ -700,7 +828,7 @@ class WindowsHostChangeExecutor:
                        "root_security_sha256": None,
                        "service_token_sid": self.profile.windows_isolation.service_logon_sid,
                        "evidence_classification": "SOFTWARE_ONLY"}
-        snapshot = self.api.observe_snapshot()
+        snapshot = self._wfp_api.observe_snapshot()
         baseline = _snapshot_dependencies(snapshot, self.profile, action, require_filter_absent=True)
         baseline["current_binding"] = current
         return payload, action, baseline
@@ -708,13 +836,19 @@ class WindowsHostChangeExecutor:
     def _preflight_sequence(self, plan: Any
                             ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], dict[str, Any], bool]:
         payload, actions = _normalize_supported_actions(plan, self.profile)
-        use_v2 = len(actions) > 1 or actions[0]["resource_kind"] != "wfp_filter"
+        use_v2 = (len(actions) > 1 or actions[0]["resource_kind"] != "wfp_filter"
+                  or self._host_broker_client is not None)
+        # A broker-pinned profile keeps the legacy single-filter plan alive on
+        # its own closed sequence: exactly one filter step per phase, with the
+        # profile provider and sublayer bound only as already-present
+        # dependencies. The route never falls back to in-process natives and
+        # never creates or deletes those dependencies.
         if not use_v2:
             old_payload, action, baseline = self._preflight(plan)
             return old_payload, (action,), baseline, False
         if not self.software_only:
             current = _current_windows_binding(self.profile)
-            validate_security = getattr(self.api, "preflight_security_descriptors", None)
+            validate_security = getattr(self._wfp_api, "preflight_security_descriptors", None)
             if not callable(validate_security):
                 _error("HOST_CHANGE_WFP_SECURITY_PREFLIGHT_UNAVAILABLE",
                        "native WFP adapter cannot validate exact planned security descriptors before admission")
@@ -727,9 +861,11 @@ class WindowsHostChangeExecutor:
                        "root_security_sha256": None,
                        "service_token_sid": self.profile.windows_isolation.service_logon_sid,
                        "evidence_classification": "SOFTWARE_ONLY"}
-        snapshot = self.api.observe_snapshot()
-        baseline = _snapshot_sequence_dependencies(snapshot, self.profile, actions,
-                                                   phase="APPLY", admitted_plan_sha256=plan.sha256)
+        snapshot = self._wfp_api.observe_snapshot()
+        baseline = _snapshot_sequence_dependencies(
+            snapshot, self.profile, actions, phase="APPLY", admitted_plan_sha256=plan.sha256,
+            sequence_schema=(SINGLE_FILTER_SEQUENCE_SCHEMA if len(actions) == 1
+                             and actions[0]["resource_kind"] == "wfp_filter" else None))
         baseline["current_binding"] = current
         if len(_canonical(baseline).encode("utf-8")) > resources.MAX_HOST_PLAN_BYTES:
             _error("HOST_CHANGE_GROUP_BYTES_UNSUPPORTED", "whole baseline exceeds the original bounded plan budget")
@@ -830,6 +966,11 @@ class WindowsHostChangeExecutor:
                 or not isinstance(approval.authorization_ref, str)
                 or not approval.authorization_ref):
             _error("HOST_CHANGE_APPROVAL_MISMATCH", "authorization must bind the exact apply/restore plan fingerprint")
+        if (self._host_broker_client is not None
+                and baseline.get("schema") == "comsol-mcp.windows-wfp-plan-baseline/2"):
+            baseline = _broker_wfp_authority_baseline(
+                baseline, plan, phase=phase, plan_sha256=plan_sha256,
+                source_plan_sha256=source_plan_sha256)
         def fallback_scope():
             return self._managed_qualification_scope(
                 plan, phase=phase, plan_sha256=plan_sha256, source_plan_sha256=source_plan_sha256)
@@ -860,12 +1001,60 @@ class WindowsHostChangeExecutor:
                    safe_retry=False, stage="execution")
         accepted_admission = _ExecutionAdmission(operation["operation_id"], job_id, admission["admission_id"])
         callback = getattr(self, "_on_original_host_admission", None)
-        if callback is not None: callback(self, accepted_admission)
+        try:
+            if self._host_broker_client is not None:
+                # The note authorizes nothing by itself: the broker re-reads
+                # this exact committed admission and its mutation journal.
+                self._host_broker_client.note_admission(
+                    phase=phase, plan_sha256=plan_sha256,
+                    admission_id=accepted_admission.admission_id)
+            if callback is not None:
+                callback(self, accepted_admission)
+        except BaseException as exc:
+            if self._host_broker_client is None:
+                raise
+            # The admission already exists but no mutation intent or native
+            # effect has been sent by this path. Still persist the exact
+            # operation/job UNKNOWN: leaving them QUEUED would hide the IPC or
+            # original-owner uncertainty and could be mistaken for live work.
+            # The admission's one-use reference and preflight reservation are
+            # retained; neither grants a replay when this write is uncertain.
+            cause_code = getattr(exc, "code", None) or type(exc).__name__
+            persisted = False
+            unknown = {"success": False, "operation": f"host.change.{phase.lower()}",
+                       "execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED",
+                       "safe_retry": False, "cause_code": cause_code}
+            try:
+                accepted, status = self.store.finish(
+                    accepted_admission.operation_id, status="UNKNOWN", result=unknown)
+                current = self.store.get_operation(accepted_admission.operation_id)
+                current_job = self.store.job(accepted_admission.job_id)
+                persisted = bool(accepted and status == "UNKNOWN" and current and current_job
+                                 and current.get("status") == "UNKNOWN"
+                                 and current.get("result") == unknown
+                                 and current_job.get("operation_id") == accepted_admission.operation_id
+                                 and current_job.get("status") == "UNKNOWN")
+            except BaseException:
+                pass
+            _error("HOST_CHANGE_BROKER_BINDING_UNKNOWN",
+                   "the committed host admission could not be bound to its original broker"
+                   " owner; automatic replay is forbidden",
+                   safe_retry=False, stage="execution",
+                   details={"cause_code": cause_code, "admission_id": accepted_admission.admission_id,
+                            "job_id": accepted_admission.job_id, "unknown_persisted": persisted,
+                            "execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"})
         return accepted_admission
 
     def _finish_apply(self, admission: _ExecutionAdmission, result):
         from ._windows_t037_qualification import before_apply_finish
         before_apply_finish(self, admission)
+        # For a broker-routed operation the owning daemon must settle its
+        # original IPC session before a terminal success becomes durable.
+        # Otherwise an indeterminate close would be returned as UNKNOWN while
+        # an idempotent read could still observe a committed SUCCEEDED result.
+        close_session = getattr(self, "_on_before_broker_terminal", None)
+        if close_session is not None:
+            close_session(self, admission)
         return self.store.finish(admission.operation_id, status="SUCCEEDED", result=result)
 
     def _start(self, admission: _ExecutionAdmission) -> None:
@@ -967,24 +1156,32 @@ class WindowsHostChangeExecutor:
                     admission_id=admission.admission_id, event="APPLY_STEP_INTENT", payload=intent)
                 kind = action["resource_kind"]
                 if kind == "wfp_provider":
-                    row = self.api.create_provider(action=action)
+                    row = self._wfp_api.create_provider(action=action)
                 elif kind == "wfp_sublayer":
                     provider_action = next(item for item in actions if item["resource_kind"] == "wfp_provider")
                     provider_row = created[provider_action["action_id"]]
-                    row = self.api.create_sublayer(
+                    row = self._wfp_api.create_sublayer(
                         action=action, expected_provider_sha256=sha256(provider_row))
                 elif kind == "wfp_filter":
-                    provider_action = next(item for item in actions if item["resource_kind"] == "wfp_provider")
-                    sublayer_action = next(item for item in actions if item["resource_kind"] == "wfp_sublayer")
-                    dependency_sha = sha256({
-                        "provider": created[provider_action["action_id"]],
-                        "sublayer": created[sublayer_action["action_id"]],
-                    })
-                    if dependency_sha != baseline["dependency_sha256"]:
-                        _error("HOST_CHANGE_WFP_DEPENDENCY_MISMATCH",
-                               "created provider/sublayer do not match the full preflight dependency binding",
-                               stage="execution")
-                    row = self.api.create_filter(
+                    provider_action = next((item for item in actions
+                                            if item["resource_kind"] == "wfp_provider"), None)
+                    sublayer_action = next((item for item in actions
+                                            if item["resource_kind"] == "wfp_sublayer"), None)
+                    if provider_action is None or sublayer_action is None:
+                        # sequence/11: this filter binds the profile provider and
+                        # sublayer that already existed and were committed in the
+                        # admitted baseline; the step creates neither of them.
+                        dependency_sha = baseline["dependency_sha256"]
+                    else:
+                        dependency_sha = sha256({
+                            "provider": created[provider_action["action_id"]],
+                            "sublayer": created[sublayer_action["action_id"]],
+                        })
+                        if dependency_sha != baseline["dependency_sha256"]:
+                            _error("HOST_CHANGE_WFP_DEPENDENCY_MISMATCH",
+                                   "created provider/sublayer do not match the full preflight dependency binding",
+                                   stage="execution")
+                    row = self._wfp_api.create_filter(
                         profile=self.profile, action=action,
                         expected_dependency_sha256=dependency_sha)
                 else:
@@ -999,7 +1196,7 @@ class WindowsHostChangeExecutor:
                 active_index = None
 
             if any(action.get("desired", {}).get("schema") == "comsol-mcp.windows-wfp-filter-group-member/1" for action in actions):
-                _snapshot_sequence_dependencies(self.api.observe_snapshot(), self.profile, actions, phase="RESTORE",
+                _snapshot_sequence_dependencies(self._wfp_api.observe_snapshot(), self.profile, actions, phase="RESTORE",
                     expected_resources={action["action_id"]: sha256(created[action["action_id"]]) for action in actions})
             receipt_actions = tuple({
                 "action_id": action["action_id"],
@@ -1042,6 +1239,8 @@ class WindowsHostChangeExecutor:
                           authorization_ref: str | None = None
                           ) -> dict[str, Any]:
         _payload, actions, expected_resources = _verify_sequence_receipt(plan, self.profile, receipt)
+        sequence_schema = (SINGLE_FILTER_SEQUENCE_SCHEMA if len(actions) == 1
+                           and actions[0]["resource_kind"] == "wfp_filter" else None)
         if not self.software_only:
             current = _current_windows_binding(self.profile)
         else:
@@ -1052,13 +1251,14 @@ class WindowsHostChangeExecutor:
                        "root_security_sha256": None,
                        "service_token_sid": self.profile.windows_isolation.service_logon_sid,
                        "evidence_classification": "SOFTWARE_ONLY"}
-        snapshot = self.api.observe_snapshot()
+        snapshot = self._wfp_api.observe_snapshot()
         # Build the restore authorization fingerprint from the exact fresh
         # dependency snapshot, then bind that fingerprint into the admitted
         # reverse sequence.
         preliminary = _snapshot_sequence_dependencies(
             snapshot, self.profile, actions, phase="RESTORE",
-            expected_resources=expected_resources, admitted_plan_sha256=plan.sha256)
+            expected_resources=expected_resources, admitted_plan_sha256=plan.sha256,
+            sequence_schema=sequence_schema)
         restore_body = {"schema": "comsol-mcp.host-change-restore/2",
                         "profile_sha256": self.profile.sha256,
                         "source_plan_sha256": plan.sha256,
@@ -1078,7 +1278,8 @@ class WindowsHostChangeExecutor:
                    "authorization must bind the exact fresh restore plan and dependency snapshot")
         baseline = _snapshot_sequence_dependencies(
             snapshot, self.profile, actions, phase="RESTORE",
-            expected_resources=expected_resources, admitted_plan_sha256=restore_sha)
+            expected_resources=expected_resources, admitted_plan_sha256=restore_sha,
+            sequence_schema=sequence_schema)
         baseline["current_binding"] = current
         admission = self._admit(
             phase="RESTORE", plan_sha256=restore_sha, approval=approval, baseline=baseline,
@@ -1101,13 +1302,13 @@ class WindowsHostChangeExecutor:
                     admission_id=admission.admission_id, event="RESTORE_STEP_INTENT", payload=intent)
                 kind = action["resource_kind"]
                 if kind == "wfp_filter":
-                    self.api.delete_filter(profile=self.profile, action=action,
+                    self._wfp_api.delete_filter(profile=self.profile, action=action,
                                            expected_resource_sha256=resource_sha,
                                            expected_dependency_sha256=baseline["dependency_sha256"])
                 elif kind == "wfp_sublayer":
-                    self.api.delete_sublayer(action=action, expected_resource_sha256=resource_sha)
+                    self._wfp_api.delete_sublayer(action=action, expected_resource_sha256=resource_sha)
                 elif kind == "wfp_provider":
-                    self.api.delete_provider(action=action, expected_resource_sha256=resource_sha)
+                    self._wfp_api.delete_provider(action=action, expected_resource_sha256=resource_sha)
                 else:
                     _error("HOST_CHANGE_ACTION_UNSUPPORTED", "unsupported action escaped whole-plan preflight",
                            stage="execution")
@@ -1150,6 +1351,9 @@ class WindowsHostChangeExecutor:
         from ._windows_service_sid import is_leaf, apply
         if is_leaf(plan.as_dict()["change_manifest"]):
             return apply(self, plan, approval)
+        from . import _windows_scm_broker_sid as broker_sid
+        if broker_sid.is_leaf(plan.as_dict()["change_manifest"]):
+            return broker_sid.apply(self, plan, approval)
         from . import _windows_loopback_exemption as loopback
         if loopback.is_leaf(plan.as_dict()["change_manifest"]):
             return loopback.apply(self, plan, approval)
@@ -1166,7 +1370,7 @@ class WindowsHostChangeExecutor:
                       "dependency_sha256": baseline["dependency_sha256"]}
             self.store.append_host_control_mutation_event(
                 admission_id=admission.admission_id, event="APPLY_INTENT", payload=intent)
-            row = self.api.create_filter(profile=self.profile, action=action,
+            row = self._wfp_api.create_filter(profile=self.profile, action=action,
                                          expected_dependency_sha256=baseline["dependency_sha256"])
             resource_sha256 = sha256(row)
             verified = {**intent, "created_resource_sha256": resource_sha256}
@@ -1222,12 +1426,17 @@ class WindowsHostChangeExecutor:
         from ._windows_service_sid import is_leaf, restore
         if is_leaf(plan.as_dict()["change_manifest"]):
             return restore(self, plan, receipt, approval=approval, authorization_ref=authorization_ref)
+        from . import _windows_scm_broker_sid as broker_sid
+        if broker_sid.is_leaf(plan.as_dict()["change_manifest"]):
+            return broker_sid.restore(self, plan, receipt, approval=approval,
+                                      authorization_ref=authorization_ref)
         from . import _windows_loopback_exemption as loopback
         if loopback.is_leaf(plan.as_dict()["change_manifest"]):
             return loopback.restore(self, plan, receipt, approval=approval,
                                     authorization_ref=authorization_ref)
         _payload, actions = _normalize_supported_actions(plan, self.profile)
-        use_v2 = len(actions) > 1 or actions[0]["resource_kind"] != "wfp_filter"
+        use_v2 = (len(actions) > 1 or actions[0]["resource_kind"] != "wfp_filter"
+                  or self._host_broker_client is not None)
         if use_v2:
             return self._restore_sequence(plan, receipt, approval=approval,
                                           authorization_ref=authorization_ref)
@@ -1242,7 +1451,7 @@ class WindowsHostChangeExecutor:
                        "root_security_sha256": None,
                        "service_token_sid": self.profile.windows_isolation.service_logon_sid,
                        "evidence_classification": "SOFTWARE_ONLY"}
-        snapshot = self.api.observe_snapshot()
+        snapshot = self._wfp_api.observe_snapshot()
         baseline = _snapshot_dependencies(snapshot, self.profile, action, require_filter_absent=False)
         if (baseline["target_filter_sha256"] != created_sha
                 or baseline["target_filter_present"] is not True):
@@ -1274,7 +1483,7 @@ class WindowsHostChangeExecutor:
                       "dependency_sha256": baseline["dependency_sha256"]}
             self.store.append_host_control_mutation_event(
                 admission_id=admission.admission_id, event="RESTORE_INTENT", payload=intent)
-            self.api.delete_filter(profile=self.profile, action=action,
+            self._wfp_api.delete_filter(profile=self.profile, action=action,
                                    expected_resource_sha256=created_sha,
                                    expected_dependency_sha256=baseline["dependency_sha256"])
             self.store.append_host_control_mutation_event(
@@ -1301,6 +1510,5 @@ class WindowsHostChangeExecutor:
                    safe_retry=False, stage="execution",
                    details={"cause_code": getattr(exc, "code", None) or type(exc).__name__,
                             "admission_id": admission.admission_id, "job_id": admission.job_id})
-
 
 __all__ = ["WindowsHostChangeExecutor", "WindowsHostChangeError"]

@@ -4,6 +4,7 @@ No C/Resume authority. All snapshots are actual borrowed original TOKEN reads.
 """
 from __future__ import annotations
 import ctypes as C
+import re
 import threading
 from types import MappingProxyType
 from . import _windows_t037_child_evidence as e
@@ -146,10 +147,50 @@ class _TokenCall:
         self.keepalive=tuple(keepalive)
         self.entered=False;self.raw_return=None;self.value=None;self.entry=None;self.state='PREPARED'
 
+_SHA64=re.compile('[0-9a-f]{64}')
+
+def fence_birth_durable_unknown(store, birth_sha256, *, reason):
+    """Durably move one minted birth out of PENDING when an outside effect is unbindable.
+
+    A birth whose Session-0 broker effect cannot be bound - a malformed or
+    identity-mismatched broker answer, or a wire call whose outcome is unknown
+    - is never a no-effect birth: the broker may already hold a real
+    window station and desktop for it.  The durable row must therefore leave
+    PENDING through the store's single-use abandon, so the broker's own
+    read-back refuses every further step for this
+    origin/role/argv/session triple and nothing can silently retry the birth.
+    Only a short bounded reason token is written; no caller-supplied exit or
+    success claim is recorded, and the broker's own resources are left alone
+    for a later RECOVERY reconciliation.  If the durable fence itself cannot be
+    written, the failure propagates: an unfenceable birth stays PENDING-blocked
+    rather than becoming launchable again.
+    """
+    from ._w26_os_resources import ResourcePolicyError
+    abandon = getattr(store, 'abandon_launch_birth_admission', None)
+    if not callable(abandon):
+        raise ExecutionContractError(
+            'B_BIRTH_DURABLE_FENCE_UNAVAILABLE',
+            'the durable birth admission cannot be fenced UNKNOWN',
+            safe_retry=False, stage='execution')
+    if type(birth_sha256) is not str or _SHA64.fullmatch(birth_sha256) is None:
+        raise ExecutionContractError('B_BIRTH_ADMISSION_UNBOUND',
+                                     'a minted birth digest is required to fence it',
+                                     safe_retry=False, stage='execution')
+    try:
+        abandon(birth_sha256, reason=reason)
+    except ResourcePolicyError as error:
+        if getattr(error, 'code', None) != 'LAUNCH_BIRTH_STATE_UNKNOWN':
+            raise
+        # Already left PENDING: the durable fence exists, so there is nothing
+        # to write and nothing to replay.
+    return {'birth_sha256': birth_sha256, 'birth_state': 'UNKNOWN', 'reason': reason}
+
+
 class OriginalBirthPreparation:
     """Pre-SDK root of actual original calls, slots, entries, parser and source facts."""
     _FIXED=frozenset({'api','factory','profile','profile_sha256','job','registry','thread','closer','close_mode',
-        'functions','reader','scm_binding','scm_context','source_snapshot','submitted_snapshot','primary_entry','primary_slot','child','_seal'})
+        'functions','reader','scm_binding','scm_context','source_snapshot','submitted_snapshot','primary_entry','primary_slot','child','_seal',
+        'launch_admission_sha256','launch_birth_record','launch_birth_store'})
     def __setattr__(self,name,value):
         if name in self._FIXED and hasattr(self,name): raise AttributeError('original primary binding is immutable')
         object.__setattr__(self,name,value)
@@ -234,11 +275,36 @@ class OriginalBirthPreparation:
                     or (entry.state=='ACQUIRED' and self.registry.find(self.api,entry.handle) is not entry)):
                 error=ExecutionContractError('B_PRIMARY_CONTEXT_UNKNOWN','original TOKEN entry changed',safe_retry=False)
                 raise self.unknown(error)
+        if hasattr(self,'launch_admission_sha256') or hasattr(self,'launch_birth_record'):
+            self._check_launch_admission_binding()
     def _admit(self):
         self._check()
         if self.factory is not None:
             from ._windows_t037_admission import _require_factory_runtime
             _require_factory_runtime(self.factory)
+    def _check_launch_admission_binding(self):
+        """Re-verify the fixed per-birth launch binding on every admission check.
+
+        Once minted, the digest and its durable record are fixed attributes:
+        this re-check proves they are still a matching, well-formed pair (and
+        never the profile digest stand-in), so the broker-routed birth exit in
+        _windows_t037.py can never hand the broker a substituted, replayed, or
+        profile-digest value after the original birth minted its admission.
+        """
+        digest = getattr(self, 'launch_admission_sha256', None)
+        record = getattr(self, 'launch_birth_record', None)
+        host_profile = self.profile.host_resource_profile
+        if (type(digest) is not str or _SHA64.fullmatch(digest) is None
+                or digest == host_profile.sha256
+                or type(record) is not dict
+                or record.get('birth_sha256') != digest
+                or type(record.get('birth_sequence')) is not int
+                or record.get('birth_sequence') < 1
+                or record.get('role') not in ('server', 'worker')):
+            error=ExecutionContractError('B_PRIMARY_CONTEXT_UNKNOWN','original per-birth launch admission binding changed',safe_retry=False)
+            raise self.unknown(error)
+        return digest
+
     def _acquire(self,name,args,*,keepalive=()):
         self._admit()
         slot=e.PTR()
@@ -335,6 +401,130 @@ class OriginalBirthPreparation:
             error=ExecutionContractError('B_PRIMARY_CONTEXT_UNKNOWN','same final submitted token changed',safe_retry=False)
             raise self.unknown(error)
         return value
+    def mint_launch_admission(self, *, role, command,
+                                authorization_operation_id=None,
+                                authorization_job_id=None):
+        """Commit the one durable per-birth launch admission for this birth.
+
+        Only this original same-thread preparation may mint, and only after
+        prepare() and before any SDK hand-off: the original purpose owner is
+        re-verified live, PROJECT owners additionally re-prove their durable
+        session.start admission and current lifecycle through require_birth,
+        and APPLY-rooted QUALIFY_OS/QUALIFY_VENDOR owners re-prove the still
+        running APPLY operation and its committed admission. The OperationStore
+        then commits the single-use row that the Session-0 broker reads back
+        independently; the wire never carries authority by itself.  Only a
+        fresh durable session.connect operation/job passed here may authorize a
+        re-birth of a triple whose previous birth closed on proven child exit,
+        and the store refuses it otherwise. Any failure poisons this
+        preparation: a poisoned or already-minted birth can never mint, retry,
+        or launch through the broker desktop route.
+        """
+        if getattr(self, "launch_admission_sha256", None) is not None:
+            fail('B_BIRTH_ADMISSION_REPLAYED',
+                 'one durable launch admission per original birth preparation')
+        if type(role) is not str or role not in ('server', 'worker'):
+            fail('B_BIRTH_ADMISSION_UNBOUND', 'launch birth role must be server or worker')
+        from ._windows_t037_broker_birth import validate_birth_command
+        validate_birth_command(command)
+        if self.factory is None:
+            fail('B_PRIMARY_ORIGINAL_OWNER_REQUIRED',
+                 'a durable birth admission needs the original session factory')
+        try:
+            self._admit()
+            if self.state != 'READY':
+                raise ExecutionContractError(
+                    'B_BIRTH_ADMISSION_UNBOUND',
+                    'the durable birth admission belongs to the prepared, unbound original birth',
+                    safe_retry=False)
+            from ._windows_t037_qualification import (
+                OriginalProjectOwner, OriginalPurposeOwner, require_purpose)
+            owner = require_purpose(self.factory, live=True)
+            host_profile = self.profile.host_resource_profile
+            if type(owner) is OriginalProjectOwner:
+                owner.require_birth()
+                purpose = 'PROJECT'
+                daemon = owner.daemon
+                operation_id, job_id = owner.operation_id, owner.job_id
+                session_id = owner.key[1]
+                runtime_id = owner.runtime.runtime_id
+                expected_request_hash = owner.request_hash
+            elif type(owner) is OriginalPurposeOwner:
+                purpose = owner.purpose.value
+                daemon = owner.operation.enrollment.daemon
+                admitted = owner.operation.admission
+                operation_id, job_id = admitted.operation_id, admitted.job_id
+                session_id = self.factory.session_id
+                runtime_id = self.scm_context[0].runtime_id
+                expected_request_hash = None
+            else:
+                raise ExecutionContractError(
+                    'B_BIRTH_ADMISSION_UNBOUND',
+                    'only a PROJECT or qualification purpose owner may mint a birth admission',
+                    safe_retry=False)
+            record = daemon.store.record_launch_birth_admission(
+                purpose=purpose, operation_id=operation_id, job_id=job_id,
+                profile_sha256=host_profile.sha256, project_id=host_profile.project_id,
+                host_id=host_profile.host_id, session_id=session_id,
+                runtime_id=runtime_id, role=role, command=list(command),
+                authorization_operation_id=authorization_operation_id,
+                authorization_job_id=authorization_job_id)
+            if (expected_request_hash is not None
+                    and record['request_hash'] != expected_request_hash):
+                raise ExecutionContractError(
+                    'B_BIRTH_ADMISSION_UNBOUND',
+                    'the durable origin request hash no longer matches the original owner',
+                    safe_retry=False)
+            # The plan behind this birth must be the very plan the original
+            # owner holds, not a digest the store picked on its own: the store
+            # read the admission row back, and here the same-thread original
+            # owner re-proves that row is its own qualification/APPLY admission.
+            origin_admission = (owner.operation.admission if type(owner) is OriginalProjectOwner
+                                else admitted)
+            origin_plan = owner.operation.plan
+            if (record.get('host_admission_id') != origin_admission.admission_id
+                    or record.get('plan_sha256') != origin_plan.sha256
+                    or record.get('plan_sha256') == host_profile.sha256):
+                raise ExecutionContractError(
+                    'B_BIRTH_ADMISSION_UNBOUND',
+                    'the durable birth plan binding differs from the original owner plan',
+                    safe_retry=False)
+            if (record.get('authorization_operation_id') != authorization_operation_id
+                    or record.get('authorization_job_id') != authorization_job_id):
+                raise ExecutionContractError(
+                    'B_BIRTH_ADMISSION_UNBOUND',
+                    'the durable re-birth authorization differs from the original request',
+                    safe_retry=False)
+        except BaseException as error:
+            raise self.unknown(error)
+        # Both values are fixed for the preparation's lifetime by the _FIXED
+        # guard, so no caller can later swap in another birth's valid digest:
+        # reassignment raises AttributeError inside the immutable-binding guard,
+        # and every subsequent _admit/_acquire re-verifies the pair. The
+        # returned dict is a copy; the durable authority stays on this object.
+        self.launch_birth_record = record
+        # The same store that committed the row is retained so an unbindable
+        # broker effect can fence this exact birth UNKNOWN durably; no caller
+        # can swap either the digest or the store afterwards.
+        self.launch_birth_store = daemon.store
+        self.launch_admission_sha256 = record['birth_sha256']
+        return dict(record)
+    def fence_external_effect_unknown(self, reason, error):
+        """Fence this birth durably UNKNOWN because an outside effect is unbindable.
+
+        Used when the Session-0 broker may already have created a real
+        station/desktop (or its answer is unknown) and this side cannot bind
+        the result.  The durable row leaves PENDING, this preparation is
+        poisoned so no later recheck/acquire/launch can use it, and the broker's
+        objects stay retained for reconciliation.  Returns the error to raise;
+        never a retryable refusal.
+        """
+        digest = getattr(self, 'launch_admission_sha256', None)
+        if digest is None:
+            raise self.unknown(error)
+        fence_birth_durable_unknown(getattr(self, 'launch_birth_store', None), digest,
+                                    reason=reason)
+        raise self.unknown(error)
     def bind_child(self,child):
         from ._windows_t037 import _RetainedSuspendedChild
         self._admit()

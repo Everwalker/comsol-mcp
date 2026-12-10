@@ -268,7 +268,8 @@ def test_scm_serve_retains_its_original_profile_path_and_publisher(monkeypatch, 
     monkeypatch.setattr(scm, 'prepare_home', lambda home, current: publisher if current is runtime else pytest.fail('runtime changed'))
     monkeypatch.setattr(_state_backup, 'assert_no_pending_restore', lambda *a:None)
     monkeypatch.setattr(daemon, 'ControlDaemon', lambda *a, **k:product)
-    def listener(home, current, token, rt, bootstrap, profile, supplied):
+    def listener(home, current, token, rt, bootstrap, profile, supplied,
+                 _scm_bootstrap_source_sha256=None):
         assert current is product and rt is runtime and supplied is publisher
         assert token == 'scm-original-token' and profile == 'original-profile'
         events.append(('listener',));return 'SCM_RESULT'

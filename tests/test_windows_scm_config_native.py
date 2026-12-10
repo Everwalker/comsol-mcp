@@ -50,24 +50,27 @@ def test_bounded_label_readback_refuses_bad_or_nonexplicit_layout(damage):
 
 
 def _witnessed_label_reads(backend):
-    """Track every LABEL scratch object the original SDK leaf is handed.
+    """Track every out-pointer slot the original GetSecurityInfo leaf is handed.
 
     The companion caches the SDK object it sees at prepare time, so the leaf is
     wrapped before prepare and the original-binding identity checks still pass.
+    Unlike the retired caller-owned scratch, each slot records an SDK-allocated
+    descriptor, so it must stay owned by its call record until exactly one
+    LocalFree releases that allocation.
     """
-    leaf = backend.sdk['GetKernelObjectSecurity']
+    leaf = backend.sdk['GetSecurityInfo']
     witnessed = []
 
-    def witnessed_leaf(arg, flags, buffer, size, needed):
-        witnessed.append(weakref.ref(buffer))
-        return leaf(arg, flags, buffer, size, needed)
+    def witnessed_leaf(arg, object_type, mask, owner_out, group_out, dacl_out, sacl_out, sd_out):
+        witnessed.append(weakref.ref(sd_out._obj))
+        return leaf(arg, object_type, mask, owner_out, group_out, dacl_out, sacl_out, sd_out)
 
-    backend.sdk['GetKernelObjectSecurity'] = witnessed_leaf
+    backend.sdk['GetSecurityInfo'] = witnessed_leaf
     return witnessed
 
 
-def test_terminal_label_read_releases_its_bounded_scratch_and_marks_emptied_slots():
-    """A LABEL read is one 64 KiB buffer per node per pass; it must not stay pinned."""
+def test_terminal_label_read_frees_its_sdk_allocation_once_and_keeps_the_slot_owned():
+    """A LABEL read takes one SDK allocation per node per pass; it must be freed once."""
     original, backend, _ = fixture(prepared=False)
     witnessed = _witnessed_label_reads(backend)
     original.prepare()
@@ -75,41 +78,59 @@ def test_terminal_label_read_releases_its_bounded_scratch_and_marks_emptied_slot
     companion = original._configuration.native
     node = original.nodes[m.CONFIG_PATHS[0]]
     before = len(original.owner.calls)
+    frees_before = list(backend.label_frees)
     assert companion.read_label(node.handle) == node.label
     calls = original.owner.calls[before:]
-    assert len(calls) == 1 and calls[0].name == 'GetKernelObjectSecurity'
-    call = calls[0]
-    assert call.state == 'SUCCEEDED' and call.outputs == ()
-    # Arity survives; only the declared output-storage slots are marked empty.
-    assert len(call.args) == 5 and call.args[2] is b._RELEASED_OUTPUT_STORAGE
-    assert call.args[1] == n.LABEL_SECURITY_INFORMATION and call.args[3] == b.MAX_SD
+    assert [call.name for call in calls] == ['GetSecurityInfo', 'GetSecurityDescriptorLength', 'LocalFree']
+    query, size_query, free_call = calls
+    assert (query.state, size_query.state, free_call.state) == ('SUCCEEDED',) * 3
+    assert query.scalar == 0 and free_call.args[0].value == query.outputs[0].value
+    # Arity survives and nothing is emptied early: the SUCCEEDED query keeps the
+    # exact out-pointer slot that received the SDK-allocated descriptor.
+    assert len(query.args) == 8 and query.args[7]._obj is query.outputs[0]
+    assert query.args[1] == 1 and query.args[2] == n.LABEL_SECURITY_INFORMATION
+    address = query.outputs[0].value
+    assert address in backend.label_allocations
+    # One GetSecurityInfo allocation, released by exactly one LocalFree.
+    assert backend.label_frees == frees_before + [address]
     gc.collect()
-    assert len(witnessed) >= 4 and all(reference() is None for reference in witnessed)
+    assert len(witnessed) >= 4 and all(reference() is not None for reference in witnessed)
     assert retained_bulk_scratch(original.owner) == []
     original.restore()
 
 
 def test_unknown_label_read_keeps_original_args_outputs_and_blocks_the_owner():
-    """An unreturned transfer keeps the fail-closed record; nothing is emptied early."""
+    """An unreturned transfer keeps the fail-closed record; nothing is freed blindly."""
     original, backend, _ = installed()
     companion = original._configuration.native
     node = original.nodes[m.CONFIG_PATHS[0]]
     backend.faults['LABEL_READ'] = 'raise'
     before = len(original.owner.calls)
+    backend_before = list(backend.calls)
+    frees_before = list(backend.label_frees)
     with pytest.raises(OSError):
         companion.read_label(node.handle)
     calls = original.owner.calls[before:]
     assert len(calls) == 1 and calls[0].state == 'UNKNOWN'
     call = calls[0]
-    assert len(call.outputs) == 2 and C.sizeof(call.outputs[0]) == b.MAX_SD
-    assert len(call.args) == 5 and call.args[2] is call.outputs[0]
+    assert call.name == 'GetSecurityInfo' and len(call.outputs) == 2
+    # The written slot stays in the original call holder and is adopted by no
+    # handle: the partial SDK allocation is retained and never released after a
+    # lost transfer, and no sizing/free dispatch follows it.
+    assert type(call.outputs[0]) is b.HANDLE and call.args[7]._obj is call.outputs[0]
+    address = call.outputs[0].value
+    assert address in backend.label_allocations and address not in backend.label_frees
+    assert not [handle for handle in original.owner.handles if handle.opened is call]
+    assert backend.calls == backend_before + [('LABEL_READ', node.path)]
     gc.collect()
-    assert retained_bulk_scratch(original.owner) == [('GetKernelObjectSecurity', 'UNKNOWN', b.MAX_SD)]
+    assert retained_bulk_scratch(original.owner) == []
     with pytest.raises(b.BootstrapError) as error:
         companion.read_label(node.handle)
     assert error.value.code == 'SDK_UNKNOWN'
     assert len(original.owner.calls) == before + 1
-    assert retained_bulk_scratch(original.owner) == [('GetKernelObjectSecurity', 'UNKNOWN', b.MAX_SD)]
+    assert backend.calls == backend_before + [('LABEL_READ', node.path)]
+    assert backend.label_frees == frees_before
+    assert address in backend.label_allocations
 
 
 @pytest.mark.parametrize('stage,sdk_leaf', [('CONFIG_WRITE', 'WriteFile'), ('CONFIG_FLUSH', 'FlushFileBuffers')])
@@ -191,9 +212,14 @@ def test_partial_or_opaque_outputs_keep_original_nodes_slots_and_no_retry(stage,
 @pytest.mark.parametrize('drift',['handle','argument','closer','call','owner','recipe','resolved'])
 def test_ack_never_upgrades_original_binding_drift(drift,monkeypatch):
     original,backend,_=fixture()
-    def lost(*args):raise RuntimeError('lost ack')
+    checkpoint = original.owner.checkpoint
+    def lost(stage, *args):
+        if stage == 'CONFIG_NODE_POSTIMAGE':
+            raise RuntimeError('lost ack')
+        return checkpoint(stage, *args)
     monkeypatch.setattr(original.owner,'checkpoint',lost)
     with pytest.raises(b.BootstrapError):original.apply(approved_plan_sha256=original.intent.sha256)
+    assert original.state == 'CONFIGURATION_ACK_PENDING'
     ack=original._configuration_ack
     if drift=='handle':ack.handle.original_value+=1
     elif drift=='argument':ack.handle.argument=b.HANDLE(ack.handle.original_value)
@@ -287,7 +313,9 @@ def _original_typed_software_functions():
     original,backend,_=fixture(prepared=False)
     P,D=b.HANDLE,b.DWORD
     for name,result,args in (('SetSecurityInfo',D,[P,D,D,P,P,P,P]),
-                            ('GetKernelObjectSecurity',b.BOOL,[P,D,P,D,C.POINTER(D)])):
+                             ('GetSecurityInfo',D,[P,D,D,P,P,P,P,C.POINTER(P)]),
+                             ('GetSecurityDescriptorLength',D,[P]),
+                             ('LocalFree',P,[P])):
         fn=Function(backend.sdk[name]);fn.restype=result;fn.argtypes=list(args)
         backend.sdk[name]=fn
     original.prepare()
@@ -299,7 +327,7 @@ def _original_typed_software_functions():
 def test_same_original_sdk_function_with_signature_drift_refuses_before_install(alias,drift):
     original,backend=_original_typed_software_functions();companion=original._configuration.native
     fn=getattr(companion,alias)
-    assert fn is backend.function('SetSecurityInfo' if alias=='setter' else 'GetKernelObjectSecurity')
+    assert fn is backend.function('SetSecurityInfo' if alias=='setter' else 'GetSecurityInfo')
     if drift=='restype':fn.restype=b.HANDLE
     elif drift=='argtypes_inplace':fn.argtypes[0]=b.DWORD
     elif drift=='argtypes_none':fn.argtypes=None
@@ -311,29 +339,32 @@ def test_same_original_sdk_function_with_signature_drift_refuses_before_install(
     assert not original.nodes and backend.tree==before and backend.calls==calls
 
 
-def test_read_label_dispatches_the_same_original_cached_getter_and_sdk_function():
+def test_read_label_dispatches_the_same_original_cached_functions_and_sdk_identities():
     original,backend=_original_typed_software_functions()
     original.apply(approved_plan_sha256=original.intent.sha256)
     companion=original._configuration.native;node=original.nodes[m.CONFIG_PATHS[0]]
     before=len(original.owner.calls)
     assert companion.read_label(node.handle)==node.label
     calls=original.owner.calls[before:]
-    assert len(calls)==1 and calls[0].name=='GetKernelObjectSecurity'
-    assert calls[0].fn is companion.getter is backend.function('GetKernelObjectSecurity')
-    assert calls[0].state=='SUCCEEDED' and calls[0].scalar==1
+    assert [call.name for call in calls]==['GetSecurityInfo','GetSecurityDescriptorLength','LocalFree']
+    query,size_query,free_call=calls
+    assert query.mode=='DWORD' and query.state=='SUCCEEDED' and query.scalar==0
+    assert query.fn is companion.getter is backend.function('GetSecurityInfo')
+    assert size_query.fn is companion.length is backend.function('GetSecurityDescriptorLength')
+    assert free_call.fn is companion.closer is backend.function('LocalFree')
     original.restore()
 
 
 @pytest.mark.parametrize('operation',['set_label','set_descriptor'])
 def test_alias_drift_during_original_read_is_rejected_before_setter_dispatch(operation):
     original,backend,_=fixture(prepared=False);state={'armed':False};spy=[]
-    getter=backend.sdk['GetKernelObjectSecurity'];setter=backend.sdk['SetSecurityInfo']
+    getter=backend.sdk['GetSecurityInfo'];setter=backend.sdk['SetSecurityInfo']
     def replacement(*args):spy.append(args);return setter(*args)
     def read_then_drift(*args):
         result=getter(*args)
         if state['armed']:original._configuration.native.setter=replacement
         return result
-    backend.sdk['GetKernelObjectSecurity']=read_then_drift
+    backend.sdk['GetSecurityInfo']=read_then_drift
     original.prepare();original.apply(approved_plan_sha256=original.intent.sha256)
     companion=original._configuration.native;node=original.nodes[m.CONFIG_PATHS[0]]
     before_tree=copy.deepcopy(backend.tree);before_calls=len(backend.calls);before_records=len(companion.label_calls)

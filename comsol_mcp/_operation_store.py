@@ -10,7 +10,7 @@ import time
 import codecs
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping
 from uuid import UUID, uuid4
 
 from ._job_event_digest import CanonicalJobEventDigests
@@ -202,6 +202,45 @@ HOST_CONTROL_ADMISSION_TABLE_COLUMNS = (
     ("created_at", "TEXT", 1, 0, "CURRENT_TIMESTAMP"),
     ("updated_at", "TEXT", 1, 0, "CURRENT_TIMESTAMP"),
 )
+LAUNCH_BIRTH_ADMISSION_TABLE_COLUMNS = (
+    ("birth_sha256", "TEXT", 1, 1, None),
+    ("birth_sequence", "INTEGER", 1, 0, None),
+    ("purpose", "TEXT", 1, 0, None),
+    ("root_operation", "TEXT", 1, 0, None),
+    ("operation_id", "TEXT", 1, 0, None),
+    ("job_id", "TEXT", 1, 0, None),
+    ("host_admission_id", "TEXT", 1, 0, None),
+    ("request_hash", "TEXT", 1, 0, None),
+    ("project_id", "TEXT", 1, 0, None),
+    ("host_id", "TEXT", 1, 0, None),
+    ("profile_sha256", "TEXT", 1, 0, None),
+    ("plan_sha256", "TEXT", 1, 0, None),
+    ("session_id", "TEXT", 1, 0, None),
+    ("runtime_id", "TEXT", 1, 0, None),
+    ("role", "TEXT", 1, 0, None),
+    ("application_path", "TEXT", 1, 0, None),
+    ("argv_sha256", "TEXT", 1, 0, None),
+    ("command_line_sha256", "TEXT", 1, 0, None),
+    ("birth_state", "TEXT", 1, 0, "'PENDING'"),
+    ("close_event_id", "INTEGER", 0, 0, None),
+    ("supersedes_birth_sha256", "TEXT", 0, 0, None),
+    ("authorization_operation_id", "TEXT", 0, 0, None),
+    ("authorization_job_id", "TEXT", 0, 0, None),
+    ("created_at", "TEXT", 1, 0, "CURRENT_TIMESTAMP"),
+)
+# The per-triple unique index is partial: it holds while any birth row for
+# the (operation, role, argv, session) triple is open (PENDING, or UNKNOWN
+# after an abandoned dispatch - both forbid replay), and only a birth closed
+# by a durable proven-termination event leaves the index, where a fresh
+# durable session.connect operation must authorize the superseding birth.
+# The store-level supersession check plus this partial index bind that chain,
+# and birth_sequence stays globally unique across every birth of the store.
+LAUNCH_BIRTH_ORIGIN_INDEX_COLUMNS = ("operation_id", "role", "argv_sha256", "session_id")
+# One durable job event per birth lifecycle edge: the attested child exit
+# that closes a birth, and the abandon that marks it unverifiable.  The
+# broker reads the same event names back from the pinned store.
+LAUNCH_BIRTH_CLOSED_EVENT = "launch_birth_closed"
+LAUNCH_BIRTH_ABANDONED_EVENT = "launch_birth_abandoned"
 STAGE_ATTEMPT_STATUSES = frozenset({
     "ADMITTED", "DISPATCH_INTENT", "RUNNING", "NOT_DISPATCHED_UNVERIFIED",
     "MAPPING_CONFIGURED_PARTIAL", "SUCCEEDED_PARTIAL", "ACCEPTED",
@@ -556,6 +595,49 @@ class OperationStore:
                     or not {("admission_id",), ("operation_id",), ("job_id",),
                             ("authorization_ref_sha256",)} <= unique_host_columns):
                 raise RuntimeError("invalid host_control_admissions schema")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS launch_birth_admissions("
+                "birth_sha256 TEXT PRIMARY KEY NOT NULL,birth_sequence INTEGER NOT NULL UNIQUE,"
+                "purpose TEXT NOT NULL,root_operation TEXT NOT NULL,operation_id TEXT NOT NULL,"
+                "job_id TEXT NOT NULL,host_admission_id TEXT NOT NULL,"
+                "request_hash TEXT NOT NULL,project_id TEXT NOT NULL,"
+                "host_id TEXT NOT NULL,profile_sha256 TEXT NOT NULL,plan_sha256 TEXT NOT NULL,"
+                "session_id TEXT NOT NULL,runtime_id TEXT NOT NULL,role TEXT NOT NULL,"
+                "application_path TEXT NOT NULL,argv_sha256 TEXT NOT NULL,"
+                "command_line_sha256 TEXT NOT NULL,birth_state TEXT NOT NULL DEFAULT 'PENDING',"
+                "close_event_id INTEGER,supersedes_birth_sha256 TEXT,"
+                "authorization_operation_id TEXT,authorization_job_id TEXT,"
+                "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            )
+            self.db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS launch_birth_origin_unique ON "
+                "launch_birth_admissions(operation_id,role,argv_sha256,session_id)"
+                " WHERE birth_state <> 'CLOSED'"
+            )
+            launch_object = self.db.execute(
+                "SELECT type FROM sqlite_master WHERE name='launch_birth_admissions'"
+            ).fetchone()
+            observed_launch_columns = tuple(
+                (row[1], (row[2] or "").upper(), row[3], row[5], row[4])
+                for row in self.db.execute("PRAGMA table_info(launch_birth_admissions)").fetchall()
+            )
+            # PRAGMA index_list rows are (seq, name, unique, origin, partial):
+            # the origin string is index[3] ('c' created, 'u' constraint,
+            # 'pk' primary key); index[4] is the integer partial flag.
+            launch_unique_indexes: set[tuple[tuple[str, ...], int]] = set()
+            for index in self.db.execute("PRAGMA index_list(launch_birth_admissions)").fetchall():
+                if index[2] != 1 or (len(index) > 3 and str(index[3]) not in ("c", "u")):
+                    continue
+                partial = 1 if (len(index) > 4 and int(index[4])) else 0
+                name = str(index[1]).replace('"', '""')
+                columns = tuple(column[2] for column in
+                                self.db.execute(f"PRAGMA index_info('{name}')").fetchall())
+                launch_unique_indexes.add((columns, partial))
+            if (launch_object is None or launch_object[0] != "table"
+                    or observed_launch_columns != LAUNCH_BIRTH_ADMISSION_TABLE_COLUMNS
+                    or (("birth_sequence",), 0) not in launch_unique_indexes
+                    or (LAUNCH_BIRTH_ORIGIN_INDEX_COLUMNS, 1) not in launch_unique_indexes):
+                raise RuntimeError("invalid launch_birth_admissions schema")
             self.db.execute("COMMIT")
         except Exception:
             self.db.execute("ROLLBACK")
@@ -948,9 +1030,14 @@ class OperationStore:
                         root_identity = json.loads(row["root_identity_json"])
                         job_metadata = json.loads(row["job_metadata"] or "{}")
                         operation_metadata = json.loads(row["operation_metadata"] or "{}")
+                        admitted_baseline = json.loads(row["baseline_json"])
                     except (TypeError, json.JSONDecodeError) as exc:
                         raise ResourcePolicyError("HOST_CONTROL_BINDING_UNKNOWN",
                                                   "host mutation durable scope metadata is malformed") from exc
+                    if isinstance(admitted_baseline, dict) and "mutation_sequence" in admitted_baseline:
+                        raise ResourcePolicyError(
+                            "HOST_CONTROL_JOURNAL_STATE_CONFLICT",
+                            "a sequence-bound host admission journals only through the V2 step ledger")
                     binding = {
                         "schema": "comsol-mcp.internal-host-control-operation/1",
                         "admission_id": admission_id,
@@ -1303,7 +1390,8 @@ class OperationStore:
                     sequence = baseline.get("mutation_sequence")
                     if (not isinstance(sequence, dict)
                             or set(sequence) != {"schema", "phase", "plan_sha256", "steps"}
-                            or sequence.get("schema") not in {"comsol-mcp.host-control-mutation-sequence/2", "comsol-mcp.host-control-mutation-sequence/3", "comsol-mcp.host-control-mutation-sequence/4", "comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6", "comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8"}
+                            or sequence.get("schema") not in {"comsol-mcp.host-control-mutation-sequence/2", "comsol-mcp.host-control-mutation-sequence/3", "comsol-mcp.host-control-mutation-sequence/4", "comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6", "comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8", "comsol-mcp.host-control-mutation-sequence/9", "comsol-mcp.host-control-mutation-sequence/10",
+                            "comsol-mcp.host-control-mutation-sequence/11"}
                             or sequence.get("phase") != row["phase"]
                             or sequence.get("plan_sha256") != row["plan_sha256"]
                             or not isinstance(sequence.get("steps"), list)
@@ -1328,6 +1416,12 @@ class OperationStore:
                     if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/8":
                         from ._windows_loopback_exemption import validate_restore_journal_leaf
                         validate_restore_journal_leaf(baseline, dict(row))
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/9":
+                        from ._windows_scm_broker_sid import validate_journal_leaf as validate_broker_journal_leaf
+                        validate_broker_journal_leaf(baseline, dict(row))
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/10":
+                        from ._windows_scm_broker_sid import validate_restore_journal_leaf as validate_broker_restore_journal_leaf
+                        validate_broker_restore_journal_leaf(baseline, dict(row))
                     step_fields = {"step_index", "action_id", "resource_kind", "resource_key",
                                    "identity_sha256", "dependency_sha256", "expected_resource_sha256"}
                     expected_phase = str(row["phase"])
@@ -1339,7 +1433,7 @@ class OperationStore:
                         if (not isinstance(step, dict) or set(step) != step_fields
                                 or step.get("step_index") != index or type(step.get("step_index")) is not int
                                 or not isinstance(step.get("action_id"), str) or not step["action_id"]
-                                or step.get("resource_kind") not in ({"appcontainer_profile"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6"} else {"windows_service"} if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/4" else {"windows_loopback_exemption"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8"} else {"wfp_provider", "wfp_sublayer", "wfp_filter"})
+                                or step.get("resource_kind") not in ({"appcontainer_profile"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/5", "comsol-mcp.host-control-mutation-sequence/6"} else {"windows_service"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/4", "comsol-mcp.host-control-mutation-sequence/9", "comsol-mcp.host-control-mutation-sequence/10"} else {"windows_loopback_exemption"} if sequence["schema"] in {"comsol-mcp.host-control-mutation-sequence/7", "comsol-mcp.host-control-mutation-sequence/8"} else {"wfp_filter"} if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/11" else {"wfp_provider", "wfp_sublayer", "wfp_filter"})
                                 or not isinstance(step.get("resource_key"), str) or not step["resource_key"]
                                 or any(not isinstance(step.get(key), str)
                                        or re.fullmatch(r"[0-9a-f]{64}", step[key]) is None
@@ -1383,6 +1477,16 @@ class OperationStore:
                         allowed_orders = [["windows_loopback_exemption"]] if expected_phase == "APPLY" else []
                     if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/8":
                         allowed_orders = [["windows_loopback_exemption"]] if expected_phase == "RESTORE" else []
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/9":
+                        allowed_orders = [["windows_service"]] if expected_phase == "APPLY" else []
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/10":
+                        allowed_orders = [["windows_service"]] if expected_phase == "RESTORE" else []
+                    if sequence["schema"] == "comsol-mcp.host-control-mutation-sequence/11":
+                        # The broker-pinned legacy single-filter route: exactly
+                        # one filter step per phase; the profile provider and
+                        # sublayer are present-only dependencies, and no /11
+                        # step may create or delete either of them.
+                        allowed_orders = [["wfp_filter"]]
                     if step_kinds not in allowed_orders:
                         raise ResourcePolicyError("HOST_CONTROL_JOURNAL_CORRUPT",
                                                   "V2 plan must use the exact provider/sublayer/filter dependency order")
@@ -1960,6 +2064,470 @@ class OperationStore:
                                       "host admission state could not be read")
         return row["state"]
 
+    def record_launch_birth_admission(
+        self,
+        *,
+        purpose: str,
+        operation_id: str,
+        job_id: str,
+        profile_sha256: str,
+        project_id: str,
+        host_id: str,
+        session_id: str,
+        runtime_id: str,
+        role: str,
+        command: Any,
+        authorization_operation_id: str | None = None,
+        authorization_job_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Commit one single-use per-birth launch admission for a durable original.
+
+        The store itself checks the original: PROJECT births need a committed
+        session.start operation/job whose metadata names this session and
+        runtime, plus the durable qualification APPLY admission that metadata
+        names in ``qualification_admission_id``; that admission is the only
+        source of the plan digest, so a profile digest can never stand in for
+        a plan.  QUALIFY_OS/QUALIFY_VENDOR births need a still
+        admitted/running host.change.apply operation/job plus its committed
+        APPLY admission.  The birth inherits the origin request_hash and the
+        origin plan digest, receives a store-assigned never-reused birth
+        sequence, and binds the exact child role plus argv and command-line
+        digests.
+
+        Per (origin operation, role, argv, session) triple the store keeps at
+        most one open birth.  While an earlier birth for that triple is
+        PENDING, or UNKNOWN after an abandoned dispatch, another birth is
+        refused outright and never retried.  A birth only leaves that state
+        through ``abandon_launch_birth_admission`` (UNKNOWN).
+        ``close_launch_birth_admission`` is a fail-closed gate: the store
+        never observes the child, so no caller-supplied termination evidence
+        closes a birth, and ``_require_durable_launch_birth_close`` refuses
+        every CLOSED predecessor because its durable event row is daemon-
+        writable bookkeeping, not settlement authority.  A superseding birth
+        therefore stays unreachable at the store until a broker-issued
+        settlement receipt can be verified here: the broker claim journal's
+        DONE desktop.settle claim, which only exists after the broker proved
+        that child's exit on its own retained original process handle.  The
+        fresh durable session.connect authorization below is required but by
+        itself never sufficient.
+        """
+        from ._w26_os_resources import ResourcePolicyError
+        from ._windows_t037_broker_birth import (
+            BIRTH_ROLES, PURPOSE_ROOTS,
+            argv_sha256 as _birth_argv_sha256,
+            command_line_sha256 as _birth_command_line_sha256,
+            validate_birth_command,
+        )
+        from ._windows_t037_privileged_broker import launch_birth_admission_sha256
+
+        def invalid(message: str) -> None:
+            raise ResourcePolicyError("LAUNCH_BIRTH_INVALID", message)
+
+        root_operation = PURPOSE_ROOTS.get(purpose) if isinstance(purpose, str) else None
+        if root_operation is None:
+            invalid("launch birth purpose is outside PROJECT/QUALIFY_OS/QUALIFY_VENDOR")
+        if not isinstance(role, str) or role not in BIRTH_ROLES:
+            invalid("launch birth role must be server or worker")
+        for name, value in (("operation_id", operation_id), ("job_id", job_id),
+                            ("project_id", project_id), ("host_id", host_id),
+                            ("session_id", session_id), ("runtime_id", runtime_id)):
+            if not isinstance(value, str) or not value or len(value) > 256:
+                invalid(f"launch birth {name} must be a non-empty bounded string")
+        if (not isinstance(profile_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", profile_sha256) is None):
+            invalid("launch birth profile_sha256 must be a lowercase SHA-256 digest")
+        if (authorization_operation_id is None) != (authorization_job_id is None):
+            invalid("launch birth authorization needs both an operation and a job id")
+        for name, value in (("authorization_operation_id", authorization_operation_id),
+                            ("authorization_job_id", authorization_job_id)):
+            if value is not None and (not isinstance(value, str) or not value
+                                      or len(value) > 256):
+                invalid(f"launch birth {name} must be a non-empty bounded string")
+        command = validate_birth_command(command)
+        argv_sha = _birth_argv_sha256(command)
+        command_line_sha = _birth_command_line_sha256(command)
+        application_path = command[0]
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                origin = self.db.execute(
+                    "SELECT o.operation_id, o.operation, o.status, o.request_hash, o.metadata,"
+                    " j.job_id, j.status AS job_status FROM operations o"
+                    " JOIN jobs j ON j.operation_id=o.operation_id"
+                    " WHERE o.operation_id=? AND j.job_id=?",
+                    (operation_id, job_id)).fetchone()
+                if origin is None:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_ORIGIN_UNCOMMITTED",
+                        "no committed operation/job pair backs this birth")
+                if origin["operation"] != root_operation:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                        "the durable operation differs from the birth purpose root")
+                request_hash = origin["request_hash"]
+                if not isinstance(request_hash, str) or not request_hash:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_ORIGIN_UNCOMMITTED",
+                        "the origin operation carries no request hash")
+                origin_metadata = self._launch_birth_metadata(origin["metadata"])
+                admission = None
+                if root_operation == "session.start":
+                    allowed = ("QUEUED", "RUNNING", "SUCCEEDED")
+                    if (origin["status"] not in allowed
+                            or origin["job_status"] not in allowed
+                            or origin["job_status"] != origin["status"]):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_NOT_ACTIVE",
+                            "the session.start origin is not an active or succeeded start")
+                    if (origin_metadata.get("project_id") != project_id
+                            or origin_metadata.get("session_id") != session_id
+                            or origin_metadata.get("runtime_id") != runtime_id):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                            "the session.start metadata does not name this birth session/runtime")
+                    admission = self._launch_birth_qualification_admission(
+                        origin_metadata, profile_sha256=profile_sha256,
+                        project_id=project_id, host_id=host_id)
+                else:
+                    if (origin["status"] not in ("QUEUED", "RUNNING")
+                            or origin["job_status"] != origin["status"]):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_NOT_ACTIVE",
+                            "the host.change.apply origin is not admitted/running")
+                    admission = self.db.execute(
+                        "SELECT * FROM host_control_admissions WHERE operation_id=?",
+                        (operation_id,)).fetchone()
+                    if admission is None:
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_UNCOMMITTED",
+                            "the APPLY-rooted birth has no committed host admission")
+                    if (admission["job_id"] != job_id or admission["phase"] != "APPLY"):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                            "the host admission differs from the APPLY origin job/phase")
+                    if (admission["profile_sha256"] != profile_sha256
+                            or admission["project_id"] != project_id
+                            or admission["host_id"] != host_id):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                            "the host admission scope differs from the birth scope")
+                    if admission["state"] not in ("ADMITTED", "APPLIED"):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_ORIGIN_RECOVERY_REQUIRED",
+                            "the APPLY admission state forbids a new qualification child")
+                host_admission_id = admission["admission_id"]
+                plan_sha256 = admission["plan_sha256"]
+                if (not isinstance(plan_sha256, str)
+                        or re.fullmatch(r"[0-9a-f]{64}", plan_sha256) is None):
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_PLAN_UNBOUND",
+                        "the origin admission carries no readable plan digest")
+                if plan_sha256 == profile_sha256:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_PLAN_UNBOUND",
+                        "a profile digest is not a plan digest and cannot back a birth")
+                prior = self.db.execute(
+                    "SELECT birth_sha256,birth_sequence,birth_state,close_event_id,job_id"
+                    " FROM launch_birth_admissions"
+                    " WHERE operation_id=? AND role=? AND argv_sha256=? AND session_id=?"
+                    " ORDER BY birth_sequence",
+                    (operation_id, role, argv_sha, session_id)).fetchall()
+                supersedes_birth_sha256 = None
+                if prior:
+                    if any(row["birth_state"] != "CLOSED" for row in prior):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_PENDING_UNRESOLVED",
+                            "an earlier birth for this origin/role/argv/session is still"
+                            " pending or UNKNOWN; this birth is refused, never retried")
+                    closed = prior[-1]
+                    self._require_durable_launch_birth_close(closed)
+                    if authorization_operation_id is None:
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_REQUIRED",
+                            "a superseding birth needs a fresh durable session.connect"
+                            " operation/job for the same project/session/runtime")
+                    authorization = self.db.execute(
+                        "SELECT o.operation_id, o.operation, o.status, o.metadata,"
+                        " j.job_id, j.status AS job_status FROM operations o"
+                        " JOIN jobs j ON j.operation_id=o.operation_id"
+                        " WHERE o.operation_id=? AND j.job_id=?",
+                        (authorization_operation_id, authorization_job_id)).fetchone()
+                    if authorization is None:
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_UNBOUND",
+                            "no committed operation/job pair backs the claimed authorization")
+                    if authorization["operation"] != "session.connect":
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_UNBOUND",
+                            "only a durable session.connect operation authorizes a re-birth")
+                    if (authorization["status"] not in ("QUEUED", "RUNNING")
+                            or authorization["job_status"] != authorization["status"]):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_NOT_ACTIVE",
+                            "the authorizing session.connect is terminal or unknown; no"
+                            " re-birth is admitted from an unverified connect")
+                    authorization_metadata = self._launch_birth_metadata(
+                        authorization["metadata"])
+                    if (authorization_metadata.get("project_id") != project_id
+                            or authorization_metadata.get("session_id") != session_id
+                            or authorization_metadata.get("runtime_id") != runtime_id):
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_UNBOUND",
+                            "the authorizing session.connect names a different"
+                            " project/session/runtime")
+                    used = self.db.execute(
+                        "SELECT birth_sha256 FROM launch_birth_admissions"
+                        " WHERE authorization_operation_id=?",
+                        (authorization_operation_id,)).fetchone()
+                    if used is not None:
+                        raise ResourcePolicyError(
+                            "LAUNCH_BIRTH_AUTHORIZATION_REPLAYED",
+                            "this durable connect already authorized one birth")
+                    supersedes_birth_sha256 = closed["birth_sha256"]
+                elif authorization_operation_id is not None:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_INVALID",
+                        "a first birth for this origin/role/argv/session needs no"
+                        " authorization operation")
+                birth_sequence = int(self.db.execute(
+                    "SELECT COALESCE(MAX(birth_sequence), 0) + 1 AS next"
+                    " FROM launch_birth_admissions").fetchone()["next"])
+                birth_sha256 = launch_birth_admission_sha256(
+                    operation_id=operation_id, job_id=job_id, request_hash=request_hash,
+                    birth_sequence=birth_sequence, role=role, argv_sha256=argv_sha,
+                    profile_sha256=profile_sha256)
+                self.db.execute(
+                    "INSERT INTO launch_birth_admissions(birth_sha256,birth_sequence,purpose,"
+                    "root_operation,operation_id,job_id,host_admission_id,request_hash,"
+                    "project_id,host_id,"
+                    "profile_sha256,plan_sha256,session_id,runtime_id,role,application_path,"
+                    "argv_sha256,command_line_sha256,birth_state,supersedes_birth_sha256,"
+                    "authorization_operation_id,authorization_job_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)",
+                    (birth_sha256, birth_sequence, purpose, root_operation, operation_id,
+                     job_id, host_admission_id, request_hash, project_id, host_id,
+                     profile_sha256, plan_sha256, session_id, runtime_id, role, application_path,
+                     argv_sha, command_line_sha, supersedes_birth_sha256,
+                     authorization_operation_id, authorization_job_id))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+        return {"birth_sha256": birth_sha256, "birth_sequence": birth_sequence,
+                "request_hash": request_hash, "plan_sha256": plan_sha256,
+                "host_admission_id": host_admission_id, "argv_sha256": argv_sha,
+                "command_line_sha256": command_line_sha,
+                "application_path": application_path, "root_operation": root_operation,
+                "supersedes_birth_sha256": supersedes_birth_sha256,
+                "authorization_operation_id": authorization_operation_id,
+                "authorization_job_id": authorization_job_id,
+                "birth_state": "PENDING"}
+
+    @staticmethod
+    def _launch_birth_metadata(raw: Any) -> dict[str, Any]:
+        """Parse one stored operation metadata column into a mapping or empty."""
+        if isinstance(raw, dict):
+            return raw
+        try:
+            parsed = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _launch_birth_qualification_admission(
+        self, origin_metadata: Mapping[str, Any], *, profile_sha256: str,
+        project_id: str, host_id: str,
+    ) -> Any:
+        """Read back the durable qualification APPLY admission one start names.
+
+        The session.start metadata is only a reference; the plan behind a
+        PROJECT birth must come from the committed APPLY admission row and its
+        own committed host.change.apply operation/job pair.  Without that
+        durable link there is no provable plan, so the birth is refused.
+        """
+        from ._w26_os_resources import ResourcePolicyError
+        reference = origin_metadata.get("qualification_admission_id")
+        if (not isinstance(reference, str) or not reference
+                or len(reference) > 256):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_PLAN_UNBOUND",
+                "the session.start origin names no durable qualification APPLY"
+                " admission, so no independent plan digest can back this birth")
+        admission = self.db.execute(
+            "SELECT * FROM host_control_admissions WHERE admission_id=?",
+            (reference,)).fetchone()
+        if admission is None:
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_PLAN_UNBOUND",
+                "the referenced qualification admission is not a committed row")
+        if (admission["phase"] != "APPLY"
+                or admission["profile_sha256"] != profile_sha256
+                or admission["project_id"] != project_id
+                or admission["host_id"] != host_id):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                "the qualification admission phase/scope differs from this birth")
+        if admission["state"] not in ("ADMITTED", "APPLIED"):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_ORIGIN_RECOVERY_REQUIRED",
+                "the qualification admission state forbids a new PROJECT child")
+        pair = self.db.execute(
+            "SELECT o.operation_id, o.operation, o.status, o.metadata,"
+            " j.job_id, j.status AS job_status FROM operations o"
+            " JOIN jobs j ON j.operation_id=o.operation_id"
+            " WHERE o.operation_id=? AND j.job_id=?",
+            (admission["operation_id"], admission["job_id"])).fetchone()
+        if pair is None or pair["operation"] != "host.change.apply":
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_PLAN_UNBOUND",
+                "the qualification admission has no committed host.change.apply"
+                " operation/job pair")
+        if (pair["status"] not in ("QUEUED", "RUNNING", "SUCCEEDED")
+                or pair["job_status"] != pair["status"]):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_ORIGIN_NOT_ACTIVE",
+                "the qualification APPLY operation/job is terminal or unknown")
+        host_control = self._launch_birth_metadata(pair["metadata"]).get("host_control")
+        if (not isinstance(host_control, dict)
+                or host_control.get("admission_id") != admission["admission_id"]
+                or host_control.get("plan_sha256") != admission["plan_sha256"]):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_ORIGIN_MISMATCH",
+                "the APPLY operation no longer names this admission and plan digest")
+        return admission
+
+    def _require_durable_launch_birth_close(self, row: Any) -> None:
+        """Require durable event bookkeeping AND a broker settlement receipt.
+
+        The committed termination event on the birth's own job must bind the
+        closed birth (kept as an integrity floor), but a store row is written
+        by the daemon that owns this database and can never stand as proof
+        that the broker's child exited: the store observes no process handle,
+        no exit query and no broker state.  Until a close path exists that
+        verifies a broker-issued settlement receipt (the broker claim journal
+        row whose desktop.settle claim reached DONE only after the broker
+        polled the retained original process handle and re-checked its
+        creation birth), no CLOSED row may authorize a superseding birth.
+        """
+        from ._w26_os_resources import ResourcePolicyError
+        event_id = row["close_event_id"]
+        if not isinstance(event_id, int) or event_id < 1:
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_CLOSE_UNPROVEN",
+                "the closed birth records no durable termination event id")
+        event = self.db.execute(
+            "SELECT id,job_id,event,metadata FROM job_events WHERE id=?",
+            (event_id,)).fetchone()
+        if (event is None or event["job_id"] != row["job_id"]
+                or event["event"] != LAUNCH_BIRTH_CLOSED_EVENT
+                or self._launch_birth_metadata(event["metadata"]).get("birth_sha256")
+                != row["birth_sha256"]):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_CLOSE_UNPROVEN",
+                "the closed birth termination event is missing or does not bind that birth")
+        raise ResourcePolicyError(
+            "LAUNCH_BIRTH_CLOSE_RECEIPT_REQUIRED",
+            "a CLOSED birth row and its durable event are daemon-writable "
+            "bookkeeping, not settlement authority; a superseding birth needs a "
+            "close backed by the broker claim journal's DONE desktop.settle "
+            "receipt, verified from the broker side")
+
+    def close_launch_birth_admission(
+        self, birth_sha256: str, *, termination_evidence: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Fail closed: no caller-supplied evidence can ever close a birth.
+
+        Authority over a child's exit lives only inside the broker: the
+        original child process handle it retained at create time, the exit
+        query and creation-birth re-check it runs on that handle during
+        desktop.settle, and the broker claim journal row that reaches DONE
+        only after that proof, in a DACL-protected ledger the daemon cannot
+        write.  This store sees none of that: any termination_evidence on
+        the wire is caller-authored JSON whose child_exit_attested boolean
+        a compromised daemon could always invent, so no evidence shape is
+        accepted at all and no CLOSED state is ever written from here.
+
+        Minimal broker interface this gate is waiting for (not implemented
+        in this file, and NOT satisfied by anything the caller can send):
+        1. the broker publishes a settlement receipt only from inside its
+           own verified desktop.settle dispatch, after poll_process returns
+           an exit code and process_times confirms the same creation birth
+           on its retained original handle;
+        2. the receipt binds the birth digest, the broker journal claim key
+           claim_key("birth:<first32>", "desktop.settle", birth_sequence,
+           birth_sha256), the broker service pid/start epoch, the desktop
+           id and the child pid/birth/exit code;
+        3. a store close path must verify that receipt against the broker
+           claim ledger's own object-identity-pinned DONE row, not against
+           store-writable content.  Until such a path lands, a birth stays
+           PENDING or UNKNOWN (via abandon_launch_birth_admission) forever,
+           and its triple is never re-birthed without a new original.
+        """
+        from ._w26_os_resources import ResourcePolicyError
+        if (not isinstance(birth_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", birth_sha256) is None):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_INVALID", "birth_sha256 must be a lowercase SHA-256 digest")
+        raise ResourcePolicyError(
+            "LAUNCH_BIRTH_CLOSE_RECEIPT_REQUIRED",
+            "the store cannot observe the broker's child handle, exit query or "
+            "protected settlement ledger, so caller-supplied termination "
+            "evidence can never close a birth; it stays PENDING or UNKNOWN")
+
+    def abandon_launch_birth_admission(
+        self, birth_sha256: str, *, reason: str,
+    ) -> dict[str, Any]:
+        """Mark one open birth UNKNOWN after a dispatch that cannot be verified.
+
+        The transition is single-use and durable: an UNKNOWN birth keeps its
+        per-triple block forever, so nothing may silently retry that
+        origin/role/argv/session combination.
+        """
+        from ._w26_os_resources import ResourcePolicyError
+        if (not isinstance(birth_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", birth_sha256) is None):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_INVALID", "birth_sha256 must be a lowercase SHA-256 digest")
+        if (not isinstance(reason, str) or not reason or len(reason) > 512
+                or not re.fullmatch(r"[A-Za-z0-9_.:-]+", reason)):
+            raise ResourcePolicyError(
+                "LAUNCH_BIRTH_INVALID",
+                "the abandon reason must be a short bounded token")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute(
+                    "SELECT birth_sha256,birth_sequence,job_id,birth_state"
+                    " FROM launch_birth_admissions WHERE birth_sha256=?",
+                    (birth_sha256,)).fetchone()
+                if row is None:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_UNRECORDED",
+                        "the pinned store holds no per-birth launch admission to abandon")
+                if row["birth_state"] != "PENDING":
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_STATE_UNKNOWN",
+                        "this birth already left PENDING and cannot be abandoned again")
+                self._insert_job_event(row["job_id"], LAUNCH_BIRTH_ABANDONED_EVENT, {
+                    "schema": "t037_launch_birth_abandoned_v1",
+                    "birth_sha256": row["birth_sha256"],
+                    "birth_sequence": row["birth_sequence"],
+                    "reason": reason,
+                })
+                self.db.execute(
+                    "UPDATE launch_birth_admissions SET birth_state='UNKNOWN'"
+                    " WHERE birth_sha256=? AND birth_state='PENDING'", (birth_sha256,))
+                if self.db.execute(
+                        "SELECT changes() AS changed").fetchone()["changed"] != 1:
+                    raise ResourcePolicyError(
+                        "LAUNCH_BIRTH_STATE_UNKNOWN",
+                        "the birth state changed before this abandon could commit")
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+        return {"birth_sha256": birth_sha256, "birth_state": "UNKNOWN"}
+
     def begin_resume(
         self,
         *,
@@ -2140,6 +2708,53 @@ class OperationStore:
                 return True, status
             except Exception:
                 self.db.execute("ROLLBACK")
+                raise
+
+    def settle_windows_broker_preflight(self, *, operation_id: str, job_id: str,
+                                        request_hash: str, binding: dict[str, Any]) -> None:
+        """Atomically settle one exact, still-UNKNOWN broker session reservation.
+
+        This generic reservation grants no host-control authority. Both rows,
+        the original binding and its initial UNKNOWN result are compared under
+        the same SQLite write transaction as the transition, so a changed or
+        reconciled owner cannot be promoted to a successful close.
+        """
+        unknown = {"success": False, "execution_state": "UNKNOWN",
+                   "host_change_state": "RECOVERY_REQUIRED", "safe_retry": False}
+        settled = {"success": True, "broker_preflight_state": "CLOSED", "safe_retry": False}
+        if (not isinstance(binding, dict)
+                or not isinstance(binding.get("authorization_ref_sha256"), str)):
+            raise ValueError("broker preflight binding is malformed")
+        identity = "broker-preflight:" + binding["authorization_ref_sha256"]
+        expected_binding = json.dumps(binding, sort_keys=True)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                op = self.db.execute(
+                    "SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
+                job = self.db.execute(
+                    "SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+                if (op is None or job is None or op["operation"] != "host.broker.preflight"
+                        or op["request_id"] != identity or op["idempotency_key"] != identity
+                        or op["request_hash"] != request_hash or op["metadata"] != expected_binding
+                        or op["status"] != "UNKNOWN" or op["result"] != _dumps_canonical(unknown)
+                        or op["finished_at"] is not None or job["operation_id"] != operation_id
+                        or job["metadata"] != expected_binding or job["status"] != "UNKNOWN"
+                        or job["finished_at"] is not None):
+                    raise ValueError("broker preflight original operation/job drifted")
+                operation = self.db.execute(
+                    "UPDATE operations SET status='SUCCEEDED',result=?,finished_at=CURRENT_TIMESTAMP "
+                    "WHERE operation_id=? AND status='UNKNOWN'",
+                    (_dumps_canonical(settled), operation_id))
+                job_update = self.db.execute(
+                    "UPDATE jobs SET status='SUCCEEDED',finished_at=CURRENT_TIMESTAMP "
+                    "WHERE job_id=? AND operation_id=? AND status='UNKNOWN'", (job_id, operation_id))
+                if operation.rowcount != 1 or job_update.rowcount != 1:
+                    raise ValueError("broker preflight settlement lost its exact original rows")
+                self.db.execute("COMMIT")
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
 
     def record_stage_claim_failure(

@@ -230,12 +230,15 @@ class _Namespace:
         account=e.text(config,len(config),row.account);binary=e.text(config,len(config),row.binary)
         args=e._argv(o,binary)
         if row.service_type!=16 or account.casefold() not in ('localsystem','nt authority\\system'):bad('SCM_SOURCE')
-        if len(args)<9 or args[1:5]!=['-B','-I','-m','comsol_mcp._control_daemon'] or len(args[5:])%2:bad('SCM_SOURCE')
-        options=dict(zip(args[5::2],args[6::2]))
+        if len(args)<9 or args[1:5]!=['-B','-I','-m','comsol_mcp._control_daemon']:bad('SCM_SOURCE')
         allowed={'--home','--windows-scm-service-name','--windows-t037-profile','--host-provider-config',
             '--disk-resource-config','--memory-resource-config','--windows-scm-bootstrap-request'}
-        if not set(options)<=allowed or '--windows-t037-profile' not in options:bad('SCM_SOURCE')
-        if len(options)*2!=len(args)-5 or options.get('--home')!=self.home or options.get('--windows-scm-service-name')!=self.name or ntpath.normcase(args[0])!=ntpath.normcase(self.image):bad('SCM_SOURCE')
+        # The startup admission barrier is a bare switch (it selects code already in
+        # the pinned image), and the shared parser keeps every other switch's exact
+        # pairing, allowed-name and no-duplicate-key rule intact.
+        options,barrier=e._options(args[5:],allowed,bad,'SCM_SOURCE')
+        if '--windows-t037-profile' not in options:bad('SCM_SOURCE')
+        if len(options)*2+barrier!=len(args)-5 or options.get('--home')!=self.home or options.get('--windows-scm-service-name')!=self.name or ntpath.normcase(args[0])!=ntpath.normcase(self.image):bad('SCM_SOURCE')
         sid_mode=e._buffer(o,'QueryServiceConfig2W',lambda b,n,u:(service,5,b,n,u))
         if len(sid_mode)!=C.sizeof(e.SidInfo) or e.SidInfo.from_buffer_copy(sid_mode).sid_type!=3:bad('SCM_SOURCE')
         self.sid=e._service_sid(o,self.name);self._service=service;self._argv=tuple(args)
