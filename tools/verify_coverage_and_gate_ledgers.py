@@ -316,7 +316,7 @@ def verify_action_rows(source: CandidateSource, ledger: dict, check: Checker) ->
                     operation_id)
 
     tools = set(stdio_tool_names(source.module(REGISTRATION_TEST)))
-    check.check(len(tools) == 114, "stdio_tool_count_114", str(len(tools)))
+    check.check(len(tools) == 116, "stdio_tool_count_116", str(len(tools)))
 
     span_cache: dict[str, dict] = {}
     line_cache: dict[str, list[str]] = {}
