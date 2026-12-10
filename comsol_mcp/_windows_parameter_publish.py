@@ -284,6 +284,9 @@ class _API:
             access |= 0x4  # FILE_ADD_SUBDIRECTORY on a pinned parent
         if create:
             access = (0x00110080 if directory else 0x00110083)  # add/delete and read identity on created object
+            # DELETE on directory pins conflicts with SetCurrentDirectoryW/os.chdir;
+            # share=0x3 still blocks external renames and deletes.
+            if directory and not delete:access = 0x001000A0
             if read_control:access |= 0x00020000
             if directory and add_directory:access |= 0x25  # traverse/list/add-subdirectory
             if directory and add_file:access |= 0x2

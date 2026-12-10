@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -28,6 +29,37 @@ if __name__ == "__main__":
 
 
 class PathControls(unittest.TestCase):
+    def test_relative_directory_creation_access_and_sharing(self):
+        calls = []
+
+        def nt_create_file(output, access, attributes, io_status, allocation_size,
+                           file_attributes, share, disposition, options, ea_buffer, ea_length):
+            calls.append((access, share, disposition))
+            C.cast(output, C.POINTER(module.HANDLE))[0] = module.HANDLE(123)
+            C.cast(io_status, C.POINTER(module._IoStatusBlock)).contents.Information = (
+                2 if disposition == 2 else 1
+            )
+            return 0
+
+        api = module._API.__new__(module._API)
+        api.nt = SimpleNamespace(NtCreateFile=nt_create_file)
+        api.create_child_directory(1, 'cwd')
+        api.create_child_directory(1, 'parent', add_directory=True)
+        api._open_relative(1, 'files', directory=True, create=True, add_file=True)
+        api._open_relative(1, 'delete', directory=True, create=True, delete=True,
+                           add_directory=True, add_file=True)
+        api.create_owned(1, 'file')
+        api.open_child_directory_for_delete(1, 'old')
+
+        self.assertEqual(calls, [
+            (0x001000A0, 0x3, 2),
+            (0x001000A5, 0x3, 2),
+            (0x001000A2, 0x3, 2),
+            (0x001100A7, 0x3, 2),
+            (0x00110083, 0x1, 2),
+            (0x001300A0, 0x3, 1),
+        ])
+
     def test_ordinary_unicode_and_space_path(self):
         self.assertEqual(module.validate_paths('C:\\owned project\\目录', '导出/table name.json')[1], ('导出', 'table name.json'))
 
