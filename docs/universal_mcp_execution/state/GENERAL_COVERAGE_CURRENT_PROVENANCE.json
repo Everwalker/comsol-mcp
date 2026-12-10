@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "cce57b0dac8e79ce3de3f69f98957a5196979369",
-    "tree": "56ef8b4c0c091ad4d6d8c3634a279d756870a695",
+    "commit": "f8f1f80c4415dc1d1ea02605d337d2ac36d747a9",
+    "tree": "b6d997d04739d08ff6f4a2c5db508e1ff6404ab5",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -611,20 +611,20 @@
     },
     {
       "path": "comsol_mcp/_desktop_windows.py",
-      "candidate_sha256": "ac68276971f739dfb9993824951f13a7927c8d890526370c3a25c61cbd54bc11",
-      "candidate_bytes": 40439,
-      "worktree_sha256": "ac68276971f739dfb9993824951f13a7927c8d890526370c3a25c61cbd54bc11",
-      "worktree_bytes": 40439,
+      "candidate_sha256": "f6dd379a33cb564e2254e8f668510dd5955fe2a0db079b0295668f7c8da45550",
+      "candidate_bytes": 40863,
+      "worktree_sha256": "f6dd379a33cb564e2254e8f668510dd5955fe2a0db079b0295668f7c8da45550",
+      "worktree_bytes": 40863,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "10f8105e9b93aff5a717e294931d8b36680bf8560a0d21e43e1fb9c295ee5256",
       "changed_since_historical_baseline": true
     },
     {
       "path": "comsol_mcp/_desktop_windows_launch.py",
-      "candidate_sha256": "efef1ca5dac6e610e2f4c9ed589ed47ec48654955b12ed848fecaedd63d6ab64",
-      "candidate_bytes": 130451,
-      "worktree_sha256": "efef1ca5dac6e610e2f4c9ed589ed47ec48654955b12ed848fecaedd63d6ab64",
-      "worktree_bytes": 130451,
+      "candidate_sha256": "a853e5d30d131d93d8ea14c48b7d380f9e94191274039bb80d079f51570290c3",
+      "candidate_bytes": 130603,
+      "worktree_sha256": "a853e5d30d131d93d8ea14c48b7d380f9e94191274039bb80d079f51570290c3",
+      "worktree_bytes": 130603,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2803,7 +2803,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "06852d4480aaa2f406aa46d2a8481992169a4b57293c2cb1e70f702bfff65b8b",
+      "candidate_sha256": "ac37ac315464336e79cd41250a85699c58343692e9751f43bcbe0d9e71859713",
       "candidate_bytes": 1729650,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -3683,10 +3683,10 @@
     },
     {
       "path": "tests/test_desktop_windows.py",
-      "candidate_sha256": "1b863bd40e69fc12dcc92dd6bd344abc83e2a282d4547d4c1d04efdce39bdfa9",
-      "candidate_bytes": 5619,
-      "worktree_sha256": "1b863bd40e69fc12dcc92dd6bd344abc83e2a282d4547d4c1d04efdce39bdfa9",
-      "worktree_bytes": 5619,
+      "candidate_sha256": "0bcc6868fce0419763546198a031a0c1832610cbc2afcb935bf1f497f96665bd",
+      "candidate_bytes": 8380,
+      "worktree_sha256": "0bcc6868fce0419763546198a031a0c1832610cbc2afcb935bf1f497f96665bd",
+      "worktree_bytes": 8380,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -3713,10 +3713,10 @@
     },
     {
       "path": "tests/test_desktop_windows_launch.py",
-      "candidate_sha256": "b82669f184e2f200fe0e00a0d9c0785dad48ae03421534a286f83b67664ae7e9",
-      "candidate_bytes": 92063,
-      "worktree_sha256": "b82669f184e2f200fe0e00a0d9c0785dad48ae03421534a286f83b67664ae7e9",
-      "worktree_bytes": 92063,
+      "candidate_sha256": "6f6c2c11bc1437f707c23429d5d5de0b89fa029e025dc2be82d2d0f5b7b4356b",
+      "candidate_bytes": 95395,
+      "worktree_sha256": "6f6c2c11bc1437f707c23429d5d5de0b89fa029e025dc2be82d2d0f5b7b4356b",
+      "worktree_bytes": 95395,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12478,10 +12478,12 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_windows_t037_privileged_broker.py",
-      "tests/test_windows_native_constructor_binding.py"
+      "comsol_mcp/_desktop_windows.py",
+      "comsol_mcp/_desktop_windows_launch.py",
+      "tests/test_desktop_windows.py",
+      "tests/test_desktop_windows_launch.py"
     ],
-    "candidate_commit_changed_path_count": 2,
+    "candidate_commit_changed_path_count": 4,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1073,
@@ -13443,8 +13445,8 @@
         "symbol": "WindowsDesktopAdapter",
         "historical_line": 126,
         "historical_end_line": 391,
-        "current_line": 265,
-        "current_end_line": 708,
+        "current_line": 274,
+        "current_end_line": 717,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind",
@@ -13461,8 +13463,8 @@
         "symbol": "WindowsDesktopAdapter._profile",
         "historical_line": 144,
         "historical_end_line": 145,
-        "current_line": 285,
-        "current_end_line": 286,
+        "current_line": 294,
+        "current_end_line": 295,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind",
@@ -13479,8 +13481,8 @@
         "symbol": "WindowsDesktopAdapter.capture",
         "historical_line": 299,
         "historical_end_line": 313,
-        "current_line": 531,
-        "current_end_line": 545,
+        "current_line": 540,
+        "current_end_line": 554,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.capture"
@@ -13491,8 +13493,8 @@
         "symbol": "WindowsDesktopAdapter.observe_model",
         "historical_line": 183,
         "historical_end_line": 212,
-        "current_line": 415,
-        "current_end_line": 444,
+        "current_line": 424,
+        "current_end_line": 453,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.bind"
@@ -13503,8 +13505,8 @@
         "symbol": "WindowsDesktopAdapter.perform_action",
         "historical_line": 240,
         "historical_end_line": 265,
-        "current_line": 472,
-        "current_end_line": 497,
+        "current_line": 481,
+        "current_end_line": 506,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.action"
@@ -13515,8 +13517,8 @@
         "symbol": "WindowsDesktopAdapter.resolve_action",
         "historical_line": 267,
         "historical_end_line": 284,
-        "current_line": 499,
-        "current_end_line": 516,
+        "current_line": 508,
+        "current_end_line": 525,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.action"
@@ -13527,8 +13529,8 @@
         "symbol": "WindowsDesktopAdapter.save_copy",
         "historical_line": 315,
         "historical_end_line": 344,
-        "current_line": 632,
-        "current_end_line": 661,
+        "current_line": 641,
+        "current_end_line": 670,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -13539,8 +13541,8 @@
         "symbol": "WindowsDesktopAdapter.save_copy_completion_state",
         "historical_line": 346,
         "historical_end_line": 373,
-        "current_line": 663,
-        "current_end_line": 690,
+        "current_line": 672,
+        "current_end_line": 699,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
@@ -13551,8 +13553,8 @@
         "symbol": "WindowsDesktopAdapter.select_node",
         "historical_line": 229,
         "historical_end_line": 238,
-        "current_line": 461,
-        "current_end_line": 470,
+        "current_line": 470,
+        "current_end_line": 479,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.select_node"
@@ -13563,8 +13565,8 @@
         "symbol": "WindowsDesktopAdapter.shell_execute",
         "historical_line": 286,
         "historical_end_line": 297,
-        "current_line": 518,
-        "current_end_line": 529,
+        "current_line": 527,
+        "current_end_line": 538,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.shell_execute"
@@ -13575,8 +13577,8 @@
         "symbol": "WindowsDesktopAdapter.show_model",
         "historical_line": 214,
         "historical_end_line": 218,
-        "current_line": 446,
-        "current_end_line": 450,
+        "current_line": 455,
+        "current_end_line": 459,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.show_model"
@@ -13587,8 +13589,8 @@
         "symbol": "WindowsDesktopAdapter.verify_source_preserved",
         "historical_line": 375,
         "historical_end_line": 383,
-        "current_line": 692,
-        "current_end_line": 700,
+        "current_line": 701,
+        "current_end_line": 709,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "desktop.migrate_standalone"
