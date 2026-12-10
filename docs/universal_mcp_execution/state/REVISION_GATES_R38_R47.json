@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "a3545f9ebfbab5cc0ad5b19a010deff9b81681c0",
-  "candidate_tree": "6054eb2d429dfaebc85851b4ffaf6b9aaf549bff",
+  "candidate_commit": "cce57b0dac8e79ce3de3f69f98957a5196979369",
+  "candidate_tree": "56ef8b4c0c091ad4d6d8c3634a279d756870a695",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1311,
+    "files_scanned": 1315,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -1972,12 +1972,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 824,
+              "line": 825,
               "excerpt": "carries the sealed in-process carrier that ``ExecutionService.execute_legacy``"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 7429,
+              "line": 7430,
               "excerpt": "reply = service.execute_legacy("
             },
             {
@@ -3398,22 +3398,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1291,
+              "line": 1292,
               "excerpt": "# CONNECTED means one local client connected on the held instance, STOPPED"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1297,
+              "line": 1298,
               "excerpt": "RECEIPT_LANE_ACCEPT_NO_CLIENT = (\"STOPPED\",)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1299,
+              "line": 1300,
               "excerpt": "# Shutdown answer dialect for cancel_pending().  Only the exact STOPPED token"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 1304,
+              "line": 1305,
               "excerpt": "RECEIPT_LANE_CANCEL_STOPPED = (\"STOPPED\",)"
             }
           ]
@@ -3681,7 +3681,7 @@
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 7459,
+              "line": 7460,
               "excerpt": "and reply_data.get(\"execution_state_unknown\") is not True"
             }
           ]
@@ -4924,22 +4924,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 123,
+              "line": 124,
               "excerpt": "from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6910,
+              "line": 6911,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6946,
+              "line": 6947,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6953,
+              "line": 6954,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -5062,8 +5062,8 @@
         {
           "path": "tests/test_desktop_windows_launch.py",
           "test": "test_post_mark_failure_is_durably_unknown_and_replayed",
-          "def_line": 1891,
-          "end_line": 1909,
+          "def_line": 1911,
+          "end_line": 1929,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5123,22 +5123,22 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 123,
+              "line": 124,
               "excerpt": "from ._desktop_service import BLOCKED_PERMISSION, MODEL_BINDING_UNKNOWN, DesktopCoordinator, DesktopOperationError"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6910,
+              "line": 6911,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"existing registered target is required\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6946,
+              "line": 6947,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"legacy read binding changed\", safe_retry=False)"
             },
             {
               "path": "comsol_mcp/_control_daemon.py",
-              "line": 6953,
+              "line": 6954,
               "excerpt": "raise DesktopOperationError(\"MODEL_BINDING_UNKNOWN\", \"registered binding is unavailable\", safe_retry=False) from exc"
             }
           ]
@@ -5248,8 +5248,8 @@
         {
           "path": "tests/test_desktop_windows_launch.py",
           "test": "test_post_mark_failure_is_durably_unknown_and_replayed",
-          "def_line": 1891,
-          "end_line": 1909,
+          "def_line": 1911,
+          "end_line": 1929,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
