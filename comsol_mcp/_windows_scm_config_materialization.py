@@ -15,6 +15,7 @@ import struct
 
 from . import _windows_host_bootstrap as b
 from . import _windows_scm_config_native as native
+from . import _windows_bootstrap_service_quiescence as fence
 
 SCHEMA = "comsol-mcp.windows-scm-config-recipe/3"
 SCHEMA_V4 = "comsol-mcp.windows-scm-config-recipe/4"
@@ -25,6 +26,32 @@ QUALIFICATION_ACTIONS = {"host.change.apply": "APPLY", "host.change.restore": "R
 CONFIG_PATHS = ("profiles/trusted-profile.json", "profiles/host-provider.json",
                 "profiles/memory-resource.json", "profiles/disk-resource.json")
 SLOT = "$bootstrap"
+
+# Optional pinned companion (host broker) materialization.  The closed broker
+# config schema itself belongs to _windows_t037_privileged_broker (load_broker_
+# config/config_core_sha256); these constants only name the resources the
+# original installer owns: the fifth generated config under the closed
+# profiles/ namespace, the claim-ledger directory, and the empty OperationStore
+# provisioning file whose name must track ControlDaemon's OperationStore path.
+BROKER_RECIPE_SCHEMA = "comsol-mcp.windows-broker-companion-recipe/1"
+BROKER_CONFIG_PATH = "profiles/broker-config.json"
+BROKER_STORE_RELATIVE = "service-state/operations.sqlite3"
+# Runtime-writable class (SOFTWARE_ONLY model): the two original-owned objects above keep their
+# installer-pinned identity/parent/security forever, but after the static handoff the store's
+# bytes and exactly the broker journal's two ledger children may change/appear.  SQLite WAL
+# sidecars have no entry anywhere: their presence after both services are proven stopped means
+# the shutdown was not clean, so restore preserves them and refuses instead of blind-deleting.
+BROKER_LEDGER_MASK = 0x1F01FF
+BROKER_STORE_MASK = 0x1301BF
+BROKER_LATE_BOUND = {"config_sha256": "broker_config_core_sha256",
+                     "binary_security_descriptor_sha256": "broker_binary_descriptor_sha256",
+                     "config_security_descriptor_sha256": "broker_config_descriptor_sha256",
+                     "service_security_descriptor_sha256": "broker_service_descriptor_sha256"}
+
+# Only the discarded intent projection below ever needs a service-SID-shaped principal before the
+# real LookupAccountNameW result exists.  It is labelled and never reaches emitted bytes:
+# compile() rebinds every one of these digests from the actual created service and nodes.
+_PROJECTION_SERVICE_SID = "S-1-5-80-0-0-0-0-0"
 
 
 def _slot(name):
@@ -128,6 +155,150 @@ def _state_sd(policy,sid):
     acl=struct.pack('<BBHHH',2,0,8+sum(map(len,aces)),len(aces),0)+b''.join(aces)
     owner,group=b._sid_bytes(b.SY),b._sid_bytes(b.BA)
     return struct.pack('<BBHIIII',1,0,0x9004,20,20+len(owner),0,20+len(owner)+len(group))+owner+group+acl
+
+
+def _pack_principal_sd(rows):
+    aces = []
+    for subject, mask, flags in rows:
+        binary = b._sid_bytes(subject)
+        aces.append(struct.pack('<BBHI', 0, flags, 8 + len(binary), mask) + binary)
+    acl = struct.pack('<BBHHH', 2, 0, 8 + sum(map(len, aces)), len(aces), 0) + b''.join(aces)
+    owner, group = b._sid_bytes(b.SY), b._sid_bytes(b.BA)
+    return (struct.pack('<BBHIIII', 1, 0, 0x9004, 20, 20 + len(owner), 0,
+                        20 + len(owner) + len(group)) + owner + group + acl)
+
+
+def _broker_state_sid(value):
+    if type(value) is not str or not re.fullmatch(r'S-1-5-80-(\d+-){4}\d+', value):
+        b.fail('CONFIG_BROKER_STATE', 'derived per-service broker SID required')
+    return value
+
+
+def _broker_state_sd(broker_sid):
+    """Broker claim-ledger directory: SYSTEM plus the broker service only.
+
+    Administrators deliberately holds no ACE because the broker runtime's
+    verify_ledger_acl refuses any other write-capable trustee, and the
+    inheritable flags mirror the shared state directory so the claim table
+    file the broker creates later inherits exactly this closed policy. The
+    DACL alone does not establish effective access: whether the primary
+    RESTRICTED (sid_type 3) service is actually denied on this object is
+    Windows restricted-SID secondary-access semantics and stays UNVERIFIED
+    until native observation.
+    """
+    return _pack_principal_sd(((b.SY, BROKER_LEDGER_MASK, 3),
+                               (_broker_state_sid(broker_sid), BROKER_LEDGER_MASK, 3)))
+
+
+def _broker_store_sd(service_sid):
+    """Closed provisioning descriptor for the daemon OperationStore target.
+
+    SQLite later owns the bytes but the DACL stays what the original installer
+    set: SYSTEM plus the actual primary service SID with bounded data modify,
+    and no Administrators or broker-service-SID ACE. A LocalSystem service,
+    including the UNRESTRICTED broker, keeps SYSTEM as its TokenUser, so this
+    DACL cannot make the broker effectively read-only by itself: the store
+    authority rests on the broker's fixed read-only open path plus this
+    descriptor pin, and the runtime ACL-semantics check there detects
+    misconfiguration rather than proving broker write-denial.
+    """
+    if type(service_sid) is not str or not re.fullmatch(r'S-1-5-80-(\d+-){4}\d+', service_sid):
+        b.fail('CONFIG_BROKER_STORE', 'actual original new service SID required')
+    return _pack_principal_sd(((b.SY, 0x1F01FF, 0), (service_sid, BROKER_STORE_MASK, 0)))
+
+
+def _planned_service_sd(service_sid):
+    return _pack_principal_sd(((b.SY, 0xF01FF, 0), (b.BA, 0xF01FF, 0), (service_sid, 0x20005, 0)))
+
+
+def _check_broker_sd(raw, rows, *, code, why):
+    sd = b.decode_sd(raw)
+    if (sd['owner'] != b.SY or sd['group'] != b.BA or not sd['control'] & 0x1000
+            or len(sd['aces']) != len(rows) or set(sd['aces']) != set(rows)):
+        b.fail(code, why)
+
+
+def _check_broker_state_sd(raw, broker_sid):
+    _check_broker_sd(raw, ((0, 3, BROKER_LEDGER_MASK, b.SY), (0, 3, BROKER_LEDGER_MASK, broker_sid)),
+                     code='CONFIG_BROKER_STATE',
+                     why='broker ledger directory DACL must be exactly SYSTEM plus the broker SID')
+
+
+def _check_broker_store_sd(raw, service_sid):
+    _check_broker_sd(raw, ((0, 0, 0x1F01FF, b.SY), (0, 0, BROKER_STORE_MASK, service_sid)),
+                     code='CONFIG_BROKER_STORE',
+                     why='broker store DACL must be exactly SYSTEM plus the primary service SID')
+
+
+def _broker_identity_section(section, template_identity):
+    """Closed optional recipe section plus the profile identity it belongs to."""
+    if (section is None) != (template_identity is None):
+        b.fail('CONFIG_BROKER',
+               'the broker recipe section and the profile broker identity are both required or both absent')
+    if section is None:
+        return None
+    b._fields(section, {'schema', 'state_directory_relative'})
+    if section['schema'] != BROKER_RECIPE_SCHEMA:
+        b.fail('CONFIG_BROKER', 'closed broker companion recipe section required')
+    return section
+
+
+def _broker_intent(section, identity, prefix, files, directories):
+    """Resolver for the three installer-owned broker paths; None when absent."""
+    if section is None:
+        return None
+    relative = b._relative(section['state_directory_relative'])
+    if relative not in directories:
+        b.fail('CONFIG_BROKER', 'broker state directory must be one approved newly owned directory')
+    paths = {f.path for f in files}
+    if BROKER_CONFIG_PATH in paths or BROKER_STORE_RELATIVE in paths or relative in paths:
+        b.fail('CONFIG_BROKER', 'broker generated paths collide with the staged plan inventory')
+    if ntpath.normcase(identity.get('config_path')) in (ntpath.normcase(identity.get('binary_path')),):
+        b.fail('CONFIG_BROKER', 'broker binary and config paths must differ')
+    return {'state_relative': relative,
+            'state_path': ntpath.join(prefix, *relative.split('/')),
+            'store_relative': BROKER_STORE_RELATIVE,
+            'store_path': ntpath.join(prefix, 'service-state', 'operations.sqlite3'),
+            'config_relative': BROKER_CONFIG_PATH,
+            'config_path': ntpath.join(prefix, 'profiles', 'broker-config.json'),
+            'profile_path': ntpath.join(prefix, *CONFIG_PATHS[0].split('/')),
+            'identity_sid': _broker_state_sid(identity.get('service_sid'))}
+
+
+def _broker_document(raw):
+    """Pure closed-schema parse of broker config bytes (loader semantics, no IO).
+
+    load_broker_config remains the normal on-file loader; this projection
+    applies the identical closed-field, bounded-string and digest rules to the
+    bytes the original installer itself froze.
+    """
+    from . import _windows_t037_privileged_broker as pb
+    if type(raw) is not bytes or not 0 < len(raw) <= pb.MAX_FRAME_BYTES:
+        b.fail('CONFIG_BROKER_DOCUMENT', 'broker config bytes are outside the bounded size')
+    # Strict parse, exactly as the broker's own on-file loader parses these bytes:
+    # json.loads silently keeps the last of two identical keys, so one text could
+    # carry two documents and this lane would pin a different one than the broker
+    # later reads.  Non-finite literals are refused for the same reason.
+    try:
+        document = pb.strict_json_loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise b.BootstrapError('CONFIG_BROKER_DOCUMENT',
+                               'broker config is not bounded strict closed JSON') from exc
+    if (not isinstance(document, dict) or not pb.config_field_set_ok(document)
+            or document['schema'] != pb.CONFIG_SCHEMA):
+        b.fail('CONFIG_BROKER_DOCUMENT', 'broker config fields are not the closed schema')
+    for field in ('profile_path', 'store_path', 'state_directory'):
+        if not isinstance(document[field], str) or not 0 < len(document[field]) <= 32_000:
+            b.fail('CONFIG_BROKER_DOCUMENT', f'{field} must be a bounded nonempty string')
+    for field in ('profile_document_sha256', 'store_security_descriptor_sha256',
+                  'state_directory_security_descriptor_sha256'):
+        b._hex(document[field])
+    if "receipt_channel" in document:
+        # Same closed nested document the daemon later consumes; shape-only
+        # here (the trust decision is the profile-pinned core digest).
+        from . import _windows_bootstrap_receipt_authority as ra
+        ra.validate_receipt_channel_document(document['receipt_channel'])
+    return document
 
 
 def _typed_stop_grant(recipe, document, project_id):
@@ -501,7 +672,10 @@ def validate_recipe(recipe, *, prefix, service_name, files, argv, prepared_launc
     Root IDs are symbolic strings in this discarded projection, never fake IDs.
     """
     try:
-        b._fields(recipe, {"schema", "host", "project_root", "owned_directories", "labels", "templates", "state_policy"})
+        b._fields(recipe, {"schema", "host", "project_root", "owned_directories", "labels", "templates",
+                           "state_policy"}
+                   | ({"broker"} if 'broker' in recipe else set())
+                   | ({"receipts"} if 'receipts' in recipe else set()))
         if recipe["schema"] not in (SCHEMA, SCHEMA_V4):
             b.fail("CONFIG_RECIPE", "versioned finite recipe required")
         if prepared_launch_required and recipe["schema"] != SCHEMA_V4:
@@ -543,6 +717,19 @@ def validate_recipe(recipe, *, prefix, service_name, files, argv, prepared_launc
         # source facts.
         host = templates[CONFIG_PATHS[0]]["host_resource_profile"]
         policy = host["windows_isolation"]
+        broker_section = _broker_identity_section(recipe.get('broker'), policy.get('broker'))
+        broker = _broker_intent(broker_section, policy.get('broker'), prefix, files, directories)
+        identity = None if broker is None else policy['broker']
+        if 'receipts' in recipe:
+            # The optional Bootstrap-owned receipt store/witness namespace is a
+            # finite, closed, pre-declared companion to the broker plan: the
+            # names, paths and channel pipe must be approved at intent time, and
+            # the broker config unit must already accept the nested
+            # receipt_channel CORE field before a receipt plan parses at all.
+            from . import _windows_bootstrap_receipt_provision as rp
+            rp.resolve_receipt_intent(recipe['receipts'], prefix=prefix, files=files,
+                                      directories=directories, broker_section=recipe.get('broker'),
+                                      broker_identity=identity)
         required = ((policy, "service_sid", "service_sid"), (host, "root", "project_root"),
                     (templates[CONFIG_PATHS[3]]["profiles"][0], "root", "project_root"),
                     (templates[CONFIG_PATHS[3]]["profiles"][0], "storage_id", "storage_id"))
@@ -551,6 +738,46 @@ def validate_recipe(recipe, *, prefix, service_name, files, argv, prepared_launc
             if container[key] != _slot(name):
                 b.fail("CONFIG_SLOT", "original service/root slots are mandatory")
             allowed.add(id(container[key]))
+        if broker is not None:
+            from ._w26_os_resources import WindowsHostBrokerIdentity, WINDOWS_HOST_BROKER_SCHEMA
+            from ._windows_t037_privileged_broker import BROKER_MODULE_ARGUMENT
+            if (set(identity) != set(WindowsHostBrokerIdentity.__dataclass_fields__) | {'schema'}
+                    or identity['schema'] != WINDOWS_HOST_BROKER_SCHEMA):
+                b.fail("CONFIG_BROKER", "closed broker identity fields/schema required")
+            for field, slot_name in BROKER_LATE_BOUND.items():
+                if identity[field] != _slot(slot_name):
+                    b.fail("CONFIG_SLOT", "broker security and core pins must be late-bound by compile")
+                allowed.add(id(identity[field]))
+            python_rows = [f for f in files if f.role == 'python']
+            if len(python_rows) != 1:
+                b.fail("CONFIG_BROKER", "broker binary requires exactly one installed Python entrypoint")
+            binary_path = ntpath.join(prefix, *python_rows[0].path.split('/'))
+            # The admission gate declaration is materialized, never authored:
+            # the flag is pinned in the primary plan argv, the broker launch
+            # command below carries the SAME flag, and the consumer source must
+            # be one exact approved inventory object.  Any missing piece refuses
+            # the whole plan at parse time, before any backend effect.
+            if b.ADMISSION_BARRIER_FLAG not in argv:
+                b.fail("CONFIG_BROKER", "a broker-enabled plan pins the admission barrier flag in the "
+                       "primary Bootstrap argv, because the fence admits the births of both services")
+            source_rows = [f for f in files if f.path == b.BARRIER_SOURCE_RELATIVE]
+            if (len(source_rows) != 1 or not source_rows[0].size
+                    or source_rows[0].role not in {"python", "runtime"}):
+                b.fail("CONFIG_BROKER", "the barrier consumer requires exactly one nonempty approved "
+                       "inventory object at " + b.BARRIER_SOURCE_RELATIVE)
+            if (not re.fullmatch(fence.BARRIER_FLAG_PATTERN, b.ADMISSION_BARRIER_FLAG)
+                    or not fence.valid_barrier_source(b.BARRIER_SOURCE_RELATIVE)):
+                b.fail("CONFIG_BROKER", "the pinned barrier flag or consumer path no longer matches "
+                       "the fence owner's closed declaration shape")
+            broker_command = b.subprocess.list2cmdline(
+                [binary_path, '-B', '-I', '-m', BROKER_MODULE_ARGUMENT, broker['config_path'],
+                 b.ADMISSION_BARRIER_FLAG])
+            if (identity['binary_path'] != binary_path
+                    or identity['config_path'] != broker['config_path']
+                    or identity['binary_sha256'] != python_rows[0].sha256
+                    or identity['command_line_sha256'] != b.digest(broker_command.encode('utf-8'))):
+                b.fail("CONFIG_BROKER",
+                       "broker identity literals differ from the installed Python entrypoint and pinned config path")
         for row in templates[CONFIG_PATHS[0]]["finite_targets"]["files"]:
             b._absolute(row["path"])
             if b._within(row["path"], prefix):
@@ -578,10 +805,32 @@ def validate_recipe(recipe, *, prefix, service_name, files, argv, prepared_launc
             elif type(value) is list:
                 for child in value: audit(child)
         audit(templates)
-        projected = _replace(templates, dict(service_sid=policy["appcontainer_sid"], project_root=root,
+        bindings = dict(service_sid=policy["appcontainer_sid"], project_root=root,
             storage_id="windows-volume:"+root["volume_id"], directory_descriptor_hex=_planned_sd(True).hex(),
             file_descriptor_hex=_planned_sd(False).hex(), private_directory_descriptor_hex=_planned_sd(True).hex(),
-            root_holder_descriptor_hex=_planned_sd(True).hex()))
+            root_holder_descriptor_hex=_planned_sd(True).hex())
+        if broker is not None:
+            # The discarded projection carries the same late-bound slots the
+            # compile pass will bind for real, so the normal profile parser
+            # sees a closed identity here without any provisional output.
+            from ._windows_t037_privileged_broker import (CONFIG_SCHEMA as BROKER_CONFIG_SCHEMA,
+                                                          config_core_sha256)
+            from ._windows_t037_native import canonical_security_descriptor_sha256
+            projected_core = {'schema': BROKER_CONFIG_SCHEMA, 'profile_path': broker['profile_path'],
+                              'store_path': broker['store_path'],
+                              'store_security_descriptor_sha256': canonical_security_descriptor_sha256(
+                                  _broker_store_sd(_PROJECTION_SERVICE_SID)),
+                              'state_directory': broker['state_path'],
+                              'state_directory_security_descriptor_sha256': canonical_security_descriptor_sha256(
+                                  _broker_state_sd(identity['service_sid']))}
+            bindings.update({
+                'broker_config_core_sha256': config_core_sha256(
+                    {**projected_core, 'profile_document_sha256': '0' * 64}),
+                'broker_binary_descriptor_sha256': canonical_security_descriptor_sha256(_planned_sd(False)),
+                'broker_config_descriptor_sha256': canonical_security_descriptor_sha256(_planned_sd(False)),
+                'broker_service_descriptor_sha256': canonical_security_descriptor_sha256(
+                    _planned_service_sd(_PROJECTION_SERVICE_SID))})
+        projected = _replace(templates, bindings)
         _validate_documents(projected, recipe=recipe, prefix=prefix, name=service_name, files=files,
                             argv=argv, root=root, final=False, prepared_launch_expected=False)
         return b.canonical(recipe)
@@ -632,8 +881,67 @@ class _Configuration:
                                         key=lambda p: (p.count('/'), len(p), p)))
         launch = original.intent.prepared_launch
         launch_files = () if launch is None else (*launch.vendor_targets, launch.manifest_path)
+        self.broker = None
+        if 'broker' in self.recipe:
+            template_policy = self.recipe['templates'][CONFIG_PATHS[0]]['host_resource_profile']['windows_isolation']
+            self.broker = _broker_intent(_broker_identity_section(self.recipe['broker'],
+                                                                  template_policy.get('broker')),
+                                         template_policy.get('broker'), original.intent.prefix,
+                                         original.intent.files, self.recipe['owned_directories'])
+            self.broker['state_descriptor'] = _broker_state_sd(self.broker['identity_sid'])
+            # Materialize the original owner's gate declaration for the pinned
+            # broker profile.  Every value comes from approved plan bytes: the
+            # protocol and flag shape are the fence owner's constants, the flag
+            # is the same one validate_recipe already pinned into the primary
+            # argv and the broker launch command, and the source digest is the
+            # exact approved FileIntent row for the consumer object.  There is
+            # no authored admission dict in the recipe and no fallback: without
+            # that real protected inventory object the broker plan is refused.
+            admission_row = next((f for f in original.intent.files
+                                  if f.path == b.BARRIER_SOURCE_RELATIVE), None)
+            if admission_row is None or not admission_row.size:
+                b.fail("CONFIG_BROKER", "the broker plan carries no byte-pinned inventory object for "
+                       "the admission barrier consumer at " + b.BARRIER_SOURCE_RELATIVE)
+            self.broker["admission"] = {
+                "protocol": fence.ADMISSION_PROTOCOL,
+                "barrier_flag": b.ADMISSION_BARRIER_FLAG,
+                "barrier_source_relpath": b.BARRIER_SOURCE_RELATIVE,
+                "barrier_source_sha256": admission_row.sha256,
+                "bootstrap_request_path": original.intent.bootstrap_request,
+                "bootstrap_request_sha256": original.intent.bootstrap_request_sha256}
+            self._admission_seal = b.digest(b.canonical(self.broker["admission"]))
+        # Register the runtime-mutable owned-object class with the original
+        # owner before any effect.  The store bytes and the closed ledger pair
+        # are the only runtime-owned facts; the child security is the ledger
+        # directory's own inheritable policy propagated to a regular file.
+        self.receipts = None
+        self.receipt_actor_sid = None
+        if 'receipts' in self.recipe:
+            # Resolve the approved receipt namespace once, before any effect and
+            # before the runtime-mutable class or the closed namespace is
+            # computed: the four objects (sealed store parent, store ledger,
+            # witness parent, witness file) are ORIGINAL-owned static nodes that
+            # apply creates and restore deletes, and their names/pipes must
+            # already be fixed here so no later pass can widen the namespace.
+            from . import _windows_bootstrap_receipt_provision as rp
+            receipt_policy = self.recipe['templates'][CONFIG_PATHS[0]]['host_resource_profile']['windows_isolation']
+            self.receipts = rp.resolve_receipt_intent(
+                self.recipe['receipts'], prefix=original.intent.prefix,
+                files=original.intent.files, directories=self.recipe['owned_directories'],
+                broker_section=self.recipe.get('broker'),
+                broker_identity=receipt_policy.get('broker'))
+            self.receipt_actor_sid = original.backend.context().get('token_user_sid')
+            self._receipt_intent_seal = b.digest(b.canonical(self.receipts))
+        self.runtime_mutable = self.runtime_mutable_spec()
+        self._runtime_mutable_seal = b._runtime_seal(self.runtime_mutable)
+        original._mark_runtime_mutable(self.runtime_mutable)
+        broker_paths = () if self.broker is None else (BROKER_CONFIG_PATH, self.broker['state_relative'],
+                                                       BROKER_STORE_RELATIVE)
+        receipt_paths = () if self.receipts is None else (
+            self.receipts["store_dir_relative"], self.receipts["store_file_relative"],
+            self.receipts["witness_dir_relative"], self.receipts["witness_file_relative"])
         self.expected_namespace = frozenset((*self.directories, *(f.path for f in original.intent.files),
-                                             *CONFIG_PATHS, *launch_files))
+                                             *CONFIG_PATHS, *launch_files, *broker_paths, *receipt_paths))
         self.launch_output_paths = None
         self.launch_manifest_bytes = None
         self._sealed_launch_output_paths = None
@@ -653,6 +961,28 @@ class _Configuration:
         self.service_sid = None
         self.final_descriptors = None
         self.state_descriptor = None
+        self.broker_store_descriptor = None
+        self._broker_core = None
+        self._broker_digests = None
+        self._broker_core_document = None
+        # The digest the broker journal binds as profile_sha256: the SAME
+        # HostResourceProfile object this compile pass froze, which is exactly
+        # what service_main_for later passes as profile.sha256.  Recorded here
+        # so the owner's ledger provisioning never re-derives it by re-reading
+        # a profile file that another principal could replace.
+        self.broker_profile_sha256 = None
+        # Bootstrap-pinned receipt channel state (only with a receipts section):
+        # sealed birth/seal descriptors, the completion built from this owner's
+        # own object readbacks at compile, the ephemeral install-session key,
+        # the closed publication document, and its digest.  None until set;
+        # one-shot once set.
+        self.receipt_descriptors = None
+        self._receipt_completion = None
+        self._receipt_publication = None
+        self._receipt_core = None
+        self._receipt_authority = None
+        self.receipt_identity_api = None
+        self._receipt_api_seal = None
         self._final_security = None
         self.initial_context = self.backend.context()
         self._initial_context_facts = tuple(sorted(self.initial_context.items()))
@@ -678,8 +1008,24 @@ class _Configuration:
                 or self.resolved is not None and (self.resolved.files != self._resolved_bytes
                     or (self.resolved.recipe_sha256, self.resolved.service_sid, self.resolved.root_identity) != self._resolved_facts)):
             b.fail("CONFIG_ORIGIN", "original approved recipe/owner/closed namespace required")
-        if self._final_security is not None and (self.service_sid,self.state_descriptor,tuple(sorted(self.final_descriptors.items()))) != self._final_security:
+        if self._final_security is not None and (self.service_sid,self.state_descriptor,self.broker_store_descriptor,tuple(sorted(self.final_descriptors.items())),None if self.receipt_descriptors is None else tuple(sorted(self.receipt_descriptors.items()))) != self._final_security:
             b.fail('CONFIG_ORIGIN','original resolved service/security facts changed')
+        if original._runtime_mutable_seal != self._runtime_mutable_seal:
+            b.fail('CONFIG_ORIGIN', 'runtime-mutable owned-object class changed')
+        # The lifecycle derives its admission integration from this materialized
+        # declaration, and the static comparison the start runs re-enters this
+        # pass; a declaration swapped after compile is refused here before any
+        # effect consults it.
+        admission = None if self.broker is None else self.broker.get("admission")
+        if (self.broker is not None and (type(admission) is not dict
+                or b.digest(b.canonical(admission)) != self._admission_seal)):
+            b.fail('CONFIG_ORIGIN', 'materialized admission declaration changed after compile')
+        if (self.receipts is not None
+                and b.digest(b.canonical(self.receipts)) != self._receipt_intent_seal):
+            b.fail('CONFIG_ORIGIN', 'materialized receipt namespace changed after compile')
+        if (self._receipt_api_seal is not None
+                and self.receipt_identity_api is not self._receipt_api_seal):
+            b.fail('CONFIG_ORIGIN', 'receipt owner identity API replaced after compile')
         self.native.check()
 
     def _check_client(self,context):
@@ -693,18 +1039,118 @@ class _Configuration:
         self.service_sid=self.original.service_sid
         self.final_descriptors={d:self.backend.sd(d,service_sid=self.service_sid) for d in (False,True)}
         self.state_descriptor=_state_sd(self.recipe['state_policy'],self.service_sid)
-        self._final_security=(self.service_sid,self.state_descriptor,tuple(sorted(self.final_descriptors.items())))
+        self.broker_store_descriptor=(None if self.broker is None
+                                      else _broker_store_sd(self.service_sid))
+        if self.receipts is not None:
+            from . import _windows_bootstrap_receipt_provision as rp
+            self.receipt_descriptors = rp.sealed_raw_sds(
+                daemon_service_sid=self.service_sid, actor_user_sid=self.receipt_actor_sid)
+        self._final_security=(self.service_sid,self.state_descriptor,self.broker_store_descriptor,
+                              tuple(sorted(self.final_descriptors.items())),
+                              None if self.receipt_descriptors is None
+                              else tuple(sorted(self.receipt_descriptors.items())))
 
     def descriptor_for(self,node):
         if node.relative=='service-state':
             return self.state_descriptor
+        if self._broker_special(node):
+            return (self.broker['state_descriptor'] if node.relative == self.broker['state_relative']
+                    else self.broker_store_descriptor)
+        receipt_key = self._receipt_key(node)
+        if receipt_key is not None:
+            return self.receipt_descriptors[receipt_key]
         if self._private_source_or_root_holder(node):
             return self.descriptors[node.image.directory]
         return self.final_descriptors[node.image.directory]
 
+    def runtime_mutable_spec(self):
+        """The original-owned runtime-writable objects and their closed child policy.
+
+        The OperationStore target is writable but never substitutable: after the
+        static handoff the daemon owns its bytes, while this Bootstrap keeps the
+        object identity, parent, LABEL and the closed store descriptor pinned.
+        In the claim-ledger directory only the broker journal's exact claim and
+        provisioning-binding pair may ever appear; each child must carry the
+        directory's inheritable policy propagated to a regular file, and it may
+        be cleaned only when THIS Bootstrap itself created it through the
+        audited Bootstrap.provision_runtime_child create (original object
+        identity proven at creation, re-proven at observation and at deletion).
+        A present ledger child without that creation proof -- however exact its
+        name, kind or DACL -- is foreign and is preserved while restore refuses;
+        no name- or ACL-self-report cleanup exists.  Wiring the broker install
+        unit's provisioning hook is closed by the original
+        owner's ledger chain (see comsol_mcp/_windows_bootstrap_ledger_provision.py),
+        which also initializes the current pinned schema inside the object it
+        created and gates Bootstrap.start_installed_services on that proof.
+        The journal's own install-time provision() is never used here: it
+        creates the same pair itself (O_CREAT|O_EXCL) and would put a second
+        creator behind these names.  This materialization still never writes
+        broker ledger content, so a ledger child created by anyone else always
+        refuses restore and stays retained.
+        SQLite WAL sidecars appear nowhere on purpose: their presence after
+        both services are proven stopped is an unclean shutdown, and restore
+        preserves rather than deletes them.
+        """
+        if self.broker is None:
+            return {}
+        from ._windows_t037_privileged_broker import BrokerEffectClaimJournal
+        child_sd = _pack_principal_sd(((b.SY, BROKER_LEDGER_MASK, 0),
+                                       (self.broker["identity_sid"], BROKER_LEDGER_MASK, 0)))
+        spec = {BROKER_STORE_RELATIVE: {"kind": "file", "children": {}},
+                self.broker["state_relative"]: {"kind": "directory",
+                    "children": {BrokerEffectClaimJournal.CLAIM_FILE: child_sd,
+                                 BrokerEffectClaimJournal.PROVISION_FILE: child_sd}}}
+        if self.receipts is not None:
+            # The receipt ledger and witness bytes belong to the SID3 daemon
+            # after the static handoff, exactly like the OperationStore target:
+            # object identity, parent, LABEL and the sealed descriptor stay
+            # pinned, no unlisted child is ever admitted under the two sealed
+            # namespaces, and their ancestor chain gets the namespace-protected
+            # (share READ|WRITE, no-DELETE) pin route instead of a DELETE pin.
+            for relative, kind in ((self.receipts["store_dir_relative"], "directory"),
+                                   (self.receipts["store_file_relative"], "file"),
+                                   (self.receipts["witness_dir_relative"], "directory"),
+                                   (self.receipts["witness_file_relative"], "file")):
+                spec[relative] = {"kind": kind, "children": {}}
+        return spec
+
+    def check_runtime_child(self, node_relative, name, image):
+        """Prove one runtime-created ledger child before the owner deletes it.
+
+        Kind, link count, reparse status and final path were already enforced by
+        the caller's bounded image read; here the exact propagated ledger
+        security (owner, group, ACE order and every remaining control bit) is
+        the gate.  Any ACL or trustee-SID drift refuses.
+        """
+        spec = self.runtime_mutable.get(node_relative)
+        expected = None if spec is None else spec["children"].get(name)
+        if expected is None:
+            b.fail('RUNTIME_CHILD_UNKNOWN', 'the child is not an approved runtime-mutable ledger object')
+        if image.directory or not _same_security_policy(image.raw_sd, expected,
+                                                        allow_auto_inherited=True):
+            b.fail('RUNTIME_CHILD_DRIFT',
+                   'the runtime-created broker ledger child drifted in kind or security')
+
+    def _broker_special(self, node):
+        return (self.broker is not None
+                and node.relative in (self.broker['state_relative'], BROKER_STORE_RELATIVE))
+
+    def _receipt_key(self, node):
+        """Which of the four sealed receipt objects a node is (None if not one)."""
+        if self.receipts is None:
+            return None
+        return {self.receipts["store_dir_relative"]: "store_parent",
+                self.receipts["store_file_relative"]: "store_file",
+                self.receipts["witness_dir_relative"]: "witness_parent",
+                self.receipts["witness_file_relative"]: "witness_file"}.get(node.relative)
+
+    def _receipt_special(self, node):
+        return self._receipt_key(node) is not None
+
     def _private_source_or_root_holder(self,node):
         root = self.recipe['project_root']
         return (node.relative == 'profiles' or node.relative in CONFIG_PATHS
+            or (self.broker is not None and node.relative == BROKER_CONFIG_PATH)
             or root['kind'] == 'NEW_DIRECTORY' and node.relative == root['relative'])
 
     def finish_descriptor(self,node):
@@ -863,7 +1309,18 @@ class _Configuration:
         if image != record.before:
             b.fail('CONFIG_SET_DRIFT', 'LABEL-only operation changed identity/content/OWNER/GROUP/DACL')
         private_source = self._private_source_or_root_holder(node)
-        b.check_security(image.raw_sd, directory=directory,service_sid=None if private_source else self.service_sid)
+        if self.broker is not None and node.relative == BROKER_STORE_RELATIVE:
+            _check_broker_store_sd(image.raw_sd, self.service_sid)
+        elif self._receipt_key(node) in ("store_file", "witness_file"):
+            # Born under the sealed store-lane descriptor; the generic fixed
+            # template check does not apply to this closed three-ACE model.
+            from . import _windows_bootstrap_receipt_provision as rp
+            rp.check_sealed_sd(image.raw_sd, kind=self._receipt_key(node),
+                               daemon_service_sid=self.service_sid,
+                               actor_user_sid=self.receipt_actor_sid)
+        else:
+            b.check_security(image.raw_sd, directory=directory,
+                             service_sid=None if private_source else self.service_sid)
         label = self.native.read_label(node.handle)
         native.explicit_label(label, expected=self.recipe['labels']['directory' if directory else 'file'])
         if expected is not None and (image.size, image.sha256) != expected:
@@ -995,7 +1452,9 @@ class _Configuration:
         """
         rows = []
         for node in self.original.nodes.values():
-            if node.image is None or node.image.directory != directory or node.relative == 'service-state':
+            if (node.image is None or node.image.directory != directory
+                    or node.relative == 'service-state' or self._broker_special(node)
+                    or self._receipt_special(node)):
                 continue
             if self._private_source_or_root_holder(node) != private:
                 continue
@@ -1044,10 +1503,60 @@ class _Configuration:
             service_sid=self.service_sid)
         observed_private_directory = self._observed_descriptor(
             self._descriptor_class(True, private=True), self.descriptors[True], service_sid=None)
+        broker_bindings = {}
+        if self.broker is not None:
+            from ._windows_t037_privileged_broker import (CONFIG_SCHEMA as BROKER_CONFIG_SCHEMA,
+                                                          config_core_sha256)
+            from ._windows_t037_native import canonical_security_descriptor_sha256
+            state_node = self.original.nodes.get(self.broker['state_relative'])
+            store_node = self.original.nodes.get(BROKER_STORE_RELATIVE)
+            if (state_node is None or state_node.image is None or not state_node.image.directory
+                    or store_node is None or store_node.image is None or store_node.image.directory):
+                b.fail('CONFIG_BROKER', 'broker ledger directory and store must be original owned nodes')
+            _check_broker_state_sd(state_node.image.raw_sd, self.broker['identity_sid'])
+            _check_broker_store_sd(store_node.image.raw_sd, sid)
+            if store_node.image.size:
+                b.fail('CONFIG_BROKER_STORE',
+                       'the provisioned OperationStore target must stay empty for the daemon')
+            if self.backend.names(state_node.path):
+                b.fail('CONFIG_BROKER_STATE', 'the broker ledger directory must be empty at compile')
+            self._broker_core_document = {
+                'schema': BROKER_CONFIG_SCHEMA, 'profile_path': self.broker['profile_path'],
+                'store_path': self.broker['store_path'],
+                'store_security_descriptor_sha256': canonical_security_descriptor_sha256(store_node.image.raw_sd),
+                'state_directory': self.broker['state_path'],
+                'state_directory_security_descriptor_sha256': canonical_security_descriptor_sha256(
+                    state_node.image.raw_sd)}
+            if any(ntpath.normcase(self._broker_core_document[field])
+                   == ntpath.normcase(self.broker['config_path'])
+                   for field in ('store_path', 'state_directory')):
+                b.fail('CONFIG_BROKER', 'broker store and ledger paths must differ from the config file')
+            self._broker_digests = {
+                'binary': canonical_security_descriptor_sha256(observed_files),
+                'config': canonical_security_descriptor_sha256(self.descriptors[False]),
+                'service': canonical_security_descriptor_sha256(
+                    self.backend.sd(False, service=True, service_sid=sid))}
+            if self.receipts is not None:
+                # The receipt-channel publication joins the broker CORE BEFORE
+                # the core digest is computed and BEFORE the profile freezes:
+                # identity.config_sha256 pins the core, the core covers the
+                # nested closed publication (only profile_document_sha256 is
+                # excluded from the core projection), and the publication itself
+                # carries no profile or broker-service digest, so no hash cycle
+                # exists. Without the broker unit's nested-field support the plan
+                # never parses; half-pinned publication never exists.
+                self._broker_core_document["receipt_channel"] = self._compile_receipt_namespace(sid)
+            self._broker_core = config_core_sha256({**self._broker_core_document,
+                                                    'profile_document_sha256': '0' * 64})
+            broker_bindings = {'broker_config_core_sha256': self._broker_core,
+                               'broker_binary_descriptor_sha256': self._broker_digests['binary'],
+                               'broker_config_descriptor_sha256': self._broker_digests['config'],
+                               'broker_service_descriptor_sha256': self._broker_digests['service']}
         documents = _replace(self.recipe['templates'], dict(service_sid=sid, project_root=root,
             storage_id='windows-volume:'+root['volume_id'], directory_descriptor_hex=observed_directories.hex(),
             file_descriptor_hex=observed_files.hex(),
-            private_directory_descriptor_hex=observed_private_directory.hex(), root_holder_descriptor_hex=image.raw_sd.hex()))
+            private_directory_descriptor_hex=observed_private_directory.hex(), root_holder_descriptor_hex=image.raw_sd.hex(),
+            **broker_bindings))
         prepared_launch_expected = self.intent.prepared_launch is not None
         trusted_document = documents[CONFIG_PATHS[0]]
         if prepared_launch_expected:
@@ -1119,13 +1628,137 @@ class _Configuration:
             frozen = ((CONFIG_PATHS[0], trusted_raw), *(
                 (path, b.canonical(documents[path])) for path in CONFIG_PATHS[1:]))
         else:
-            _validate_documents(documents, recipe=self.recipe, prefix=self.intent.prefix, name=self.intent.service_name,
-                files=self.intent.files, argv=self.intent.argv, root=root, final=True,
+            trusted_raw = b.canonical(documents[CONFIG_PATHS[0]])
+            profile = _validate_documents(documents, recipe=self.recipe, prefix=self.intent.prefix,
+                name=self.intent.service_name, files=self.intent.files, argv=self.intent.argv, root=root,
+                final=True, trusted_payload=trusted_raw,
                 prepared_launch_expected=prepared_launch_expected, prepared_launch=self.intent.prepared_launch)
-            frozen = tuple((p, b.canonical(documents[p])) for p in CONFIG_PATHS)
+            frozen = ((CONFIG_PATHS[0], trusted_raw), *(
+                (path, b.canonical(documents[path])) for path in CONFIG_PATHS[1:]))
+        if self.broker is not None:
+            # Bind the journal's profile_sha256 to the SAME frozen profile this
+            # compile pass produced, which is what service_main_for passes.
+            self.broker_profile_sha256 = profile.host_resource_profile.sha256
+            frozen = (*frozen, (BROKER_CONFIG_PATH, self._finalize_broker_config(profile, trusted_raw)))
         if any(not 0 < len(raw) <= b.MAX_PLAN for _, raw in frozen):
             b.fail("CONFIG_BYTES", "final configuration bytes exceed bound")
         return ResolvedConfiguration(b.digest(self.recipe_raw), sid, image.identity, frozen)
+
+
+    def _finalize_broker_config(self, profile, trusted_raw):
+        """Bind the frozen profile digest into the broker config, cycle-free.
+
+        The profile pins only the config CORE projection; this method first
+        re-proves every profile identity digest against the original observed
+        objects, then writes the one remaining field (the profile document's
+        own digest) and proves the core digest is unchanged by that binding.
+        """
+        from ._windows_t037_privileged_broker import BROKER_MODULE_ARGUMENT, config_core_sha256
+        identity = profile.host_resource_profile.windows_isolation.broker
+        python_rows = [f for f in self.intent.files if f.role == 'python']
+        if len(python_rows) != 1:
+            b.fail('CONFIG_BROKER_IDENTITY', 'the broker binary requires exactly one installed Python entrypoint')
+        binary_path = self.intent.destination(python_rows[0].path)
+        # The broker identity command pin binds the ACTUAL barrier-enabled
+        # launch command: the companion binPath read back from SCM must hash to
+        # this digest, so the declared flag lives in the pinned command SHA of
+        # both services, not only in a config string.
+        command_line = b.subprocess.list2cmdline(
+            [binary_path, '-B', '-I', '-m', BROKER_MODULE_ARGUMENT, self.broker['config_path'],
+             b.ADMISSION_BARRIER_FLAG])
+        for actual, expected, label in (
+                (identity.service_sid, self.broker['identity_sid'], 'broker SID'),
+                (identity.binary_path, binary_path, 'binary path'),
+                (identity.binary_sha256, python_rows[0].sha256, 'binary digest'),
+                (identity.config_path, self.broker['config_path'], 'config path'),
+                (identity.command_line_sha256, b.digest(command_line.encode('utf-8')), 'command line'),
+                (identity.config_sha256, self._broker_core, 'config core'),
+                (identity.binary_security_descriptor_sha256, self._broker_digests['binary'], 'binary DACL'),
+                (identity.config_security_descriptor_sha256, self._broker_digests['config'], 'config DACL'),
+                (identity.service_security_descriptor_sha256, self._broker_digests['service'], 'service DACL')):
+            if actual != expected:
+                b.fail('CONFIG_BROKER_IDENTITY',
+                       f'broker profile identity {label} differs from the original materialized reality')
+        document = {**self._broker_core_document, 'profile_document_sha256': b.digest(trusted_raw)}
+        if config_core_sha256(document) != self._broker_core:
+            b.fail('CONFIG_BROKER_CYCLE', 'binding the profile digest changed the broker config core')
+        raw = b.canonical(document)
+        _broker_document(raw)  # identical closed rules to the normal on-file loader
+        return raw
+
+    def _compile_receipt_namespace(self, sid):
+        """Prove the owner-created receipt namespace and build the CORE publication.
+
+        The four receipt objects were created by this original during apply as
+        ordinary owned static nodes: registered before their exclusive birth,
+        LABEL/READBACK proven through the retained HANDLE, and sealed to the
+        store lane's closed three-ACE model by the shared finish_descriptor pass.
+        Every pin consumed here comes from those actual readbacks: the NTFS
+        identity pairs, the raw security-descriptor digests, the decoded owners
+        and emptiness. The completion is re-validated through the store lane's
+        own ReceiptStorePlan contract BEFORE the publication embeds it, the
+        ephemeral install-session key is minted once on this configuration, and
+        the closed publication document is built from this process's own
+        measured pid/birth/image/TokenUser. No caller dict is injected into any
+        proof table and no pre-existing object is ever adopted.
+        """
+        from . import _windows_bootstrap_receipt_provision as rp
+        from . import _windows_bootstrap_receipt_authority as ra
+        from . import _windows_bootstrap_receipt_store as st
+        receipts = self.receipts
+        nodes = {}
+        for relative, directory in ((receipts["store_dir_relative"], True),
+                                    (receipts["store_file_relative"], False),
+                                    (receipts["witness_dir_relative"], True),
+                                    (receipts["witness_file_relative"], False)):
+            node = self.original.nodes.get(relative)
+            if node is None or node.image is None or node.image.directory != directory:
+                b.fail('CONFIG_RECEIPT_NAMESPACE',
+                       'the receipt store/witness namespace requires original owned nodes of the '
+                       'approved kind')
+            nodes[relative] = node
+        if self.backend.names(nodes[receipts["store_dir_relative"]].path) != {receipts["store_file_name"]}:
+            b.fail('CONFIG_RECEIPT_NAMESPACE',
+                   'the sealed receipt store parent must hold exactly its one ledger object')
+        if self.backend.names(nodes[receipts["witness_dir_relative"]].path) != {receipts["witness_file_name"]}:
+            b.fail('CONFIG_RECEIPT_NAMESPACE',
+                   'the sealed witness namespace must hold exactly its one witness object')
+        for relative, kind in ((receipts["store_dir_relative"], "store_parent"),
+                               (receipts["store_file_relative"], "store_file"),
+                               (receipts["witness_dir_relative"], "witness_parent"),
+                               (receipts["witness_file_relative"], "witness_file")):
+            rp.check_sealed_sd(nodes[relative].image.raw_sd, kind=kind,
+                               daemon_service_sid=sid, actor_user_sid=self.receipt_actor_sid)
+        for relative in (receipts["store_file_relative"], receipts["witness_file_relative"]):
+            image = nodes[relative].image
+            if image.size or image.sha256 != b.digest(b''):
+                b.fail('CONFIG_RECEIPT_NAMESPACE',
+                       'the provisioned receipt ledger and witness objects must be empty at compile')
+        completion = rp.build_store_completion(
+            daemon_service_sid=sid, actor_user_sid=self.receipt_actor_sid,
+            receipts=receipts, nodes=nodes)
+        try:
+            st.ReceiptStorePlan.from_provisioning(
+                completion, primary_plan_sha256=self.original.intent.sha256, intent_sha256=None)
+        except st.ReceiptStoreError as exc:
+            raise b.BootstrapError(
+                'CONFIG_RECEIPT_STORE_PLAN',
+                'the receipt-store completion fails the store lane plan contract') from exc
+        ra.provision_bootstrap_receipt_authority(self)
+        if self.receipt_identity_api is None:
+            b.fail('CONFIG_RECEIPT_IDENTITY_REQUIRED',
+                   'the receipt plan requires the owner OS-measurement identity API attached via '
+                   '_windows_bootstrap_receipt_provision.attach_receipt_identity_api after prepare '
+                   'and before apply; the publication pins a measured pid/birth/image, never an assumed one')
+        publication = ra.build_bootstrap_receipt_channel_publication(
+            configuration=self, identity_api=self.receipt_identity_api,
+            store_completion=completion, pipe_name=receipts["pipe_name"],
+            plan_sha256=self.original.intent.sha256, primary_service_sid=sid)
+        self._receipt_api_seal = self.receipt_identity_api
+        self._receipt_completion = completion
+        self._receipt_publication = publication
+        self._receipt_core = ra.receipt_channel_core_sha256(publication)
+        return publication
 
 
 def prepare_configuration(original):
@@ -1289,6 +1922,9 @@ def apply_configuration(original):
         if context.get('token_user_sid') != config.initial_context.get('token_user_sid'):
             b.fail('CONFIG_ACTOR_DRIFT','original actual installer user changed')
         config._check_client(context)
+        if config.broker is not None and context.get('token_user_sid') != b.SY:
+            b.fail('CONFIG_BROKER_ACTOR', 'broker companion provisioning requires the actual SYSTEM '
+                   'installer actor; a capable administrator token is not equivalent')
         original._check_sources_anchors()
         config.compare_external()
         if native.host_domains() != config.recipe['host']:
@@ -1315,6 +1951,30 @@ def apply_configuration(original):
         _copy_prepared_vendor(original, config)
         _service(original)
         config.bind_service_security()
+        if config.broker is not None:
+            # The daemon's OperationStore target is provisioned here as an empty file under its own
+            # closed descriptor.  native.create_bytes() requires nonempty bytes, so this keeps the
+            # same original create/label/readback path the other owned nodes use.  Nothing in this
+            # unit ever writes broker ledger or store content.
+            node = b._Node(original.intent.destination(BROKER_STORE_RELATIVE), BROKER_STORE_RELATIVE, None)
+            original.nodes[BROKER_STORE_RELATIVE] = node  # registered before the potentially effective create
+            node.handle = original.backend._open(node.path, False, write=True, create=True,
+                                                 raw_sd=config.broker_store_descriptor)
+            config.finish_node(node, False, (0, b.digest(b'')))
+        if config.receipts is not None:
+            # The receipt ledger and its witness are ordinary ORIGINAL-owned
+            # static nodes: each is registered before its exclusive birth and
+            # born under the store lane's sealed descriptor, so finish_node and
+            # compile read back the exact object and the standard restore path
+            # later deletes only what this owner created. No dict is injected
+            # into the runtime-child proof tables and nothing is adopted.
+            for relative, key in ((config.receipts["store_file_relative"], "store_file"),
+                                  (config.receipts["witness_file_relative"], "witness_file")):
+                node = b._Node(original.intent.destination(relative), relative, None)
+                original.nodes[relative] = node  # registered before the potentially effective create
+                node.handle = original.backend._open(node.path, False, write=True, create=True,
+                                                     raw_sd=config.receipt_descriptors[key])
+                config.finish_node(node, False, (0, b.digest(b'')))
         for node in original.nodes.values():
             config.finish_descriptor(node)
         if original.intent.prepared_launch is not None:
@@ -1332,7 +1992,10 @@ def apply_configuration(original):
         _install_prepared_worker(original, config)
         original._compare()
         original.state = 'INSTALLED_STOPPED_START_BLOCKED'
-        return {**original.preview(), 'trusted_profile_materialization': 'STATIC_FOUR_FILES_ONLY',
+        return {**original.preview(),
+                'trusted_profile_materialization': ('STATIC_FIVE_FILES_WITH_PINNED_BROKER'
+                                                    if config.broker is not None
+                                                    else 'STATIC_FOUR_FILES_ONLY'),
                 'static_actor': config.actor[0], 'runtime_qualification': 'NOT_QUALIFIED', 'native_start': 'NOT_RUN'}
     except BaseException as exc:
         if config.pending_ack is not None and original._configuration_ack is config.pending_ack:
@@ -1424,6 +2087,21 @@ def load_configurations(original):
             config.loaded.append(result)  # retain originals even if a later loader refuses
             if getattr(result, attr) != b.digest(raw):
                 b.fail('CONFIG_LOADER_SOURCE', 'normal loader source digest differs from frozen original bytes')
+        if config.broker is not None:
+            # The companion's own closed config loader consumes the same original frozen bytes at the
+            # same original destination path, after the four static loaders.  Its returned raw digest
+            # must be the frozen digest; a re-encoded file never becomes the observation.
+            from ._windows_t037_privileged_broker import load_broker_config
+            raw = dict(config.resolved.files)[BROKER_CONFIG_PATH]
+            call = [load_broker_config, original.intent.destination(BROKER_CONFIG_PATH), raw,
+                    'INVOKING', None]
+            config.loader_calls.append(call)
+            loaded = load_broker_config(call[1])
+            call[3], call[4] = 'RETURNED', loaded
+            config.loaded.append(loaded)  # (document, raw_sha256) pair, not a typed object
+            if loaded[1] != b.digest(raw):
+                b.fail('CONFIG_LOADER_SOURCE',
+                       'normal broker config loader digest differs from frozen original bytes')
         original._compare()
     except BaseException as exc:
         config.loader_error = exc
@@ -1431,3 +2109,104 @@ def load_configurations(original):
         raise b.BootstrapError(getattr(exc,'code','CONFIG_LOADER_UNKNOWN'), str(exc), owner=original) from exc
     original.loaded_configs = tuple(config.loaded)
     return original.loaded_configs  # no start/RuntimeAck/issuer or cross-process capability
+
+
+def cross_validate_companion(original, intent):
+    """Prove one companion service plan against this same original materialized reality.
+
+    This gate runs before the companion installer's first SCM acquisition.  The plan's
+    binary/config/service-SID/command pins must agree with the frozen broker config bytes
+    this Bootstrap wrote, with the broker identity inside the frozen trusted profile, and
+    with the closed broker config document itself.  A plan that only agrees with the
+    primary plan, or an identity authored somewhere else, never reaches CreateServiceW.
+    The pipe name/DACL and the live service DACL are deliberately not asserted here: they
+    belong to the runtime broker unit, which alone observes them.
+    """
+    from ._windows_t037 import parse_profile_v4_document
+    from ._windows_t037_privileged_broker import config_core_sha256
+    if type(original) is not b.Bootstrap or type(original._configuration) is not _Configuration:
+        b.fail("COMPANION_BROKER_UNMATERIALIZED", "companion install requires this original Bootstrap")
+    config = original._configuration
+    config.check_original(original)
+    files = {} if config.resolved is None else dict(config.resolved.files)
+    if (config.resolved is None or config.broker is None or config._broker_core is None
+            or BROKER_CONFIG_PATH not in files):
+        b.fail("COMPANION_BROKER_UNMATERIALIZED",
+               "this original Bootstrap materialized no pinned broker config")
+    broker_raw, trusted_raw = files[BROKER_CONFIG_PATH], files[CONFIG_PATHS[0]]
+    if (intent.config_sha256 != b.digest(broker_raw) or intent.config_size != len(broker_raw)
+            or ntpath.normcase(intent.config_path)
+            != ntpath.normcase(config.broker["config_path"])):
+        b.fail("COMPANION_PLAN_BROKER_CONFIG",
+               "companion plan config digest/size/path differ from the materialized broker config")
+    document = _broker_document(broker_raw)
+    if config_core_sha256(document) != config._broker_core:
+        b.fail("COMPANION_BROKER_CYCLE", "broker config core is not the digest pinned in the profile")
+    profile = parse_profile_v4_document(json.loads(trusted_raw), source_sha256=b.digest(trusted_raw))
+    policy = profile.host_resource_profile.windows_isolation
+    identity = policy.broker
+    if identity is None:
+        b.fail("COMPANION_BROKER_UNMATERIALIZED", "frozen trusted profile carries no broker identity")
+    if policy.service_sid != intent.primary_service_sid:
+        b.fail("COMPANION_PRIMARY_SID_DRIFT",
+               "companion plan primary service SID differs from the materialized trusted profile")
+    rows = ((identity.service_name, intent.service_name, "companion service name"),
+            (identity.service_sid, intent.service_sid, "companion service SID"),
+            (identity.service_sid_type, "UNRESTRICTED", "companion service SID type"),
+            (identity.service_start_name, b.COMPANION_ACCOUNT, "companion logon account"),
+            (identity.binary_path, intent.binary_path, "companion binary path"),
+            (identity.binary_sha256, intent.binary_sha256, "companion binary digest"),
+            (identity.binary_security_descriptor_sha256, intent.binary_security_sha256,
+             "companion binary DACL"),
+            (identity.config_path, config.broker["config_path"], "broker config path"),
+            (identity.config_security_descriptor_sha256, intent.config_security_sha256,
+             "broker config DACL"),
+            (identity.config_sha256, config._broker_core, "broker config core"),
+            (identity.service_security_descriptor_sha256, intent.service_security_sha256,
+             "companion service DACL"),
+            (identity.command_line_sha256, b.digest(intent.command_line.encode("utf-8")),
+             "companion service command line"))
+    for actual, expected, label in rows:
+        if actual != expected:
+            b.fail("COMPANION_PROFILE_PIN",
+                   f"companion plan {label} differs from the materialized trusted profile identity")
+    # The companion is one side of the pre-birth admission barrier: the
+    # materialized declaration and BOTH services' pinned launch commands must
+    # name the same flag and the same owned consumer source, so a companion
+    # plan cannot install a service whose start would select a different (or
+    # no) barrier path than the declaration the lifecycle will bind.
+    admission = config.broker.get("admission")
+    if (type(admission) is not dict or admission.get("barrier_flag") != b.ADMISSION_BARRIER_FLAG
+            or admission.get("barrier_source_relpath") != b.BARRIER_SOURCE_RELATIVE
+            or b.ADMISSION_BARRIER_FLAG not in intent.argv
+            or b.ADMISSION_BARRIER_FLAG not in original.intent.argv):
+        b.fail("COMPANION_PLAN_BARRIER_DECLARATION",
+               "the materialized admission declaration and both services' pinned launch commands "
+               "must carry the same barrier flag naming the same owned consumer source")
+    for field, expected in (("profile_path", config.broker["profile_path"]),
+                            ("store_path", config.broker["store_path"]),
+                            ("state_directory", config.broker["state_path"]),
+                            ("profile_document_sha256", b.digest(trusted_raw))):
+        if document[field] != expected:
+            b.fail("COMPANION_BROKER_DOCUMENT",
+                   f"broker config {field} differs from the materialized original objects")
+    channel = document.get("receipt_channel")
+    if (channel is None) != (config._receipt_publication is None):
+        b.fail("COMPANION_RECEIPT_BIND",
+               "the frozen broker config and this original's compiled receipt-channel state disagree")
+    if channel is not None and channel != config._receipt_publication:
+        b.fail("COMPANION_RECEIPT_BIND",
+               "the frozen broker config receipt-channel document differs from the one this "
+               "original owner measured and minted at compile")
+    # receipt_channel_core_sha256 is None exactly when this plan published no
+    # receipt channel; the lifecycle uses it to decide, explicitly, whether to
+    # call ra.bind_companion_receipt_authority on the constructed installer.
+    return {"broker_config_sha256": b.digest(broker_raw),
+            "broker_config_core_sha256": config._broker_core,
+            "trusted_profile_sha256": b.digest(trusted_raw),
+            "companion_service_sid": identity.service_sid,
+            "primary_service_sid": policy.service_sid,
+            "companion_sid_type": b.COMPANION_SID_TYPE,
+            "primary_sid_type": b.COMPANION_PRIMARY_SID_TYPE,
+            "receipt_channel_core_sha256": config._receipt_core,
+            "pipe_and_live_service_acl": "NOT_OBSERVED_BY_THIS_UNIT"}

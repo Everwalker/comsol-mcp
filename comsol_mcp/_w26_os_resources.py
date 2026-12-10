@@ -34,6 +34,7 @@ from ._windows_sid import is_canonical_sid
 
 PROFILE_SCHEMA = "comsol-mcp.host-resource-profile/v1"
 WINDOWS_ISOLATION_SCHEMA = "comsol-mcp.windows-isolation-policy/1"
+WINDOWS_HOST_BROKER_SCHEMA = "comsol-mcp.windows-host-broker-identity/1"
 SNAPSHOT_SCHEMA = "comsol-mcp.host-resource-snapshot/v1"
 PLAN_SCHEMA = "comsol-mcp.host-change-plan/v1"
 RESERVATION_SCHEMA = "comsol-mcp.disk-reservation/v1"
@@ -258,6 +259,30 @@ class WindowsWfpGrant:
 
 
 @dataclass(frozen=True)
+class WindowsHostBrokerIdentity:
+    """Static companion-service intent; native identity still needs readback."""
+
+    service_name: str
+    service_start_name: str
+    service_sid: str
+    service_sid_type: str
+    binary_path: str
+    binary_sha256: str
+    binary_security_descriptor_sha256: str
+    command_line_sha256: str
+    config_path: str
+    config_sha256: str
+    config_security_descriptor_sha256: str
+    service_security_descriptor_sha256: str
+    pipe_name: str
+    pipe_security_descriptor_sha256: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"schema": WINDOWS_HOST_BROKER_SCHEMA,
+                **{name: getattr(self, name) for name in self.__dataclass_fields__}}
+
+
+@dataclass(frozen=True)
 class WindowsIsolationPolicy:
     """Windows-only fields that extend the shared HostResourceProfile.
 
@@ -280,9 +305,10 @@ class WindowsIsolationPolicy:
     wfp_grants: tuple[WindowsWfpGrant, ...]
     host_fingerprint_sha256: str
     default_network_action: str = "BLOCK"
+    broker: WindowsHostBrokerIdentity | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "schema": WINDOWS_ISOLATION_SCHEMA,
             "service_name": self.service_name,
             "service_start_name": self.service_start_name,
@@ -300,6 +326,9 @@ class WindowsIsolationPolicy:
             "host_fingerprint_sha256": self.host_fingerprint_sha256,
             "default_network_action": self.default_network_action,
         }
+        if self.broker is not None:
+            result["broker"] = self.broker.as_dict()
+        return result
 
 
 @dataclass(frozen=True)
@@ -452,6 +481,59 @@ def validate_profile(profile: HostResourceProfile) -> None:
         _validate_windows_isolation(profile, profile.windows_isolation)
 
 
+def _validate_windows_host_broker(profile: HostResourceProfile, policy: WindowsIsolationPolicy,
+                                  broker: WindowsHostBrokerIdentity) -> None:
+    if type(broker) is not WindowsHostBrokerIdentity:
+        raise ValueError("Windows broker identity must use the closed typed contract")
+    if (not isinstance(broker.service_name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", broker.service_name)
+            or broker.service_name.casefold() == policy.service_name.casefold()):
+        raise ValueError("Windows broker requires a distinct bounded SCM service name")
+    parts = broker.service_sid.split("-") if isinstance(broker.service_sid, str) else []
+    if (not is_canonical_sid(broker.service_sid) or len(parts) != 9
+            or [part.casefold() for part in parts[:4]] != ["s", "1", "5", "80"]
+            or broker.service_sid.casefold() in {
+                policy.service_sid.casefold(), policy.service_logon_sid.casefold(),
+                policy.appcontainer_sid.casefold(), profile.interactive_account_id.casefold()}):
+        raise ValueError("Windows broker requires a distinct canonical per-service SID")
+    service_digest = hashlib.sha1(broker.service_name.upper().encode("utf-16le"),
+                                   usedforsecurity=False).digest()
+    expected_sid = "S-1-5-80-" + "-".join(
+        str(int.from_bytes(service_digest[index:index + 4], "little"))
+        for index in range(0, len(service_digest), 4))
+    if broker.service_sid != expected_sid:
+        raise ValueError("Windows broker SID does not correspond to its SCM service name")
+    if broker.service_sid_type != "UNRESTRICTED" or broker.service_start_name != "LocalSystem":
+        raise ValueError("Windows broker requires an explicit unrestricted LocalSystem service")
+    for path in (broker.binary_path, broker.config_path):
+        if (not isinstance(path, str) or len(path) > 240
+                or not re.match(r"^[A-Za-z]:\\", path)
+                or ntpath.normpath(path) != path):
+            raise ValueError("Windows broker paths must be canonical local absolute paths")
+        components = path[3:].split("\\")
+        if (not all(components) or any(
+                item in {".", ".."} or item[-1] in " ."
+                or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in item)
+                or re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", item)
+                for item in components)):
+            raise ValueError("Windows broker path contains an unsafe component")
+    if ntpath.normcase(broker.binary_path) == ntpath.normcase(broker.config_path):
+        raise ValueError("Windows broker binary and configuration must be distinct")
+    prefix = "\\\\.\\pipe\\"
+    if (not isinstance(broker.pipe_name, str)
+            or not broker.pipe_name.casefold().startswith(prefix.casefold())
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+                                broker.pipe_name[len(prefix):])):
+        raise ValueError("Windows broker pipe must be a bounded local pipe name")
+    for value in (broker.binary_sha256, broker.binary_security_descriptor_sha256,
+                  broker.command_line_sha256, broker.config_sha256,
+                  broker.config_security_descriptor_sha256,
+                  broker.service_security_descriptor_sha256,
+                  broker.pipe_security_descriptor_sha256):
+        if not _is_sha256(value):
+            raise ValueError("Windows broker identity pins must be lowercase SHA-256 digests")
+
+
 def _validate_windows_isolation(profile: HostResourceProfile,
                                 policy: WindowsIsolationPolicy) -> None:
     if profile.platform != "windows":
@@ -483,6 +565,8 @@ def _validate_windows_isolation(profile: HostResourceProfile,
     if policy.service_sid.casefold() in {policy.service_logon_sid.casefold(),
                                          profile.interactive_account_id.casefold()}:
         raise ValueError("Windows service SID must be distinct from service logon and interactive SIDs")
+    if policy.broker is not None:
+        _validate_windows_host_broker(profile, policy, policy.broker)
     if not isinstance(policy.capability_sids, tuple) or len(policy.capability_sids) > 64:
         raise ValueError("Windows capability_sids must be a bounded tuple")
     capability_keys: set[str] = set()
@@ -671,8 +755,18 @@ def parse_host_resource_profile(document: Any) -> HostResourceProfile:
             "acl_grants", "wfp_provider_key", "wfp_sublayer_key", "wfp_filter_keys",
             "wfp_grants", "default_network_action", "host_fingerprint_sha256",
         }
-        if set(policy_data) != expected_policy or policy_data.get("schema") != WINDOWS_ISOLATION_SCHEMA:
+        if (set(policy_data) not in (expected_policy, expected_policy | {"broker"})
+                or policy_data.get("schema") != WINDOWS_ISOLATION_SCHEMA):
             raise ValueError("Windows isolation fields/schema do not match the closed contract")
+        broker = None
+        if "broker" in policy_data:
+            broker_data = policy_data["broker"]
+            broker_fields = set(WindowsHostBrokerIdentity.__dataclass_fields__)
+            if (not isinstance(broker_data, Mapping)
+                    or set(broker_data) != broker_fields | {"schema"}
+                    or broker_data.get("schema") != WINDOWS_HOST_BROKER_SCHEMA):
+                raise ValueError("Windows host broker fields/schema do not match the closed contract")
+            broker = WindowsHostBrokerIdentity(**{name: broker_data[name] for name in broker_fields})
         acl_rows = policy_data["acl_grants"]
         wfp_rows = policy_data["wfp_grants"]
         if (not isinstance(acl_rows, list) or not isinstance(wfp_rows, list)
@@ -729,6 +823,7 @@ def parse_host_resource_profile(document: Any) -> HostResourceProfile:
             wfp_grants=tuple(wfp_grants),
             default_network_action=policy_data["default_network_action"],
             host_fingerprint_sha256=policy_data["host_fingerprint_sha256"],
+            broker=broker,
         )
     return HostResourceProfile(
         profile_id=document["profile_id"], project_id=document["project_id"],
@@ -2135,6 +2230,12 @@ def _validate_desired_resource(kind: str, desired: Mapping[str, Any],
         if desired.get("schema") == "comsol-mcp.windows-service-sid-config/1":
             from ._windows_service_sid import validate_desired
             validate_desired(desired, profile)
+            return
+        if desired.get("schema") == "comsol-mcp.windows-broker-service-sid-desired/1":
+            # Closed companion-service identity leaf: the broker binding in the
+            # trusted profile is the only source of the exact desired values.
+            from ._windows_scm_broker_sid import validate_desired as validate_broker_desired
+            validate_broker_desired(desired, profile)
             return
         if profile.platform != "windows" or profile.windows_isolation is None:
             raise ValueError("Windows service proposal requires the closed Windows isolation profile")

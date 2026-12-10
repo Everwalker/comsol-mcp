@@ -11,6 +11,28 @@ restore order). It never mixes scopes inside one plan: each step keeps its own
 exact plan envelope, provider authorization reference and original receipt,
 every step is validated before any dispatch, and the daemon dispatches the
 next step only after the previous step confirmed terminal success.
+
+The PAIR schema carries one APPLY-shaped V1/sequence document and one
+RESTORE-shaped V1/sequence document in a fixed order, so a barrier start can
+deliver BOTH phases inside one admitted service lifetime. The halves stay
+separate approvals: the pair never merges plan, provider authorization or
+receipt material, every half is fully validated before anything dispatches,
+and the RESTORE half runs only after the APPLY half reported confirmed
+terminal success. A stopping APPLY never triggers an automatic RESTORE.
+
+How a RESTORE receipt can be known at startup: it cannot be invented for a
+future effect.  It is legitimate only as the record a durable APPLY already
+accepted -- the ordinary cross-lifetime restore, or an install precomputation
+that happens to name exactly the record this run's APPLY will accept.  The
+pair enforces that proof instead of trusting the precomputation: before the
+RESTORE half dispatches, the RESTORE document's receipt is compared
+field-by-field (plan digest, host, platform, every captured row, receipt
+digest) against the AppliedHostChangeReceipt the daemon's APPLY half ACTUALLY
+returned, and a mismatch stops the pair with no RESTORE effect.  A precomputed
+document alone is not proof, and ordered-sequence APPLY halves are not
+pairable at all: the sequence outcome publishes completed plan digests, not
+the applied receipts, so the binding cannot be proven and sequence halves are
+refused for pairs.
 """
 from __future__ import annotations
 
@@ -20,6 +42,7 @@ import json
 import math
 import os
 import re
+import threading
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -28,6 +51,7 @@ from ._windows_t037_broker import WindowsScmError
 
 SCHEMA = 'COMSOL_MCP_WINDOWS_SCM_BOOTSTRAP_V1'
 SEQUENCE_SCHEMA = 'COMSOL_MCP_WINDOWS_SCM_BOOTSTRAP_SEQUENCE_V1'
+PAIR_SCHEMA = 'COMSOL_MCP_WINDOWS_SCM_BOOTSTRAP_PAIR_V1'
 SEQUENCE_OUTCOME_SCHEMA = 'COMSOL_MCP_WINDOWS_SCM_BOOTSTRAP_SEQUENCE_OUTCOME_V1'
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_DEPTH = 32
@@ -184,10 +208,30 @@ def _validated_receipt(r, plan, profile):
         # is the exact state the baseline restore is bound to. The sequence
         # receipt shape (null prior hash) does not apply to it.
         loopback.verify_receipt(plan, profile.host_resource_profile, receipt)
-    elif len(receipt.actions) == 1 and isinstance(receipt.actions[0], dict) and 'resource_kind' not in receipt.actions[0]:
-        _verify_receipt(plan, profile.host_resource_profile, receipt)
     else:
-        _verify_sequence_receipt(plan, profile.host_resource_profile, receipt)
+        from . import _windows_service_sid as service_sid
+        from . import _windows_scm_broker_sid as broker_sid
+        if service_sid.is_leaf(plan.as_dict()['change_manifest']):
+            # The service SID receipt is also not a CREATE row: its single row
+            # keeps the digest of the captured original service subject in
+            # prior_resource_sha256 and the exact plan backup path. Only the
+            # leaf's own closed-schema verifier may accept it here, and that
+            # verifier binds the receipt to this plan/host/profile digest.
+            # The actual original backup, live subject and durable successful
+            # APPLY record are re-verified inside the real restore lane.
+            service_sid.verify_receipt(plan, profile.host_resource_profile, receipt)
+        elif broker_sid.is_leaf(plan.as_dict()['change_manifest']):
+            # Same dedicated closed-row contract for the companion broker SID
+            # leaf: prior_resource_sha256 is the captured original broker
+            # subject digest, never null, and the row binds the exact plan
+            # backup path. Parse-time shape proof is not authorization; the
+            # restore lane re-verifies backup, primary/broker subjects and the
+            # durable APPLY job before any effect.
+            broker_sid.verify_receipt(plan, profile.host_resource_profile, receipt)
+        elif len(receipt.actions) == 1 and isinstance(receipt.actions[0], dict) and 'resource_kind' not in receipt.actions[0]:
+            _verify_receipt(plan, profile.host_resource_profile, receipt)
+        else:
+            _verify_sequence_receipt(plan, profile.host_resource_profile, receipt)
     return resources.AppliedHostChangeReceipt(
         receipt.plan_sha256, receipt.host_id, receipt.platform,
         tuple(MappingProxyType(dict(item)) for item in receipt.actions), receipt.receipt_sha256)
@@ -330,6 +374,56 @@ def parse_sequence(raw: bytes, profile) -> BootstrapSequenceRequest:
     return _parse_sequence_value(value, hashlib.sha256(raw).hexdigest(), profile)
 
 
+@dataclass(frozen=True)
+class BootstrapPairRequest:
+    apply_request: Any
+    restore_request: Any
+    source_sha256: str
+    phase: str = 'APPLY_THEN_RESTORE'
+
+
+def _parse_pair_value(value, source_sha256, profile):
+    """Parse one closed APPLY+RESTORE pair of fully validated documents.
+
+    Each half is parsed by exactly the verifier a standalone document of that
+    shape would face, including its own digest over its canonical bytes. The
+    pair envelope itself only fixes the ORDER and refuses mixed or missing
+    halves; it mints no approval, translates no receipt, and grants no scope
+    the halves would not each have alone.
+
+    Both halves must be single V1 requests.  A sequence APPLY publishes only
+    completed plan digests in its outcome, not the applied receipts, so the
+    RESTORE binding below could not be proven for it; sequence halves are
+    refused at parse time rather than dispatched unproven.
+    """
+    fields = {'schema', 'apply_document', 'restore_document'}
+    if not isinstance(value, dict) or set(value) != fields or value['schema'] != PAIR_SCHEMA:
+        _fail('SCM_BOOTSTRAP_SCHEMA_INVALID',
+              'bootstrap pair fields must match the exact closed schema')
+    apply_raw = _canonical(value['apply_document']).encode('utf-8')
+    restore_raw = _canonical(value['restore_document']).encode('utf-8')
+    apply_value = _decode(apply_raw)
+    restore_value = _decode(restore_raw)
+    for half, half_value in (("apply", apply_value), ("restore", restore_value)):
+        if isinstance(half_value, dict) and half_value.get('schema') == SEQUENCE_SCHEMA:
+            _fail('SCM_BOOTSTRAP_PAIR_HALF_INVALID',
+                  'a sequence ' + half + ' half cannot be pair-bound: the ordered runner '
+                  'publishes completed plan digests, not the applied receipts the RESTORE '
+                  'half must be compared against, so pairing would run unproven')
+    apply_request = _parse_v1_value(apply_value, hashlib.sha256(apply_raw).hexdigest(), profile)
+    restore_request = _parse_v1_value(restore_value,
+                                      hashlib.sha256(restore_raw).hexdigest(), profile)
+    if apply_request.phase != 'APPLY':
+        _fail('SCM_BOOTSTRAP_PHASE_INVALID', 'the pair apply half must be phase APPLY')
+    if restore_request.phase != 'RESTORE':
+        _fail('SCM_BOOTSTRAP_PHASE_INVALID', 'the pair restore half must be phase RESTORE')
+    if restore_request.plan.sha256 != apply_request.plan.sha256:
+        _fail('SCM_BOOTSTRAP_PAIR_HALF_INVALID',
+              'the RESTORE half must name the exact same source plan envelope as the '
+              'APPLY half: a restore of some other plan is not the reverse of this run')
+    return BootstrapPairRequest(apply_request, restore_request, source_sha256)
+
+
 def validate_bootstrap_document(path, profile):
     """Read and validate one private V1 or sequence document for this profile."""
     raw = read_private_bootstrap(path)
@@ -338,6 +432,8 @@ def validate_bootstrap_document(path, profile):
     source_sha256 = hashlib.sha256(raw).hexdigest()
     if isinstance(value, dict) and value.get('schema') == SEQUENCE_SCHEMA:
         return _parse_sequence_value(value, source_sha256, profile)
+    if isinstance(value, dict) and value.get('schema') == PAIR_SCHEMA:
+        return _parse_pair_value(value, source_sha256, profile)
     return _parse_v1_value(value, source_sha256, profile)
 
 
@@ -351,7 +447,196 @@ def submit_bootstrap(daemon, runtime, path):
     dispatch on refusal, failure or an unconfirmed step.
     """
     request = validate_bootstrap_document(path, daemon._windows_t037_profile)
+    return submit_parsed_bootstrap(daemon, runtime, request)
+
+
+def submit_parsed_bootstrap(daemon, runtime, request):
+    """Dispatch one fully parsed request through this daemon's SCM route once.
+
+    The caller owns digest binding: a post-admission route must re-read the
+    pinned file and compare source_sha256 before calling this. Nothing here
+    reads a file, retries or replays: every half re-enters the exact sealed
+    single-request or ordered-sequence SCM issuer route, so it keeps its own
+    plan scope, provider grant, one-use approval, original receipt and live
+    ServiceMain runtime binding, and an SCM stop fails the next issue closed.
+    """
+    if isinstance(request, BootstrapPairRequest):
+        return _submit_pair_bootstrap(daemon, runtime, request)
     if isinstance(request, BootstrapSequenceRequest):
         return daemon._submit_scm_host_control_sequence(runtime, request)
-    return daemon._submit_scm_host_control(runtime, phase=request.phase, plan=request.plan,
-                                           authorization_ref=request.authorization_ref, receipt=request.receipt)
+    if isinstance(request, BootstrapRequest):
+        return daemon._submit_scm_host_control(
+            runtime, phase=request.phase, plan=request.plan,
+            authorization_ref=request.authorization_ref, receipt=request.receipt)
+    _fail('SCM_BOOTSTRAP_REQUEST_REQUIRED',
+          'only a fully parsed bootstrap request may enter this route')
+
+
+def _pair_confirmed_apply(result) -> bool:
+    from ._w26_os_resources import AppliedHostChangeReceipt
+    if isinstance(result, AppliedHostChangeReceipt):
+        return True
+    return (isinstance(result, dict) and result.get("sequence_state") == "SUCCEEDED"
+            and result.get("phase") == "APPLY")
+
+
+def _pair_confirmed_restore(result) -> bool:
+    return (isinstance(result, dict) and result.get("success") is True
+            and result.get("execution_state") == "SUCCEEDED")
+
+
+def _pair_receipt_matches_apply(receipt, apply_result) -> bool:
+    """True only when the RESTORE receipt IS this run's accepted APPLY record.
+
+    Every field is compared: plan digest, host id, platform, each captured row
+    canonically, and the receipt digest.  The APPLY side of the comparison is
+    the AppliedHostChangeReceipt the durable lane actually returned, not the
+    precomputed document, so a precomputation that does not name exactly what
+    the APPLY accepted cannot unlock a RESTORE effect.
+    """
+    from ._w26_os_resources import AppliedHostChangeReceipt
+    if not isinstance(apply_result, AppliedHostChangeReceipt) or receipt is None:
+        return False
+    try:
+        apply_rows = _canonical([dict(row) for row in apply_result.actions])
+        receipt_rows = _canonical([dict(row) for row in receipt.actions])
+    except BaseException:
+        return False
+    return (apply_result.plan_sha256 == receipt.plan_sha256
+            and apply_result.host_id == receipt.host_id
+            and apply_result.platform == receipt.platform
+            and apply_result.receipt_sha256 == receipt.receipt_sha256
+            and apply_rows == receipt_rows)
+
+
+def _pair_unknown_cause(cause) -> bool:
+    reason = getattr(cause, "code", None) or type(cause).__name__
+    if reason in {"HOST_CHANGE_RECOVERY_REQUIRED", "HOST_BROKER_IPC_UNKNOWN",
+                  "HOST_BROKER_EFFECT_UNKNOWN", "HOST_BROKER_RESPONSE_UNKNOWN"}:
+        return True
+    details = getattr(cause, "details", None)
+    return (isinstance(details, dict)
+            and (details.get("execution_state") == "UNKNOWN"
+                 or details.get("host_change_state") == "RECOVERY_REQUIRED"))
+
+
+def _submit_pair_bootstrap(daemon, runtime, pair):
+    """Run one pinned APPLY half, then its RESTORE half, in one live lifetime.
+
+    The RESTORE half dispatches only after the APPLY half reported confirmed
+    terminal success -- the sequence runner's discipline applied between the
+    two halves. A refusal, failure, unconfirmed or UNKNOWN APPLY stops the
+    pair there: the RESTORE never runs as automatic compensation, nothing
+    accepted is cancelled, and every half keeps its own durable admission and
+    retained executor owner for operator reconciliation. One attempt each,
+    never replayed.
+    """
+    from concurrent.futures import Future
+
+    composite = Future()
+
+    def run():
+        completed = []
+        try:
+            handle = submit_parsed_bootstrap(daemon, runtime, pair.apply_request)
+            apply_result = handle.result() if hasattr(handle, "result") else handle
+        except BaseException as cause:
+            details = {"stopped_at_half": "APPLY", "restore_dispatched": False,
+                       "reason_code": getattr(cause, "code", None) or type(cause).__name__,
+                       "replayed": False, "cancelled": False}
+            if _pair_unknown_cause(cause):
+                details.update(execution_state="UNKNOWN",
+                               host_change_state="RECOVERY_REQUIRED")
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_PAIR_APPLY_STOPPED",
+                "the pair's APPLY half did not report confirmed terminal success, so the "
+                "RESTORE half is not dispatched, automatic compensation is forbidden, and "
+                "any accepted APPLY keeps its durable admission and executor owner",
+                safe_retry=False, stage="execution", details=details))
+            return
+        if not _pair_confirmed_apply(apply_result):
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_PAIR_APPLY_UNCONFIRMED",
+                "the pair's APPLY half ended in an unconfirmed terminal state, so the "
+                "RESTORE half is not dispatched and the APPLY result stands for operator "
+                "reconciliation",
+                safe_retry=False, stage="execution",
+                details={"stopped_at_half": "APPLY", "restore_dispatched": False,
+                         "reason_code": "SCM_BOOTSTRAP_PAIR_APPLY_UNCONFIRMED",
+                         "replayed": False, "execution_state": "UNKNOWN",
+                         "host_change_state": "RECOVERY_REQUIRED"}))
+            return
+        if not _pair_receipt_matches_apply(pair.restore_request.receipt, apply_result):
+            # The precomputed RESTORE receipt must BE this run's accepted APPLY
+            # record, field by field; shape validity alone is not proof.  The
+            # restore lane would re-check the durable APPLY record before any
+            # effect anyway, but the pair refuses here so an unbound RESTORE is
+            # never even queued, and no re-read or retry of the APPLY follows.
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_PAIR_RECEIPT_UNBOUND",
+                "the pair's RESTORE receipt is not the receipt this run's APPLY actually "
+                "accepted, so the precomputed RESTORE is not proof and its half never "
+                "dispatches; the accepted APPLY stands for operator reconciliation",
+                safe_retry=False, stage="execution",
+                details={"stopped_at_half": "binding", "restore_dispatched": False,
+                         "effect_attempted": False, "replayed": False,
+                         "apply_plan_sha256": apply_result.plan_sha256,
+                         "restore_receipt_plan_sha256":
+                             pair.restore_request.receipt.plan_sha256}))
+            return
+        completed.append({"half": "APPLY",
+                          "source_sha256": pair.apply_request.source_sha256})
+        try:
+            handle = submit_parsed_bootstrap(daemon, runtime, pair.restore_request)
+            restore_result = handle.result() if hasattr(handle, "result") else handle
+        except BaseException as cause:
+            details = {"stopped_at_half": "RESTORE", "restore_dispatched": True,
+                       "reason_code": getattr(cause, "code", None) or type(cause).__name__,
+                       "apply_completed": completed, "replayed": False, "cancelled": False}
+            if _pair_unknown_cause(cause):
+                details.update(execution_state="UNKNOWN",
+                               host_change_state="RECOVERY_REQUIRED")
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_PAIR_RESTORE_STOPPED",
+                "the pair's RESTORE half did not complete; the accepted APPLY is not "
+                "automatically compensated and no replay is attempted",
+                safe_retry=False, stage="execution", details=details))
+            return
+        if not _pair_confirmed_restore(restore_result):
+            composite.set_exception(WindowsScmError(
+                "SCM_BOOTSTRAP_PAIR_RESTORE_UNCONFIRMED",
+                "the pair's RESTORE half returned without success=True and "
+                "execution_state=SUCCEEDED, so the pair reports UNKNOWN and neither half "
+                "is re-dispatched; both durable records stand for operator reconciliation",
+                safe_retry=False, stage="execution",
+                details={"stopped_at_half": "RESTORE", "restore_dispatched": True,
+                         "reason_code": "SCM_BOOTSTRAP_PAIR_RESTORE_UNCONFIRMED",
+                         "apply_completed": completed, "replayed": False,
+                         "execution_state": "UNKNOWN",
+                         "host_change_state": "RECOVERY_REQUIRED"}))
+            return
+        composite.set_result({
+            "schema": SEQUENCE_OUTCOME_SCHEMA, "sequence_state": "SUCCEEDED",
+            "phase": "APPLY_THEN_RESTORE", "source_sha256": pair.source_sha256,
+            "completed_steps": completed + [
+                {"half": "RESTORE", "source_sha256": pair.restore_request.source_sha256}]})
+
+    def guarded_run():
+        try:
+            run()
+        except BaseException as internal:
+            try:
+                composite.set_exception(WindowsScmError(
+                    "SCM_BOOTSTRAP_PAIR_INTERNAL",
+                    "bootstrap pair orchestration failed internally; accepted halves "
+                    "remain owned by their original durable records",
+                    safe_retry=False, stage="execution",
+                    details={"cause_code": getattr(internal, "code", None)
+                             or type(internal).__name__, "execution_state": "UNKNOWN",
+                             "host_change_state": "RECOVERY_REQUIRED", "replayed": False}))
+            except Exception:
+                pass  # The composite was already resolved; never overwrite an owner.
+
+    threading.Thread(target=guarded_run, name="windows-scm-bootstrap-pair",
+                     daemon=True).start()
+    return composite

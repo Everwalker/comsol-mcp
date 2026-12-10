@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes as C
 import hashlib
 import json
+import re
 from pathlib import Path
 from ._execution_contract import ExecutionContractError
 from . import _w26_os_resources as resources
@@ -11,6 +12,9 @@ DESIRED_SCHEMA='comsol-mcp.windows-service-sid-config/1'
 BACKUP_SCHEMA='comsol-mcp.windows-service-sid-backup/1'
 SEQUENCE_SCHEMA='comsol-mcp.host-control-mutation-sequence/4'
 RECEIPT_SCHEMA='comsol-mcp.applied-host-change-receipt/4'
+RECEIPT_ROW_FIELDS={'action_id','resource_kind','resource_key','created_resource_sha256',
+                    'prior_resource_sha256','prior_backup_path'}
+_SHA_TEXT=re.compile(r'\A[0-9a-f]{64}\Z')
 
 
 def fail(code,message):
@@ -172,6 +176,43 @@ def _baseline(action,current,subject,actual,*,phase,plan_sha,expected=None):
 def receipt_body(plan,profile,actions):
     return {'schema':RECEIPT_SCHEMA,'plan_sha256':plan.sha256,'host_id':profile.host_id,
             'platform':'windows','actions':[dict(a) for a in actions]}
+
+
+def verify_receipt(plan,profile,receipt):
+    """Verify the closed one-row service SID receipt against its exact source plan.
+
+    The SCM Bootstrap RESTORE parser calls this so a bootstrap document must
+    present the same dedicated receipt APPLY committed: one closed row for this
+    plan's action with the non-null prior/created subject digests and the exact
+    plan backup path, plus the canonical receipt digest bound to this plan,
+    host and profile. Unlike a WFP/sequence CREATE row this leaf legitimately
+    keeps a non-null prior_resource_sha256: it is the digest of the original
+    subject the restore is bound to. This parse-time check proves only receipt
+    shape and plan/profile/host binding; it never reads the backup or the
+    durable APPLY record. restore() re-derives the expected row from the actual
+    pinned original backup and re-verifies the durable successful APPLY job
+    before any effect, so a self-consistent forged receipt is never treated as
+    authorization.
+    """
+    from ._windows_host_change import _normalize_supported_actions
+    payload,actions=_normalize_supported_actions(plan,profile)
+    if len(actions)!=1 or not is_leaf(payload['change_manifest']):
+        fail('HOST_CHANGE_SCM_MIXED_PLAN','one exclusive service SID leaf is required')
+    action=actions[0]
+    if (type(receipt) is not resources.AppliedHostChangeReceipt or receipt.plan_sha256!=plan.sha256
+        or receipt.host_id!=profile.host_id or receipt.platform!='windows' or len(receipt.actions)!=1):
+        fail('HOST_CHANGE_SCM_RECEIPT_MISMATCH','exact original service SID receipt required')
+    item=receipt.actions[0]
+    if (not isinstance(item,dict) or set(item)!=RECEIPT_ROW_FIELDS
+        or item['action_id']!=action['action_id'] or item['resource_kind']!='windows_service'
+        or item['resource_key']!=action['resource_key']
+        or not all(type(item[key]) is str and _SHA_TEXT.match(item[key])
+                   for key in ('created_resource_sha256','prior_resource_sha256'))
+        or type(item['prior_backup_path']) is not str or not item['prior_backup_path']
+        or item['prior_backup_path']!=action['proposed_backup_path']
+        or digest(receipt_body(plan,profile,receipt.actions))!=receipt.receipt_sha256):
+        fail('HOST_CHANGE_SCM_RECEIPT_MISMATCH','receipt closed row/schema/source plan binding differs')
+    return dict(action)
 
 
 def apply(executor,plan,approval):

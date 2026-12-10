@@ -17,9 +17,10 @@ The native semantics this implementation is bound to (winuser.h):
   as an owned resource and never passed to CloseWindowStation: only its exact
   value is pinned, so the very same object is handed back to
   SetProcessWindowStation during restore.
-* CreateWindowStationW and CreateDesktopW succeed by adopting an object whose
-  name already exists, so any existing-name signal is refused rather than
-  adopted.
+* CreateWindowStationW uses CWF_CREATE_ONLY, so an existing station name
+  fails atomically rather than returning a handle to somebody else's station.
+  Its initial SYSTEM-only DACL is read back before CreateDesktopW; after the
+  new desktop is owned, the final pinned DACL is installed and read back.
 
 Every owned object HANDLE is held by the api's NativeOwnedRegistry with its
 exact object closer (CloseWindowStation/CloseDesktop/LocalFree); nothing here
@@ -39,6 +40,7 @@ software fixture cannot obtain a partial native desktop surface.
 from __future__ import annotations
 
 import re
+import struct
 import threading
 import uuid
 from typing import Any
@@ -53,9 +55,16 @@ ERROR_DESKTOP_FAILED = "T037_PRIVATE_DESKTOP_FAILED"
 ERROR_DESKTOP_RESTORE_UNKNOWN = "T037_PRIVATE_WINDOW_STATION_RESTORE_UNKNOWN"
 ERROR_LP_DESKTOP_STORAGE = "T037_LP_DESKTOP_STORAGE_UNKNOWN"
 
-# Object-specific access masks: STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | bits.
-WINSTA_ALL_ACCESS = 0x001F03FF
-DESKTOP_ALL_ACCESS = 0x001F01FF
+# Object-specific rights plus STANDARD_RIGHTS_REQUIRED.  Neither window
+# stations nor desktops support SYNCHRONIZE, and 0x80 is not a documented
+# window-station right (WINSTA_ALL_ACCESS is 0x37f in winuser.h).
+WINSTA_ALL_ACCESS = 0x000F037F
+# GENERIC_ALL for a *noninteractive* window station excludes READSCREEN
+# (0x200) and WRITEATTRIBUTES (0x10).  Session 0 uses that mapping; requesting
+# the interactive superset against the SYSTEM-only GENERIC_ALL DACL can deny
+# creation even for the legitimate broker.
+WINSTA_NONINTERACTIVE_ACCESS = 0x000F016F
+DESKTOP_ALL_ACCESS = 0x000F01FF
 DESKTOP_CREATEWINDOW = 0x0002
 ALL_APPLICATION_PACKAGES_SID = "S-1-15-2-1"
 ERROR_ALREADY_EXISTS = 183
@@ -68,10 +77,12 @@ ERROR_ALREADY_EXISTS = 183
 # without spaces so it matches the measured SDDL byte for byte.
 _DESKTOP_SDDL = ("O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;"
                  + ALL_APPLICATION_PACKAGES_SID + ")(A;;GA;;;" + LOW_SID + ")(A;;GA;;;{app})")
+_INITIAL_STATION_SDDL = "O:SYG:SYD:P(A;;GA;;;SY)"
 _SDDL_SHAPE = re.compile(r"O:SYG:SYD:P(?:\(A;;GA;;;[A-Z0-9-]+\)){5}")
 _APPCONTAINER_SID = re.compile(r"^S-1-15-2-\d{1,10}(-\d{1,10})*$")
 _STATION_NAME = re.compile(r"^cmcp0-[0-9a-f]{12}$")
 DESKTOP_NAME = "cmcpmain"
+CWF_CREATE_ONLY = 0x00000001  # winuser.h
 _MAX_LP_DESKTOP = 256
 
 # SetProcessWindowStation is process-global: one lock serializes the whole
@@ -139,6 +150,11 @@ def bind_user32_desktop_exports(api) -> None:
         u.CloseWindowStation.restype = W.BOOL
         u.CloseDesktop.argtypes = [W.HANDLE]
         u.CloseDesktop.restype = W.BOOL
+        u.SetUserObjectSecurity.argtypes = [W.HANDLE, C.POINTER(W.DWORD), C.c_void_p]
+        u.SetUserObjectSecurity.restype = W.BOOL
+        u.GetUserObjectSecurity.argtypes = [W.HANDLE, C.POINTER(W.DWORD), C.c_void_p,
+                                           W.DWORD, C.POINTER(W.DWORD)]
+        u.GetUserObjectSecurity.restype = W.BOOL
         api.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
             W.LPCWSTR, W.DWORD, C.POINTER(C.c_void_p), C.POINTER(W.DWORD)]
         api.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = W.BOOL
@@ -240,23 +256,277 @@ class PrivateSession0Desktop:
         if self.state not in {"PINNED", "BOUND"}:
             _fail(ERROR_DESKTOP_FAILED, "private desktop is not in a settleable state")
         registry = registry_for(self._api)
-        failures = []
-        for entry in (self._desktop_entry, self._station_entry):
+        entries = (self._desktop_entry, self._station_entry)
+        for index, entry in enumerate(entries):
             if entry.state == "RELEASED":
                 continue
             try:
                 entry.release_owned(registry.owner)
             except BaseException as error:
-                failures.append((entry, error))
-        if failures:
-            error = failures[0][1]
-            for entry, cause in failures:
-                if entry.state != "UNKNOWN":
-                    entry.state, entry.error = "UNKNOWN", cause
+                # A parent station must remain held if closing its desktop was
+                # not confirmed.  Fence the still-owned parent without issuing
+                # another closer; released entries remain released.
+                for pending in entries[index + 1:]:
+                    if pending.state not in {"RELEASED", "UNKNOWN"}:
+                        pending.state, pending.error = "UNKNOWN", error
+                self._fence_error = error
+                self.state = "FENCED"
+                raise
+        self.state = "SETTLED"
+
+
+class BrokerPrivateSession0Desktop:
+    """Client-side view of a broker-owned private station/desktop pair.
+
+    The station/desktop HANDLEs are owned by the companion broker process
+    through the same NativeOwnedRegistry rules as the in-process variant;
+    nothing here can close or duplicate them. Only the pinned lpDesktop text
+    lives in this process (a ctypes buffer for STARTUPINFOEXW), and release is
+    a single authenticated broker operation. An unconfirmed or effect-unknown
+    settle fences this object: no closer is re-issued and no later launch may
+    reuse the descriptor.
+
+    The two release outcomes stay apart: SETTLED with
+    ORIGINAL_CHILD_EXIT_ON_ORIGINAL_HANDLE only when the broker proved the
+    bound child's exit on its own original handle, and CLOSED_NO_CHILD with
+    NO_CHILD_EVER_BOUND when no child was ever bound.  The second is a
+    zero-effect cleanup, never an exit proof, and the broker picks it from its
+    own record state rather than from any boolean on the wire.
+    """
+    _FIXED = frozenset({"_seal", "_client", "_api", "_descriptor", "_buffer",
+                        "_binding", "_lp_desktop"})
+
+    def __setattr__(self, name, value):
+        if name in self._FIXED and hasattr(self, name):
+            raise AttributeError("broker desktop binding is immutable")
+        object.__setattr__(self, name, value)
+
+    def __init__(self, *, seal, client, api, descriptor, buffer, binding):
+        if seal is not _BROKER_DESKTOP_SEAL:
+            _fail(ERROR_DESKTOP_FAILED, "broker desktop requires its private constructor seal")
+        self._seal = seal
+        self._client, self._api = client, api
+        self._descriptor, self._buffer, self._binding = descriptor, buffer, binding
+        self._lp_desktop = descriptor["lp_desktop"]
+        self.state = "PINNED"
+        self._child = None
+        self._child_exit_confirmed = False
+        self._fence_error = None
+        self._release_proof = None
+
+    @property
+    def lp_desktop(self) -> str:
+        return self._lp_desktop
+
+    @property
+    def api(self):
+        return self._api
+
+    @property
+    def station_name(self) -> str:
+        return self._descriptor["station_name"]
+
+    @property
+    def buffer(self):
+        return self._buffer
+
+    def descriptor_id(self) -> str:
+        """The broker-issued desktop id used for launch/settle binding."""
+        return self._descriptor["desktop_id"]
+
+    @property
+    def child_bound(self) -> bool:
+        return self._child is not None
+
+    def native_entries(self) -> tuple:
+        """No client-side kernel entries exist for a broker-owned desktop.
+
+        The real station/desktop NativeOwnedRegistry entries live in the
+        broker process and are enforced there by the desktop.settle state
+        machine.  The launch cleanup sweep in this process therefore has
+        nothing of this object to skip (there is nothing to release either);
+        returning an empty tuple is the truthful answer, and any code that
+        tried to close a stand-in handle here would be inventing one.
+        """
+        return ()
+
+    def apply_lp_desktop(self, startup) -> None:
+        """Write the pinned client-side buffer address into STARTUPINFOEXW."""
+        if self.state != "PINNED" or self._child is not None:
+            _fail(ERROR_DESKTOP_FAILED,
+                  "lpDesktop may only be pinned once from the ready broker desktop")
+        startup.StartupInfo.lpDesktop = self._api.C.addressof(self._buffer)
+
+    def bind_child(self, child) -> None:
+        if self.state != "PINNED" or self._child is not None:
+            _fail(ERROR_DESKTOP_FAILED, "broker desktop cannot change child ownership")
+        if getattr(child, "_desktop_owner", None) is not self:
+            _fail(ERROR_DESKTOP_FAILED, "broker desktop cannot bind a child that does not retain it")
+        self._child = child
+        self.state = "BOUND"
+
+    def confirm_child_exit(self, child) -> None:
+        """The bound child's locally confirmed exit, attested for settle.
+
+        This is only the client-side half of the lifecycle contract: the
+        broker independently proves the same child exit on its own original
+        process handle before releasing any desktop handle.  Attesting here
+        cannot release anything by itself.
+        """
+        if self._child is not child:
+            _fail(ERROR_DESKTOP_FAILED, "only the bound child may attest the desktop child exit")
+        if self.state != "BOUND":
+            _fail(ERROR_DESKTOP_FAILED, "child-exit attestation requires the bound desktop state")
+        self._child_exit_confirmed = True
+
+    def record_broker_launch_effect(self, *, application_path: str,
+                                    command_line_sha256: str, command_line: str,
+                                    environment: list[str], creation_flags: int,
+                                    stdio_handles: list[int], token_handle: int,
+                                    working_directory: str) -> None:
+        """Persist the exact desktop.launch_create effect this birth will run.
+
+        The broker only dispatches a mutation named in its admission ledger;
+        this row carries the identical resource digest the broker recomputes
+        from the wire request (desktop id, application path, command line
+        digest, working directory and the stdio count).  The handle integers
+        name objects in this process only: the broker resolves each one in the
+        handle table of the process it authenticated, so the digest binds how
+        many of them must resolve, never which ones.  Any drifted image, argv,
+        working directory or handle count is refused before dispatch.
+        """
+        from ._windows_t037_privileged_broker import effect_resource_sha
+        launch_resource = effect_resource_sha("desktop.launch_create", {
+            "desktop_id": self._descriptor["desktop_id"],
+            "application_path": application_path,
+            "command_line": command_line, "command_line_sha256": command_line_sha256,
+            "environment": list(environment), "creation_flags": int(creation_flags),
+            "working_directory": working_directory,
+            "stdio_handles": [int(value) for value in stdio_handles],
+            "token_handle": int(token_handle)})
+        self._client.record_launch_authority(
+            self._descriptor["birth_binding_sha256"],
+            effects=({"op": "desktop.launch_create", "resource_sha256": launch_resource},))
+
+    def settle_owned(self) -> None:
+        """One authenticated broker release; ambiguity fences permanently."""
+        if self.state in {"SETTLED", "CLOSED_NO_CHILD"}:
+            return
+        if self.state == "FENCED":
+            raise self._fence_error
+        if self.state not in {"PINNED", "BOUND"}:
+            _fail(ERROR_DESKTOP_FAILED, "broker desktop is not in a settleable state")
+        if self._child is not None and not self._child_exit_confirmed:
+            _fail(ERROR_DESKTOP_FAILED,
+                  "broker desktop settle requires the bound child's confirmed exit attestation")
+        # The wire boolean only states what this side locally confirmed; it is
+        # never the release justification.  With a bound child the broker must
+        # prove the exit on its own original handle and answers SETTLED; with
+        # no child ever bound there is nothing to prove and the broker answers
+        # CLOSED_NO_CHILD.  The two outcomes are checked separately here so an
+        # OPEN cleanup can never be recorded as a proven child exit.
+        expected = "SETTLED" if self._child is not None else "CLOSED_NO_CHILD"
+        proof = ("ORIGINAL_CHILD_EXIT_ON_ORIGINAL_HANDLE" if self._child is not None
+                 else "NO_CHILD_EVER_BOUND")
+        try:
+            # The release owns its own authenticated session, exactly like
+            # desktop.create: it is never dispatched over a session another
+            # admitted operation established, and the single-instance pipe is
+            # not parked between birth steps.  An unresolved open or close
+            # fences this object, so no settle is ever re-issued.
+            with self._client.session_scope(self._binding["admission_id"]):
+                result = self._client.call(
+                    "desktop.settle", {"desktop_id": self._descriptor["desktop_id"],
+                                       "child_exit_attested": self._child_exit_confirmed},
+                    phase=self._binding["phase"], plan_sha256=self._binding["plan_sha256"],
+                    admission_id=self._binding["admission_id"])
+        except BaseException as error:
+            self._fence_error = error
+            self.state = "FENCED"
+            raise
+        if (not isinstance(result, dict) or result.get("state") != expected
+                or result.get("exit_proof") != proof):
+            error = PrivateDesktopError(
+                ERROR_DESKTOP_FAILED,
+                "the broker desktop settle response did not confirm both releases"
+                " as " + expected,
+                safe_retry=False, stage="execution")
             self._fence_error = error
             self.state = "FENCED"
             raise error
-        self.state = "SETTLED"
+        self._release_proof = proof
+        self.state = expected
+
+
+_BROKER_DESKTOP_SEAL = object()
+
+
+def create_private_session0_desktop_via_broker(client, api, *,
+                                               birth_admission_sha256: str) -> BrokerPrivateSession0Desktop:
+    """Create the private station/desktop inside the companion broker process.
+
+    The returned object pins the exact station/desktop text on this side for
+    STARTUPINFOEXW; every kernel handle stays broker-owned and release goes
+    through the single desktop.settle broker operation.  These calls only note
+    the birth-derived binding on the wire: the broker executes a desktop
+    operation only against a persisted launch authority it reads back itself,
+    and refuses fail closed until one is wired.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", birth_admission_sha256 or ""):
+        _fail(ERROR_DESKTOP_FAILED, "broker desktop creation requires a bounded birth digest")
+    from ._windows_t037_privileged_broker import (effect_resource_sha,
+                                                  validate_launch_birth_admission)
+    # The profile digest repeats for every child of a profile: it binds no
+    # operation and is not single-use, so it cannot stand in for a birth
+    # admission here either.
+    validate_launch_birth_admission(birth_admission_sha256,
+                                    profile_sha256=client.profile.sha256)
+    create_resource = effect_resource_sha("desktop.create",
+                                          {"birth_binding_sha256": birth_admission_sha256})
+    # The step owns its authenticated IPC lifecycle: the broker serves one
+    # instance whose pipe carries one connection, so this route opens the
+    # session it needs here instead of assuming some earlier operation's
+    # session is still live, and closes it before returning.  The admission
+    # note and the dispatch must sit inside one session, because close()
+    # drops the note; a foreign or unbound live session is refused before any
+    # request leaves, and an unresolved close leaves the client fenced.
+    session_owner = client.launch_admission_id(birth_admission_sha256)
+    with client.session_scope(session_owner):
+        client.record_launch_authority(
+            birth_admission_sha256,
+            effects=({"op": "desktop.create", "resource_sha256": create_resource},))
+        descriptor = client.desktop_create(birth_admission_sha256=birth_admission_sha256)
+        station_name, lp_desktop = descriptor["station_name"], descriptor["lp_desktop"]
+        if (not isinstance(station_name, str) or not _STATION_NAME.fullmatch(station_name)
+                or lp_desktop != station_name + "\\" + DESKTOP_NAME
+                or len(lp_desktop) > _MAX_LP_DESKTOP):
+            # The broker answered, so its station/desktop creation may already be a
+            # committed effect this side cannot name.  That is an execution-stage,
+            # never-safely-retryable fault carrying the desktop id the broker
+            # actually issued, so the caller fences the birth instead of treating
+            # the birth as "no effect".  Nothing here re-issues desktop.create or
+            # tries to release the broker's objects on its own.
+            raise PrivateDesktopError(
+                ERROR_DESKTOP_FAILED,
+                "broker desktop descriptor differs from the pinned station/desktop naming",
+                safe_retry=False, stage="execution",
+                details={"birth_binding_sha256": birth_admission_sha256,
+                         "broker_desktop_id": (descriptor.get("desktop_id")
+                                               if isinstance(descriptor, dict) else None)})
+        descriptor["birth_binding_sha256"] = birth_admission_sha256
+        # The settle binding is noted for this desktop id right away: a launch
+        # that fails before any child exists must still be able to release the
+        # broker-owned pair through the same authenticated birth admission.
+        settle_resource = effect_resource_sha("desktop.settle", {
+            "desktop_id": descriptor["desktop_id"], "child_exit_attested": True})
+        client.record_launch_authority(
+            birth_admission_sha256,
+            effects=({"op": "desktop.settle", "resource_sha256": settle_resource},))
+    buffer = api.C.create_unicode_buffer(lp_desktop)
+    binding = {"phase": "LAUNCH", "plan_sha256": client.profile.sha256,
+               "admission_id": session_owner}
+    return BrokerPrivateSession0Desktop(seal=_BROKER_DESKTOP_SEAL, client=client, api=api,
+                                        descriptor=descriptor, buffer=buffer, binding=binding)
 
 
 def _fence_process_switch(error: ExecutionContractError) -> None:
@@ -275,8 +545,8 @@ def _fence_entries(entries, error: ExecutionContractError) -> None:
 def _claim_station_name() -> str:
     """One never-reused private station name, claimed for the process lifetime.
 
-    CreateWindowStationW returns the existing object when a name is already
-    taken, so a name this process already used may never be re-requested.
+    Even with CWF_CREATE_ONLY refusing an existing object, a name this process
+    already used may never be re-requested.
     """
     station_name = "cmcp0-" + uuid.uuid4().hex[:12]
     if not _STATION_NAME.fullmatch(station_name):
@@ -311,6 +581,48 @@ def _require_newly_created(entry, kind: str, taken_values: set[int],
               winerror=ERROR_ALREADY_EXISTS, handle=value)
 
 
+def _require_station_security(api, station, expected_address, expected_size) -> None:
+    """Read and compare the station's actual owner, group and protected DACL.
+
+    Windows may map a GENERIC_ALL ACE to its object-specific equivalent when
+    attaching a descriptor.  Both encodings grant the same documented station
+    rights; no other mask, ACE, owner, group, or descriptor flag is accepted.
+    """
+    from ._windows_t037_native import canonical_security_descriptor
+    C, W = api.C, api.W
+    security_information = W.DWORD(0x1 | 0x2 | 0x4)
+    needed = W.DWORD(0)
+    if api.u.GetUserObjectSecurity(station, C.byref(security_information), None, 0,
+                                   C.byref(needed)):
+        _fail(ERROR_DESKTOP_FAILED, "station security size probe unexpectedly succeeded")
+    if not 0 < int(needed.value or 0) <= 1 << 20:
+        _fail(ERROR_DESKTOP_FAILED, "station security size probe was ambiguous")
+    raw = C.create_string_buffer(int(needed.value))
+    returned = W.DWORD(0)
+    security_information = W.DWORD(0x1 | 0x2 | 0x4)
+    if not api.u.GetUserObjectSecurity(station, C.byref(security_information), raw,
+                                       C.sizeof(raw), C.byref(returned)):
+        _fail(ERROR_DESKTOP_FAILED, "station security readback failed", winerror=_last_error(C))
+    if not 0 < int(returned.value or 0) <= C.sizeof(raw):
+        _fail(ERROR_DESKTOP_FAILED, "station security readback length is ambiguous")
+    try:
+        actual = canonical_security_descriptor(raw.raw[:int(returned.value)])
+        expected = canonical_security_descriptor(C.string_at(expected_address, expected_size))
+        for value in (actual, expected):
+            aces = value["dacl"]["aces"]
+            for index, encoded in enumerate(aces):
+                ace = bytearray.fromhex(encoded)
+                if len(ace) >= 8 and struct.unpack_from("<I", ace, 4)[0] == WINSTA_NONINTERACTIVE_ACCESS:
+                    struct.pack_into("<I", ace, 4, 0x10000000)  # GENERIC_ALL
+                    aces[index] = ace.hex()
+        if actual != expected:
+            _fail(ERROR_DESKTOP_FAILED, "window-station security readback differs from its exact pinned DACL")
+    except (TypeError, ValueError, IndexError, struct.error) as error:
+        raise PrivateDesktopError(ERROR_DESKTOP_FAILED,
+            "window-station security readback could not be decoded",
+            safe_retry=False, stage="pre_dispatch") from error
+
+
 def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0Desktop:
     """Locked station/desktop creation; the process switch is fully bounded."""
     from ._windows_owned_resources import own
@@ -332,16 +644,34 @@ def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0
     if not a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, C.byref(sd), C.byref(sd_length)):
         _fail(ERROR_DESKTOP_FAILED, "ConvertStringSecurityDescriptorToSecurityDescriptorW(private DACL) failed",
               winerror=_last_error(C))
-    if not 0 < int(sd_length.value or 0):
+    # Conversion returned an allocation even when its reported length is
+    # ambiguous.  Register that original pointer before rejecting the length,
+    # then release it once instead of dropping an untracked LocalAlloc block.
+    sd_entry = own(api, sd, k.LocalFree, mode="LOCALFREE", label="private_desktop_sd")
+    if not 0 < int(sd_length.value or 0) <= 1 << 20:
+        sd_entry.release_owned(registry.owner)
         _fail(ERROR_DESKTOP_FAILED, "private DACL conversion reported no security descriptor length",
               winerror=_last_error(C))
-    sd_entry = own(api, sd, k.LocalFree, mode="LOCALFREE", label="private_desktop_sd")
     attributes = SECURITY_ATTRIBUTES(C.sizeof(SECURITY_ATTRIBUTES), sd.value, False)
 
-    station_entry = desktop_entry = None
+    station_entry = desktop_entry = station_sd_entry = None
     previous = previous_value = None
     switched = False
     try:
+        # The final desktop policy grants access to AppContainers.  Install a
+        # SYSTEM-only station first so no other desktop creator can win the
+        # interval between station creation and CreateDesktopW (which has no
+        # documented create-only flag).  The final pinned DACL is installed
+        # only after the desktop handle is owned.
+        station_sd = C.c_void_p()
+        station_sd_length = W.DWORD()
+        if not a.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                _INITIAL_STATION_SDDL, 1, C.byref(station_sd), C.byref(station_sd_length)):
+            _fail(ERROR_DESKTOP_FAILED, "initial station DACL conversion failed", winerror=_last_error(C))
+        station_sd_entry = own(api, station_sd, k.LocalFree, mode="LOCALFREE", label="private_station_sd")
+        if not 0 < int(station_sd_length.value or 0) <= 1 << 20:
+            _fail(ERROR_DESKTOP_FAILED, "initial station DACL length is ambiguous")
+        station_attributes = SECURITY_ATTRIBUTES(C.sizeof(SECURITY_ATTRIBUTES), station_sd.value, False)
         previous = u.GetProcessWindowStation()
         previous_value = getattr(previous, "value", previous)
         if type(previous_value) is not int or previous_value <= 0 or previous_value == C.c_void_p(-1).value:
@@ -349,10 +679,20 @@ def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0
                   winerror=_last_error(C))
         # The returned HWINSTA is borrowed: it is never passed to own() and
         # never closed; only the exact value/object is pinned for the restore.
-        station = u.CreateWindowStationW(station_name, 0, WINSTA_ALL_ACCESS, C.byref(attributes))
+        station = u.CreateWindowStationW(station_name, CWF_CREATE_ONLY, WINSTA_NONINTERACTIVE_ACCESS,
+                                         C.byref(station_attributes))
         station_last_error = _last_error(C)
+        if not getattr(station, "value", station):
+            _fail(ERROR_DESKTOP_FAILED, "CreateWindowStationW(create-only) failed",
+                  winerror=station_last_error)
         station_entry = own(api, station, u.CloseWindowStation, mode="BOOL", label="private_window_station")
-        _require_newly_created(station_entry, "window station", {previous_value}, station_last_error)
+        # CWF_CREATE_ONLY itself proves that a successful call did not open an
+        # existing station. GetLastError is unspecified after success and may
+        # still contain ERROR_ALREADY_EXISTS from an earlier call.
+        _require_newly_created(station_entry, "window station", {previous_value}, None)
+        _require_station_security(api, station, station_sd.value, int(station_sd_length.value))
+        station_sd_entry.release_owned(registry.owner)
+        station_sd_entry = None
         try:
             try:
                 switched = bool(u.SetProcessWindowStation(station))
@@ -369,11 +709,18 @@ def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0
             if not switched:
                 _fail(ERROR_DESKTOP_FAILED, "SetProcessWindowStation(private station) failed",
                       winerror=_last_error(C))
+            reset_last_error = getattr(C, "set_last_error", None)
+            if callable(reset_last_error):
+                reset_last_error(0)
             desktop = u.CreateDesktopW(DESKTOP_NAME, None, None, 0, DESKTOP_ALL_ACCESS, C.byref(attributes))
             desktop_last_error = _last_error(C)
             desktop_entry = own(api, desktop, u.CloseDesktop, mode="BOOL", label="private_desktop")
             _require_newly_created(desktop_entry, "desktop",
                                    {previous_value, station_entry.value}, desktop_last_error)
+            dacl_information = W.DWORD(0x4)  # DACL_SECURITY_INFORMATION
+            if not u.SetUserObjectSecurity(station, C.byref(dacl_information), sd):
+                _fail(ERROR_DESKTOP_FAILED, "final station DACL installation failed", winerror=_last_error(C))
+            _require_station_security(api, station, sd.value, int(sd_length.value))
         finally:
             if switched:
                 restored = False
@@ -405,7 +752,8 @@ def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0
                for entry in (desktop_entry, station_entry)):
             raise  # Restore-unknown fence: original handles stay owned and fenced.
         failures = []
-        for entry in (desktop_entry, station_entry):
+        cleanup_entries = (desktop_entry, station_entry, station_sd_entry)
+        for index, entry in enumerate(cleanup_entries):
             if entry is None:
                 continue
             try:
@@ -414,6 +762,10 @@ def _acquire_private_desktop(api, registry, u, profile, sddl) -> PrivateSession0
                 if entry.state != "UNKNOWN":
                     entry.state, entry.error = "UNKNOWN", release_error
                 failures.append(release_error)
+                for pending in cleanup_entries[index + 1:]:
+                    if pending is not None and pending.state not in {"RELEASED", "UNKNOWN"}:
+                        pending.state, pending.error = "UNKNOWN", release_error
+                break
         if failures:
             if sd_entry.state != "UNKNOWN":
                 sd_entry.state, sd_entry.error = "UNKNOWN", failures[0]
@@ -468,7 +820,16 @@ def pinned_lp_desktop_drift(api, child, desktop) -> str | None:
     passed as CreateProcessAsUserW lpStartupInfo, and the pinned buffer text.
     """
     C = api.C
-    if (type(desktop) is not PrivateSession0Desktop or desktop._seal is not _DESKTOP_SEAL
+    if type(desktop) is BrokerPrivateSession0Desktop:
+        from ._windows_t037_privileged_broker import canonical_sha as _canonical_sha
+        if (desktop._seal is not _BROKER_DESKTOP_SEAL or desktop._api is not api
+                or getattr(child, "_desktop_owner", None) is not desktop
+                or desktop._child is not child or desktop.state not in {"BOUND", "SETTLED"}):
+            return "retained native child lost its exact broker desktop owner"
+        if (_canonical_sha({"station": desktop.station_name, "desktop": desktop.lp_desktop})
+                != desktop._descriptor["lp_desktop_sha256"]):
+            return "broker desktop descriptor no longer matches its pinned digest"
+    elif (type(desktop) is not PrivateSession0Desktop or desktop._seal is not _DESKTOP_SEAL
             or desktop._api is not api or getattr(child, "_desktop_owner", None) is not desktop
             or desktop._child is not child or desktop.state not in {"BOUND", "SETTLED"}):
         return "retained native child lost its exact private desktop owner"

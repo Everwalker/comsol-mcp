@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -79,8 +80,13 @@ def scm(tmp_path, monkeypatch):
 
     monkeypatch.setattr(publisher, "prepare_home", lambda home, runtime: Publisher())
 
-    def listener(_home, daemon, _credential, runtime, *_args):
+    def listener(_home, daemon, _credential, runtime, *_args,
+                 _scm_bootstrap_source_sha256=None):
         assert runtime is state.runtime and state.bound
+        request_path = _args[0]
+        expected_digest = (hashlib.sha256(Path(request_path).read_bytes()).hexdigest()
+                           if request_path is not None else None)
+        assert _scm_bootstrap_source_sha256 == expected_digest
         profile = daemon._windows_t037_profile.host_resource_profile
         record = daemon.project_authority.get_project(profile.project_id)
         state.observations.append({

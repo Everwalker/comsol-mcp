@@ -257,3 +257,55 @@ def hash_image(adapter,path):
     except BaseException as error:
         primary=error;owner.remember(error);error._original_preflight_owner=owner;raise
     finally:finish_original(api,primary)
+
+
+# Only genuinely harmless stable status counters may drift between two
+# observations of the same stopped service.  state and process_id are
+# deliberately absent: SCM applies SERVICE_SID_INFO to the next service
+# start, so a running broker never carries the new SID settings in its
+# live token, and a state/pid change across an effect window means a
+# restart or a different process answered the readback.
+MUTABLE_STATUS_KEYS=('controls','win32_exit','service_exit','checkpoint','wait_hint')
+
+
+def _folded_broker_identity(row):
+    status=dict(row['status'])
+    for key in MUTABLE_STATUS_KEYS:status[key]=0
+    return {**row,'status':status}
+
+
+def _broker_stopped(row):
+    status=row['status']
+    return status['state']==1 and status['process_id']==0
+
+
+def configure_broker(adapter,name,expected,target):
+    """Broker-only SID configuration: identical SCM discipline as configure(),
+    but the pre-effect, same-handle and fresh-handle readbacks fold only the
+    exit/checkpoint/wait-hint counters, which may differ between two
+    observations of the same stopped service.  state and process_id are
+    never folded: every actual broker SID configuration must start and end
+    against a provably stopped, process-less service, because SCM applies
+    the SID type on the next service start; a state or pid transition
+    across the effect window is a restarted/different-token risk and keeps
+    UNKNOWN semantics with no rollback.  The RESTRICTED target 3 is never
+    reachable here; the primary service has its own configure() path."""
+    if target not in (0,1) or type(target) is not int:fail('HOST_CHANGE_SCM_BROKER_TARGET_INVALID','broker SID configuration target invalid')
+    def work(ctx,service,entry):
+        def current():return {**ctx['api']._service_sid_subject(service,ctx,entry),'service_name':name,'service_sid':account_sid(ctx,entry,'NT SERVICE\\'+name)}
+        before=current()
+        if _folded_broker_identity(before)!=_folded_broker_identity(expected):fail('HOST_CHANGE_SCM_BROKER_SUBJECT_CHANGED','actual broker service changed before effect')
+        if before['sid_type'] not in (0,1):fail('HOST_CHANGE_SCM_BROKER_SID_TYPE_INVALID','broker SID configuration only moves unrestricted states')
+        if not _broker_stopped(before):fail('HOST_CHANGE_SCM_BROKER_STATE_INVALID','broker SID configuration requires a stopped, process-less service; a running token never acquires the new SID settings')
+        selected=SidInfo(target);hold(ctx,entry,selected)
+        if scalar(ctx['sdk']['ChangeServiceConfig2W'](service,5,C.byref(selected)),'BOOL')==0:raise ctx['winerror'](ctx['geterror']())
+        after=current()
+        if not _broker_stopped(after) or _folded_broker_identity(after)!={**_folded_broker_identity(before),'sid_type':target}:fail('HOST_CHANGE_SCM_BROKER_READBACK_UNKNOWN','same handle broker readback drifted outside the stable status counters or the service is no longer stopped')
+        manager=returned_call(ctx,'OpenSCManagerW',None,None,1);me=own(ctx,manager)
+        if me is None:raise ctx['winerror'](ctx['geterror']())
+        fresh=returned_call(ctx,'OpenServiceW',manager,name,1|4|0x20000);fe=own(ctx,fresh)
+        if fe is None:raise ctx['winerror'](ctx['geterror']())
+        got={**ctx['api']._service_sid_subject(fresh,ctx,fe),'service_name':name,'service_sid':account_sid(ctx,fe,'NT SERVICE\\'+name)}
+        if not _broker_stopped(got) or _folded_broker_identity(got)!=_folded_broker_identity(after):fail('HOST_CHANGE_SCM_BROKER_READBACK_UNKNOWN','fresh handle broker readback drifted outside the stable status counters or the service is no longer stopped')
+        return after
+    return session(adapter,name,work,change=True)

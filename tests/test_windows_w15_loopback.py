@@ -269,27 +269,28 @@ def test_restore_after_process_restart_uses_only_the_durable_journal(tmp_path, m
     restore_provider.close()
 
 
-def test_failed_readback_compensates_to_baseline_and_fences_replay(tmp_path, monkeypatch):
+def test_failed_readback_keeps_effect_and_fences_replay(tmp_path, monkeypatch):
     env = environment(tmp_path, monkeypatch)
-    _, _, _, _, host, store, _, _, _, daemon, _ = env
+    profile, _, _, _, host, store, _, _, _, daemon, _ = env
+    target = loopback.target_entry(profile.windows_isolation)
     # Reads are 1) the baseline capture, 2) the pre-Set re-read, 3) the readback.
     host.poison_read_after(3)
     first = dispatch(env)
     assert "error" in first and first["error"].code == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED"
     assert first["error"].details["cause_code"] == "HOST_CHANGE_LOOPBACK_READBACK_MISMATCH"
-    assert host.state == BASELINE
-    assert len(host.set_calls) == 2 and host.set_calls[-1] == BASELINE
+    assert host.state == BASELINE + [target]
+    assert len(host.set_calls) == 1
     assert store.db.execute("SELECT status FROM jobs").fetchone()[0] == "UNKNOWN"
     assert store.db.execute("SELECT state FROM host_control_admissions").fetchone()[0] == "RECOVERY_REQUIRED"
     assert "RECOVERY_REQUIRED" in journal_events(store)
     operation_result = store.db.execute(
         "SELECT result FROM operations WHERE operation='host.change.apply'").fetchone()[0]
     recorded = json.loads(operation_result)
-    assert recorded["loopback_compensation_state"] == "BASELINE_RESTORED_VERIFIED"
+    assert recorded["loopback_compensation_state"] == "EFFECT_PRESENT_RECOVERY_REQUIRED"
     assert recorded["execution_state"] == "UNKNOWN" and recorded["safe_retry"] is False
     second = dispatch(env)
     assert "error" in second and second["error"].code == "HOST_CONTROL_AUTHORIZATION_REPLAYED"
-    assert len(host.set_calls) == 2 and host.state == BASELINE
+    assert len(host.set_calls) == 1 and host.state == BASELINE + [target]
 
 
 def test_apply_refuses_the_set_when_the_live_list_drifts_before_it(tmp_path, monkeypatch):
@@ -315,7 +316,7 @@ def test_apply_refuses_the_set_when_the_live_list_drifts_before_it(tmp_path, mon
     assert host.set_calls == [] and host.state == BASELINE
 
 
-def test_write_failure_keeps_unknown_and_compensates_when_effect_took(tmp_path, monkeypatch):
+def test_write_failure_keeps_unknown_without_compensating_when_effect_took(tmp_path, monkeypatch):
     env = environment(tmp_path, monkeypatch)
     profile, plan, _, _, host, store, provider, authority, executor, daemon, wrapper = env
     target = loopback.target_entry(profile.windows_isolation)
@@ -331,13 +332,16 @@ def test_write_failure_keeps_unknown_and_compensates_when_effect_took(tmp_path, 
 
     host._loopback_set = applied_then_raise
     first = dispatch(env)
-    assert "error" in first and isinstance(first["error"], OSError)
+    assert "error" in first and first["error"].code == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED"
+    assert first["error"].safe_retry is False
+    assert first["error"].details["cause_code"] == "OSError"
     assert store.db.execute("SELECT status FROM jobs").fetchone()[0] == "UNKNOWN"
     operation_result = json.loads(store.db.execute(
         "SELECT result FROM operations WHERE operation='host.change.apply'").fetchone()[0])
-    assert operation_result["loopback_compensation_state"] == "BASELINE_RESTORED_VERIFIED"
+    assert operation_result["loopback_compensation_state"] == "NOT_ATTEMPTED"
     assert operation_result["loopback_write_attempted"] is True
-    assert host.state == BASELINE
+    assert host.state == BASELINE + [target]
+    assert len(host.set_calls) == 1
 
 
 def test_native_set_hresult_canonicalizes_into_the_durable_unknown_result(tmp_path, monkeypatch):
@@ -354,7 +358,9 @@ def test_native_set_hresult_canonicalizes_into_the_durable_unknown_result(tmp_pa
 
     host._loopback_set = native_failure
     first = dispatch(env)
-    assert "error" in first and isinstance(first["error"], loopback.LoopbackApiError)
+    assert "error" in first and first["error"].code == "HOST_CHANGE_LOOPBACK_RECOVERY_REQUIRED"
+    assert first["error"].safe_retry is False
+    assert first["error"].details["cause_code"] == "HOST_CHANGE_LOOPBACK_NATIVE_FAILURE"
     assert store.db.execute("SELECT status FROM jobs").fetchone()[0] == "UNKNOWN"
     raw = store.db.execute(
         "SELECT result FROM operations WHERE operation='host.change.apply'").fetchone()[0]
@@ -364,7 +370,7 @@ def test_native_set_hresult_canonicalizes_into_the_durable_unknown_result(tmp_pa
     assert recorded["execution_state"] == "UNKNOWN" and recorded["safe_retry"] is False
     assert recorded["host_change_state"] == "RECOVERY_REQUIRED"
     assert recorded["loopback_write_attempted"] is True
-    assert recorded["loopback_compensation_state"] == "NO_EFFECT_CONFIRMED"
+    assert recorded["loopback_compensation_state"] == "NOT_ATTEMPTED"
     # The durable record carries only the canonical integer, never the
     # exception message or any other cause text.
     assert "DWORD" not in raw and "failed with" not in raw

@@ -35,9 +35,18 @@ _HOST_CONTROL_OPS = frozenset({
     "desktop.bind", "desktop.show_model", "desktop.select_node", "desktop.capture",
     "desktop.action", "desktop.migrate_standalone",
 })
-_ALL_OPS = _HOST_CONTROL_OPS | {"desktop.status", "desktop.shell_execute"}
+# The durable Session-1 private-desktop GUI launch owner is a Windows platform
+# adapter capability; it is routed here rather than through the six host-control
+# window actions because it starts a fresh GUI tree instead of acting on an
+# observed window or session.
+_ALL_OPS = _HOST_CONTROL_OPS | {
+    "desktop.status", "desktop.shell_execute", "desktop.launch_session1_gui",
+    "desktop.release_session1_gui",
+}
 _REQUIRED_ARGUMENTS: dict[str, frozenset[str]] = {
     "desktop.status": frozenset({"project_id"}),
+    "desktop.launch_session1_gui": frozenset({"project_id", "idempotency_key"}),
+    "desktop.release_session1_gui": frozenset({"project_id", "idempotency_key"}),
     "desktop.bind": frozenset({"project_id", "idempotency_key", "window_ref", "model_ref"}),
     "desktop.show_model": frozenset({"project_id", "idempotency_key", "window_ref", "model_ref"}),
     "desktop.select_node": frozenset({"project_id", "idempotency_key", "window_ref", "path"}),
@@ -48,6 +57,10 @@ _REQUIRED_ARGUMENTS: dict[str, frozenset[str]] = {
 }
 _ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
     "desktop.status": frozenset({"project_id", "request_id", "runtime_id"}),
+    # Identity fields only: launch accepts no argv, image, desktop, Job, or
+    # environment input at any request layer.
+    "desktop.launch_session1_gui": frozenset({"project_id", "idempotency_key", "request_id"}),
+    "desktop.release_session1_gui": frozenset({"project_id", "idempotency_key", "request_id"}),
     "desktop.bind": frozenset({"project_id", "idempotency_key", "request_id", "window_ref", "model_ref", "verification"}),
     "desktop.show_model": frozenset({"project_id", "idempotency_key", "request_id", "window_ref", "model_ref"}),
     "desktop.select_node": frozenset({"project_id", "idempotency_key", "request_id", "window_ref", "path"}),
@@ -126,6 +139,7 @@ class WindowObservation:
     identity: WindowIdentity
     title: str = ""
     control_status: str = UNSUPPORTED_CONTROL
+    owner_project_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,6 +439,7 @@ class _WindowLease:
     token: str
     observation: WindowObservation
     expires_at: float
+    project_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -599,6 +614,8 @@ class DesktopCoordinator:
     def _permissions(operation: str) -> tuple[str, ...]:
         if operation == "desktop.status":
             return ("READ",)
+        if operation in {"desktop.launch_session1_gui", "desktop.release_session1_gui"}:
+            return ("HOST_LAUNCH",)
         if operation == "desktop.shell_execute":
             return ("HOST_CONTROL", "TRUSTED_CODE")
         if operation in {"desktop.capture", "desktop.migrate_standalone"}:
@@ -608,7 +625,11 @@ class DesktopCoordinator:
     def _status(self, args: Mapping[str, Any]) -> dict[str, Any]:
         runtime_id = args.get("runtime_id")
         status = dict(self.adapter.status(runtime_id))
-        observations = list(self.adapter.enumerate_windows(runtime_id))
+        project_observer = getattr(self.adapter, "enumerate_windows_for_project", None)
+        if callable(project_observer):
+            observations = list(project_observer(str(args["project_id"]), runtime_id))
+        else:
+            observations = list(self.adapter.enumerate_windows(runtime_id))
         windows: list[dict[str, Any]] = []
         now = self.clock()
         permission_blocked = status.get("permission_status") != "AVAILABLE"
@@ -617,6 +638,8 @@ class DesktopCoordinator:
         for item in observations:
             if not isinstance(item, WindowObservation):
                 raise DesktopOperationError("MODEL_BINDING_UNKNOWN", "platform adapter returned an invalid window observation", category=MODEL_BINDING_UNKNOWN)
+            if item.owner_project_id is not None and item.owner_project_id != args["project_id"]:
+                continue
             identity = item.identity
             binding_status = MODEL_BINDING_UNKNOWN
             token = None
@@ -630,7 +653,8 @@ class DesktopCoordinator:
             else:
                 token = "dw_" + secrets.token_urlsafe(32)
                 with self._lease_lock:
-                    self._leases[token] = _WindowLease(token, item, now + self.handle_ttl_s)
+                    self._leases[token] = _WindowLease(token, item, now + self.handle_ttl_s,
+                                                       item.owner_project_id)
                 binding_status = AVAILABLE
             windows.append({
                 "window_ref": token,
@@ -795,6 +819,16 @@ class DesktopCoordinator:
     def _execute_operation(
         self, operation: str, args: Mapping[str, Any], record: Mapping[str, Any], mark_effect: Callable[[], None]
     ) -> dict[str, Any]:
+        if operation == "desktop.launch_session1_gui":
+            # A launch targets no observed window or session: it creates a
+            # fresh private-desktop GUI tree under the platform adapter's own
+            # Session-1 launch owner, so lease and window_ref handling does
+            # not apply here.
+            return self._execute_launch(args, record, mark_effect)
+        if operation == "desktop.release_session1_gui":
+            # Releasing the same GUI tree is also window_ref-free: the owner
+            # reconciles the desktop, Job, and child handles it already holds.
+            return self._execute_release(args, record, mark_effect)
         project_id = str(args["project_id"])
         token = str(args["window_ref"])
         context = DesktopDispatchContext(
@@ -807,6 +841,10 @@ class DesktopCoordinator:
             project_id=project_id,
         )
         lease = self._get_lease(token)
+        if lease.project_id is not None and lease.project_id != project_id:
+            raise DesktopOperationError("WINDOW_HANDLE_PROJECT_MISMATCH",
+                                        "window_ref belongs to a different project",
+                                        category=MODEL_BINDING_UNKNOWN, safe_retry=False)
         # Reject a stale or reused OS handle, then reauthorize this operation.
         self._revalidate(lease)
         self._authorize_effect(operation, project_id)
@@ -910,6 +948,87 @@ class DesktopCoordinator:
             if operation == "desktop.migrate_standalone":
                 return self._migrate(project_id, token, observation, args, record, context, mark_effect)
         raise DesktopOperationError("UNSUPPORTED_OPERATION", f"no Desktop handler for {operation}")
+
+    def _execute_launch(self, args: Mapping[str, Any], record: Mapping[str, Any],
+                        mark_effect: Callable[[], None]) -> dict[str, Any]:
+        """Dispatch one Session-1 private-desktop GUI launch to the platform launch owner.
+
+        The request carries identity only: no argv, image, desktop, Job, or
+        environment field is accepted at this layer, so a caller cannot forge
+        anything the adapter-side enforcement and digest pinning will later see.
+        The adapter owner enforces the measured WPF argv and pins the
+        image/argv digests first, then calls the boundary callback to record
+        the durable effect before workspace creation. It calls the callback
+        again immediately before Process Create and before resuming the
+        verified suspended child. Any failure after the effect is marked is
+        fenced UNKNOWN with safe_retry false.
+        """
+        launch = getattr(self.adapter, "launch_session1_gui", None)
+        if not callable(launch):
+            raise DesktopOperationError(
+                "UNSUPPORTED_CONTROL",
+                "no Session-1 private-desktop COMSOL GUI launch owner is available on this platform "
+                "adapter; the GUI stays attach-first and no process was created",
+                category=UNSUPPORTED_CONTROL, safe_retry=True,
+            )
+        request = {
+            "project_id": str(args["project_id"]),
+            "operation_id": str(record["operation_id"]),
+            "request_id": str(record["request_id"]),
+        }
+        effect_marked = False
+
+        def authorize_launch_boundary() -> None:
+            nonlocal effect_marked
+            if not effect_marked:
+                mark_effect()
+                effect_marked = True
+            else:
+                self._authorize_effect("desktop.launch_session1_gui", str(args["project_id"]))
+
+        receipt = launch(request, authorize_launch_boundary)
+        if not isinstance(receipt, Mapping) or receipt.get("verified") is not True:
+            raise DesktopOperationError(
+                "DESKTOP_LAUNCH_RECEIPT_UNKNOWN",
+                "the GUI launch owner returned no verified receipt; the process outcome was not "
+                "established and the attempt is fenced instead of replayed",
+                category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False,
+            )
+        return self._success(dict(receipt), operation="desktop.launch_session1_gui", record=record)
+
+    def _execute_release(self, args: Mapping[str, Any], record: Mapping[str, Any],
+                         mark_effect: Callable[[], None]) -> dict[str, Any]:
+        """Release the Session-1 private-desktop GUI tree this adapter owner holds.
+
+        Identity fields only again.  The adapter owner proves every Job member
+        belongs to its own launch (image allowlist, Session 1, PID birth inside
+        the launch window) and the original child's exit before it closes any
+        desktop, Job, image, or process handle; an unproven member or an expired
+        wait leaves the owner HELD with handles open and no effect performed,
+        and mark_effect runs only after the proofs and before the first WM_CLOSE.
+        """
+        release = getattr(self.adapter, "release_session1_gui", None)
+        if not callable(release):
+            raise DesktopOperationError(
+                "UNSUPPORTED_CONTROL",
+                "no Session-1 private-desktop GUI release owner is available on this platform "
+                "adapter; nothing was closed",
+                category=UNSUPPORTED_CONTROL, safe_retry=True,
+            )
+        request = {
+            "project_id": str(args["project_id"]),
+            "operation_id": str(record["operation_id"]),
+            "request_id": str(record["request_id"]),
+        }
+        receipt = release(request, mark_effect)
+        if not isinstance(receipt, Mapping) or receipt.get("verified") is not True:
+            raise DesktopOperationError(
+                "DESKTOP_RELEASE_RECEIPT_UNKNOWN",
+                "the GUI release owner returned no verified receipt; whether the private desktop, "
+                "Job, and child handles are gone was not established",
+                category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False,
+            )
+        return self._success(dict(receipt), operation="desktop.release_session1_gui", record=record)
 
     def _bind(self, project_id: str, token: str, observation: WindowObservation,
               snapshot: ManagedModelSnapshot, record: Mapping[str, Any], context: DesktopDispatchContext,

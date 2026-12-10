@@ -25,12 +25,22 @@ def versioned_native_profile(platform: str) -> dict[str, object]:
             "platform_api": "pywin32 process/window identity + OS UI Automation client Value/Invoke/Selection patterns + isolated PrintWindow target HWND capture",
             "comsol_version_policy": "exact executable ProductVersion must match the protected host-observed selector profile; native acceptance remains NOT_RUN",
             "source_capabilities": {"desktop.status": "PROCESS_WINDOW_IDENTITY_SOURCE_IMPLEMENTED",
+                                    "desktop.launch_session1_gui":
+                                        "WINDOWS_SESSION1_PRIVATE_DESKTOP_OWNER_SOURCE_IMPLEMENTED"
+                                        "_REQUIRES_SESSION1_DAEMON_HOSTING",
+                                    "desktop.release_session1_gui":
+                                        "WINDOWS_SESSION1_PRIVATE_DESKTOP_OWNER_RELEASE_SOURCE_IMPLEMENTED",
                                     "desktop.shell_execute": "WINDOWS_UIAUTOMATION_PROFILE_GATED",
                                     "desktop.capture": "EXACT_TARGET_WINDOW_PIXEL_SOURCE_IMPLEMENTED",
                                     "desktop.show_model": "WINDOWS_UIAUTOMATION_PROFILE_GATED",
                                     "desktop.select_node": "EXACT_NODEPATH_HASH_UIAUTOMATION_PROFILE_GATED",
                                     "desktop.action": "EXACT_ACTION_ID_UIAUTOMATION_PROFILE_GATED",
                                     "desktop.migrate_standalone": "SAVE_COPY_UIAUTOMATION_PROFILE_GATED_AND_SOURCE_READBACK_REQUIRED"},
+            "deployment_precondition": (
+                "the GUI launch and release routes only run when the process hosting the control "
+                "daemon is itself inside the interactive Session-1 user session; a Session-0 SCM "
+                "service host is refused before any desktop, Job, or process is created, and this "
+                "build provides no authorized Session-0 to Session-1 owner relay"),
             "operation_gaps": dict(_UNAVAILABLE_DESKTOP_OPERATIONS),
             "native_evidence": "NOT_RUN",
         }

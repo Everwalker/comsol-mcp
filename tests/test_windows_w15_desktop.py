@@ -9,12 +9,14 @@ implementation: CreateDesktopW takes six arguments with two reserved NULL
 pointers, the desktop is created in the process's *current* window station,
 GetProcessWindowStation returns a borrowed handle that must never reach
 CloseWindowStation, and a name that already exists is adopted by the create
-calls (reported through GetLastError = ERROR_ALREADY_EXISTS).
+calls unless CreateWindowStationW uses CWF_CREATE_ONLY, in which case an
+existing station name returns NULL without opening that foreign object.
 """
 from __future__ import annotations
 
 import ctypes as C
 import re
+import struct
 import threading
 import time
 from types import SimpleNamespace as NS
@@ -26,14 +28,14 @@ from comsol_mcp import _windows_t037_desktop as desk
 from comsol_mcp._windows_t037_desktop import (
     DESKTOP_ALL_ACCESS, DESKTOP_CREATEWINDOW, DESKTOP_NAME,
     ERROR_ALREADY_EXISTS, ERROR_DESKTOP_RESTORE_UNKNOWN, ERROR_LP_DESKTOP_STORAGE,
-    PrivateDesktopError, WINSTA_ALL_ACCESS, create_private_session0_desktop,
+    PrivateDesktopError, WINSTA_ALL_ACCESS, WINSTA_NONINTERACTIVE_ACCESS, create_private_session0_desktop,
     pinned_desktop_sddl, require_pinned_lp_desktop)
 from comsol_mcp._windows_owned_resources import NativeResourceError, registry_for
 from comsol_mcp._windows_t037_primary import LOW_SID
 from tests.test_windows_suspended_ownership import _launch_api
 
 PREVIOUS, FIRST_STATION, FIRST_DESKTOP = 400, 401, 402
-OWNED_LABELS = {"private_window_station", "private_desktop", "private_desktop_sd"}
+OWNED_LABELS = {"private_window_station", "private_desktop", "private_desktop_sd", "private_station_sd"}
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +68,8 @@ class DesktopSdk:
         self.stations = {}                       # name -> owned HWINSTA value
         self.desktops = set()                     # desktop names inside the current station
         self.next_station, self.next_desktop = FIRST_STATION, FIRST_DESKTOP
-        self.sd_address = 900
+        self.descriptors = {}
+        self.station_security = {}
         self.last_error = 0
         self.closed_values = []
         self.violations = []
@@ -77,8 +80,29 @@ class DesktopSdk:
         self.events.append(("convert-sddl", sddl, revision))
         if self.converter_fail:
             return 0
-        C.cast(out, C.POINTER(C.c_void_p)).contents.value = self.sd_address
-        C.cast(length, C.POINTER(C.c_uint32)).contents.value = self.sd_length
+        # Actual self-relative OWNER/GROUP/DACL bytes, not a made-up pointer:
+        # the production readback parser must see the same structure as Win32.
+        def fixture_sid_bytes(value):
+            parts = value.split("-")
+            assert parts[:2] == ["S", "1"]
+            authorities = [int(part) for part in parts[3:]]
+            return (bytes((1, len(authorities))) + int(parts[2]).to_bytes(6, "big")
+                    + b"".join(struct.pack("<I", part) for part in authorities))
+
+        system = fixture_sid_bytes("S-1-5-18")
+        aliases = {"SY": "S-1-5-18", "BA": "S-1-5-32-544"}
+        principals = re.findall(r"\(A;;GA;;;([A-Z0-9-]+)\)", sddl)
+        aces = b"".join(struct.pack("<BBHI", 0, 0, 8 + len(sid), 0x10000000) + sid
+                        for sid in (fixture_sid_bytes(aliases.get(p, p)) for p in principals))
+        acl = struct.pack("<BBHHH", 2, 0, 8 + len(aces), len(principals), 0) + aces
+        descriptor = (struct.pack("<BBHIIII", 1, 0, 0x9004, 20, 20 + len(system), 0,
+                                  20 + 2 * len(system)) + system + system + acl)
+        buffer = C.create_string_buffer(descriptor)
+        address = C.addressof(buffer)
+        self.descriptors[address] = (sddl, buffer, descriptor)
+        C.cast(out, C.POINTER(C.c_void_p)).contents.value = address
+        C.cast(length, C.POINTER(C.c_uint32)).contents.value = (
+            len(descriptor) if self.sd_length == 68 else self.sd_length)
         return 1
 
     def _security_attributes(self, sa_pointer):
@@ -91,7 +115,7 @@ class DesktopSdk:
         C.memmove(raw, sa_pointer, C.sizeof(SECURITY_ATTRIBUTES))
         sa = SECURITY_ATTRIBUTES.from_buffer_copy(raw)
         assert sa.nLength == C.sizeof(SECURITY_ATTRIBUTES)
-        assert sa.lpSecurityDescriptor == self.sd_address
+        assert sa.lpSecurityDescriptor in self.descriptors
         assert sa.bInheritHandle == 0
         return sa
 
@@ -103,16 +127,19 @@ class DesktopSdk:
         return C.c_void_p(self.process_station)
 
     def create_window_station(self, name, flags, access, sa_pointer):
-        self._security_attributes(sa_pointer)
-        assert flags == 0 and access == WINSTA_ALL_ACCESS
+        sa = self._security_attributes(sa_pointer)
+        assert flags in (0, 0x00000001) and access == WINSTA_NONINTERACTIVE_ACCESS
         if self.overlap_delay:
             time.sleep(self.overlap_delay)      # widens the race an unserialized build would hit
         self.events.append(("create-station", name, flags, access))
         self.captured["station_name"] = name
         self.last_error = 0
         if name in self.stations or self.station_exists:
-            # Documented: an existing name is adopted, with ERROR_ALREADY_EXISTS.
+            # Documented: CWF_CREATE_ONLY refuses an existing station instead
+            # of returning a second handle to it.
             self.last_error = ERROR_ALREADY_EXISTS
+            if flags & 0x00000001:
+                return None
             existing = self.stations.get(name, FIRST_STATION)
             self.stations[name] = existing
             self.captured["collision_handle"] = existing
@@ -123,7 +150,30 @@ class DesktopSdk:
         value = self.next_station
         self.next_station += 10        # a fresh HWINSTA per station, never a reused value
         self.stations[name] = value
+        self.station_security[value] = self.descriptors[sa.lpSecurityDescriptor]
+        self.captured["station_create_sddl"] = self.station_security[value][0]
         return C.c_void_p(value)
+
+    def get_user_object_security(self, station, requested, target, capacity, needed):
+        value = getattr(station, "value", station)
+        assert C.cast(requested, C.POINTER(C.c_uint32)).contents.value == 7
+        raw = self.station_security[value][2]
+        C.cast(needed, C.POINTER(C.c_uint32)).contents.value = len(raw)
+        self.events.append(("get-station-security", value, bool(target)))
+        if not target or capacity < len(raw):
+            self.last_error = 122
+            return 0
+        C.memmove(target, raw, len(raw))
+        return 1
+
+    def set_user_object_security(self, station, requested, descriptor):
+        value = getattr(station, "value", station)
+        address = getattr(descriptor, "value", descriptor)
+        assert C.cast(requested, C.POINTER(C.c_uint32)).contents.value == 4
+        self.station_security[value] = self.descriptors[address]
+        self.captured["station_final_sddl"] = self.descriptors[address][0]
+        self.events.append(("set-station-security", value))
+        return 1
 
     def set_process_window_station(self, station):
         value = getattr(station, "value", station)
@@ -187,6 +237,8 @@ class DesktopSdk:
             GetProcessWindowStation=self.get_process_window_station,
             CreateWindowStationW=self.create_window_station,
             SetProcessWindowStation=self.set_process_window_station,
+            GetUserObjectSecurity=self.get_user_object_security,
+            SetUserObjectSecurity=self.set_user_object_security,
             CreateDesktopW=self.create_desktop,
             CloseWindowStation=self.close_window_station,
             CloseDesktop=self.close_desktop)
@@ -271,9 +323,193 @@ def test_user32_binding_declares_the_documented_desktop_abi(monkeypatch):
                                                 C.c_uint32, C.c_uint32, C.c_void_p]
     assert bound["CreateDesktopW"].restype == C.c_void_p
     assert bound["SetProcessWindowStation"].argtypes == [C.c_void_p]
+    assert bound["SetUserObjectSecurity"].argtypes == [C.c_void_p, C.POINTER(C.c_uint32), C.c_void_p]
+    assert bound["SetUserObjectSecurity"].restype == C.c_int32
+    assert bound["GetUserObjectSecurity"].argtypes == [C.c_void_p, C.POINTER(C.c_uint32),
+                                                        C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]
+    assert bound["GetUserObjectSecurity"].restype == C.c_int32
     assert bound["CloseWindowStation"].argtypes == [C.c_void_p]
     assert bound["CloseWindowStation"].restype == C.c_int32
     assert bound["CloseDesktop"].argtypes == [C.c_void_p] and bound["CloseDesktop"].restype == C.c_int32
+
+
+def test_window_station_is_created_exclusively_by_documented_flag(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    create_private_session0_desktop(api, profile)
+    station_calls = [event for event in events if event[0] == "create-station"]
+    assert len(station_calls) == 1
+    assert station_calls[0][2] == 0x00000001  # winuser.h CWF_CREATE_ONLY
+
+
+def test_window_station_and_desktop_masks_only_request_documented_rights():
+    # Window stations expose WINSTA_ALL_ACCESS=0x37f; desktops expose
+    # object-specific rights through 0x1ff.  Both permit the standard
+    # required rights (0xf0000), but neither supports SYNCHRONIZE (0x100000).
+    assert WINSTA_ALL_ACCESS == 0x000F037F
+    assert DESKTOP_ALL_ACCESS == 0x000F01FF
+
+
+def test_session_zero_station_requests_only_noninteractive_generic_all(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    create_private_session0_desktop(api, profile)
+    call = next(event for event in events if event[0] == "create-station")
+    # Session 0 is noninteractive: its GENERIC_ALL excludes WINSTA_READSCREEN
+    # and WINSTA_WRITEATTRIBUTES even though both are valid station rights.
+    assert call[3] == 0x000F016F
+
+
+@pytest.mark.parametrize("mapped_mask,accept", [(0x000F016F, True), (0x000F037F, False)])
+def test_station_security_readback_maps_only_noninteractive_generic_all(monkeypatch, mapped_mask, accept):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    original = api.u.GetUserObjectSecurity
+
+    def get_with_mapped_access(station, *args):
+        value = getattr(station, "value", station)
+        text, buffer, raw = sdk.station_security[value]
+        mapped = bytearray(raw)
+        acl_offset = struct.unpack_from("<I", mapped, 16)[0]
+        count = struct.unpack_from("<H", mapped, acl_offset + 4)[0]
+        cursor = acl_offset + 8
+        for _ in range(count):
+            size = struct.unpack_from("<H", mapped, cursor + 2)[0]
+            if struct.unpack_from("<I", mapped, cursor + 4)[0] == 0x10000000:
+                struct.pack_into("<I", mapped, cursor + 4, mapped_mask)
+            cursor += size
+        sdk.station_security[value] = (text, buffer, bytes(mapped))
+        return original(station, *args)
+
+    api.u.GetUserObjectSecurity = get_with_mapped_access
+    if accept:
+        assert create_private_session0_desktop(api, profile).state == "PINNED"
+    else:
+        with pytest.raises(PrivateDesktopError, match="security readback differs"):
+            create_private_session0_desktop(api, profile)
+        assert "create-desktop" not in sdk.kinds()
+
+
+def test_station_does_not_admit_other_desktop_creators_until_desktop_is_owned(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    owner = create_private_session0_desktop(api, profile)
+    station = sdk.captured["station_name"]
+    assert sdk.captured["station_create_sddl"] == "O:SYG:SYD:P(A;;GA;;;SY)"
+    assert sdk.captured["station_final_sddl"] == pinned_desktop_sddl(profile.appcontainer_sid)
+    kinds = sdk.kinds()
+    assert kinds.index("create-station") < kinds.index("create-desktop")
+    assert kinds.index("create-desktop") < kinds.index("set-station-security")
+    assert station == owner.station_name
+
+
+@pytest.mark.parametrize("drift_at", ["initial", "final"])
+def test_station_security_readback_refuses_acl_drift(monkeypatch, drift_at):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    if drift_at == "initial":
+        original = api.u.GetUserObjectSecurity
+
+        def get_with_unexpected_initial_dacl(station, *args):
+            value = getattr(station, "value", station)
+            wrong = next(item for item in sdk.descriptors.values()
+                         if item[0] == pinned_desktop_sddl(profile.appcontainer_sid))
+            sdk.station_security[value] = wrong
+            return original(station, *args)
+
+        api.u.GetUserObjectSecurity = get_with_unexpected_initial_dacl
+    else:
+        original = api.u.SetUserObjectSecurity
+
+        def set_with_unexpected_final_dacl(station, *args):
+            value = getattr(station, "value", station)
+            initial = sdk.station_security[value]
+            result = original(station, *args)
+            sdk.station_security[value] = initial
+            return result
+
+        api.u.SetUserObjectSecurity = set_with_unexpected_final_dacl
+    with pytest.raises(PrivateDesktopError) as caught:
+        create_private_session0_desktop(api, profile)
+    assert caught.value.safe_retry is False
+    assert "security readback differs" in str(caught.value)
+    assert sdk.process_station == PREVIOUS and not sdk.close_of(PREVIOUS)
+    if drift_at == "initial":
+        assert "create-desktop" not in sdk.kinds()
+    else:
+        assert sdk.kinds().count("set-station-security") == 1
+
+
+def test_acquisition_cleanup_keeps_station_if_desktop_close_is_unknown(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events, close_desktop_fail=True).attach(api)
+    api.u.SetUserObjectSecurity = lambda *_args: 0
+    with pytest.raises(PrivateDesktopError):
+        create_private_session0_desktop(api, profile)
+    assert sdk.closed_values == [("CloseDesktop", FIRST_DESKTOP)]
+    assert not sdk.close_of(FIRST_STATION)
+    unresolved = {entry.label: entry.state for entry in sdk.unresolved(api)}
+    assert unresolved["private_desktop"] == "UNKNOWN"
+    assert unresolved["private_window_station"] == "UNKNOWN"
+    assert sdk.process_station == PREVIOUS
+
+
+def test_converted_descriptor_with_ambiguous_length_is_released_once(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events, sd_length=0).attach(api)
+    with pytest.raises(PrivateDesktopError):
+        create_private_session0_desktop(api, profile)
+    assert sdk.kinds().count("free-sid") == 1
+    assert "create-station" not in sdk.kinds()
+    assert not sdk.unresolved(api)
+
+
+def test_successful_create_only_station_does_not_trust_stale_last_error(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    create = api.u.CreateWindowStationW
+
+    def create_with_stale_error(*args):
+        result = create(*args)
+        sdk.last_error = ERROR_ALREADY_EXISTS  # undefined after a successful create-only call
+        return result
+
+    api.u.CreateWindowStationW = create_with_stale_error
+    owner = create_private_session0_desktop(api, profile)
+    assert owner.state == "PINNED"
+    assert not sdk.violations
+
+
+def test_desktop_call_clears_stale_error_before_call(monkeypatch):
+    profile, api, events, _state = _launch_api(monkeypatch)
+    sdk = DesktopSdk(events).attach(api)
+    _last_error_source(monkeypatch, sdk)
+    monkeypatch.setattr(api.C, "set_last_error", lambda value: setattr(sdk, "last_error", value),
+                        raising=False)
+    switch = api.u.SetProcessWindowStation
+    create = api.u.CreateDesktopW
+
+    def switch_with_stale_error(*args):
+        result = switch(*args)
+        sdk.last_error = ERROR_ALREADY_EXISTS
+        return result
+
+    def successful_create_leaves_error_untouched(*args):
+        previous_error = sdk.last_error
+        result = create(*args)
+        sdk.last_error = previous_error
+        return result
+
+    api.u.SetProcessWindowStation = switch_with_stale_error
+    api.u.CreateDesktopW = successful_create_leaves_error_untouched
+    owner = create_private_session0_desktop(api, profile)
+    assert owner.state == "PINNED"
 
 
 def test_creation_owns_exact_handles_and_restores_previous_station(monkeypatch):
@@ -281,18 +517,20 @@ def test_creation_owns_exact_handles_and_restores_previous_station(monkeypatch):
     sdk = DesktopSdk(events).attach(api)
     _last_error_source(monkeypatch, sdk)
     owner = create_private_session0_desktop(api, profile)
-    # The trailing free-sid is the fixture kernel's LocalFree for the SDDL
-    # security descriptor, released only after both Create calls returned and
-    # the process station was restored.  There is no close for the borrowed one.
-    assert sdk.kinds() == ["convert-sddl", "get-station", "create-station", "set-station",
-                           "create-desktop", "set-station", "free-sid"]
+    # The initial descriptor is released after the station is pinned; the
+    # final descriptor is released after station restore. Both readbacks use
+    # a size probe followed by a bounded read.
+    assert sdk.kinds() == ["convert-sddl", "convert-sddl", "get-station", "create-station",
+                           "get-station-security", "get-station-security", "free-sid",
+                           "set-station", "create-desktop", "set-station-security",
+                           "get-station-security", "get-station-security", "set-station", "free-sid"]
     assert re.fullmatch(r"cmcp0-[0-9a-f]{12}", sdk.captured["station_name"])
-    assert events[2][1:] == (sdk.captured["station_name"], 0, WINSTA_ALL_ACCESS)
-    assert events[3] == ("set-station", FIRST_STATION)
+    assert ("create-station", sdk.captured["station_name"], 0x00000001, WINSTA_NONINTERACTIVE_ACCESS) in events
+    assert ("set-station", FIRST_STATION) in events
     # CreateDesktopW receives the short name inside the newly owned station, NULL
     # reserved arguments, zero flags and the full desktop access mask.
-    assert events[4] == ("create-desktop", DESKTOP_NAME, None, None, 0, DESKTOP_ALL_ACCESS)
-    assert events[5] == ("set-station", PREVIOUS) and sdk.process_station == PREVIOUS
+    assert ("create-desktop", DESKTOP_NAME, None, None, 0, DESKTOP_ALL_ACCESS) in events
+    assert ("set-station", PREVIOUS) in events and sdk.process_station == PREVIOUS
     assert owner.lp_desktop == sdk.captured["station_name"] + chr(92) + DESKTOP_NAME
     assert owner.state == "PINNED" and not owner.child_bound
     assert owner.station_name == sdk.captured["station_name"]
@@ -405,8 +643,8 @@ def test_existing_station_name_is_refused_without_switching(monkeypatch):
     assert caught.value.code == desk.ERROR_DESKTOP_FAILED
     assert caught.value.details["winerror"] == ERROR_ALREADY_EXISTS
     assert ("set-station", FIRST_STATION) not in events and "create-desktop" not in sdk.kinds()
-    # This process's own handle on the foreign station is closed exactly once.
-    assert sdk.closed_values == [("CloseWindowStation", FIRST_STATION)]
+    # No handle to the foreign station was acquired or closed.
+    assert sdk.closed_values == []
     assert sdk.process_station == PREVIOUS and not sdk.violations and not sdk.unresolved(api)
 
 
@@ -419,7 +657,8 @@ def test_reused_station_handle_value_fences_instead_of_closing(monkeypatch):
     assert caught.value.code == desk.ERROR_DESKTOP_FAILED
     assert sdk.closed_values == [] and sdk.process_station == PREVIOUS
     assert sorted((entry.label, entry.state) for entry in sdk.unresolved(api)) == [
-        ("private_desktop_sd", "ACQUIRED"), ("private_window_station", "UNKNOWN")]
+        ("private_desktop_sd", "ACQUIRED"), ("private_station_sd", "ACQUIRED"),
+        ("private_window_station", "UNKNOWN")]
     assert desk._SWITCH_FENCE is caught.value
 
 
@@ -432,7 +671,7 @@ def test_claimed_station_names_are_never_requested_twice(monkeypatch):
         create_private_session0_desktop(api, profile)
     assert caught.value.code == desk.ERROR_DESKTOP_FAILED and "claimed" in str(caught.value)
     assert [event for event in events if event[0] == "create-station"] == [
-        ("create-station", first.station_name, 0, WINSTA_ALL_ACCESS)]
+        ("create-station", first.station_name, 0x00000001, WINSTA_NONINTERACTIVE_ACCESS)]
     # The refused second attempt never reached user32, and the first pair stays
     # owned under its own unsettled owner.
     assert sdk.closed_values == [] and len(sdk.unresolved(api)) == 2
@@ -498,13 +737,17 @@ def test_retirement_release_failure_fences_and_is_never_retried(monkeypatch, fai
     with pytest.raises(NativeResourceError):
         child.retire_owned(api)
     assert owner.state == "FENCED"
-    assert sdk.closed_values[-2:] == [("CloseDesktop", FIRST_DESKTOP), ("CloseWindowStation", FIRST_STATION)]
+    expected = [("CloseDesktop", FIRST_DESKTOP)]
+    if failing_closer == "station":
+        expected.append(("CloseWindowStation", FIRST_STATION))
+    assert sdk.closed_values == expected
     assert sdk.close_of(PREVIOUS) == [] and not sdk.violations
     assert not child._closed
     with pytest.raises(BaseException):
         owner.settle_owned()
     assert sdk.closed_values.count(("CloseDesktop", FIRST_DESKTOP)) == 1
-    assert sdk.closed_values.count(("CloseWindowStation", FIRST_STATION)) == 1
+    assert sdk.closed_values.count(("CloseWindowStation", FIRST_STATION)) == (
+        1 if failing_closer == "station" else 0)
 
 
 def test_pre_create_lp_desktop_tamper_is_refused_before_create(monkeypatch):

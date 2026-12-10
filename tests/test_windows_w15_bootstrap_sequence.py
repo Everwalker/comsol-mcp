@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -336,6 +336,66 @@ def test_restore_sequence_reverses_apply_order_and_binds_original_receipts(tmp_p
         "SELECT count(*) FROM jobs WHERE status='SUCCEEDED'").fetchone()[0] == 4
     assert not env.daemon._retained_host_control_executors
     assert apply_scm.dispatch_count == 1 and restore_scm.dispatch_count == 1
+
+
+@pytest.mark.parametrize("code,details", [
+    ("HOST_CHANGE_BROKER_SESSION_UNKNOWN",
+     {"execution_state": "UNKNOWN", "host_change_state": "RECOVERY_REQUIRED"}),
+    ("HOST_CHANGE_RECOVERY_REQUIRED", {"admission_id": "original"}),
+    ("SCM_BOOTSTRAP_STEP_TERMINAL_UNCONFIRMED", None),
+])
+def test_sequence_preserves_unknown_broker_recovery_and_stops(code, details):
+    calls = []
+
+    def submit(_runtime, **kwargs):
+        calls.append(kwargs["authorization_ref"])
+        pending = Future()
+        if details is None:
+            pending.set_result({"success": True})  # not the required typed APPLY receipt
+        else:
+            pending.set_exception(changes.WindowsHostChangeError(
+                code, "injected broker uncertainty", safe_retry=False,
+                stage="execution", details=details))
+        return pending
+
+    steps = tuple(bootstrap.BootstrapStep(
+        index, "APPLY", "reference-" + str(index), SimpleNamespace(sha256="1" * 64),
+        None, "2" * 64) for index in range(2))
+    sequence = bootstrap.BootstrapSequenceRequest("APPLY", steps, None, "3" * 64)
+    owner = SimpleNamespace(_submit_scm_host_control=submit)
+    with pytest.raises(WindowsScmError) as stopped:
+        ControlDaemon._submit_scm_host_control_sequence(owner, object(), sequence).result(timeout=5)
+    assert stopped.value.code == "SCM_BOOTSTRAP_SEQUENCE_STOPPED"
+    assert stopped.value.safe_retry is False
+    assert stopped.value.details["execution_state"] == "UNKNOWN"
+    assert stopped.value.details["host_change_state"] == "RECOVERY_REQUIRED"
+    assert stopped.value.details["reason_code"] == code
+    assert calls == ["reference-0"]
+
+
+def test_sequence_internal_exception_reports_unknown_and_never_replays():
+    calls = []
+
+    def submit(_runtime, **kwargs):
+        calls.append(kwargs["authorization_ref"])
+        pending = Future()
+        pending.set_result(resources.AppliedHostChangeReceipt(
+            "1" * 64, "host", "windows", (), "2" * 64))
+        return pending
+
+    # The synthetic step produces a typed receipt but loses its plan identity
+    # when the orchestrator records completion; that exception is outside the
+    # inner dispatch try and must still be reported as an unknown outcome.
+    step = bootstrap.BootstrapStep(0, "APPLY", "reference", object(), None, "3" * 64)
+    sequence = bootstrap.BootstrapSequenceRequest("APPLY", (step,), None, "4" * 64)
+    owner = SimpleNamespace(_submit_scm_host_control=submit)
+    with pytest.raises(WindowsScmError) as stopped:
+        ControlDaemon._submit_scm_host_control_sequence(owner, object(), sequence).result(timeout=5)
+    assert stopped.value.code == "SCM_BOOTSTRAP_SEQUENCE_INTERNAL"
+    assert stopped.value.safe_retry is False
+    assert stopped.value.details["execution_state"] == "UNKNOWN"
+    assert stopped.value.details["host_change_state"] == "RECOVERY_REQUIRED"
+    assert calls == ["reference"]
 
 
 def test_sequence_stops_when_qualification_bearing_step_cannot_enroll(tmp_path, monkeypatch):

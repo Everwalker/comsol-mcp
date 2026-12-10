@@ -3,7 +3,18 @@
 Not imported by the MCP runtime. JSON is installation intent, never a T037,
 profile, child, resume or native-issuer capability. The original in-process
 installer and its retained SDK handles/journal are required for restoration.
-There is deliberately no start/stop/process-spawn/privilege-enabling API.
+There is deliberately no process-spawn or privilege-enabling API.  The only
+start/stop surface is the W30 bounded service lifecycle in the private
+_windows_bootstrap_service_lifecycle module: it is reachable only through the
+original in-process owner that installed the pair, requires both exact approved
+plan digests plus the complete static install-tree/ACL/identity comparison
+immediately before any start, opens query-plus-start or query-plus-stop service
+handles per operation, refuses every STOP until the exact original runtime
+resource owner proves that service's private desktop/Job children quiescent,
+retains the ORIGINAL process HANDLE of each started service so its actual
+termination is proven (an SCM stopped report alone never claims a stop), never
+retries an ambiguous start or stop, and adds no SCM right to any installed
+service security descriptor.
 
 Input is an approved, already offline-materialized normal CPython prefix
 (pip --no-index runs in the separate packaging step), JDK and bundle inventory.
@@ -12,7 +23,7 @@ This module copies bytes, not archives or executable installation scripts.
 from __future__ import annotations
 
 import ctypes as C
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import io
 from itertools import chain
@@ -31,8 +42,9 @@ SCHEMA_V2 = "comsol-mcp.windows-initial-host-bootstrap/2"
 SCHEMA_V3 = "comsol-mcp.windows-initial-host-bootstrap/3"
 MAX_PLAN = 2 * 1024 * 1024
 MAX_FILES = 8192
-MAX_TOTAL = 8 * 1024**3
 MAX_FILE = 2 * 1024**3
+MAX_BOOTSTRAP_REQUEST = 2 * 1024**2
+MAX_TOTAL = 8 * 1024**3
 MAX_ARCHIVE = 256 * 1024**2
 MAX_SD = 65536
 MAX_SCM_BUFFER = 8192
@@ -182,6 +194,9 @@ class BootstrapIntent:
     provisioning: bytes = b""
     prepared_launch: object = None
     bootstrap_request: str | None = None
+    bootstrap_request_relative: str | None = None
+    bootstrap_request_sha256: str | None = None
+    bootstrap_request_size: int | None = None
 
     @property
     def directories(self):
@@ -216,7 +231,28 @@ def _bootstrap_request(prefix, value):
     return path
 
 
-def service_argv(prefix, name, *, version=1, bootstrap_request=None):
+### W30 pre-birth admission barrier plan pins.
+# The pinned binPath switch that selects the barrier-aware start path in BOTH
+# installed services.  It appears in a Bootstrap plan only when that plan's
+# provisioning recipe carries the broker section, and the materialization then
+# declares this exact flag in the pinned broker-profile admission block.  The
+# protocol identity and the flag-shape pattern belong to
+# _windows_bootstrap_service_quiescence; the lifecycle and the fence verify
+# this flag against the pinned AND live SCM binPath of each service, so the
+# declaration can never stand in for the installed launch command.
+ADMISSION_BARRIER_FLAG = "--windows-scm-admission-barrier"
+# The installed owned object holding the barrier consumer's bytes.  A
+# broker-enabled plan must carry exactly this approved inventory FileIntent,
+# materialize it as a byte-pinned install-tree node, and keep it out of the
+# runtime-mutable class; naming any other or runtime-writable object as the
+# barrier consumer is refused by the lifecycle's pinned-source check.
+BARRIER_SOURCE_RELATIVE = (
+    "python312/tools/Lib/site-packages/comsol_mcp/_windows_service_admission.py")
+
+
+def service_argv(prefix, name, *, version=1, bootstrap_request=None, admission_barrier=False):
+    if admission_barrier and version not in {2, 3}:
+        fail("PLAN_SCHEMA", "only a broker-enabled version 2/3 Bootstrap argv may carry the admission barrier flag")
     if bootstrap_request is not None and version != 3:
         fail("PLAN_SCHEMA", "only the version 3 Bootstrap argv may bind a Bootstrap request")
     if version in {2, 3}:
@@ -229,6 +265,8 @@ def service_argv(prefix, name, *, version=1, bootstrap_request=None):
                 "--disk-resource-config", ntpath.join(prefix, "profiles", "disk-resource.json")]
         if bootstrap_request is not None:
             argv += ["--windows-scm-bootstrap-request", _bootstrap_request(prefix, bootstrap_request)]
+        if admission_barrier:
+            argv += [ADMISSION_BARRIER_FLAG]
         return tuple(argv)
     if version != 1:
         fail("PLAN_SCHEMA", "unsupported Bootstrap argv version")
@@ -258,8 +296,9 @@ def parse_plan(raw):
         raise BootstrapError("PLAN_JSON", "invalid bounded JSON") from exc
     version = (3 if type(doc) is dict and doc.get("schema") == SCHEMA_V3 else
                2 if type(doc) is dict and doc.get("schema") == SCHEMA_V2 else 1)
-    # ``bootstrap_request`` is the only optional plan field, and only in V3;
-    # every other schema keeps its exact closed field set.
+    # ``bootstrap_request`` is the only optional plan field, and only in V3.
+    # A barrier-enabled primary must bind an immutable path and digest object;
+    # the historical path-only spelling remains limited to non-barrier plans.
     has_request = version == 3 and "bootstrap_request" in doc
     _fields(doc, {"schema", "prefix", "source_root", "service_name", "files",
                   "materials", "runtime_layout", "service_argv", "quoted_command_line"}
@@ -274,6 +313,22 @@ def parse_plan(raw):
     prefix, source = _absolute(doc["prefix"]), _absolute(doc["source_root"])
     if (ntpath.basename(prefix) != name or _within(source, prefix) or _within(prefix, source)):
         fail("PLAN_NAMESPACE", "new prefix must match the service and be disjoint from its source")
+    provisioning = doc.get("provisioning")
+    admission_barrier = (version in {2, 3} and type(provisioning) is dict
+                         and "broker" in provisioning)
+    request_relative = request_sha256 = request_size = None
+    if has_request:
+        request_document = doc["bootstrap_request"]
+        if admission_barrier:
+            _fields(request_document, {"path", "sha256"})
+            request_relative = _relative(request_document["path"])
+            request_sha256 = _hex(request_document["sha256"])
+            if request_relative.split("/")[0] != "profiles":
+                fail("PLAN_BOOTSTRAP_REQUEST", "a barrier-bound request must live in the protected profiles tree")
+        else:
+            if type(request_document) is not str:
+                fail("PLAN_SCHEMA", "a non-barrier Bootstrap request retains the V3 relative-path spelling")
+            request_relative = _relative(request_document)
     _fields(doc["materials"], {"python_nupkg_sha256", "bundle_sha256", "jdk_inventory_sha256"})
     materials = {k: _hex(v) for k, v in doc["materials"].items()}
     rows = doc["files"]
@@ -283,8 +338,17 @@ def parse_plan(raw):
     for row in rows:
         _fields(row, {"path", "size", "sha256", "role"})
         p = _relative(row["path"])
+        allowed_roots = {"python312", "jdk11", "offline", "materials"}
+        if version == 1 or (admission_barrier and request_relative is not None):
+            allowed_roots.add("profiles")
         if (p.casefold() in names or ntpath.basename(p).casefold() == "pyvenv.cfg"
-                or p.split("/")[0] not in {"python312", "jdk11", "offline", "materials"}
+                # V1 materializes its own approved inventory, so a companion
+                # configuration may be a pinned profiles/ row.  V2/V3 own that
+                # subtree through configuration materialization, except for the
+                # one explicit V3 admission-barrier request object.
+                or p.split("/")[0] not in allowed_roots
+                or (p.split("/")[0] == "profiles" and version != 1
+                    and (not admission_barrier or p != request_relative))
                 or len(ntpath.join(prefix, *p.split("/"))) > 240):
             fail("PLAN_INVENTORY", "duplicate, venv, out-of-root or overlong inventory entry")
         if type(row["size"]) is not int or not 0 <= row["size"] <= MAX_FILE:
@@ -326,8 +390,25 @@ def parse_plan(raw):
            for f in files if f.role == "jdk"]
     if digest(canonical(sorted(jdk, key=lambda r: r["path"]))) != materials["jdk_inventory_sha256"]:
         fail("PLAN_HASH", "JDK inventory digest mismatch")
-    request_relative = doc["bootstrap_request"] if has_request else None
-    argv = service_argv(prefix, name, version=version, bootstrap_request=request_relative)
+    if request_sha256 is not None:
+        request_rows = [item for item in files if item.path == request_relative]
+        if (len(request_rows) != 1 or request_rows[0].role != "runtime"
+                or not 1 <= request_rows[0].size <= MAX_BOOTSTRAP_REQUEST
+                or request_rows[0].sha256 != request_sha256):
+            fail("PLAN_BOOTSTRAP_REQUEST",
+                 "the V3 request path and digest must match exactly one bounded, nonempty runtime inventory row")
+        request_size = request_rows[0].size
+        from . import _windows_scm_config_materialization as config_materialization
+        reserved_request_paths = set(map(str, config_materialization.CONFIG_PATHS))
+        reserved_request_paths.add(str(config_materialization.BROKER_CONFIG_PATH))
+        if request_relative in reserved_request_paths:
+            fail("PLAN_BOOTSTRAP_REQUEST", "the request may not replace a generated configuration object")
+    # A broker-enabled plan binds the admission barrier into BOTH service launch
+    # commands, so the primary argv carries the pinned flag; a plan without the
+    # broker section keeps its exact historical argv.  The presence test is
+    # shape-only here: validate_recipe below parses the broker section closed.
+    argv = service_argv(prefix, name, version=version, bootstrap_request=request_relative,
+                        admission_barrier=admission_barrier)
     command_line = subprocess.list2cmdline(argv)  # formatting only: never executed
     if doc["service_argv"] != list(argv) or doc["quoted_command_line"] != command_line:
         fail("PLAN_COMMAND", "exact original argv array and Windows quoted command line required")
@@ -345,7 +426,8 @@ def parse_plan(raw):
                           digest(raw) if version in {2, 3} else digest(canonical(doc)),
                           doc["schema"], raw if version in {2, 3} else b"",
                           canonical(doc["provisioning"]) if version in {2, 3} else b"",
-                          prepared_launch, _bootstrap_request(prefix, request_relative))
+                          prepared_launch, _bootstrap_request(prefix, request_relative),
+                          request_relative, request_sha256, request_size)
 
 
 def _sid(raw, offset=0):
@@ -421,9 +503,12 @@ def check_security(raw, *, directory=False, service=False, service_sid=None, par
     if service_sid is not None:
         if not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", service_sid):
             fail("SERVICE_SID", "actual LookupAccountName service SID namespace required")
-        expected.add((0, flags, 0x1200A9, service_sid))
+        # Service-object access bits differ from file access bits: grant the
+        # restricted daemon only READ_CONTROL, QUERY_CONFIG and QUERY_STATUS.
+        # In particular it cannot change, start or stop the companion service.
+        expected.add((0, flags, 0x20005 if service else 0x1200A9, service_sid))
     if len(sd["aces"]) != len(expected) or set(sd["aces"]) != expected:
-        fail("SD_POLICY", "exact TCB control and optional service-only read/execute DACL required")
+        fail("SD_POLICY", "exact TCB control and optional least-privilege service SID DACL required")
 
 
 def _zip_inventory(raw):
@@ -611,10 +696,16 @@ class _Handle:
         self._state = value
 
     def adopt(self, value):
+        # A slot-delivered result must equal the exact output slot, and the
+        # producing call must report success in its documented mode: BOOL
+        # non-zero as before, or DWORD zero only for GetSecurityInfo's
+        # LocalAlloc descriptor output. No other acquisition gains this route.
+        output_success = (self.slot is not None and self.slot.value == value
+            and (self.opened.mode == "BOOL" and self.opened.scalar != 0
+                 or self.opened.name == "GetSecurityInfo"
+                 and self.opened.mode == "DWORD" and self.opened.scalar == 0))
         call_matches = (self.opened.state == "SUCCEEDED" and
-            ((self.opened.scalar == value) if not self.result_from_output else
-             self.opened.mode == "BOOL" and self.opened.scalar != 0
-             and self.slot is not None and self.slot.value == value))
+            (output_success if self.result_from_output else self.opened.scalar == value))
         if (self.state != "PENDING" or type(value) is not int or not 0 < value < (1 << 64) - 1
                 or not call_matches):
             fail("HANDLE_UNKNOWN", "original pending handle transfer is invalid")
@@ -785,6 +876,12 @@ class _PinClose:
 _MISSING_BINDING_ROW = (None,) * 6
 
 
+def _runtime_seal(spec):
+    """Hash-free one-shot identity for the runtime-mutable owned-object class."""
+    return tuple(sorted((relative, entry["kind"], tuple(sorted(entry["children"].items())))
+                        for relative, entry in spec.items()))
+
+
 class _ChunkTree(tuple):
     """Persistent balanced chunk tree stored entirely in built-in tuples.
 
@@ -883,6 +980,12 @@ class Bootstrap:
         self._binding_chunk_of = {}
         self._binding_chunks = _EMPTY_CHUNK_TREE
         self._restore_phase = None
+        self._companion = None
+        self._companion_restored = False
+        # The W30 owner-created fence witness for the started pair.  Only the
+        # lifecycle that bound it keeps a reference; _compare re-checks this
+        # object itself rather than trusting any diagnostic string.
+        self._child_witness = None
         self.children_state = "NEVER_STARTED"
         self._installer_compiler_state = "NEVER_STARTED"
         self._original_compiler_record = None
@@ -892,6 +995,47 @@ class Bootstrap:
         self._original_configuration = None
         self._configuration_ack = None
         self.loaded_configs = None
+        self._companion_broker_binding = None
+        # W30 bounded service lifecycle state owned by this original owner.
+        # phase NEVER means no owned service was ever started here; RUNNING and
+        # STOPPED carry the exact per-service liveness records ({state, pid,
+        # birth}) proven by the owner; AMBIGUOUS is terminal fail-closed after
+        # an unresolved start/stop attempt.  Authority is never stored here.
+        # "processes" keeps the ORIGINAL retained process HANDLE opened for each
+        # started service pid, so a later pid reuse can never stand in for the
+        # process this owner started, and "exit" records the exit code proven on
+        # that same HANDLE after a claimed stop.
+        self._lifecycle = {"phase": "NEVER", "primary": None, "companion": None,
+                           "processes": {}, "exit": {}}
+        # The original-Bootstrap-owned objects whose BYTES become runtime-writable
+        # after the static handoff (OperationStore target, broker claim-ledger
+        # directory).  Identity, parent, LABEL and security descriptor stay
+        # installer-pinned forever; only materialization may register this class.
+        self.runtime_mutable = {}
+        self._runtime_mutable_seal = None
+        self._runtime_children_observed = {}
+        self._runtime_children_cleaned = []
+        # (relative, name) -> original object identity of each ledger child THIS
+        # owner created through its audited SDK create path.  A ledger child with
+        # no entry here was never proven created by this owner, so it is never
+        # deleted -- no name or self-reported-ACL cleanup exists any more.
+        self._runtime_child_proofs = {}
+        # (relative, name) -> the retained original CREATE_NEW HANDLE of each
+        # broker ledger child this owner audited.  It holds READ|WRITE (never
+        # DELETE) at share READ|WRITE: the missing FILE_SHARE_DELETE on its share
+        # mask is what blocks rename/delete of the created name (rename/delete is
+        # itself a DELETE-carrying, share-checked open, blocked by any existing
+        # handle that lacks FILE_SHARE_DELETE regardless of that handle's access),
+        # while dropping DELETE keeps the broker journal's rw open (Windows SQLite
+        # VFS: GENERIC rw, share READ|WRITE) coexisting -- a retained DELETE
+        # handle conflicts bidirectionally with any open that does not share
+        # DELETE.  Restore deletes only after re-proving the creation identity,
+        # through a fresh compared DELETE pin bridged to the retained object.
+        self._runtime_child_handles = {}
+        # Completion record of the closed broker-ledger provisioning chain: None
+        # until provision_broker_claim_ledger passes an independent normal
+        # BrokerEffectClaimJournal open.  One provisioning per original owner.
+        self._ledger_provision = None
 
     @property
     def children_state(self):
@@ -901,11 +1045,53 @@ class Bootstrap:
     def children_state(self, value):
         # This installer has no child-start or child-drained API. Losing its
         # original never-started state cannot be reversed by a caller flag.
-        if type(value) is not str or value not in {"NEVER_STARTED", "UNKNOWN", "LIVE"}:
+        # QUIESCENT_PROVEN is written only by the W30 lifecycle AFTER the
+        # owner-created fence witness bound at start retired with its full
+        # proof (limit-free owner Job chain with an empty live set, no
+        # association entering after the acceptance, proven process and chain
+        # termination).  It is only a diagnostic: _compare independently
+        # re-checks the bound witness object before any restore.
+        if type(value) is not str or value not in {"NEVER_STARTED", "UNKNOWN", "LIVE",
+                                                   "QUIESCENT_PROVEN"}:
             fail("CHILDREN_UNPROVEN", "closed diagnostic child states only; no caller proof wrapper")
         if hasattr(self, "_children_state") and self._children_state != "NEVER_STARTED" and value == "NEVER_STARTED":
             fail("CHILDREN_UNPROVEN", "a caller cannot reclassify children as never started")
         self._children_state = value
+
+    def _lifecycle_exit_proven(self):
+        """True only when every started service's retained HANDLE proved termination.
+
+        A QueryServiceStatusEx stopped/pid-zero report is not evidence that the
+        process object this owner started exited, nor that its pid was not
+        recycled.  The claim is only settled when the original HANDLE opened at
+        that start signaled, reported a real exit code, and was then known-closed.
+        """
+        for key in ("primary", "companion"):
+            handle = self._lifecycle["processes"].get(key)
+            record = self._lifecycle["exit"].get(key)
+            if (handle is None or not handle.closed or handle.close_call is None
+                    or handle.close_call.state != "SUCCEEDED" or type(record) is not dict
+                    or set(record) != {"pid", "birth", "exit_code", "handle_closed"}
+                    or record["handle_closed"] is not True
+                    or type(record["pid"]) is not int or not 0 < record["pid"] <= 0xFFFFFFFF
+                    or type(record["birth"]) is not int or not 0 < record["birth"] < 1 << 64
+                    or type(record["exit_code"]) is not int
+                    or not 0 <= record["exit_code"] <= 0xFFFFFFFF):
+                return False
+        return True
+
+    def _child_witness_proven(self):
+        """True only when THIS owner's fence witness completed its full proof.
+
+        The diagnostic QUIESCENT_PROVEN child state is never trusted alone:
+        restore re-checks that the object bound by this owner's own start (not
+        a caller-supplied stand-in) proved a limit-free owner chain with an
+        empty live child set, no association entering after the acceptance, and
+        signaled termination of every chain member before its handles were
+        known-closed.
+        """
+        witness = self._child_witness
+        return witness is not None and witness.proven_retired() is True
 
     @property
     def installer_compiler_state(self):
@@ -998,7 +1184,7 @@ class Bootstrap:
                     path = ntpath.dirname(path)
                 paths.add(path)
             for path in sorted(paths, key=lambda x: (len(x), x)):
-                handle = self.backend.open_node(path, True)
+                handle = self.backend.open_node(path, True, protect_ancestor=True)
                 image = self.backend.image(handle, path, True)
                 self.anchors[path] = (handle, image)
             parent = ntpath.dirname(p.prefix)
@@ -1018,7 +1204,7 @@ class Bootstrap:
                         source_paths.add(directory)
                         directory = ntpath.dirname(directory)
             for path in sorted(source_paths, key=lambda x: (len(x), x)):
-                handle = self.backend.open_node(path, True)
+                handle = self.backend.open_node(path, True, protect_ancestor=True)
                 self.anchors[path] = (handle, self.backend.image(handle, path, True))
             for f in p.files:
                 path = ntpath.join(p.source_root, *f.path.split("/"))
@@ -1089,7 +1275,9 @@ class Bootstrap:
 
     def preview(self):
         self._guard({"PREPARED_READONLY", "INSTALLED_STOPPED_START_BLOCKED", "PARTIAL_KNOWN",
-                     "RUNTIME_READ_PINNED_START_BLOCKED"})
+                     "RUNTIME_READ_PINNED_START_BLOCKED", "COMPANION_INSTALLED_START_BLOCKED",
+                     "SERVICE_LIFECYCLE_RUNNING", "SERVICE_LIFECYCLE_STOPPED",
+                     "SERVICE_LIFECYCLE_AMBIGUOUS"})
         return {"schema": self.intent.schema, "plan_sha256": self.intent.sha256,
                 "state": self.state, "service_name": self.intent.service_name,
                 "prefix": self.intent.prefix, "argv": list(self.intent.argv),
@@ -1101,10 +1289,14 @@ class Bootstrap:
                 "authority": "LOCAL_INSTALLER_ONLY_NOT_T037",
                 "runtime": "NORMAL_OFFLINE_MATERIALIZED_PREFIX; NO_VENV; NO_PIP_EXECUTION",
                 "static_runtime_read_pins": self.state == "RUNTIME_READ_PINNED_START_BLOCKED",
+                "services_lifecycle": self._lifecycle["phase"],
                 "service_state_write_acl": ("STATIC_BOUND_SERVICE_DATA_POLICY_NOT_NATIVE_VERIFIED"
                     if self._service_state_policy_bound() else "NOT_GRANTED_REQUIRES_LATER_EXPLICIT_SCOPE"),
-                "trusted_profile_materialization": ("STATIC_FOUR_FILES_ONLY" if self._configuration is not None
-                    and self._configuration.resolved is not None else "NOT_PERFORMED"),
+                "trusted_profile_materialization": (
+                    "NOT_PERFORMED" if (self._configuration is None
+                                         or self._configuration.resolved is None)
+                    else "STATIC_FIVE_FILES_WITH_PINNED_BROKER"
+                    if self._configuration.broker is not None else "STATIC_FOUR_FILES_ONLY"),
                 "token_precondition": self.backend.context(),
                 "full_AppContainer_restore": "RESTORE_NOT_IMPLEMENTED_IN_EXISTING_LEAF",
                 "apply_ready_package_claim": False}
@@ -1130,6 +1322,19 @@ class Bootstrap:
         if approved_plan_sha256 != self.intent.sha256 or type(approved_plan_sha256) is not str:
             fail("LOCAL_APPROVAL_REQUIRED", "explicit exact local administrator plan approval required")
         if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
+            configuration = self._configuration
+            if (self._seal is _SEAL and configuration is not None
+                    and getattr(configuration, "receipts", None) is not None):
+                # The receipt publication pins the original owner's actual
+                # PID, full FILETIME, image and descriptor before config bytes
+                # freeze.  Production constructs that native reader here;
+                # no caller-supplied identity seam becomes installation trust.
+                from ._windows_t037_privileged_broker import CtypesBrokerIdentityApi
+                from ._windows_bootstrap_receipt_provision import attach_receipt_identity_api
+                if configuration.receipt_identity_api is not None:
+                    fail("CONFIG_RECEIPT_IDENTITY_REQUIRED",
+                         "the native original owner constructs its own receipt identity API")
+                attach_receipt_identity_api(self, CtypesBrokerIdentityApi())
             from ._windows_scm_config_materialization import apply_configuration
             return apply_configuration(self)
         context = self.backend.context()
@@ -1229,15 +1434,101 @@ class Bootstrap:
             if handle.close_call is not None:
                 fail("CLOSE_UNPROVEN", "unfinished/failed close cannot be treated as an open resource")
 
+    def _mark_runtime_mutable(self, spec):
+        """One-shot registration of the runtime-writable owned-object class.
+
+        Only original materialization calls this, before any installer effect.
+        The named objects keep their installer-pinned object identity, parent,
+        LABEL and security descriptor for the whole lifetime; from the static
+        handoff on, only their bytes (and, for the ledger directory, exactly
+        the named broker-journal children) are runtime-owned.  Every later
+        comparison still refuses substitution, reparse, hardlink, ACL or SID
+        drift, and an unlisted child is always preserved rather than deleted.
+        """
+        if self.apply_started or self.handoff_started or self.restore_started:
+            fail("RUNTIME_CLASS_LATE", "the runtime-mutable class is fixed before any installer effect")
+        if type(spec) is not dict:
+            fail("RUNTIME_CLASS_MALFORMED", "closed runtime-mutable mapping required")
+        normalized = {}
+        for relative, entry in spec.items():
+            _relative(relative)
+            if (type(entry) is not dict or set(entry) != {"kind", "children"}
+                    or entry["kind"] not in {"file", "directory"} or type(entry["children"]) is not dict):
+                fail("RUNTIME_CLASS_MALFORMED", "each entry needs a closed kind/children policy")
+            children = {}
+            for name, expected_sd in entry["children"].items():
+                _part(name)
+                if type(expected_sd) is not bytes:
+                    fail("RUNTIME_CLASS_MALFORMED", "approved child security must be exact descriptor bytes")
+                children[name] = expected_sd
+            normalized[relative] = {"kind": entry["kind"], "children": children}
+        seal = _runtime_seal(normalized)
+        if self._runtime_mutable_seal is not None and seal != self._runtime_mutable_seal:
+            fail("RUNTIME_CLASS_DRIFT", "the runtime-mutable class is one-shot per original owner")
+        self._runtime_mutable_seal = seal
+        self.runtime_mutable = normalized
+
     def _pin(self, node, handle, role):
         self._original_handle(handle)
         read = 0x20080 if node.image.directory else 0x80020000
-        access, share = (read | 0x10000, 5) if role == "delete" else (read, 7 if role == "bridge" else 5)
+        protected = node.image.directory and self._runtime_namespace_protected(node)
+        if role == "delete":
+            access, share = read | 0x10000, 5
+        elif role == "bridge":
+            access, share = read, 7
+        else:
+            # A runtime-mutable node is the deliberate WRITE-SHARING exception,
+            # and the exception is exactly READ|WRITE: the owner keeps its
+            # read-only HANDLE open so exactly the one known runtime writer may
+            # hold the bytes.  The pin carries neither WRITE nor DELETE access
+            # and grants no FILE_SHARE_DELETE, so no open can even be started
+            # with the access a rename, delete or replacement needs, whatever
+            # identity checks would later say.
+            # A namespace-protected directory (the runtime-mutable ledger
+            # directory and every owned ancestor of a runtime-mutable entry)
+            # takes the SAME no-DELETE-share mask so approved child creation
+            # and the SQLite/Broker sharing under it stay possible while
+            # rename/delete of the pinned directory itself is refused at open
+            # time; its runtime pin additionally holds the share-counted
+            # FILE_LIST_DIRECTORY grant, making the pin itself a share-checked
+            # party on the object.  Approved children remain governed by the
+            # original-creation-proof policy, never by the directory mask
+            # alone, and the native share behavior of the whole chain stays
+            # NOT_RUN offline.
+            access = read | (0x1 if protected else 0)
+            share = 3 if protected or self._runtime_mutable_file(node) else 5
         args = handle.opened.args
         if (handle.opened.name != "CreateFileW" or len(args) != 7 or args[0] != node.path
                 or args[1:5] != (access, share, None, 3)
                 or args[5:] != (0x00200000 | (0x02000000 if node.image.directory else 0x80), None)):
             fail("PIN_ACCESS", "new pin must be its exact scoped readonly/DELETE SDK acquisition")
+
+    def _runtime_mutable_file(self, node):
+        entry = self.runtime_mutable.get(node.relative)
+        return entry is not None and entry["kind"] == "file"
+
+    def _runtime_namespace_protected(self, node):
+        """True for a directory whose namespace must stay runtime-usable and unrenamable.
+
+        The runtime-mutable ledger directory itself, and every owned ancestor
+        directory that leads to a runtime-mutable entry, carries runtime opens:
+        approved CREATE_NEW children (FILE_ADD_FILE on the parent, a
+        share-COUNTED access checked against every live handle's share mask)
+        and the broker journal's SQLite opens traversing the same path.  Such a
+        directory gets the share READ|WRITE, no-DELETE-share runtime pin, so a
+        rename/delete/replace open against the pinned directory cannot even
+        start while the pin lives, yet the approved creates and shares
+        succeed.  Other static directories keep the READ|DELETE static pin and
+        the existing ordered DELETE-pin transition.
+        """
+        if not node.image.directory:
+            return False
+        entry = self.runtime_mutable.get(node.relative)
+        if entry is not None and entry["kind"] == "directory":
+            return True
+        prefix = ntpath.normcase(node.path) + ntpath.sep
+        return any(target is not None and ntpath.normcase(target.path).startswith(prefix)
+                   for target in map(self.nodes.get, self.runtime_mutable))
 
     def _compare_node(self, node):
         if node.image is None:
@@ -1257,13 +1548,26 @@ class Bootstrap:
                     live.append(handle)
         if not live:
             fail("PIN_GAP", "no original owned HANDLE spans the known file object")
+        mutable = self.handoff_started and node.relative in self.runtime_mutable
         for handle in live:
-            if self.backend.image(handle, node.path, node.image.directory) != node.image:
-                fail("TREE_DRIFT", "original live HANDLE identity/bytes/raw SD differ")
+            image = self.backend.image(handle, node.path, node.image.directory)
+            if (self._mutable_drift(image, node.image) if mutable else image != node.image):
+                fail("TREE_DRIFT", "runtime-mutable identity/parent/kind/raw SD differ; only its bytes are runtime-owned"
+                     if mutable else "original live HANDLE identity/bytes/raw SD differ")
             if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
                 self._configuration.compare_label(node, handle)
-        if self.backend.fresh_image(node.path, node.image.directory) != node.image:
-            fail("TREE_DRIFT", "fresh fileID/bytes/raw SD differ from original created postimage")
+        fresh = self.backend.fresh_image(node.path, node.image.directory)
+        if self._mutable_drift(fresh, node.image) if mutable else fresh != node.image:
+            fail("TREE_DRIFT", "runtime-mutable path now resolves to another object; fresh identity/raw SD differ"
+                 if mutable else "fresh fileID/bytes/raw SD differ from original created postimage")
+
+    @staticmethod
+    def _mutable_drift(actual, expected):
+        # A runtime-mutable object's bytes are deliberately not pinned after the
+        # handoff; identity (volume+file id), kind, link count, LABEL-comparable
+        # attributes and the exact raw security descriptor still must match.
+        return (replace(actual, size=None, sha256=None, file_times=())
+                != replace(expected, size=None, sha256=None, file_times=()))
 
     def _binding_row(self, key, node):
         return (key, node, node.handle, node.bridge_handle, node.runtime_handle,
@@ -1457,7 +1761,9 @@ class Bootstrap:
                 self._compare_node(node)  # bridge preserves identity across confirmed writer close
                 if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
                     self._configuration.compare_manifest_node(node)
-                node.runtime_handle = self.backend.runtime_node(node.path, node.image.directory)
+                node.runtime_handle = (self.backend.runtime_node_mutable(node.path, node.image.directory)
+                                       if self._runtime_mutable_file(node) or self._runtime_namespace_protected(node)
+                                       else self.backend.runtime_node(node.path, node.image.directory))
                 self._refresh_node_binding(node)
                 self._compare_node(node)
                 self._close_pin(node, "bridge_handle", "handoff")
@@ -1493,27 +1799,143 @@ class Bootstrap:
                 self.state, self.owner.uncertain = "UNKNOWN", True
             raise BootstrapError(getattr(exc, "code", "HANDOFF_UNKNOWN"), str(exc), owner=self) from exc
 
+    def install_companion(self, raw, *, approved_companion_sha256):
+        """The second (broker) service under this same original owner.
+
+        The closed companion plan must bind this approved primary plan and carry
+        its own exact local approval digest.  Installation is permitted only
+        after every original writer has closed and the static runtime read pins
+        exist, and it starts nothing: like the primary the service stays
+        start-blocked.  From this point every original comparison proves both
+        services, and restore discharges the companion owner before any primary
+        SCM or install-tree deletion.
+        """
+        self._guard({"RUNTIME_READ_PINNED_START_BLOCKED", "COMPANION_INSTALLED_START_BLOCKED"})
+        if self._companion is not None:
+            fail("COMPANION_NO_REPEAT", "one companion install attempt per original bootstrap owner")
+        intent = parse_companion_plan(raw, self.intent)
+        if (type(approved_companion_sha256) is not str
+                or approved_companion_sha256 != intent.sha256):
+            fail("LOCAL_APPROVAL_REQUIRED",
+                 "explicit exact local administrator companion plan approval required")
+        if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
+            # V2/V3 own the real broker config materialization, so the plan is re-proven against the
+            # frozen profile/broker-config bytes before any SCM acquisition.  A V1 plan carries no
+            # materialized broker identity and keeps its existing gate.
+            from ._windows_scm_config_materialization import cross_validate_companion
+            self._companion_broker_binding = cross_validate_companion(self, intent)
+        self._companion = CompanionServiceInstaller(intent, self.intent, self.backend, seal=self._seal)
+        receipt_core = (self._companion_broker_binding or {}).get("receipt_channel_core_sha256")
+        if receipt_core is not None:
+            from . import _windows_bootstrap_receipt_authority as receipt_authority
+            from ._windows_bootstrap_receipt_channel import (
+                WindowsReceiptChannelNative, WindowsReceiptPipeClientTransport)
+            configuration = self._configuration
+            document = receipt_authority.validate_receipt_channel_document(
+                configuration._receipt_publication)
+            signing = configuration._receipt_authority
+            if (receipt_core != configuration._receipt_core
+                    or receipt_core != receipt_authority.receipt_channel_core_sha256(document)
+                    or document["expected_plan_sha256"] != self.intent.sha256
+                    or document["primary_service_sid"].casefold() != intent.primary_service_sid.casefold()
+                    or signing is None or document["verification_key_hex"] != signing.public_key.hex()
+                    or configuration.receipt_identity_api is not configuration._receipt_api_seal):
+                fail("COMPANION_RECEIPT_BIND", "receipt publication, original key or owner identity drifted")
+            # Bind the SAME key pinned before configuration freeze before the
+            # companion's first SCM effect.  The production transport uses a
+            # native pipe adapter constructed here, never a caller callback.
+            receipt_authority.bind_companion_receipt_authority(self, self._companion)
+            native = (WindowsReceiptChannelNative() if self._seal is _SEAL
+                      else getattr(self, "_test_receipt_pipe_native", None))
+            if native is None:
+                fail("COMPANION_RECEIPT_TRANSPORT_REQUIRED", "original receipt transport is unavailable")
+            receipt_authority.CompanionReceiptAuthoritySession(
+                installer=self._companion, identity_api=configuration.receipt_identity_api,
+                transport_factory=lambda: WindowsReceiptPipeClientTransport(
+                    pipe_name=document["pipe_name"], native=native))
+        self._compare()  # the full static inventory/SCM proof precedes the first companion acquisition
+        self._companion.prepare()
+        self._companion.apply()
+        self.state = "COMPANION_INSTALLED_START_BLOCKED"
+        return {"state": self.state, "service_name": intent.service_name,
+                "service_sid": self._companion.service_sid,
+                "sid_type": self._companion.service_image["sid_type"],
+                "primary_service_name": intent.primary_service_name,
+                "primary_sid_type": self._companion.primary_image["sid_type"],
+                "companion_plan_sha256": intent.sha256, "plan_sha256": self.intent.sha256,
+                "native_start": "NOT_RUN"}
+
+    def _verify_companion(self):
+        installer = self._companion
+        if installer is None:
+            return
+        if installer.state == "RESTORED":
+            if not self.backend.service_absent(self.manager, installer.intent.service_name):
+                fail("COMPANION_DELETE_UNKNOWN", "restored companion service name is not confirmed absent")
+        elif installer.state in {"INSTALLED_STOPPED", "PARTIAL_KNOWN", "APPLYING", "RESTORING",
+                                 "SERVICES_RUNNING", "SERVICES_STOPPED"}:
+            installer.compare()
+        elif installer.state in {"NEW", "PREPARED"}:
+            # The companion attempt refused before its first SCM write; the
+            # namespace must still be absent before any later comparison passes.
+            if not self.backend.service_absent(self.manager, installer.intent.service_name):
+                fail("COMPANION_EXISTS", "companion namespace changed after the refused install")
+        else:
+            # UNKNOWN or any other state proves nothing: fail closed and retain.
+            fail("COMPANION_INSTALL_UNKNOWN", "companion install attempt state is neither absent nor installed")
+        if installer.primary_image is not None:
+            installer._verify_primary_untouched(
+                None if self._lifecycle["phase"] == "NEVER" else self._lifecycle["primary"])
+
     def _compare(self):
         self.owner.check()
         if any(h.close_call is not None and not h.closed for h in self.owner.handles):
             fail("CLOSE_UNPROVEN", "an unfinished/failed original close forbids new transition or deletion")
-        if self.children_state != "NEVER_STARTED":
+        if self.children_state == "QUIESCENT_PROVEN":
+            if not self._child_witness_proven():
+                fail("CHILDREN_PROOF_UNBOUND",
+                     "a proven-quiescent child diagnostic without the fence witness bound by THIS owner's "
+                     "start is never accepted; the owned children remain unproven")
+        elif self.children_state != "NEVER_STARTED":
             fail("CHILDREN_UNKNOWN", "live/unknown owned children forbid restore")
         self._compiler_transition_guard()
         self._check_sources_anchors()
         if self.intent.schema in {SCHEMA_V2, SCHEMA_V3}:
             self._configuration.check_original(self)
             self._configuration.compare_external()
+        self._compare_bootstrap_request_pin()
         if "" not in self.nodes and not self.backend.absent(self.intent.prefix):
             fail("PREFIX_UNOWNED", "created or replaced prefix has no original acquired HANDLE")
         if self.service is not None:
             actual = self.backend.service_image(self.service)
-            if (service_image_pinned_drift(actual, self.service_image)
-                    or actual["state"] != 1 or actual["pid"] != 0 or actual.get("dependents")):
-                fail("SERVICE_DRIFT", "original service config/raw SD/status differs or is live")
-            self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
+            liveness = self._lifecycle["primary"]
+            if self._lifecycle["phase"] == "NEVER":
+                if (service_image_pinned_drift(actual, self.service_image)
+                        or actual["state"] != 1 or actual["pid"] != 0 or actual.get("dependents")):
+                    fail("SERVICE_DRIFT", "original service config/raw SD/status differs or is live")
+                self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
+            else:
+                drift = liveness_drift(actual, self.service_image, liveness)
+                if drift:
+                    fail("SERVICE_DRIFT", "original service differs outside the recorded liveness ("
+                         + ",".join(drift) + ")")
+                if liveness["state"] == 4:
+                    process = self._lifecycle["processes"].get("primary")
+                    if process is None or process.closed:
+                        fail("PROCESS_HANDLE_UNRETAINED",
+                             "a running owned service must stay bound to the ORIGINAL process HANDLE opened "
+                             "at its start; re-opening a pid is never accepted as a birth witness")
+                    if self.backend.process_birth(process) != liveness["birth"]:
+                        fail("PROCESS_BIRTH_DRIFT",
+                             "the retained service process HANDLE reports a creation time other than the "
+                             "recorded original birth")
+                    self.backend.compare_service_name_liveness(
+                        self.manager, self.intent.service_name, actual, liveness)
+                else:
+                    self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
         elif not self.backend.service_absent(self.manager, self.intent.service_name):
             fail("SERVICE_DRIFT", "unowned service exists; never adopt by name")
+        self._verify_companion()
         # One pass indexes every owned child, so a directory check costs its own
         # child count rather than re-walking the whole owned namespace.
         children = {}
@@ -1521,45 +1943,214 @@ class Bootstrap:
             children.setdefault(ntpath.dirname(owned.path), set()).add(ntpath.basename(owned.path))
         for relative, node in self.nodes.items():
             self._compare_node(node)
-            if (node.image.directory
-                    and self.backend.names(node.path) != children.get(node.path, set())):
-                fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
+            if not node.image.directory:
+                continue
+            spec = self.runtime_mutable.get(relative)
+            actual = self.backend.names(node.path)
+            if spec is None:
+                if actual != children.get(node.path, set()):
+                    fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
+                continue
+            # A runtime-mutable directory may additionally hold exactly the
+            # named broker-journal children.  Everything else -- including any
+            # SQLite -wal/-shm sidecar -- is preserved and refuses restore.
+            if actual - children.get(node.path, set()) - set(spec["children"]):
+                fail("EXTRA_CHILDREN",
+                     "unlisted child under a runtime-mutable directory is preserved; "
+                     "SQLite sidecars and unknown ledger children are never auto-deleted")
+            self._observe_runtime_children(relative, node.path, spec, actual)
+
+    def _compare_bootstrap_request_pin(self):
+        """Re-prove the V3 barrier request against its original static owner pin."""
+        relative = self.intent.bootstrap_request_relative
+        approved_path = self.intent.bootstrap_request
+        approved_sha256 = self.intent.bootstrap_request_sha256
+        approved_size = self.intent.bootstrap_request_size
+        if approved_path is None:
+            if relative is not None or approved_sha256 is not None or approved_size is not None:
+                fail("BOOTSTRAP_REQUEST_PIN", "an absent request may not retain partial pin fields")
+            return
+        if type(relative) is not str or approved_path != self.intent.destination(relative):
+            fail("BOOTSTRAP_REQUEST_PIN", "the absolute request path no longer equals its original relative intent")
+        if approved_sha256 is None:
+            broker = getattr(self._configuration, "broker", None)
+            if type(broker) is dict:
+                fail("BOOTSTRAP_REQUEST_PIN", "a barrier-enabled request cannot use the legacy path-only pin")
+            if approved_size is not None:
+                fail("BOOTSTRAP_REQUEST_PIN", "an unhashed request may not retain an approved size")
+            return
+        rows = [row for row in self.intent.files if row.path == relative]
+        node = self.nodes.get(relative)
+        if (self.intent.schema != SCHEMA_V3 or type(relative) is not str
+                or not relative.startswith("profiles/")
+                or type(approved_sha256) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", approved_sha256)
+                or type(approved_size) is not int or not 1 <= approved_size <= MAX_BOOTSTRAP_REQUEST
+                or len(rows) != 1 or rows[0].role != "runtime"
+                or rows[0].size != approved_size or rows[0].sha256 != approved_sha256
+                or node is None or node.image is None or node.image.directory
+                or node.path != approved_path or node.image.size != approved_size
+                or node.image.sha256 != approved_sha256 or relative in self.runtime_mutable):
+            fail("BOOTSTRAP_REQUEST_PIN", "the V3 request is not one exact static path/size/SHA-256 owner pin")
+        # The focused compare is intentionally repeated here even though the
+        # full inventory pass below visits every node: lifecycle callers need an
+        # explicit request-pin recheck at each Bootstrap._compare boundary.
+        self._compare_node(node)
+
+    def _observe_runtime_children(self, relative, path, spec, names_now):
+        """Pre-destructive read-only proof of each approved present ledger child.
+
+        Only a child this owner itself created through the audited
+        provision_runtime_child path may ever be deleted later: its ORIGINAL
+        creation identity must exist and the present object must still be that
+        exact object.  A present child with no creation proof -- foreign,
+        pre-existing, or created by a path this owner never audited, however
+        exactly its name, kind or DACL matches -- is preserved and every later
+        destructive phase refuses.  There is no name- or self-report-based
+        cleanup at all.  The child is opened through this owner only for
+        observation; its exact kind and inherited ledger security are verified,
+        and its present identity is recorded so the later delete must find the
+        same object.
+        """
+        for name in sorted(spec["children"]):
+            if name not in names_now:
+                continue
+            proof = self._runtime_child_proofs.get((relative, name))
+            if proof is None:
+                fail("RUNTIME_CHILD_UNPROVEN",
+                     "a ledger child exists that this owner never created through its audited "
+                     "create path; foreign or pre-existing ledger objects are preserved and "
+                     "restore is refused")
+            child_path = ntpath.join(path, name)
+            handle = self.backend.bridge_node(child_path, False)
+            image = self.backend.image(handle, child_path, False)
+            self._configuration.check_runtime_child(relative, name, image)
+            handle.close()
+            if image.identity != proof:
+                fail("RUNTIME_CHILD_DRIFT",
+                     "the ledger child is not the object this owner's audited create produced")
+            self._runtime_children_observed[(relative, name)] = image.identity
+
+    def provision_runtime_child(self, relative, name):
+        """The original owner's audited creation of one approved ledger child.
+
+        This is the only path that can ever make a broker-journal ledger child
+        deletable by this Bootstrap: the create runs through the owner's own
+        audited SDK acquisition under the closed approved child security
+        descriptor, the created object's identity is recorded as the creation
+        proof, and observation plus deletion must each re-find that exact
+        object.  One attempt per approved name per original owner, install-time
+        only, before any runtime child observation.  Whether the ledger holds
+        the broker journal's schema and anchor rows is the broker unit's
+        contract; this owner binds only object identity and security.  The
+        closed chain -- audited create plus the broker unit's own schema
+        primitives plus a completion-proving normal journal open -- lives in
+        _windows_bootstrap_ledger_provision.py and start_installed_services
+        enforces it before any broker start; the provision_runtime_child_retained
+        variant below keeps the original HANDLE retained for that chain.  A
+        present ledger child this owner never created through one of these
+        audited create paths has no proof, so restore preserves it and refuses;
+        nothing is ever deleted by name.
+        """
+        return self._provision_runtime_child(relative, name, retain=False)
+
+    def provision_runtime_child_retained(self, relative, name):
+        """The original owner's audited CREATE_NEW whose original HANDLE is retained.
+
+        Same one-shot creation-proof policy as provision_runtime_child, but the
+        original acquisition stays open at access 0xC00E0000 (GENERIC READ|WRITE
+        plus READ_CONTROL|WRITE_DAC|WRITE_OWNER, DELETE deliberately removed
+        from the 0xC00F0000 write mask) and share READ|WRITE (no
+        FILE_SHARE_DELETE), so the identity-preserving HANDLE pins the created
+        object across the broker schema initialization.  Two independent halves
+        matter, and both were needed: the HANDLE shares no DELETE, so a
+        rename/delete open -- which must request DELETE -- is refused by the
+        bidirectional share check while this HANDLE lives; and the HANDLE holds
+        no DELETE itself, so any later open that lacks FILE_SHARE_DELETE (the
+        broker journal's SQLite rw schema open at share READ|WRITE, per the
+        upstream Windows VFS source; exact shipped SQLite version NOT_VERIFIED,
+        and the broker's data-sharing pin) is no longer refused against it.
+        Holding DELETE while sharing none would have blocked exactly those
+        legitimate opens, which is the defect this closes.  Restore therefore
+        deletes only through a fresh compared DELETE pin (see
+        _cleanup_runtime_children).  The broker's attribute-only opens are exempt
+        from the share check as NEW opens and prove nothing about replacement on
+        their own.  Child substitution by another name still depends on the
+        sealed ledger DACL plus fail-closed identity re-proof, never on this share
+        mask alone.  Native Windows sharing behavior of the whole chain is NOT_RUN.
+        """
+        return self._provision_runtime_child(relative, name, retain=True)
+
+    def _provision_runtime_child(self, relative, name, *, retain):
+        self._guard({"INSTALLED_STOPPED_START_BLOCKED", "RUNTIME_READ_PINNED_START_BLOCKED",
+                     "COMPANION_INSTALLED_START_BLOCKED"})
+        if self.restore_started:
+            fail("RUNTIME_CLASS_LATE", "ledger provisioning is install-time, never restore-time")
+        spec = self.runtime_mutable.get(relative)
+        if (type(name) is not str or spec is None or spec["kind"] != "directory"
+                or name not in spec["children"]):
+            fail("RUNTIME_CHILD_UNKNOWN", "only an approved child of the sealed ledger directory "
+                 "can be provisioned")
+        if (relative, name) in self._runtime_child_proofs:
+            fail("RUNTIME_CHILD_NO_REPEAT", "one audited original provisioning per ledger child")
+        parent = self.nodes.get(relative)
+        if parent is None or parent.image is None or not parent.image.directory:
+            fail("RUNTIME_CHILD_UNKNOWN", "the ledger directory needs its original pinned HANDLE")
+        self._compare_node(parent)
+        child_path = ntpath.join(parent.path, name)
+        # READ|WRITE sharing, no DELETE grant and no FILE_SHARE_DELETE: see
+        # provision_runtime_child_retained for the full sharing contract.
+        extra = {"share": 3, "no_delete": True} if retain else {}
+        try:
+            # CREATE_NEW under the exact approved descriptor: a pre-existing
+            # object of the same name is refused, never adopted or replaced.
+            handle = self.backend._open(child_path, False, write=True, create=True,
+                                        raw_sd=spec["children"][name], **extra)
+        except BaseException as exc:
+            if (self.owner.uncertain or any(h.state in {"UNKNOWN", "PENDING"} for h in self.owner.handles)
+                    or any(c.state in {"UNKNOWN", "INVOKING"} for c in self.owner.calls)):
+                self.state, self.owner.uncertain = "UNKNOWN", True
+            raise BootstrapError(getattr(exc, "code", "RUNTIME_CHILD_PROVISION_UNKNOWN"),
+                                 str(exc), owner=self) from exc
+        if retain:
+            self._runtime_child_handles[(relative, name)] = handle
+        try:
+            image = self.backend.image(handle, child_path, False)
+            self._configuration.check_runtime_child(relative, name, image)
+            if image.size != 0 or image.sha256 != digest(b""):
+                fail("RUNTIME_CHILD_DRIFT",
+                     "the audited CREATE_NEW returned a ledger object that is not empty")
+            if not retain:
+                handle.close()
+        except BaseException as exc:
+            # The create effect already happened; without recorded proof this
+            # owner can never delete the object, so the pass ends UNKNOWN and
+            # retained rather than pretending a clean refusal.
+            if not self.owner.uncertain:
+                self.state, self.owner.uncertain = "UNKNOWN", True
+            raise BootstrapError(getattr(exc, "code", "RUNTIME_CHILD_PROVISION_UNKNOWN"),
+                                 str(exc), owner=self) from exc
+        self._runtime_child_proofs[(relative, name)] = image.identity
+        self._runtime_children_observed[(relative, name)] = image.identity
+        return {"state": self.state, "relative": relative, "name": name, "child_path": child_path,
+                "identity_proven": True, "raw_sd_sha256": digest(image.raw_sd)}
 
     def _await_service_delete(self):
-        # Observe the asynchronous SCM name removal after the original DeleteService
-        # and original close already completed.  The destructive SCM act ran exactly
-        # once through the original retained CreateService handle; this loop issues
-        # no further mutation and every fresh lookup is a query-plus-close witness
-        # held by the original owner, so a name-matching object is never adopted as
-        # an operation target and the tree walk stays unreachable while the name
-        # exists.  Each poll that still finds the name requires an exact match of
-        # the pinned image on the queried surface (static config, config2 extras,
-        # raw SD, non-counter status members, stopped state/pid, no dependents):
-        # any observed mismatch or unexpected SDK error fails closed immediately.
-        # A same-name replacement constructed byte-identically across that queried
-        # surface is indistinguishable through these APIs (no creation-time or
-        # instance nonce exists in them), so it can only extend the bounded window;
-        # it cannot grant authority or release the tree early.  Proceeding requires
-        # ERROR_SERVICE_DOES_NOT_EXIST (1060) on the fresh lookup; an unresolved
-        # window fails closed with the tree retained.
-        deadline = _service_delete_clock() + SERVICE_DELETE_OBSERVATION_LIMIT_S
-        while True:
-            try:
-                self.backend.compare_service_name(self.manager, self.intent.service_name, self.service_image)
-            except KnownSdkFailure as exc:
-                if exc.function == "OpenServiceW" and exc.winerror == 1060:
-                    return  # ERROR_SERVICE_DOES_NOT_EXIST: removal observed inside the window
-                raise
-            if _service_delete_clock() >= deadline:
-                fail("SERVICE_DELETE_PENDING",
-                     "marked service outlasted the bounded delete-observation window; retain tree")
-            _service_delete_wait(SERVICE_DELETE_POLL_INTERVAL_S)
+        await_scm_name_removal(self.backend, self.manager, self.intent.service_name, self.service_image)
 
     def restore(self):
         acknowledged_phase = self._acknowledged_pin_close()
         resuming = acknowledged_phase == "restore"
+        if self._lifecycle["phase"] in {"RUNNING", "AMBIGUOUS"}:
+            fail("LIFECYCLE_RUNNING_RESTORE_REFUSED",
+                 "restore refuses while an owned service is running or a start/stop attempt is ambiguous")
+        if self._lifecycle["phase"] == "STOPPED" and not self._lifecycle_exit_proven():
+            fail("LIFECYCLE_EXIT_UNPROVEN",
+                 "a claimed stop is restorable only when the retained original process HANDLE of every "
+                 "started service proved actual termination; an SCM stopped report alone does not")
         self._guard({"INSTALLED_STOPPED_START_BLOCKED", "PARTIAL_KNOWN", "RUNTIME_READ_PINNED_START_BLOCKED",
-                     "RESTORE_PRE_DESTRUCTIVE"})
+                     "RESTORE_PRE_DESTRUCTIVE", "COMPANION_INSTALLED_START_BLOCKED",
+                     "SERVICE_LIFECYCLE_STOPPED"})
         if (self.restore_started and not resuming) or not self.apply_started:
             fail("RESTORE_NO_REPEAT", "original one-shot restore only; no JSON/name adoption")
         try:
@@ -1570,23 +2161,95 @@ class Bootstrap:
             raise BootstrapError(getattr(exc, "code", "RESTORE_COMPARE_UNKNOWN"), str(exc), owner=self) from exc
         self.restore_started, self.state = True, "RESTORING"
         try:
+            if self._companion is not None and not self._companion_restored:
+                # The same original owner discharges the companion lifecycle --
+                # strict re-comparison of both services included -- before this
+                # owner may delete the primary service or any install-tree node.
+                if self._companion.state in {"INSTALLED_STOPPED", "PARTIAL_KNOWN",
+                                             "SERVICES_STOPPED"}:
+                    self._companion.restore()
+                elif self._companion.state not in {"NEW", "PREPARED"}:
+                    fail("COMPANION_INSTALL_UNKNOWN",
+                         "companion install attempt cannot be restored from this state")
+                # NEW/PREPARED wrote no companion resource; the preceding
+                # comparison already proved the namespace absent.
+                self._companion_restored = True
             # A compiler-input writer is already closed, so its new DELETE pin
             # and runtime-pin close follow the same order as after a handoff.
             if self.handoff_started or any(node.compiler_readonly_swapped
                                            for node in self.nodes.values()):
                 self._restore_phase = "ACQUIRE_DELETE" if not resuming else "PRE_DESTRUCTIVE_CLOSE"
                 for node in self.nodes.values():
-                    if node.handle.closed and not resuming:
+                    if not node.handle.closed or node.delete_handle is not None:
+                        continue
+                    if self._runtime_mutable_file(node) or self._runtime_namespace_protected(node):
+                        # The mutable FILE pin shares only READ|WRITE and holds no
+                        # DELETE access, so no DELETE pin can exist beside it.  The
+                        # ordered owner transition is: open a bridge (READ access,
+                        # READ|WRITE|DELETE sharing) on the SAME object while the
+                        # runtime pin is still live, prove the bridge names it, then
+                        # known-close the runtime pin, acquire the compared DELETE
+                        # pin beside the bridge, and known-close the bridge last.
+                        # What continuity here proves is OBJECT identity: an
+                        # original owner HANDLE keeps the pinned object alive and
+                        # identifiable for the whole transition, and every step
+                        # below re-proves identity, final path, kind and raw SD
+                        # against the original pin before any destructive call.
+                        # It does NOT OS-lock the NAME: the bridge's own share
+                        # mask admits another principal's DELETE-privileged open
+                        # once the share=3 pin is closed, and an open on the
+                        # parent directory pin never locks a child.  A rename,
+                        # delete or recreate of the directory entry inside that
+                        # window is not prevented by this handle. If a substitute
+                        # remains at the next acquisition, its identity differs
+                        # from the original pin and the pass ends UNKNOWN; a
+                        # transient swap followed by swap-back is not excluded
+                        # by these comparisons. Namespace protection must not
+                        # be inferred from this test. Native Windows behaviour
+                        # across that window remains NOT_RUN.
+                        # A bridge still open from an interrupted handoff already
+                        # pins this same object for the transition and is reused;
+                        # an original owner HANDLE is never dropped from its slot.
+                        if node.bridge_handle is None or node.bridge_handle.closed:
+                            node.bridge_handle = self.backend.bridge_node(node.path,
+                                                                          node.image.directory)
+                        self._refresh_node_binding(node)
+                        self._compare_node(node)
+                    else:
                         node.delete_handle = self.backend.restore_node(node.path, node.image.directory)
                         self._refresh_node_binding(node)
                         self._compare_node(node)
-                self._compare()  # all new DELETE pins bound before any destructive call
+                self._compare()  # every closed-writer object has a compared successor pin
                 self._restore_phase = "PRE_DESTRUCTIVE_CLOSE"
                 for node in reversed(tuple(self.nodes.values())):
-                    for role in ("runtime_handle", "bridge_handle"):
-                        handle = getattr(node, role)
-                        if handle is not None and not handle.closed:
-                            self._close_pin(node, role, "restore")
+                    runtime = node.runtime_handle
+                    if runtime is not None and not runtime.closed:
+                        self._close_pin(node, "runtime_handle", "restore")
+                    if (node.handle.closed and node.delete_handle is None
+                            and (self._runtime_mutable_file(node)
+                                 or self._runtime_namespace_protected(node))):
+                        # The runtime pin's close is now known, and the bridge keeps
+                        # pinning the original object.  That no runtime writer
+                        # remains on the file is proven by the DELETE acquisition
+                        # itself: a still-joined writer sharing only READ|WRITE (as
+                        # SQLite does) rejects this open with a sharing violation,
+                        # which leaves this owner UNKNOWN with every object retained
+                        # and is never retried.
+                        # A runtime-mutable or ancestor-of-runtime DIRECTORY uses the
+                        # same ordered transition: its share READ|WRITE no-DELETE pin
+                        # can never hold DELETE access itself, so the compared DELETE
+                        # pin is acquired only after that pin's known close and beside
+                        # the bridge, which is what keeps an owner HANDLE on the object
+                        # across the whole window.  Skipping this step would leave the
+                        # directory with no successor pin at all (PIN_GAP) and would
+                        # silently downgrade a protected directory to the static
+                        # DELETE-pin route it is meant to avoid.
+                        node.delete_handle = self.backend.restore_node(node.path, node.image.directory)
+                        self._refresh_node_binding(node)
+                        self._compare_node(node)
+                    bridge = node.bridge_handle
+                    if bridge is not None and not bridge.closed:
+                        self._close_pin(node, "bridge_handle", "restore")
                 self._compare()  # every closed runtime pin has a known original DELETE successor
             self._restore_phase = "DESTRUCTIVE"
             if self.service is not None:
@@ -1601,10 +2264,20 @@ class Bootstrap:
                 children.setdefault(ntpath.dirname(owned.path), {})[owned.path] = ntpath.basename(owned.path)
             for node in sorted(self.nodes.values(), key=lambda n: (len(n.path), n.path), reverse=True):
                 self._compare_node(node)
-                if node.image.directory and self.backend.names(node.path) != {
-                        name for path, name in children.get(node.path, {}).items()
-                        if path not in removed}:
+                spec = self.runtime_mutable.get(node.relative) if node.image.directory else None
+                expected_names = {name for path, name in children.get(node.path, {}).items()
+                                  if path not in removed}
+                if node.image.directory and spec is None \
+                        and self.backend.names(node.path) != expected_names:
                     fail("EXTRA_CHILDREN", "unexpected children appeared during restore; preserve them")
+                if spec is not None:
+                    names_now = self.backend.names(node.path)
+                    if names_now - expected_names - set(spec["children"]):
+                        fail("EXTRA_CHILDREN",
+                             "unlisted child appeared under a runtime-mutable directory during restore")
+                    self._cleanup_runtime_children(node, spec, names_now)
+                    if self.backend.names(node.path) != expected_names:
+                        fail("EXTRA_CHILDREN", "runtime ledger children did not close under this owner")
                 handle = node.delete_handle if node.handle.closed else node.handle
                 self.backend.delete_node(handle)
                 handle.close()
@@ -1631,6 +2304,86 @@ class Bootstrap:
             self.owner.uncertain = True
             raise BootstrapError("RESTORE_UNKNOWN", str(exc), owner=self) from exc
 
+    def _cleanup_runtime_children(self, node, spec, names_now):
+        """Hold-and-clean exactly this owner's audited-provisioned ledger children
+        before their parent.
+
+        Both services are already proven stopped with no process by the
+        preceding comparisons, so no writer can hold these children.  Only a
+        child whose original creation THIS owner audited is ever touched: the
+        fresh owner-acquired delete pin must name the object recorded at
+        creation and re-observed pre-destructively, under the inherited closed
+        ledger security, before it is marked deleted and closed through this
+        owner.  Any other present child already made the preceding comparison
+        fail and is preserved.  The cleaned list is retained as restore
+        evidence.
+        """
+        for name in sorted(spec["children"]):
+            if name not in names_now:
+                continue
+            proof = self._runtime_child_proofs.get((node.relative, name))
+            if proof is None:
+                fail("RUNTIME_CHILD_UNPROVEN",
+                     "only a ledger child this owner provisioned through its audited create "
+                     "path may be deleted; anything else is preserved")
+            child_path = ntpath.join(node.path, name)
+            retained = self._runtime_child_handles.get((node.relative, name))
+            if retained is not None and not retained.closed:
+                # The retained HANDLE never carries DELETE (that grant would
+                # conflict with every non-DELETE-sharing open, the broker's rw
+                # journal included), so deletion runs through a fresh compared
+                # DELETE pin.  Object-identity continuity across the close/
+                # reopen window uses an owner bridge HANDLE acquired WHILE the
+                # retained HANDLE is still open: it keeps the created object
+                # referenced, so its volume+file id cannot be recycled to a
+                # different object before the pin names it again.  Retained
+                # image, creation proof, pre-destructive observation, bridge and
+                # fresh pin must all name ONE object or nothing is deleted.
+                # Any other surviving handle that does not share DELETE makes the
+                # pin open fail by the bidirectional sharing rules, and a
+                # swap-back inside the window is NOT excluded: both limits are
+                # native-NOT_RUN, never claimed as OS locks.
+                bridge = self.backend.bridge_node(child_path, False)
+                try:
+                    bridge_image = self.backend.image(bridge, child_path, False)
+                    image = self.backend.image(retained, child_path, False)
+                    self._configuration.check_runtime_child(node.relative, name, image)
+                    observed = self._runtime_children_observed.get((node.relative, name))
+                    if (observed is None or image.identity != observed or image.identity != proof
+                            or bridge_image.identity != image.identity
+                            or bridge_image.raw_sd != image.raw_sd):
+                        fail("RUNTIME_CHILD_DRIFT",
+                             "the retained CREATE_NEW HANDLE and the bridge no longer name the same "
+                             "observed ledger object")
+                    retained.close()
+                    handle = self.backend.restore_node(child_path, False)
+                    try:
+                        fresh = self.backend.image(handle, child_path, False)
+                        if (fresh.identity != bridge_image.identity
+                                or fresh.raw_sd != bridge_image.raw_sd
+                                or fresh.identity != proof):
+                            fail("RUNTIME_CHILD_SWAP",
+                                 "the fresh DELETE pin names a different object than the retained "
+                                 "original; the created object is preserved and nothing is deleted")
+                        self.backend.delete_node(handle)
+                    finally:
+                        handle.close()
+                    self._runtime_children_cleaned.append((node.relative, name, fresh.identity,
+                                                           fresh.size, fresh.sha256, digest(fresh.raw_sd)))
+                finally:
+                    bridge.close()
+                continue
+            handle = self.backend.restore_node(child_path, False)
+            image = self.backend.image(handle, child_path, False)
+            self._configuration.check_runtime_child(node.relative, name, image)
+            observed = self._runtime_children_observed.get((node.relative, name))
+            if observed is None or image.identity != observed or image.identity != proof:
+                fail("RUNTIME_CHILD_DRIFT", "the ledger child is not the object observed before deletion")
+            self.backend.delete_node(handle)
+            handle.close()
+            self._runtime_children_cleaned.append((node.relative, name, image.identity,
+                                                   image.size, image.sha256, digest(image.raw_sd)))
+
     def abandon_readonly(self):
         self._guard({"PREPARED_READONLY", "PREPARE_REFUSED"})
         if self.apply_started:
@@ -1654,6 +2407,50 @@ class Bootstrap:
         """Normal four loaders under the original SYSTEM actor; no start/issuer."""
         from ._windows_scm_config_materialization import load_configurations
         return load_configurations(self)
+
+    def start_installed_services(self, *, approved_plan_sha256, approved_companion_plan_sha256):
+        """Bounded W30 lifecycle: start the installed companion, then the primary.
+
+        Only this original in-process owner, presenting both exact approved plan
+        digests it installed with, can start the installed pair; the lifecycle
+        module states the full contract.  No receipt, daemon message or caller
+        flag can substitute for the plan-digest authority, and nothing here
+        changes an installed service security descriptor or SID pin.
+        """
+        from ._windows_bootstrap_service_lifecycle import start_installed_services
+        return start_installed_services(self, approved_plan_sha256=approved_plan_sha256,
+                                        approved_companion_plan_sha256=approved_companion_plan_sha256)
+
+    def stop_installed_services(self, *, approved_plan_sha256, approved_companion_plan_sha256):
+        """Stop the owned pair using the lifecycle's receipt-aware ordering."""
+        from ._windows_bootstrap_service_lifecycle import stop_installed_services
+        return stop_installed_services(self, approved_plan_sha256=approved_plan_sha256,
+                                       approved_companion_plan_sha256=approved_companion_plan_sha256)
+
+    def compare_installed_services(self):
+        """Service-scoped read-only comparison of both installed services."""
+        from ._windows_bootstrap_service_lifecycle import compare_installed_services
+        return compare_installed_services(self)
+
+    def provision_broker_claim_ledger(self, *, identity_api=None, state_directory=None,
+                                      provision_generation=1):
+        """Create and initialize the broker claim ledger as this original owner.
+
+        Thin owner-level entry to the closed chain in
+        _windows_bootstrap_ledger_provision.py: audited CREATE_NEW with the
+        original HANDLE retained, the broker unit's own _open_db primitive for
+        the current pinned schema, the provisioning binding written and read
+        back through the retained HANDLE, exact fileID/parent/ACL re-proved
+        before and after the SQLite writes, and completion proven only by an
+        independent normal BrokerEffectClaimJournal open.  identity_api and
+        state_directory exist for the software fixture (the model where object
+        bytes live); production uses the frozen broker config values and the
+        native identity API.
+        """
+        from ._windows_bootstrap_ledger_provision import provision_broker_claim_ledger
+        return provision_broker_claim_ledger(self, identity_api=identity_api,
+                                             state_directory=state_directory,
+                                             provision_generation=provision_generation)
 
 
 def retained_bootstrap_owners():
@@ -1715,6 +2512,12 @@ class _Dependent(C.Structure):
 
 class _Disposition(C.Structure):
     _fields_ = [("delete_file", C.c_ubyte)]
+
+
+class _ControlStatus(C.Structure):
+    # The legacy 7-DWORD SERVICE_STATUS buffer that ControlServiceW writes.
+    _fields_ = [(n, DWORD) for n in ("service_type", "state", "controls", "win32_exit",
+                "service_exit", "checkpoint", "wait_hint")]
 
 
 class _SidInfo(C.Structure):
@@ -1800,6 +2603,82 @@ class _JobAccounting(C.Structure):
         ("total_terminated_processes", DWORD)]
 
 
+# Process rights for the W30 fence bind: the access documented as required by
+# AssignProcessToJobObject (PROCESS_TERMINATE + PROCESS_SET_QUOTA) plus the
+# same query-plus-synchronize surface the retained lifecycle HANDLE uses.  The
+# fence witness never calls TerminateProcess; terminate is requested only
+# because the kernel assignment itself requires it, and the HANDLE is closed
+# when the fence retires.
+FENCE_PROCESS_RIGHTS = 0x0001 | 0x0100 | 0x1000 | 0x100000
+
+
+# Event-object rights exactly as the object manager spells them (winbase.h /
+# [MS-DTYP] section on object-specific rights): EVENT_QUERY_STATE 0x0001,
+# EVENT_MODIFY_STATE 0x0002 and SYNCHRONIZE 0x00100000.  The SYNCHRONIZE bit is
+# the generic right 0x00100000, NOT 0x00000010: an ACE that grants 0x10 on an
+# event hands out a bit the event type does not define, so its holder can
+# neither WaitForSingleObject (the kernel requires SYNCHRONIZE) nor SetEvent
+# (it requires EVENT_MODIFY_STATE).  A barrier DACL written with 0x10 therefore
+# cannot be waited on at all on a real host, which is why these literals are
+# pinned here instead of being restated per call site.
+EVENT_RIGHT_QUERY_STATE = 0x00000001
+EVENT_RIGHT_MODIFY_STATE = 0x00000002
+EVENT_RIGHT_SYNCHRONIZE = 0x00100000
+TOKEN_QUERY_RIGHTS = 0x00000008
+TOKEN_GROUPS_CLASS = 2
+TOKEN_USER_CLASS = 1
+SE_GROUP_ENABLED = 0x00000004
+# SE_GROUP_LOGON_ID marks the one group SID that identifies the logon session
+# the token belongs to (S-1-5-5-X-Y).  It is the anchor this owner can name for
+# its own barrier objects: it is unique to this logon session, so a service
+# started by the SCM - which always gets its own logon session - never holds it.
+SE_GROUP_LOGON_ID = 0xA0000000
+LOGON_SID_TEXT = r"S-1-5-5-\d+-\d+"
+
+
+class _SidAndAttributes(C.Structure):
+    _fields_ = [("sid", C.c_void_p), ("attributes", DWORD)]
+
+
+class _TokenGroups(C.Structure):
+    """TOKEN_GROUPS header; the variable array starts at the aligned offset."""
+    _fields_ = [("count", DWORD), ("first", _SidAndAttributes)]
+
+
+class _ProcessEntry32W(C.Structure):
+    # Exact documented PROCESSENTRY32W (MSVC x64): the structure ENDS at
+    # szExeFile[MAX_PATH]; no member follows it.  The documentation requires
+    # the caller's dwSize to equal sizeof(PROCESSENTRY32W) -- 568 bytes,
+    # alignment 8 on Win64.  The earlier layout declared a phantom trailing
+    # WCHAR[256] member, so the owner passed an oversized dwSize of 1080 and
+    # violated that documented contract; whether a particular Windows build
+    # rejects an oversized dwSize, and with which error, is native behavior
+    # this offline suite has NOT_RUN and does not claim.  The software-side
+    # regression is pinned in tests/test_windows_original_owner_restore_fence_abi.py.
+    # exe_file is declared as raw 2-byte units rather than c_wchar because
+    # Windows WCHAR is 2 bytes while the macOS test host's c_wchar is 4; the
+    # snapshot reads only pid/parent_pid and never the name bytes.
+    _fields_ = [("size", DWORD), ("usage", DWORD), ("pid", DWORD),
+                ("default_heap", C.c_size_t), ("module_count", DWORD),
+                ("thread_count", DWORD), ("parent_pid", DWORD),
+                ("priority_class_base", C.c_int32), ("flags", DWORD),
+                ("exe_file", C.c_uint16 * 260)]
+
+
+_JOB_PROCESS_ID_LIST_TYPES = {}
+
+
+def _job_process_id_list_type(capacity):
+    # JOBOBJECT_BASIC_PROCESS_ID_LIST with a bounded inline pid array.
+    built = _JOB_PROCESS_ID_LIST_TYPES.get(capacity)
+    if built is None:
+        built = type("_JobProcessIdList" + str(capacity), (C.Structure,),
+                     {"_fields_": [("assigned", DWORD), ("listed", DWORD),
+                                    ("pids", C.c_size_t * capacity)]})
+        _JOB_PROCESS_ID_LIST_TYPES[capacity] = built
+    return built
+
+
 class _HandleSlot:
     def __init__(self, structure, field):
         self.structure, self.field = structure, field
@@ -1835,6 +2714,13 @@ def _bounded_string(buffer, used, pointer, *, multi=False):
 
 
 RUNTIME_STATUS_COUNTERS = ("win32_exit", "service_exit", "checkpoint", "wait_hint")
+# The full QueryServiceStatusEx runtime-counter set the SCM legitimately changes
+# on its own once an owned service has been started.  Used only by liveness_drift
+# below, and only ever paired with an owner-recorded liveness observation; the
+# stopped-only service_image_pinned_drift projection above intentionally keeps
+# its narrower RUNTIME_STATUS_COUNTERS tolerance.
+LIVENESS_STATUS_COUNTERS = ("state", "controls", "win32_exit", "service_exit",
+                            "checkpoint", "wait_hint", "pid")
 
 
 def _service_status_drift(actual, expected):
@@ -1872,6 +2758,62 @@ def service_image_pinned_drift(actual, expected):
     return sorted(drift)
 
 
+def liveness_drift(actual, expected, liveness):
+    """Field names of drift for a service whose liveness this owner recorded.
+
+    Unlike service_image_pinned_drift this projection tolerates every
+    QueryServiceStatusEx runtime counter (current state, controls accepted, the
+    two exit codes, checkpoint, wait hint and process id) that Windows itself
+    legitimately changes across a start/stop of an owned service.  The
+    tolerance is bounded, never free: the observed state and pid must match the
+    liveness observation this owner recorded exactly (RUNNING with the recorded
+    pid, or STOPPED with pid zero), the status tuple must be the nine DWORD
+    members and must mirror the top-level state/pid, and every static config
+    field, the raw service SD, the dependents tuple, the service type and the
+    status service-flags member stay pinned exactly.  The creation time (birth)
+    of a recorded running pid is a separate actual GetProcessTimes witness the
+    lifecycle owner performs; it is never inferred from these fields.
+    """
+    if (type(liveness) is not dict or set(liveness) != {"state", "pid", "birth"}
+            or type(liveness["state"]) is not int or liveness["state"] not in {1, 4}
+            or type(liveness["pid"]) is not int or not 0 <= liveness["pid"] <= 0xFFFFFFFF
+            or type(liveness["birth"]) is not int or not 0 <= liveness["birth"] < 1 << 64
+            or (liveness["state"] == 4) != (liveness["pid"] > 0)
+            or (liveness["state"] == 4) != (liveness["birth"] > 0)):
+        return ["liveness"]
+    if set(actual) != set(expected):
+        return sorted(set(actual) ^ set(expected))
+    drift = set(key for key in expected if key not in {"status", "state", "pid"}
+                and actual[key] != expected[key])
+    names = tuple(name for name, _ in _ServiceStatus._fields_)
+    status_a, status_e = actual.get("status"), expected.get("status")
+    if (type(status_a) is not tuple or type(status_e) is not tuple
+            or len(status_a) != len(names) or len(status_e) != len(names)):
+        drift.add("status")
+    else:
+        for name, a, e in zip(names, status_a, status_e):
+            if (type(a) is not int or not 0 <= a <= 0xFFFFFFFF
+                    or type(e) is not int or not 0 <= e <= 0xFFFFFFFF):
+                drift.add("status")
+            elif name not in LIVENESS_STATUS_COUNTERS and a != e:
+                drift.add("status")
+        if (status_a[names.index("state")] != actual.get("state")
+                or status_a[names.index("pid")] != actual.get("pid")):
+            drift.add("status")
+    observed_state, observed_pid = actual.get("state"), actual.get("pid")
+    if liveness["state"] == 4:
+        if observed_state != 4:
+            drift.add("state")
+        if type(observed_pid) is not int or observed_pid != liveness["pid"]:
+            drift.add("pid")
+    else:
+        if observed_state != 1:
+            drift.add("state")
+        if observed_pid != 0:
+            drift.add("pid")
+    return sorted(drift)
+
+
 class _Windows:
     """Real SDK backend. Injection exists only in tests through the private seal."""
     def __init__(self):
@@ -1895,12 +2837,18 @@ class _Windows:
             "QueryServiceObjectSecurity": (self.advapi, B, [P, D, P, D, C.POINTER(D)]),
             "SetServiceObjectSecurity": (self.advapi, B, [P, D, P]),
             "DeleteService": (self.advapi, B, [P]),
+            "StartServiceW": (self.advapi, B, [P, D, C.POINTER(W)]),
+            "ControlServiceW": (self.advapi, B, [P, D, C.POINTER(_ControlStatus)]),
             "LookupAccountNameW": (self.advapi, B, [W, W, P, C.POINTER(D), W, C.POINTER(D), C.POINTER(D)]),
             "ConvertStringSecurityDescriptorToSecurityDescriptorW": (self.advapi, B, [W, D, C.POINTER(P), C.POINTER(D)]),
             "GetKernelObjectSecurity": (self.advapi, B, [P, D, P, D, C.POINTER(D)]),
+            "GetSecurityInfo": (self.advapi, D, [P, D, D, P, P, P, P, C.POINTER(P)]),
+            "GetSecurityDescriptorLength": (self.advapi, D, [P]),
             "SetSecurityInfo": (self.advapi, D, [P, D, D, P, P, P, P]),
+            "OpenProcess": (self.kernel, P, [D, B, D]),
             "OpenProcessToken": (self.advapi, B, [P, D, C.POINTER(P)]),
             "GetTokenInformation": (self.advapi, B, [P, D, P, D, C.POINTER(D)]),
+            "DuplicateHandle": (self.kernel, B, [P, P, P, C.POINTER(P), D, B, D]),
             "CheckTokenMembership": (self.advapi, B, [P, P, C.POINTER(B)]),
             "LookupPrivilegeValueW": (self.advapi, B, [W, W, C.POINTER(_Luid)]),
             "CreateFileW": (self.kernel, P, [W, D, D, P, D, D, P]),
@@ -1924,6 +2872,12 @@ class _Windows:
             "QueryInformationJobObject": (self.kernel, B, [P, D, P, D, C.POINTER(D)]),
             "GetProcessTimes": (self.kernel, B, [P, C.POINTER(_FileTime), C.POINTER(_FileTime),
                                                   C.POINTER(_FileTime), C.POINTER(_FileTime)]),
+            "CreateToolhelp32Snapshot": (self.kernel, P, [D, D]),
+            "Process32FirstW": (self.kernel, B, [P, C.POINTER(_ProcessEntry32W)]),
+            "Process32NextW": (self.kernel, B, [P, C.POINTER(_ProcessEntry32W)]),
+            "CreateEventW": (self.kernel, P, [P, B, B, W]),
+            "SetEvent": (self.kernel, B, [P]),
+            "ResetEvent": (self.kernel, B, [P]),
             "InitializeProcThreadAttributeList": (self.kernel, B, [P, D, D, C.POINTER(C.c_size_t)]),
             "UpdateProcThreadAttribute": (self.kernel, B, [P, D, C.c_size_t, P, C.c_size_t, P, P]),
             "DeleteProcThreadAttributeList": (self.kernel, None, [P]),
@@ -2190,12 +3144,54 @@ class _Windows:
         return buffer, needed.value
 
     def _raw_sd(self, handle, service=False):
-        limit = MAX_SCM_BUFFER if service else MAX_SD
-        buffer, needed = C.create_string_buffer(limit), DWORD()
-        fn = "QueryServiceObjectSecurity" if service else "GetKernelObjectSecurity"
-        self.owner.call(fn, (handle.arg(), 7, buffer, limit, C.byref(needed)),
+        if service:
+            buffer, needed = C.create_string_buffer(MAX_SCM_BUFFER), DWORD()
+            self.owner.call("QueryServiceObjectSecurity",
+                            (handle.arg(), 7, buffer, MAX_SCM_BUFFER, C.byref(needed)),
+                            outputs=(buffer, needed), release_buffers_on_terminal=True)
+            if not 20 <= needed.value <= MAX_SCM_BUFFER:
+                fail("SD_BOUNDS", "actual serialized SD size exceeds output storage")
+            raw = bytes(buffer.raw[:needed.value])
+            decode_sd(raw)
+            return raw
+        if handle.opened.name == "CreateFileW":
+            # Use the documented file-object route GetSecurityInfo(handle, 1,
+            # OWNER|GROUP|DACL = 7) with the four component outputs NULL because
+            # only the complete self-relative descriptor is wanted, sized by
+            # GetSecurityDescriptorLength and released exactly once by LocalFree.
+            slot = HANDLE()
+            original_closer = self.function("LocalFree")
+            call = _Call(self.owner, "GetSecurityInfo", self.function("GetSecurityInfo"),
+                         (handle.arg(), 1, 7, None, None, None, None, C.byref(slot)),
+                         "DWORD", (slot, original_closer))
+            self.owner.check()
+            try:
+                call.run()
+            except BaseException:
+                if slot.value is not None:
+                    call.state = "UNKNOWN"
+                raise
+            if slot.value is None:
+                call.state = "UNKNOWN"
+                fail("SD_ALLOCATION_UNKNOWN", "GetSecurityInfo success delivered no original allocation")
+            try:
+                allocation = _Handle(self.owner, call, "LocalFree", original_closer, slot=slot,
+                                     result_from_output=True).adopt(slot.value)
+            except BaseException:
+                call.state = "UNKNOWN"
+                raise
+            length = self.owner.call("GetSecurityDescriptorLength", (allocation.arg(),), "COUNT")
+            if not 20 <= length <= MAX_SD:
+                fail("SD_BOUNDS", "actual serialized SD size exceeds output storage")
+            raw = C.string_at(allocation.arg(), length)
+            allocation.close()
+            decode_sd(raw)
+            return raw
+        # Kernel objects (the unnamed admission events) keep GetKernelObjectSecurity.
+        buffer, needed = C.create_string_buffer(MAX_SD), DWORD()
+        self.owner.call("GetKernelObjectSecurity", (handle.arg(), 7, buffer, MAX_SD, C.byref(needed)),
                         outputs=(buffer, needed), release_buffers_on_terminal=True)
-        if not 20 <= needed.value <= limit:
+        if not 20 <= needed.value <= MAX_SD:
             fail("SD_BOUNDS", "actual serialized SD size exceeds output storage")
         raw = bytes(buffer.raw[:needed.value])
         decode_sd(raw)
@@ -2275,6 +3271,35 @@ class _Windows:
                 or image["pid"] != 0 or image["dependents"]):
             fail("SCM_INITIAL_READBACK", "new service base config or stopped status differs")
 
+    def create_companion_service(self, manager, intent):
+        # Companion (broker) service object only: identical fixed SCM shape to the
+        # primary except the plan-pinned start type.  No start/stop rights, no
+        # dependencies, no load group, no password, no account creation, and no
+        # executable shell is ever derived from the command line.
+        return self.owner.acquire("CreateServiceW",
+            (manager.arg(), intent.service_name, intent.display_name, 0xF000F,
+             COMPANION_SERVICE_TYPE, intent.start_type, COMPANION_ERROR_CONTROL,
+             intent.command_line, None, None, None, COMPANION_ACCOUNT, None),
+            "CloseServiceHandle", manager)
+
+    def check_companion_initial(self, image, intent):
+        expected = {"service_type": COMPANION_SERVICE_TYPE, "start_type": intent.start_type,
+                    "error_control": COMPANION_ERROR_CONTROL, "binary": intent.command_line,
+                    "group": "", "tag": 0, "dependencies": (), "account": COMPANION_ACCOUNT,
+                    "display": intent.display_name}
+        if (any(image.get(k) != v for k, v in expected.items()) or image.get("state") != 1
+                or image.get("pid") != 0 or image.get("dependents")):
+            fail("COMPANION_READBACK", "new companion service base config or stopped status differs")
+
+    def read_service_image(self, manager, name):
+        # Read-only fresh SCM snapshot of a service this owner never created; used
+        # to prove an untouched primary, never as an operation target.
+        handle = self.owner.acquire("OpenServiceW", (manager.arg(), name, 0x2000D),
+                                    "CloseServiceHandle", manager)
+        image = self.service_image(handle)
+        handle.close()
+        return image
+
     def compare_service_name(self, manager, name, expected):
         fresh = self.owner.acquire("OpenServiceW", (manager.arg(), name, 0x2000D),
                                    "CloseServiceHandle", manager)
@@ -2283,6 +3308,499 @@ class _Windows:
                 or actual.get("pid") != 0 or actual.get("dependents")):
             fail("SERVICE_DRIFT", "fresh SCM lookup differs from or is live against the original retained CreateService object")
         fresh.close()
+
+    def service_lifecycle_handle(self, manager, name, *, start):
+        # W30 bounded lifecycle acquisition: query-status plus exactly one
+        # lifecycle right (SERVICE_START 0x10 or SERVICE_STOP 0x20).  No config,
+        # security, delete or dependency right is ever requested on this path, and
+        # no installed service security descriptor is ever changed by the lifecycle.
+        return self.owner.acquire("OpenServiceW", (manager.arg(), name, 0x14 if start else 0x24),
+                                  "CloseServiceHandle", manager)
+
+    def start_service(self, handle):
+        # One StartServiceW per attempt; the caller observes only status queries
+        # afterwards and never repeats this call.
+        self.owner.call("StartServiceW", (handle.arg(), 0, None))
+
+    def stop_service(self, handle):
+        # One ControlServiceW(SERVICE_CONTROL_STOP) per attempt.
+        status = _ControlStatus()
+        self.owner.call("ControlServiceW", (handle.arg(), 1, C.byref(status)), outputs=(status,))
+
+    def service_status(self, handle):
+        status, needed = _ServiceStatus(), DWORD()
+        self.owner.call("QueryServiceStatusEx",
+            (handle.arg(), 0, C.byref(status), C.sizeof(status), C.byref(needed)), outputs=(status, needed))
+        if needed.value != C.sizeof(status):
+            fail("SDK_BOUNDS", "service status output length mismatch")
+        return {name: getattr(status, name) for name, _ in status._fields_}
+
+    def compare_service_name_liveness(self, manager, name, expected, liveness):
+        # Fresh name lookup through a query-only handle, bound to the exact liveness
+        # this owner recorded: the same pinned config/raw SD surface, the recorded
+        # state and pid, and no dependents.  Running-pid birth binding is the
+        # separate actual GetProcessTimes witness the lifecycle owner performs.
+        fresh = self.owner.acquire("OpenServiceW", (manager.arg(), name, 0x2000D),
+                                   "CloseServiceHandle", manager)
+        actual = self.service_image(fresh)
+        drift = liveness_drift(actual, expected, liveness)
+        if drift:
+            fail("SERVICE_DRIFT", "fresh SCM lookup differs outside the recorded original liveness ("
+                 + ",".join(drift) + ")")
+        fresh.close()
+
+    def open_service_process(self, pid):
+        """Open and RETAIN the original HANDLE of one started service process.
+
+        Exactly PROCESS_QUERY_LIMITED_INFORMATION (0x1000, the actual creation
+        time) plus SYNCHRONIZE (0x100000, one bounded wait on the process
+        object) is requested; no terminate, write, VM, duplicate or create
+        right is ever asked for.  The HANDLE is deliberately not closed here: an
+        open original HANDLE names that exact process object, so a later reuse
+        of the same pid cannot substitute for the process this owner started.
+        """
+        if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+            fail("PROCESS_BIRTH", "service process id is outside the DWORD range")
+        return self.owner.acquire("OpenProcess", (0x1000 | 0x100000, False, pid), "CloseHandle")
+
+    def process_birth(self, process):
+        """Actual creation FILETIME read on the retained original process HANDLE."""
+        if not isinstance(process, _Handle) or process.closed:
+            fail("PROCESS_HANDLE_UNRETAINED", "process birth must be read on the retained original HANDLE")
+        created, exited, kernel, user = _FileTime(), _FileTime(), _FileTime(), _FileTime()
+        self.owner.call("GetProcessTimes", (process.arg(), C.byref(created), C.byref(exited),
+                                            C.byref(kernel), C.byref(user)),
+                        outputs=(created, exited, kernel, user))
+        birth = created.low | (created.high << 32)
+        if birth == 0:
+            fail("PROCESS_BIRTH", "actual process creation time is zero")
+        return birth
+
+    def process_termination(self, process, *, timeout_ms):
+        """Prove the retained process object actually terminated, or return None.
+
+        The SCM stops a service asynchronously and reports pid zero as soon as
+        the service dispatches STOP, which does not by itself prove the process
+        exited or that its pid was not recycled.  WaitForSingleObject on the
+        SYNCHRONIZE right of the HANDLE this owner retained at start is the
+        actual termination witness; the exit code is then read on the same
+        HANDLE.  WAIT_TIMEOUT returns None so the caller keeps the HANDLE and
+        fails closed instead of re-opening a pid.
+        """
+        if not isinstance(process, _Handle) or process.closed:
+            fail("PROCESS_HANDLE_UNRETAINED", "termination must be proven on the retained original HANDLE")
+        waited = self.owner.call("WaitForSingleObject", (process.arg(), timeout_ms), "WAIT_RESULT")
+        if waited == 258:  # WAIT_TIMEOUT: the process object is still live.
+            return None
+        if waited != 0:  # 0 == WAIT_OBJECT_0
+            fail("PROCESS_WAIT", "unexpected wait result on the retained service process HANDLE")
+        code = DWORD()
+        self.owner.call("GetExitCodeProcess", (process.arg(), C.byref(code)), outputs=(code,))
+        if code.value == 259:  # STILL_ACTIVE on a signaled object is contradictory.
+            fail("PROCESS_EXIT_UNKNOWN", "the retained service process object signals yet still reports STILL_ACTIVE")
+        return int(code.value)
+
+    # W30 child-quiescence witness: the owner provisions a pre-birth admission
+    # barrier (four unnamed, SD-pinned manual-reset events per service) BEFORE
+    # StartServiceW, creates its own fence Job object and binds the
+    # birth-proven service process into it after the service's authenticated
+    # handshake but BEFORE admission opens, keeps that Job limit-free for its
+    # whole life (no kernel limit is ever armed on it: an over-limit
+    # association TERMINATES the process, so the active-process limit is never
+    # used to observe a chain), and answers only from queries on that owned Job
+    # object (never from Job object completion port messages, which are
+    # documented as best-effort and cannot prove a complete child set).  The
+    # shipped implementation and its exact limits -- the integration must be
+    # bound from the pinned broker-profile admission declaration AND the
+    # service's actual binPath must carry the declared barrier flag; native
+    # behavior NOT_RUN -- live in
+    # _windows_bootstrap_service_quiescence; a backend without that surface or
+    # without a bound and binPath-verified integration refuses with
+    # LIFECYCLE_CHILD_QUIESCENCE_UNAVAILABLE, so an uninstrumented backend
+    # keeps the historical fail-closed behaviour.
+    def service_child_quiescence_capability(self, service_name, service_image):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.capability(self, service_name, service_image)
+
+    def service_child_witness_bind(self, service_name, pid, birth):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.bind(self, service_name, pid, birth)
+
+    def service_child_quiescence(self, service_name, pid):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.prove(self, service_name, pid)
+
+    def service_child_witness_retire(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.retire(self, service_name)
+
+    def service_child_admission_integration(self, record):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.bind_integration(self, record)
+
+    def service_child_admission_provision(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.provision(self, service_name)
+
+    def service_child_admission_report(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.await_report(self, service_name)
+
+    def service_child_admission_admit(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.admit(self, service_name)
+
+    def service_child_admission_close(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.close_gate(self, service_name)
+
+    def service_child_admission_drained(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.await_drained(self, service_name)
+
+    def service_child_admission_readmit(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.readmit(self, service_name)
+
+    def service_child_admission_unprovision(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.unprovision(self, service_name)
+
+    def service_child_admission_delivery(self, service_name, delivery, *, provenance,
+                                         attester, attester_source):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.bind_delivery(self, service_name, delivery, provenance=provenance,
+                                   attester=attester, attester_source=attester_source)
+
+    def service_child_admission_handoff(self, service_name):
+        from . import _windows_bootstrap_service_quiescence as fence
+        return fence.handoff(self, service_name)
+
+    def fence_job_open(self):
+        return self.owner.acquire("CreateJobObjectW", (None, None), "CloseHandle")
+
+    def fence_open_service_process(self, pid):
+        if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+            fail("FENCE_BIRTH", "service process id is outside the DWORD range")
+        return self.owner.acquire("OpenProcess", (FENCE_PROCESS_RIGHTS, False, pid), "CloseHandle")
+
+    def fence_assign(self, job, process):
+        self.owner.call("AssignProcessToJobObject", (job.arg(), process.arg()))
+
+    def fence_job_limits(self, job):
+        limits, used = _JobExtendedLimit(), DWORD()
+        self.owner.call("QueryInformationJobObject",
+                        (job.arg(), 9, C.byref(limits), C.sizeof(limits), C.byref(used)),
+                        "BOOL", outputs=(limits, used))
+        if used.value != C.sizeof(limits):
+            fail("FENCE_BOUNDS", "job extended-limit output length mismatch")
+        return limits
+
+    def fence_job_accounting(self, job):
+        accounting, used = _JobAccounting(), DWORD()
+        self.owner.call("QueryInformationJobObject",
+                        (job.arg(), 1, C.byref(accounting), C.sizeof(accounting), C.byref(used)),
+                        "BOOL", outputs=(accounting, used))
+        if used.value != C.sizeof(accounting):
+            fail("FENCE_BOUNDS", "job accounting output length mismatch")
+        return (int(accounting.total_processes), int(accounting.active_processes),
+                int(accounting.total_terminated_processes))
+
+    def fence_job_process_ids(self, job, capacity=64):
+        # Every live process in the fence chain, nested child Jobs included, on
+        # the Job object THIS owner created.  A too-small buffer is a known
+        # effect-free query failure (ERROR_MORE_DATA) and grows the bounded
+        # array; the audit trail records every attempted call.
+        while capacity <= 4096:
+            entry_type = _job_process_id_list_type(capacity)
+            entry, used = entry_type(), DWORD()
+            try:
+                self.owner.call("QueryInformationJobObject",
+                                (job.arg(), 3, C.byref(entry), C.sizeof(entry), C.byref(used)),
+                                "BOOL", outputs=(entry, used))
+            except KnownSdkFailure as exc:
+                if exc.winerror == 234:  # ERROR_MORE_DATA
+                    capacity *= 4
+                    continue
+                raise
+            if used.value < 8 or used.value > C.sizeof(entry):
+                fail("FENCE_BOUNDS", "job process-id output length is inconsistent")
+            assigned, listed = int(entry.assigned), int(entry.listed)
+            if listed > capacity:
+                capacity *= 4
+                continue
+            if used.value < entry_type.pids.offset + listed * C.sizeof(C.c_size_t):
+                fail("FENCE_BOUNDS", "job process-id output truncates the reported PID list")
+            if assigned > listed:
+                capacity *= 4
+                continue
+            pids = tuple(int(pid) for pid in entry.pids[:listed])
+            if any(not 0 < pid <= 0xFFFFFFFF for pid in pids) or len(set(pids)) != len(pids):
+                fail("FENCE_BOUNDS", "job process-id output contains an invalid or duplicate PID")
+            return pids
+        fail("FENCE_PROCESS_LIST_BOUND", "the fence chain reports more processes than the bounded query holds")
+
+    def fence_wait(self, handle, timeout_ms):
+        result = self.owner.call("WaitForSingleObject", (handle.arg(), timeout_ms), "WAIT_RESULT")
+        if result not in (0, 258):
+            fail("FENCE_WAIT", "unexpected wait result on an owner fence object")
+        return result == 0
+
+    @staticmethod
+    def _token_sid_from_buffer(buffer, used, address, label):
+        """Copy a variable-length SID only after bounding every native read."""
+        base = C.addressof(buffer)
+        if (type(used) is not int or used < 8 or used > C.sizeof(buffer)
+                or type(address) is not int or not base <= address <= base + used - 8):
+            fail("TOKEN_BOUNDS", label + " SID header lies outside the returned token buffer")
+        header = C.string_at(address, 2)
+        if header[0] != 1 or not 1 <= header[1] <= 15:
+            fail("TOKEN_BOUNDS", label + " SID header invalid")
+        length = 8 + 4 * header[1]
+        if address > base + used - length:
+            fail("TOKEN_BOUNDS", label + " SID exceeds the returned token buffer")
+        text, _end = _sid(C.string_at(address, length))
+        return text
+
+    def _own_token_groups(self):
+        """Every (SID text, attributes) group row of THIS process's own token.
+
+        Read live through OpenProcessToken(TOKEN_QUERY)+GetTokenInformation(TokenGroups),
+        never from a cached profile: a barrier anchor has to describe the token
+        that is actually creating the objects right now.
+        """
+        slot = HANDLE()
+        original_closer = self.function("CloseHandle")
+        call = _Call(self.owner, "OpenProcessToken", self.function("OpenProcessToken"),
+                     (HANDLE(-1), TOKEN_QUERY_RIGHTS, C.byref(slot)), "BOOL", (slot, original_closer))
+        self.owner.check()
+        try:
+            call.run()
+        except BaseException:
+            if slot.value is not None:
+                call.state = "UNKNOWN"
+            raise
+        if slot.value is None:
+            call.state = "UNKNOWN"
+            fail("TOKEN_UNKNOWN", "SDK token result has no original handle")
+        try:
+            token = _Handle(self.owner, call, "CloseHandle", original_closer, slot=slot,
+                            result_from_output=True).adopt(slot.value)
+        except BaseException:
+            call.state = "UNKNOWN"
+            raise
+        try:
+            buffer, used = self._token_buffer(token, TOKEN_GROUPS_CLASS)
+            groups = _TokenGroups.from_buffer(buffer)
+            count, rows = int(groups.count), []
+            if count > 2048:
+                fail("TOKEN_BOUNDS", "token group count exceeds bound")
+            step = C.sizeof(_SidAndAttributes)
+            base = C.addressof(groups.first)
+            if base + count * step > C.addressof(buffer) + used:
+                fail("TOKEN_BOUNDS", "token group array exceeds original buffer")
+            for index in range(count):
+                entry = _SidAndAttributes.from_address(base + index * step)
+                address = int(entry.sid or 0)
+                if not address:
+                    fail("TOKEN_BOUNDS", "token group SID pointer is null")
+                text = self._token_sid_from_buffer(buffer, used, address, "token group")
+                rows.append((text, int(entry.attributes)))
+            return tuple(rows)
+        finally:
+            token.close()
+
+    def _own_user_sid(self):
+        """TOKEN_USER SID of THIS process, read live; never a cached profile."""
+        slot = HANDLE()
+        original_closer = self.function("CloseHandle")
+        call = _Call(self.owner, "OpenProcessToken", self.function("OpenProcessToken"),
+                     (HANDLE(-1), TOKEN_QUERY_RIGHTS, C.byref(slot)), "BOOL", (slot, original_closer))
+        self.owner.check()
+        try:
+            call.run()
+        except BaseException:
+            if slot.value is not None:
+                call.state = "UNKNOWN"
+            raise
+        if slot.value is None:
+            call.state = "UNKNOWN"
+            fail("TOKEN_UNKNOWN", "SDK token result has no original handle")
+        try:
+            token = _Handle(self.owner, call, "CloseHandle", original_closer, slot=slot,
+                            result_from_output=True).adopt(slot.value)
+        except BaseException:
+            call.state = "UNKNOWN"
+            raise
+        try:
+            buffer, used = self._token_buffer(token, TOKEN_USER_CLASS)
+            if used < C.sizeof(HANDLE):
+                fail("TOKEN_BOUNDS", "TOKEN_USER pointer is truncated")
+            pointer = int(HANDLE.from_buffer(buffer).value or 0)
+            return self._token_sid_from_buffer(buffer, used, pointer, "TOKEN_USER")
+        finally:
+            token.close()
+
+    def gate_owner_identity(self):
+        """This owner's real token identity: user SID, logon SID, BA membership.
+
+        Read live, because the answer decides whether a NAMED barrier object
+        could separate this owner from the service it fences, and the documented
+        answer is that it cannot in this deployment.  Microsoft documents the
+        SYSTEM logon session as having a fixed logon LUID, and a LocalSystem
+        token as containing the built-in administrators group.  The pinned
+        production configuration runs this Bootstrap actor
+        (host.service_account_id == SY) AND the fenced services
+        (policy.service_start_name == "LocalSystem") under the same account, so
+        the two identities can share one logon session and their token SIDs can
+        coincide. A LocalSystem token may have no logon SID at all; in that case
+        None is recorded rather than inventing one. No grantee
+        SID can be claimed to be held by one side and not the other, so no DACL
+        - anchored on BA, on a logon SID or on anything else - is a sound way to
+        give the host half of a barrier to one side alone.  The barrier objects
+        are therefore unnamed and the service's capability is a duplicated
+        HANDLE carrying one pinned event right.
+        """
+        groups = self._own_token_groups()
+        user_sid = self._own_user_sid()
+        logon = [text for text, attributes in groups
+                 if attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID]
+        if len(logon) > 1 or (not logon and user_sid != SY):
+            fail("GATE_IDENTITY", "the owner token reports " + str(len(logon))
+                 + " logon-session SID group(s); a non-SYSTEM owner needs exactly one")
+        anchor = logon[0] if logon else None
+        if anchor is not None and not re.fullmatch(LOGON_SID_TEXT, anchor):
+            fail("GATE_IDENTITY", "the owner logon SID " + anchor
+                 + " is not an S-1-5-5-X-Y logon SID, so its independence cannot be judged")
+        return {"user_sid": user_sid, "logon_sid": anchor,
+                "administrators_enabled": any(sid == BA and attributes & SE_GROUP_ENABLED
+                                              and not attributes & 0x00000010  # USE_FOR_DENY_ONLY
+                                              for sid, attributes in groups)}
+
+    # Pre-birth admission barrier objects: UNNAMED manual-reset events this
+    # owner creates and later known-closes.  An unnamed event has no entry in any
+    # object namespace, so no process can OpenEventW it and no DACL grant is used
+    # to separate the two sides - the pinned SYSTEM/LocalSystem configuration
+    # cannot support such a separation (see gate_owner_identity).  The service's
+    # capability is instead a HANDLE duplicated into its own birth-proven process
+    # carrying exactly one event right, and the kernel enforces the granted mask
+    # recorded in that process' handle table on every operation: a
+    # SYNCHRONIZE-only handle can never SetEvent and an EVENT_MODIFY_STATE-only
+    # handle can never be waited on.
+    def admission_gate_sd(self):
+        # Pin the protected owner-only event policy using EVENT_ALL_ACCESS
+        # directly. Generic rights could be mapped to object-specific rights
+        # during creation, and the returned self-relative layout need not match
+        # the input byte-for-byte. Nothing is granted to administrators or a
+        # service SID: these unnamed objects are handed over by handle only.
+        return self._sd_bytes("O:SYG:BAD:P(A;;0x001f0003;;;SY)")
+
+    def admission_gate_create(self, raw_sd):
+        storage = C.create_string_buffer(raw_sd, len(raw_sd))
+        sa = _SecurityAttributes(C.sizeof(_SecurityAttributes), C.addressof(storage), 0)
+        # name == NULL: the event is created with no name in any namespace.
+        return self.owner.acquire("CreateEventW", (C.byref(sa), True, False, None), "CloseHandle",
+                                  keepalive=(storage, sa))
+
+    def admission_gate_target(self, pid):
+        """Open the birth-proven service process for exactly one handle handoff.
+
+        PROCESS_DUP_HANDLE 0x0040 is the right DuplicateHandle needs on the
+        TARGET process HANDLE; PROCESS_QUERY_LIMITED_INFORMATION 0x1000 lets this
+        same HANDLE re-read the creation time before anything is injected.  No
+        terminate, write, VM or create right is requested, and this HANDLE is
+        closed when the handoff ends; the fence's own retained process HANDLE is
+        never touched.
+        """
+        if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+            fail("FENCE_BIRTH", "service process id is outside the DWORD range")
+        return self.owner.acquire("OpenProcess", (0x0040 | 0x1000, False, pid), "CloseHandle")
+
+    def admission_gate_publish(self, target, handle, desired_mask):
+        """Duplicate ONE gate handle into the target process with a pinned mask.
+
+        The duplicate lives in the SERVICE process, so this owner neither holds
+        nor closes it, and the value returned is what the service uses.  The
+        mask is what makes the handoff a capability rather than a secret: the
+        kernel checks it on every operation through that handle.
+        """
+        if desired_mask not in {EVENT_RIGHT_SYNCHRONIZE, EVENT_RIGHT_MODIFY_STATE}:
+            fail("GATE_RIGHT", "a handed gate handle carries exactly one documented event right")
+        if not isinstance(target, _Handle) or target.closed:
+            fail("HANDLE_UNRETAINED", "a gate handoff needs a retained handoff HANDLE")
+        slot = HANDLE()
+        # HANDLE(-1) is the GetCurrentProcess() pseudo handle: the source side.
+        self.owner.call("DuplicateHandle",
+                        (HANDLE(-1), handle.arg(), target.arg(), C.byref(slot),
+                         DWORD(int(desired_mask)), False, 0),
+                        "BOOL", outputs=(slot,))
+        value = int(slot.value or 0)
+        if value == 0:
+            fail("GATE_PUBLISH_UNKNOWN", "DuplicateHandle reported success with no handle value")
+        return value
+
+    def admission_gate_readback(self, handle):
+        # SECURITY_INFORMATION 7 == OWNER|GROUP|DACL, the same read the file and
+        # service comparisons use; raw bytes remain primary.
+        return self._raw_sd(handle)
+
+    def admission_event_set(self, handle):
+        self.owner.call("SetEvent", (handle.arg(),))
+
+    def admission_event_reset(self, handle):
+        self.owner.call("ResetEvent", (handle.arg(),))
+
+    def admission_event_wait(self, handle, timeout_ms):
+        result = self.owner.call("WaitForSingleObject", (handle.arg(), timeout_ms), "WAIT_RESULT")
+        if result not in (0, 258):
+            fail("GATE_WAIT", "unexpected wait result on an admission gate object")
+        return result == 0
+
+    def process_exit_code(self, process):
+        if not isinstance(process, _Handle) or process.closed:
+            fail("PROCESS_HANDLE_UNRETAINED", "an exit code must be read on a retained original HANDLE")
+        code = DWORD()
+        self.owner.call("GetExitCodeProcess", (process.arg(), C.byref(code)), outputs=(code,))
+        if code.value == 259:
+            fail("PROCESS_EXIT_UNKNOWN", "a signaled process object still reports STILL_ACTIVE")
+        return int(code.value)
+
+    def process_snapshot(self):
+        """One bounded Toolhelp pass returning (pid, recorded-parent-pid) rows.
+
+        The fence witness uses this only at bind time and at the quiescence gate
+        to look for live descendants OUTSIDE the owner fence chain.  A snapshot
+        is point-in-time bookkeeping: absence proves nothing on its own.  Only
+        the owner's own Job object (its live process-id list plus its monotonic
+        total-association count) supports any chain claim; this pass only hints
+        at a process that was never inside the fence, never substitutes for that
+        census and never classifies processes it cannot attribute.
+        """
+        snapshot = self.owner.acquire("CreateToolhelp32Snapshot", (0x00000002, 0), "CloseHandle")
+        rows = []
+        try:
+            entry = _ProcessEntry32W()
+            entry.size = C.sizeof(_ProcessEntry32W)
+            first = True
+            while True:
+                try:
+                    if first:
+                        self.owner.call("Process32FirstW", (snapshot.arg(), C.byref(entry)),
+                                        "BOOL", outputs=(entry,))
+                        first = False
+                    else:
+                        self.owner.call("Process32NextW", (snapshot.arg(), C.byref(entry)),
+                                        "BOOL", outputs=(entry,))
+                except KnownSdkFailure as exc:
+                    if exc.winerror == 18:  # ERROR_NO_MORE_FILES
+                        break
+                    raise
+                rows.append((int(entry.pid), int(entry.parent_pid)))
+                if len(rows) >= 16384:
+                    fail("PROCESS_SNAPSHOT_BOUND", "the process-table pass exceeds its bounded row count")
+        finally:
+            snapshot.close()
+        return tuple(rows)
 
     def configure(self, handle, field, value):
         keepalive = []
@@ -2326,7 +3844,13 @@ class _Windows:
         if service_sid is not None:
             if not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", service_sid):
                 fail("SERVICE_SID", "actual original service SID required")
-            sddl += f"(A;{flags};0x1200a9;;;{service_sid})"
+            sid_mask = 0x20005 if service else 0x1200A9
+            sddl += f"(A;{flags};0x{sid_mask:x};;;{service_sid})"
+        raw = self._sd_bytes(sddl)
+        check_security(raw, directory=directory, service=service, service_sid=service_sid)
+        return raw
+
+    def _sd_bytes(self, sddl):
         slot, length = HANDLE(), DWORD()
         original_closer = self.function("LocalFree")
         call = _Call(self.owner, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
@@ -2349,12 +3873,11 @@ class _Windows:
             call.state = "UNKNOWN"
             raise
         raw = C.string_at(allocation.arg(), length.value)
-        check_security(raw, directory=directory, service=service, service_sid=service_sid)
         allocation.close()
         return raw
 
-    def service_security(self, handle, raw):
-        check_security(raw, service=True)
+    def service_security(self, handle, raw, *, service_sid=None):
+        check_security(raw, service=True, service_sid=service_sid)
         storage = C.create_string_buffer(raw, len(raw))
         self.owner.call("SetServiceObjectSecurity", (handle.arg(), 7, storage), outputs=(storage,))
 
@@ -2367,12 +3890,28 @@ class _Windows:
                         HANDLE(base + owner), HANDLE(base + group), HANDLE(base + dacl), None),
                         "DWORD", outputs=(storage,))
 
-    def _open(self, path, directory, *, write=False, create=False, raw_sd=None, share=None, delete=False):
+    def _open(self, path, directory, *, write=False, create=False, raw_sd=None, share=None, delete=False,
+              no_delete=False, list_directory=False):
         storage = C.create_string_buffer(raw_sd, len(raw_sd)) if raw_sd is not None else None
         sa = _SecurityAttributes(C.sizeof(_SecurityAttributes), C.addressof(storage), 0) if storage is not None else None
         access = 0xC00F0000 if write else (0x20080 if directory else 0x80020000)
+        if list_directory:
+            # FILE_LIST_DIRECTORY is the directory-form share-COUNTED access
+            # (MS-FSA maps it to DIRECTORY_LIST, checked like FILE_READ_DATA).
+            # Metadata-only opens do not participate in the share checks; a
+            # retained directory pin needs a counted grant to deny DELETE.
+            access |= 0x1
         if delete:
             access |= 0x10000
+        if no_delete:
+            # 0xC00F0000 already contains DELETE (0x00010000).  A retained
+            # identity pin must NOT hold DELETE: under the bidirectional share
+            # check, any later open whose share mode lacks FILE_SHARE_DELETE is
+            # refused against an existing handle that was granted DELETE --
+            # exactly how the broker journal's rw open failed.  Dropping the
+            # grant keeps the namespace guard (this handle still shares no
+            # DELETE) while letting share-correct opens coexist.
+            access &= ~0x10000
         if share is None:
             share = 1 if write or not directory else 3
         flags = 0x00200000 | (0x02000000 if directory else 0x80)
@@ -2380,8 +3919,12 @@ class _Windows:
             (path, access, share, C.byref(sa) if sa is not None else None, 1 if create else 3, flags, None),
             "CloseHandle", keepalive=(storage, sa))
 
-    def open_node(self, path, directory):
-        return self._open(path, directory)
+    def open_node(self, path, directory, *, protect_ancestor=False):
+        if protect_ancestor and not directory:
+            fail("PIN_ACCESS", "an ancestor pin must be a directory")
+        # Retain READ|WRITE sharing for approved creates below this directory,
+        # but omit DELETE sharing and request a share-counted directory right.
+        return self._open(path, directory, list_directory=protect_ancestor)
 
     def capture_node(self, path, directory):
         # An object the compiler created is finalized with SetSecurityInfo and
@@ -2396,6 +3939,31 @@ class _Windows:
         # READ|DELETE sharing permits a later *new* compared DELETE pin, while
         # no WRITE sharing admits a lingering writer or a writable file mapping.
         return self._open(path, directory, share=5)
+
+    def runtime_node_mutable(self, path, directory):
+        # The runtime-mutable class (and every namespace-protected ancestor
+        # directory) is the deliberate WRITE-SHARING exception, and the
+        # exception is exactly READ|WRITE: the
+        # original owner keeps its read-only HANDLE on the exact object so the
+        # one known runtime writer (the ControlDaemon store, which Windows
+        # SQLite opens sharing READ|WRITE) may hold the bytes, while this pin
+        # carries neither WRITE nor DELETE access itself.
+        # A protected DIRECTORY additionally opens with FILE_LIST_DIRECTORY
+        # (0x1, the directory form of share-counted FILE_READ_DATA) so the pin
+        # itself participates in the MS-FSA share checks, and it holds NO
+        # DELETE grant: under the bidirectional share rule a retained DELETE
+        # grant would refuse every later open that does not share DELETE --
+        # exactly the approved child creations (CREATE_NEW opens) and the
+        # broker journal's SQLite rw opens this class must permit.
+        # Granting no FILE_SHARE_DELETE is the point: FILE_SHARE_DELETE (the
+        # previous share=7) let any DELETE-privileged open RENAME or DELETE the
+        # same object out from under the pin and swap a new object back in,
+        # which even a fresh post-hoc identity compare cannot close.  At share=3
+        # Windows itself refuses any open that wants DELETE access against the
+        # live pin, so rename, deletion and replacement cannot even start.  The
+        # comparisons still re-prove this HANDLE's identity, final path, kind
+        # and raw security descriptor on every pass.
+        return self._open(path, directory, share=3, list_directory=bool(directory))
 
     def restore_node(self, path, directory):
         # A new SDK acquisition with DELETE but no WRITE/WRITE_DAC/WRITE_OWNER;
@@ -2621,3 +4189,479 @@ class _Windows:
                   "token_user_sid": text, "enables_privileges": False}
         token.close()
         return dict(result)
+
+
+COMPANION_INTENT_SCHEMA = "comsol-mcp.windows-companion-service-intent/1"
+COMPANION_SERVICE_TYPE = 0x10
+COMPANION_ERROR_CONTROL = 1
+COMPANION_ACCOUNT = "LocalSystem"
+COMPANION_SID_TYPE = 1
+COMPANION_PRIMARY_SID_TYPE = 3
+COMPANION_START_TYPES = (2, 3)
+COMPANION_MAX_ARGV = 32
+COMPANION_SECRET_MARKERS = ("password", "passwd", "secret", "token", "credential", "apikey", "api_key")
+_retained_companions: list = []
+
+
+def await_scm_name_removal(backend, manager, name, image):
+    # Observe the asynchronous SCM name removal after the original DeleteService
+    # and original close already completed.  The destructive SCM act ran exactly
+    # once through the original retained CreateService handle; this loop issues
+    # no further mutation and every fresh lookup is a query-plus-close witness
+    # held by the original owner, so a name-matching object is never adopted as
+    # an operation target.  Each poll that still finds the name requires an exact
+    # match of the pinned image on the queried surface (static config, config2
+    # extras, raw SD, non-counter status members, stopped state/pid, no
+    # dependents): any observed mismatch or unexpected SDK error fails closed
+    # immediately.  A same-name replacement constructed byte-identically across
+    # that queried surface is indistinguishable through these APIs (no
+    # creation-time or instance nonce exists in them), so it can only extend the
+    # bounded window; it cannot grant authority.  Proceeding requires
+    # ERROR_SERVICE_DOES_NOT_EXIST (1060) on the fresh lookup; an unresolved
+    # window fails closed with the owned resources retained.
+    deadline = _service_delete_clock() + SERVICE_DELETE_OBSERVATION_LIMIT_S
+    while True:
+        try:
+            backend.compare_service_name(manager, name, image)
+        except KnownSdkFailure as exc:
+            if exc.function == "OpenServiceW" and exc.winerror == 1060:
+                return  # ERROR_SERVICE_DOES_NOT_EXIST: removal observed inside the window
+            raise
+        if _service_delete_clock() >= deadline:
+            fail("SERVICE_DELETE_PENDING",
+                 "marked service outlasted the bounded delete-observation window; retain resources")
+        _service_delete_wait(SERVICE_DELETE_POLL_INTERVAL_S)
+
+
+def _json_pairs(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            fail("COMPANION_PLAN_DUPLICATE", "duplicate JSON field")
+        result[key] = value
+    return result
+
+
+@dataclass(frozen=True)
+class CompanionIntent:
+    """Immutable companion (broker) service intent; not an installer owner."""
+    service_name: str
+    display_name: str
+    primary_service_name: str
+    primary_service_sid: str
+    service_sid: str
+    binary_relative: str
+    config_relative: str
+    binary_path: str
+    config_path: str
+    argv: tuple
+    command_line: str
+    start_type: int
+    service_sid_type: int
+    binary_sha256: str
+    binary_size: int
+    binary_security_sha256: str
+    config_sha256: str
+    config_size: int
+    config_security_sha256: str
+    service_security_sha256: str
+    sha256: str
+    original_raw: bytes
+    schema: str = COMPANION_INTENT_SCHEMA
+
+
+def parse_companion_plan(raw, plan):
+    """Closed companion intent bound to one approved primary Bootstrap plan."""
+    if type(plan) is not BootstrapIntent:
+        fail("COMPANION_PLAN", "an approved primary Bootstrap intent is required")
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_PLAN:
+        fail("COMPANION_PLAN_BYTES", "bounded UTF-8 JSON bytes required")
+    try:
+        doc = json.loads(raw, object_pairs_hook=_json_pairs,
+                         parse_constant=lambda value: fail("COMPANION_PLAN_JSON", "nonfinite JSON"))
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise BootstrapError("COMPANION_PLAN_JSON", "invalid bounded JSON") from exc
+    _fields(doc, {"schema", "service_name", "display_name", "primary_service_name",
+                  "primary_service_sid", "service_sid", "binary_relative", "config_relative",
+                  "argv", "quoted_command_line", "start_type", "service_sid_type",
+                  "binary_sha256", "binary_size", "binary_security_sha256", "config_sha256",
+                  "config_size", "config_security_sha256", "service_security_sha256"})
+    if doc["schema"] != COMPANION_INTENT_SCHEMA:
+        fail("COMPANION_PLAN_SCHEMA", "closed companion intent schema required")
+    if type(doc["service_sid_type"]) is not int or doc["service_sid_type"] != COMPANION_SID_TYPE:
+        fail("COMPANION_PLAN_SCHEMA", "the companion SID type must be pinned UNRESTRICTED")
+    name, display = doc["service_name"], doc["display_name"]
+    if (type(name) is not str or not re.fullmatch(r"ComsolMCP_[A-Za-z0-9_-]{1,60}", name)
+            or type(display) is not str or not 1 <= len(display) <= 64
+            or name.casefold() == plan.service_name.casefold()
+            or doc["primary_service_name"] != plan.service_name):
+        fail("COMPANION_PLAN_SERVICE", "one distinct new ComsolMCP companion namespace required")
+    for field in ("service_sid", "primary_service_sid"):
+        value = doc[field]
+        if type(value) is not str or not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", value):
+            fail("COMPANION_PLAN_SID", "pinned derived NT SERVICE SIDs required")
+    if doc["service_sid"] == doc["primary_service_sid"]:
+        fail("COMPANION_PLAN_SID", "companion and primary service SIDs must differ")
+    if type(doc["start_type"]) is not int or doc["start_type"] not in COMPANION_START_TYPES:
+        fail("COMPANION_PLAN_START", "only automatic or manual companion start is approved")
+    binary_relative, config_relative = _relative(doc["binary_relative"]), _relative(doc["config_relative"])
+    inventory = {item.path: item for item in plan.files}
+    binary_row = inventory.get(binary_relative)
+    if binary_row is None or binary_row.role != "python" or not binary_row.size:
+        fail("COMPANION_PLAN_INVENTORY", "companion binary must be the approved installed Python entrypoint")
+    if not config_relative.startswith("profiles/") or not config_relative.endswith(".json"):
+        fail("COMPANION_PLAN_INVENTORY", "companion config must be a materialized profiles JSON")
+    binary_path, config_path = plan.destination(binary_relative), plan.destination(config_relative)
+    argv = doc["argv"]
+    # The companion launch command mirrors the primary plan: when the approved
+    # primary plan's pinned argv carries the admission barrier flag (which only
+    # a broker-enabled plan can), the companion binPath must carry the SAME
+    # flag, because the fence admits the births of BOTH services and neither
+    # start may select the barrier path on one side alone.  A flag the plan
+    # does not pin cannot be added here, and a pinned one cannot be dropped.
+    expected_argv = [binary_path, "-B", "-I", "-m",
+                     "comsol_mcp._windows_t037_privileged_broker", config_path]
+    if ADMISSION_BARRIER_FLAG in plan.argv:
+        expected_argv.append(ADMISSION_BARRIER_FLAG)
+    if (type(argv) is not list or argv != expected_argv
+            or any(type(arg) is not str or not arg for arg in argv)
+            or any(marker in arg.casefold() for arg in argv for marker in COMPANION_SECRET_MARKERS)):
+        fail("COMPANION_PLAN_COMMAND",
+             "companion argv must name exactly the pinned broker module, config and barrier flag")
+    command_line = subprocess.list2cmdline(argv)  # formatting only: never executed
+    if doc["quoted_command_line"] != command_line:
+        fail("COMPANION_PLAN_COMMAND", "exact argv array and Windows quoted command line required")
+    for field in ("binary_sha256", "config_sha256", "binary_security_sha256", "config_security_sha256",
+                  "service_security_sha256"):
+        _hex(doc[field])
+    for field in ("binary_size", "config_size"):
+        if type(doc[field]) is not int or not 0 <= doc[field] <= MAX_FILE:
+            fail("COMPANION_PLAN_BYTES", "bounded companion file sizes required")
+    if doc["binary_size"] != binary_row.size or doc["binary_sha256"] != binary_row.sha256:
+        fail("COMPANION_PLAN_HASH", "companion binary pin differs from the approved inventory")
+    return CompanionIntent(name, display, plan.service_name, doc["primary_service_sid"], doc["service_sid"],
+                           binary_relative, config_relative, binary_path, config_path, tuple(argv),
+                           command_line, doc["start_type"], COMPANION_SID_TYPE, doc["binary_sha256"],
+                           doc["binary_size"], doc["binary_security_sha256"], doc["config_sha256"],
+                           doc["config_size"], doc["config_security_sha256"], doc["service_security_sha256"],
+                           digest(raw), raw)
+
+
+class CompanionServiceInstaller:
+    """Second (broker) SCM service under the same original-owner rules.
+
+    This owner creates, pins and removes only the companion service.  The primary
+    service is read here and never mutated: its pinned RESTRICTED SID type and
+    full service image are proved before the first write and again after the
+    destructive SCM act, tolerating only the runtime status counters that Windows
+    itself may change.
+    """
+
+    def __init__(self, intent, plan, backend, *, seal):
+        if seal not in {_SEAL, _TEST_SEAL} or type(intent) is not CompanionIntent:
+            fail("ORIGINAL_OWNER", "private companion installer construction required")
+        if seal is _SEAL and type(backend) is not _Windows:
+            fail("ORIGINAL_OWNER", "native companion installation has no caller backend injection")
+        if type(plan) is not BootstrapIntent or plan.service_name != intent.primary_service_name:
+            fail("ORIGINAL_OWNER", "companion intent must bind the approved primary plan")
+        self._seal, self.intent, self.plan, self.backend = seal, intent, plan, backend
+        self.owner = backend.owner
+        if self.owner.api is not backend:
+            fail("ORIGINAL_OWNER", "companion installer must use its backend owner")
+        self.state = "NEW"
+        self.manager = self.writable_manager = self.service = None
+        self.service_image = self.primary_image = None
+        self.service_sid = None
+        self.file_images = None
+        self.apply_started = self.restore_started = False
+        self._retention_registered = False
+        # Liveness records proven by the owning Bootstrap lifecycle; None until
+        # the lifecycle has ever started this service.  They are never caller-set.
+        # _process_handle is the ORIGINAL retained process HANDLE for this
+        # companion's recorded running pid, held by the owning lifecycle.
+        self._liveness = None
+        self._primary_liveness = None
+        self._process_handle = None
+        # W30 companion effect receipts: the closed journals of readback-verified
+        # SCM acts and the one-shot APPLY/RESTORE receipts minted only from them
+        # by this owner (_windows_bootstrap_companion_receipts). They are never
+        # caller-set and never adoptable from a dict, file or daemon bookkeeping.
+        self._effect_journal = []
+        self._restore_journal = []
+        self._apply_receipt = None
+        self._restore_receipt = None
+        self._restore_pinned_image = None
+
+    def _retain(self):
+        if not self._retention_registered:
+            _retained_companions.append(self)
+            self._retention_registered = True
+
+    def _guard(self, states):
+        if (self._seal not in {_SEAL, _TEST_SEAL} or self.state not in states
+                or self.owner is not self.backend.owner or self.owner.api is not self.backend):
+            fail("ORIGINAL_OWNER", "original companion installer state is not eligible")
+        self.owner.check()
+
+    def _pinned_files(self):
+        # The pinned bytes and DACL of both companion objects are read through the
+        # same identity/SD machinery the primary install uses; nothing is adopted
+        # from a path name alone.
+        from ._windows_t037_native import canonical_security_descriptor_sha256
+        images = {}
+        # Two closed DACL policies are legitimate for the two companion objects, and the plan's
+        # digest pin -- already re-proven against the trusted profile identity -- decides which one
+        # is required: an installed code target carries the primary service SID's read right, while
+        # a generated broker config keeps the installer's private SYSTEM/Administrators config
+        # policy and is read by the broker's own LocalSystem token, never by the primary RESTRICTED
+        # daemon.  An unapproved shape still fails closed.
+        private_config_sd = canonical_security_descriptor_sha256(self.backend.sd(False))
+        for path, size, sha256, sd_sha256 in (
+                (self.intent.binary_path, self.intent.binary_size, self.intent.binary_sha256,
+                 self.intent.binary_security_sha256),
+                (self.intent.config_path, self.intent.config_size, self.intent.config_sha256,
+                 self.intent.config_security_sha256)):
+            handle = self.backend.open_node(path, False)
+            try:
+                image = self.backend.image(handle, path, False)
+                if sd_sha256 == private_config_sd:
+                    check_security(image.raw_sd)
+                else:
+                    check_security(image.raw_sd, service_sid=self.intent.primary_service_sid)
+                if ((image.size, image.sha256) != (size, sha256)
+                        or canonical_security_descriptor_sha256(image.raw_sd) != sd_sha256):
+                    fail("COMPANION_FILE_PIN", "companion binary/config bytes or ACL differ from the pinned identity")
+            except BaseException:
+                # A refusal never retries and never leaves a lingering read pin:
+                # closing is explicit, and a failed close still retains it.
+                handle.close()
+                raise
+            images[path] = (image.identity, image.size, image.sha256, sd_sha256)
+            handle.close()
+        return images
+
+    def _primary_snapshot(self):
+        image = self.backend.read_service_image(self.manager, self.intent.primary_service_name)
+        expected = {"sid_type": COMPANION_PRIMARY_SID_TYPE, "account": COMPANION_ACCOUNT,
+                    "binary": self.plan.command_line, "service_type": 0x10, "start_type": 3,
+                    "error_control": 1, "group": "", "tag": 0, "dependencies": (),
+                    "display": self.plan.service_name}
+        if any(image.get(k) != v for k, v in expected.items()):
+            fail("PRIMARY_NOT_RESTRICTED",
+                 "companion lifecycle requires the exact pinned primary RESTRICTED service")
+        return image
+
+    def _verify_primary_untouched(self, liveness=None):
+        actual = self._primary_snapshot()
+        drift = (service_image_pinned_drift(actual, self.primary_image) if liveness is None
+                 else liveness_drift(actual, self.primary_image, liveness))
+        if drift:
+            fail("PRIMARY_SERVICE_DRIFT",
+                 "primary service identity changed during the companion lifecycle: " + ",".join(drift))
+        self.primary_image = actual
+
+    def prepare(self):
+        self._guard({"NEW"})
+        self._retain()
+        context = self.backend.context()
+        if not (context.get("elevated_admin") and context.get("can_assign_SYSTEM_owner")):
+            fail("ACTOR_NOT_SYSTEM", "the actual SYSTEM/elevated actor is required")
+        # A process token identity is never treated as a service identity: both
+        # service SIDs below come only from actual LookupAccountNameW results.
+        self.manager = self.backend.manager(False)
+        if not self.backend.service_absent(self.manager, self.intent.service_name):
+            fail("COMPANION_EXISTS", "companion service namespace must be absent before install")
+        self.primary_image = self._primary_snapshot()
+        if self.backend.lookup_service_sid(self.intent.primary_service_name) != self.intent.primary_service_sid:
+            fail("PRIMARY_SERVICE_SID", "actual primary service SID differs from the pinned identity")
+        self.file_images = self._pinned_files()
+        self.state = "PREPARED"
+        return {"state": self.state, "service_name": self.intent.service_name,
+                "primary_service_name": self.intent.primary_service_name,
+                "primary_sid_type": self.primary_image["sid_type"],
+                "intent_sha256": self.intent.sha256, "native_start": "NOT_RUN"}
+
+    def compare(self):
+        self._guard({"APPLYING", "INSTALLED_STOPPED", "PARTIAL_KNOWN", "RESTORING",
+                     "SERVICES_RUNNING", "SERVICES_STOPPED"})
+        actual = self.backend.service_image(self.service)
+        if self._liveness is None:
+            if (service_image_pinned_drift(actual, self.service_image) or actual["state"] != 1
+                    or actual["pid"] != 0 or actual.get("dependents")):
+                fail("COMPANION_SERVICE_DRIFT", "companion config/raw SD/status differs or is live")
+            self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
+        else:
+            drift = liveness_drift(actual, self.service_image, self._liveness)
+            if drift:
+                fail("COMPANION_SERVICE_DRIFT",
+                     "companion differs outside the recorded original liveness (" + ",".join(drift) + ")")
+            if self._liveness["state"] == 4:
+                if self._process_handle is None or self._process_handle.closed:
+                    fail("PROCESS_HANDLE_UNRETAINED",
+                         "the running companion must stay bound to the ORIGINAL process HANDLE opened "
+                         "at its start; re-opening a pid is never accepted as a birth witness")
+                if self.backend.process_birth(self._process_handle) != self._liveness["birth"]:
+                    fail("PROCESS_BIRTH_DRIFT",
+                         "the retained companion process HANDLE reports a creation time other than the "
+                         "recorded original birth")
+                self.backend.compare_service_name_liveness(
+                    self.manager, self.intent.service_name, actual, self._liveness)
+            else:
+                self.backend.compare_service_name(self.manager, self.intent.service_name, actual)
+        if self.backend.lookup_service_sid(self.intent.service_name) != self.intent.service_sid:
+            fail("COMPANION_SERVICE_SID", "actual companion service SID differs from the pinned identity")
+        self.service_image = actual
+
+    def apply(self):
+        self._guard({"PREPARED"})
+        if self.apply_started:
+            fail("COMPANION_NO_REPEAT", "one companion install attempt per original owner")
+        self.apply_started, self.state = True, "APPLYING"
+        try:
+            from . import _windows_bootstrap_companion_receipts as receipts
+            self.file_images = self._pinned_files()  # re-pinned immediately before the SCM write
+            self.writable_manager = self.backend.manager(True)
+            self.service = self.backend.create_companion_service(self.writable_manager, self.intent)
+            self.service_image = self.backend.service_image(self.service)
+            self.backend.check_companion_initial(self.service_image, self.intent)
+            receipts.record_effect(self, "SERVICE_CREATED_READBACK",
+                                   receipts.image_digest(self.service_image))
+            before = self.service_image
+            self.backend.configure(self.service, "sid_type", COMPANION_SID_TYPE)
+            actual = self.backend.service_image(self.service)
+            # Same strict field projection the rest of the lifecycle uses: only the QueryServiceStatusEx
+            # runtime exit/checkpoint/wait-hint counters may differ between two queries of this stopped
+            # service.  Every config field, the raw SD, the SID binding and the remaining status members
+            # must still be exact, and the service must still be stopped with no process.
+            drift = service_image_pinned_drift(actual, {**before, "sid_type": COMPANION_SID_TYPE})
+            if drift or actual["state"] != 1 or actual["pid"] != 0:
+                fail("COMPANION_READBACK", "companion SID configuration postimage differs (" + ",".join(drift) + ") or is live")
+            self.service_image = actual
+            receipts.record_effect(self, "SID_TYPE_SET_READBACK", receipts.image_digest(actual))
+            before = self.service_image
+            self.backend.service_security(
+                self.service, self.backend.sd(False, service=True, service_sid=self.intent.primary_service_sid),
+                service_sid=self.intent.primary_service_sid)
+            actual = self.backend.service_image(self.service)
+            check_security(actual["raw_sd"], service=True, service_sid=self.intent.primary_service_sid)
+            from ._windows_t037_native import canonical_security_descriptor_sha256
+            # The DACL is the one field this step is allowed to change, and only to the pinned value.
+            # Everything else goes through the pinned-drift projection, with the stopped/no-process
+            # requirement stated explicitly instead of implied by whole-image equality.
+            drift = [name for name in service_image_pinned_drift(actual, before) if name != "raw_sd"]
+            if (drift or actual["state"] != 1 or actual["pid"] != 0
+                    or canonical_security_descriptor_sha256(actual["raw_sd"])
+                    != self.intent.service_security_sha256):
+                fail("COMPANION_SECURITY_PIN", "companion service DACL or other config changed or differs ("
+                     + ",".join(drift) + ")")
+            self.service_image = actual
+            receipts.record_effect(self, "SERVICE_DACL_PINNED_READBACK", receipts.image_digest(actual))
+            self.service_sid = self.backend.lookup_service_sid(self.intent.service_name)
+            if self.service_sid != self.intent.service_sid:
+                fail("COMPANION_SERVICE_SID", "actual companion service SID differs from the pinned identity")
+            receipts.record_effect(self, "SERVICE_SID_LOOKUP", digest(canonical(self.service_sid)))
+            self.compare()
+            receipts.record_effect(self, "FULL_COMPARE", receipts.image_digest(self.service_image))
+            self._verify_primary_untouched()
+            receipts.record_effect(self, "PRIMARY_UNTOUCHED", receipts.image_digest(self.primary_image))
+            # The terminal readbacks are proven, so seal the APPLY receipt here,
+            # before the state transition: no INSTALLED_STOPPED owner may exist
+            # without its own effect receipt, and a mint failure leaves the
+            # completed effect UNKNOWN (never a claimed APPLY without proof).
+            self._apply_receipt = receipts.mint_apply_receipt(self)
+            self.state = "INSTALLED_STOPPED"
+            return {"state": self.state, "service_name": self.intent.service_name,
+                    "service_sid": self.service_sid, "sid_type": self.service_image["sid_type"],
+                    "primary_sid_type": self.primary_image["sid_type"],
+                    "intent_sha256": self.intent.sha256, "native_start": "NOT_RUN",
+                    "apply_receipt_sha256": self._apply_receipt.receipt_sha256,
+                    "receipt_authority": "ORIGINAL_IN_PROCESS_OWNER_ONLY",
+                    "host_change_receipt_linkage": "BLOCKED_RECEIPT_OWNER_UNPROVEN_ACROSS_PROCESSES"}
+        except BaseException as exc:
+            # No automatic rollback and no write retry: an ambiguous effect stays
+            # UNKNOWN with every original resource retained.
+            known = isinstance(exc, KnownSdkFailure)
+            if self.service is None and isinstance(exc, BootstrapError):
+                # A closed-plan refusal before the first companion SCM write:
+                # nothing was created and the read pins are closed, so the
+                # attempt is provably pre-effect rather than ambiguous.
+                self.state = "PREPARED"
+            try:
+                if not known:
+                    raise exc
+                self.compare()
+                self._verify_primary_untouched()
+                self.state = "PARTIAL_KNOWN"
+            except BaseException:
+                self.state, self.owner.uncertain = "UNKNOWN", True
+            raise BootstrapError(getattr(exc, "code", "COMPANION_APPLY_UNKNOWN"), str(exc),
+                                 owner=self) from exc
+
+    def restore(self):
+        self._guard({"INSTALLED_STOPPED", "PARTIAL_KNOWN", "SERVICES_STOPPED"})
+        if self._liveness is not None and self._liveness["state"] != 1:
+            fail("LIFECYCLE_RUNNING_RESTORE_REFUSED",
+                 "the companion was started by its owning lifecycle and is not proven stopped")
+        if self.restore_started or not self.apply_started:
+            fail("COMPANION_RESTORE_NO_REPEAT", "original one-shot companion restore only")
+        from . import _windows_bootstrap_companion_receipts as receipts
+        try:
+            self.compare()  # every comparison precedes the first destructive call
+            self._verify_primary_untouched(self._primary_liveness)
+            receipts.record_effect(self, "PRE_DELETE_COMPARE", receipts.image_digest(self.service_image))
+            receipts.record_effect(self, "PRIMARY_UNTOUCHED_PRE", receipts.image_digest(self.primary_image))
+            if self._apply_receipt is not None:
+                # Original-owner verification: this owner's own minted APPLY
+                # receipt object, re-read against the live service through the
+                # retained original handle, must still bind the exact effect.
+                receipts.verify_apply_receipt(self, self._apply_receipt)
+                receipts.record_effect(self, "APPLY_RECEIPT_VERIFIED", self._apply_receipt.receipt_sha256)
+        except BaseException as exc:
+            self.state, self.owner.uncertain = "UNKNOWN", True
+            raise BootstrapError(getattr(exc, "code", "COMPANION_RESTORE_COMPARE_UNKNOWN"), str(exc),
+                                 owner=self) from exc
+        self.restore_started, self.state = True, "RESTORING"
+        try:
+            pinned = self.service_image
+            self._restore_pinned_image = pinned
+            self.backend.delete_service(self.service)
+            receipts.record_effect(self, "DELETE_VIA_ORIGINAL_HANDLE", receipts.image_digest(pinned))
+            self.service.close()
+            receipts.record_effect(self, "HANDLE_KNOWN_CLOSED", receipts.image_digest(pinned))
+            await_scm_name_removal(self.backend, self.manager, self.intent.service_name, pinned)
+            if not self.backend.service_absent(self.manager, self.intent.service_name):
+                fail("COMPANION_DELETE_UNKNOWN", "companion service name is not confirmed absent")
+            receipts.record_effect(self, "NAME_ABSENT_READBACK",
+                                   digest(canonical(self.intent.service_name)))
+            self.file_images = self._pinned_files()
+            receipts.record_effect(self, "FILES_REPINNED", receipts.file_pins_digest(self))
+            self._verify_primary_untouched(self._primary_liveness)
+            receipts.record_effect(self, "PRIMARY_UNTOUCHED_POST", receipts.image_digest(self.primary_image))
+            if self._apply_receipt is not None:
+                # RESTORE may only be sealed as the reversal of this owner's
+                # proven APPLY; an unproven (PARTIAL_KNOWN) install is still
+                # restorable but can never mint a RESTORE receipt.
+                receipts.mint_restore_receipt(self)
+            self.state = "RESTORED"
+            if self in _retained_companions:
+                _retained_companions.remove(self)
+            return {"state": self.state, "service_name": self.intent.service_name,
+                    "created_service_removed": True, "primary_sid_type": self.primary_image["sid_type"],
+                    "primary_service_sid": self.intent.primary_service_sid,
+                    "intent_sha256": self.intent.sha256, "native_start": "NOT_RUN",
+                    "restore_receipt_sha256": (self._restore_receipt.receipt_sha256
+                                               if self._restore_receipt is not None
+                                               else "ABSENT_APPLY_UNPROVEN"),
+                    "restore_source_apply_receipt_sha256": (self._apply_receipt.receipt_sha256
+                                                            if self._apply_receipt is not None
+                                                            else None),
+                    "receipt_authority": "ORIGINAL_IN_PROCESS_OWNER_ONLY",
+                    "host_change_receipt_linkage": "BLOCKED_RECEIPT_OWNER_UNPROVEN_ACROSS_PROCESSES"}
+        except BaseException as exc:
+            self.state, self.owner.uncertain = "UNKNOWN", True
+            raise BootstrapError(getattr(exc, "code", "COMPANION_RESTORE_UNKNOWN"), str(exc),
+                                 owner=self) from exc
+
+
+def retained_companion_owners():
+    return tuple(_retained_companions)

@@ -98,7 +98,7 @@ def raw_sd(directory=False, *, service=False, service_sid=None, owner=b.SY, broa
     flags, mask = (3 if directory and not service else 0), (0xF01FF if service else 0x1F01FF)
     rows = [(b.SY, mask), (b.BA, mask)]
     if service_sid:
-        rows.append((service_sid, 0x1200A9))
+        rows.append((service_sid, 0x20005 if service else 0x1200A9))
     if broad:
         rows.append(("S-1-1-0", 0x1F01FF))
     aces = []
@@ -476,7 +476,7 @@ class FakeWindows:
     def configure(self, handle, field, value):
         self.owner.call("ChangeServiceConfig2W", (handle.arg(), field, value))
 
-    def service_security(self, handle, raw):
+    def service_security(self, handle, raw, *, service_sid=None):
         self.owner.call("SetServiceObjectSecurity", (handle.arg(), raw))
 
     def file_security(self, handle, raw):
@@ -1086,11 +1086,14 @@ def native_file_fixture(*, directory=False, drift=None, output_fault=None,
     """Real _Windows image/open code, synthetic SDK storage and sharing only.
 
     scratch receives a weakref to every bulk ctypes buffer a real helper hands an
-    SDK leaf. raise_at makes that leaf raise after it already wrote its output, so
-    the original call holder must stay UNKNOWN with its storage intact.
+    SDK leaf, plus the fake's tracked descriptor allocation behind the file-handle
+    GetSecurityInfo leaf. raise_at makes that leaf raise after it already wrote its
+    output, so the original call holder must stay UNKNOWN with its storage (or the
+    delivered allocation) intact.
     """
     assert raise_at in {None, "read", "final_path", "security"}
     model = FakeWindows({})
+    model.sd_allocations, model.sd_freed = {}, []  # tracked LocalAlloc-style descriptor storage
     path = ntpath.join(SOURCE, "image-fixture" if directory else "image-fixture.bin")
     model.add(path, directory, b"SOFTWARE_ONLY actual read-buffer bytes")
     identities, counts, seen, positions = {}, {}, [], {}
@@ -1172,11 +1175,51 @@ def native_file_fixture(*, directory=False, drift=None, output_fault=None,
             raise OSError("SOFTWARE_ONLY security descriptor buffer written then raised")
         return 1
 
+    def security_info(arg, object_type, security_information, owner_psid, group_psid,
+                      dacl_psid, sacl_psid, output):
+        # GetSecurityInfo on a CreateFileW HANDLE: SE_FILE_OBJECT 1,
+        # SECURITY_INFORMATION OWNER|GROUP|DACL 7, four NULL component outputs, and the
+        # complete self-relative descriptor placed in a LocalAlloc-style tracked
+        # allocation whose address fills the caller's PSECURITY_DESCRIPTOR slot.
+        assert object_type == 1 and security_information == 7
+        assert owner_psid is group_psid is dacl_psid is sacl_psid is None and output is not None
+        target = model.target(arg)
+        raw = model.tree[target]["sd"]
+        buffer = (C.c_char * len(raw)).from_buffer_copy(raw)
+        address = C.addressof(buffer)
+        model.sd_allocations[address] = (target, buffer)
+        model.calls.append(("GetSecurityInfo", target, object_type, security_information))
+        C.cast(output, C.POINTER(C.c_void_p))[0] = address
+        watch("GetSecurityInfo", buffer)
+        if raise_at == "security":
+            raise OSError("SOFTWARE_ONLY descriptor allocated and output slot written then raised")
+        return 0
+
+    def descriptor_length(arg):
+        # GetSecurityDescriptorLength sizes the live tracked allocation, and the exact
+        # bytes production will string_at out must still equal the stored descriptor.
+        target, buffer = model.sd_allocations[arg.value]
+        assert C.string_at(arg.value, C.sizeof(buffer)) == model.tree[target]["sd"]
+        model.calls.append(("GetSecurityDescriptorLength", target))
+        return C.sizeof(buffer)
+
+    def local_free(arg):
+        # LocalFree releases exactly one live tracked allocation and returns NULL; a
+        # second or untracked address raises, so double/untracked frees are caught.
+        model.calls.append(("LocalFree", arg.value))
+        entry = model.sd_allocations.pop(arg.value, None)
+        assert entry is not None, "SOFTWARE_ONLY LocalFree saw no live allocation"
+        model.sd_freed.append(arg.value)
+        return None
+
     native = b._Windows._test({
         "CreateFileW": opening, "CloseHandle": model._close,
         "GetFileInformationByHandle": information, "GetFileInformationByHandleEx": full_information,
         "GetFinalPathNameByHandleW": final_path, "SetFilePointerEx": seek,
         "ReadFile": read, "GetKernelObjectSecurity": security,
+        "GetSecurityInfo": security_info,
+        "GetSecurityDescriptorLength": descriptor_length,
+        "LocalFree": local_free,
     }, model.last_error, seal=b._TEST_SEAL)
     return native, model, path, seen
 
@@ -1197,7 +1240,12 @@ def test_native_fresh_compare_shares_read_write_delete_and_keeps_original_owner(
     assert actual == expected and actual.identity == model.tree[path]["identity"]
     assert original.value == original_value and original.argument is original_arg and not original.closed
     assert model.handles[original_value][2] is False
-    assert model.calls[-2][0] == "CreateFileW" and model.calls[-2][3] == 7
+    # The fresh readonly open is immediately followed by its own complete
+    # GetSecurityInfo/GetSecurityDescriptorLength/LocalFree read before that
+    # comparison handle closes; share 7 carries READ|WRITE|DELETE.
+    assert [c[0] for c in model.calls[-5:]] == ["CreateFileW", "GetSecurityInfo",
+                                                "GetSecurityDescriptorLength", "LocalFree", "close"]
+    assert model.calls[-5][3] == 7
     full_calls = [c for c in native.owner.calls if c.name == "GetFileInformationByHandleEx"]
     assert len(full_calls) == 4 and all(len(c.outputs) == 1 for c in full_calls)
     for call in full_calls:
@@ -1280,9 +1328,22 @@ def test_native_bulk_scratch_is_released_after_terminal_image_read_and_sd_calls(
     gc.collect()
     assert image.sha256 == b.digest(model.tree[path]["data"])
     assert [name for name, _ in scratch] == ["GetFinalPathNameByHandleW", "ReadFile",
-                                             "ReadFile", "GetKernelObjectSecurity"]
+                                             "ReadFile", "GetSecurityInfo"]
     assert all(reference() is None for _name, reference in scratch)
     assert retained_bulk_scratch(native.owner) == []
+    # The file descriptor read-back is the stored bytes, and the tracked allocation
+    # left by GetSecurityInfo is released by exactly one LocalFree carrying the same
+    # address the output slot delivered; nothing stays pinned afterwards.
+    assert image.raw_sd == model.tree[path]["sd"]
+    security_reads = [call for call in native.owner.calls if call.name == "GetSecurityInfo"]
+    lengths = [call for call in native.owner.calls if call.name == "GetSecurityDescriptorLength"]
+    frees = [call for call in native.owner.calls if call.name == "LocalFree"]
+    assert len(security_reads) == len(lengths) == len(frees) == 1
+    assert security_reads[0].outputs[0] is security_reads[0].args[7]._obj
+    address = security_reads[0].outputs[0].value
+    assert address is not None and lengths[0].args[0].value == address
+    assert frees[0].args[0].value == address and frees[0].scalar == 0
+    assert model.sd_freed == [address] and not model.sd_allocations
     reads = [call for call in native.owner.calls if call.name == "ReadFile"]
     assert len(reads) == 2 and all(call.state == "SUCCEEDED" and call.outputs == ()
                                    and not any(isinstance(value, C.Array) for value in call.args)
@@ -1301,7 +1362,7 @@ def test_native_bulk_scratch_is_released_after_terminal_image_read_and_sd_calls(
 
 @pytest.mark.parametrize("leaf,expected", (("read", "ReadFile"),
                                           ("final_path", "GetFinalPathNameByHandleW"),
-                                          ("security", "GetKernelObjectSecurity")))
+                                          ("security", "GetSecurityInfo")))
 def test_native_bulk_scratch_stays_pinned_when_a_leaf_output_transfer_is_unknown(leaf, expected):
     scratch = []
     native, model, path, _ = native_file_fixture(raise_at=leaf, scratch=scratch)
@@ -1309,11 +1370,24 @@ def test_native_bulk_scratch_stays_pinned_when_a_leaf_output_transfer_is_unknown
     with pytest.raises(OSError):
         native.image(handle, path, False)
     failed = [call for call in native.owner.calls if call.state == "UNKNOWN"]
-    assert len(failed) == 1 and failed[0].name == expected
-    assert failed[0].args and C.sizeof(failed[0].outputs[0]) >= b.MAX_SD
-    assert any(reference() is failed[0].outputs[0] for _name, reference in scratch)
-    assert retained_bulk_scratch(native.owner) == [(expected, "UNKNOWN",
-                                                    C.sizeof(failed[0].outputs[0]))]
+    assert len(failed) == 1 and failed[0].name == expected and failed[0].args
+    if leaf == "security":
+        # The descriptor now arrives as an SDK-side allocation named by the output
+        # slot instead of a caller-leased 64 KiB buffer. The failed call must keep
+        # that exact slot, and the tracked allocation stays live, readable and
+        # unfreed because no LocalFree can run without an adopted handle.
+        slot = failed[0].outputs[0]
+        assert slot is failed[0].args[7]._obj and slot.value in model.sd_allocations
+        target, buffer = model.sd_allocations[slot.value]
+        assert C.string_at(slot.value, C.sizeof(buffer)) == model.tree[path]["sd"]
+        assert any(reference() is buffer for _name, reference in scratch)
+        assert model.sd_freed == []
+        assert retained_bulk_scratch(native.owner) == []
+    else:
+        assert C.sizeof(failed[0].outputs[0]) >= b.MAX_SD
+        assert any(reference() is failed[0].outputs[0] for _name, reference in scratch)
+        assert retained_bulk_scratch(native.owner) == [(expected, "UNKNOWN",
+                                                        C.sizeof(failed[0].outputs[0]))]
     with pytest.raises(b.BootstrapError) as raised:
         native.owner.close_all()
     assert raised.value.code == "SDK_UNKNOWN" and not handle.closed
@@ -2222,7 +2296,7 @@ SD_LEAVES = [
                  id="directory_service_sid"),
     pytest.param({"directory": False, "service": True, "service_sid": SERVICE_SID},
                  "O:SYG:BAD:P(A;;0xf01ff;;;SY)(A;;0xf01ff;;;BA)"
-                 f"(A;;0x1200a9;;;{SERVICE_SID})",
+                 f"(A;;0x20005;;;{SERVICE_SID})",
                  {"service": True, "service_sid": SERVICE_SID}, id="service_service_sid"),
 ]
 
