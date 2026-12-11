@@ -29,7 +29,7 @@ still LIVE and is therefore never called on the stop path, so the witness
 never trusts a
 caller-supplied object, a daemon-writable journal, or a service-query exception
 as absence: any read failure, malformed answer, or present pinned object
-refuses the stop before any ControlServiceW, and the refusal after the
+refuses the stop before any ControlService, and the refusal after the
 admission close leaves the owner ambiguous exactly like every other
 post-close failure.
 

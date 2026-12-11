@@ -65,7 +65,7 @@ class LifecycleScm:
         # reported exit code once it does.
         self.live_processes, self.exit_codes = set(), {}
         self.sdk.update({
-            "StartServiceW": self._start_service, "ControlServiceW": self._control_service,
+            "StartServiceW": self._start_service, "ControlService": self._control_service,
             "QueryServiceStatusEx": self._query_status, "OpenProcess": self._open_process,
             "GetProcessTimes": self._process_times, "WaitForSingleObject": self._wait,
             "GetExitCodeProcess": self._exit_code})
@@ -103,17 +103,17 @@ class LifecycleScm:
 
     def _control_service(self, arg, control, status):
         name, row = self._service_row(arg)
-        self.calls.append(("ControlServiceW", name, control))
+        self.calls.append(("ControlService", name, control))
         assert control == 1
         if self.control_fault:
             self.error = self.control_fault
-            return self.fault("ControlServiceW", 0)
+            return self.fault("ControlService", 0)
         assert row["state"] == 4 and row["pid"] > 0
         # Stopped again, but with a service-specific exit code that was not
         # present at install: one of the runtime counters Windows legitimately
         # changes across a start/stop cycle.
         self._set_status(row, 1, 0, 0, 7, 0, 0, 0)
-        return self.fault("ControlServiceW", 1)
+        return self.fault("ControlService", 1)
 
     def _query_status(self, arg, level, buffer, size, needed):
         name, row = self._service_row(arg)
@@ -646,7 +646,7 @@ def starts(backend):
 
 
 def stops(backend):
-    return [row[1] for row in calls(backend, "ControlServiceW")]
+    return [row[1] for row in calls(backend, "ControlService")]
 
 
 def destructive(backend):
@@ -773,7 +773,7 @@ def test_the_barrier_runs_in_the_documented_order_around_the_scm_effects():
     Both gates exist before the first StartServiceW; for each service the fence
     binds the birth-proven process BEFORE the gate handles are handed over, and
     admission opens only after that service asserted on its handed handle; and on
-    stop, admission closes and drains before any ControlServiceW.  A lifecycle
+    stop, admission closes and drains before any ControlService.  A lifecycle
     that reordered these steps would reopen the pre-birth window, so the whole
     sequence is asserted rather than the existence of each call.
     """
@@ -787,7 +787,7 @@ def test_the_barrier_runs_in_the_documented_order_around_the_scm_effects():
                "service_child_witness_retire", "host_restore_loopback_read",
                "host_restore_wfp_snapshot"}
     order = [row[0] for row in backend.calls
-             if row[0] in barrier or row[0] in {"StartServiceW", "ControlServiceW"}]
+             if row[0] in barrier or row[0] in {"StartServiceW", "ControlService"}]
     assert order == [
         "host_restore_loopback_read",  # baseline while the broker is stopped
         "service_child_admission_provision", "service_child_admission_provision",
@@ -800,7 +800,7 @@ def test_the_barrier_runs_in_the_documented_order_around_the_scm_effects():
         "service_child_quiescence", "service_child_admission_close",
         "service_child_admission_drained", "service_child_quiescence",
         "host_restore_loopback_read", "host_restore_wfp_snapshot",
-        "ControlServiceW", "ControlServiceW",
+        "ControlService", "ControlService",
         "service_child_witness_retire", "service_child_witness_retire",
     ]
     # Every fence bound the service this owner just started, in start order, and
@@ -1016,10 +1016,10 @@ def test_live_broker_child_refuses_stop_before_any_control_service_call():
     with pytest.raises(b.BootstrapError) as caught:
         stop(original, plan, companion_raw)
     assert caught.value.code == "LIFECYCLE_CHILD_QUIESCENCE_UNPROVEN"
-    assert stops(backend) == []  # no ControlServiceW at all, so no Job can be torn down
+    assert stops(backend) == []  # no ControlService at all, so no Job can be torn down
     assert original._lifecycle["phase"] == "AMBIGUOUS"
     assert calls(backend, "service_child_admission_readmit") == []
-    assert [row[0] for row in backend.calls if row[0] in {"service_child_quiescence", "ControlServiceW"}] == \
+    assert [row[0] for row in backend.calls if row[0] in {"service_child_quiescence", "ControlService"}] == \
         ["service_child_quiescence"]
 
 
@@ -1529,7 +1529,7 @@ def test_the_host_effect_witness_brackets_the_close_and_precedes_every_control_c
         "host_restore_loopback_read", "host_restore_wfp_snapshot",
     ]
     first_control = min(index for index, row in enumerate(backend.calls)
-                        if row[0] == "ControlServiceW")
+                        if row[0] == "ControlService")
     closes = [index for index, row in enumerate(backend.calls)
               if row[0] == "service_child_admission_close"]
     assert reads[0] < reads[1] < reads[2] < min(closes)

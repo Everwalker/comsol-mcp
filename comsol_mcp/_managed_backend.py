@@ -2303,6 +2303,32 @@ class ManagedBackend:
                          "required_permission": "trusted_code"},
             )
 
+    def _bind_popen_worker_observation(self, process, *, platform_name):
+        """Capture optional exact Popen metadata without disrupting the attach."""
+        try:
+            pid, args = process.pid, process.args
+            if (type(pid) is not int or pid <= 1 or type(args) not in (list, tuple)
+                    or not args or any(type(arg) is not str or "\x00" in arg for arg in args)
+                    or process.poll() is not None):
+                return None, None, None, None
+            from ._platform_process import process_identity
+            observed = process_identity(pid, platform_name=platform_name)
+            if (not isinstance(observed, Mapping) or observed.get("alive") is not True
+                    or type(observed.get("start_epoch_ms")) is not int
+                    or observed["start_epoch_ms"] <= 0):
+                return None, None, None, None
+            digest = hashlib.sha256(json.dumps(
+                list(args), ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            state_dir = getattr(self.worker, "state_dir", None)
+            state = (str(Path(state_dir).resolve(strict=True))
+                     if isinstance(state_dir, (str, os.PathLike)) and not Path(state_dir).is_symlink()
+                     else None)
+            return pid, observed["start_epoch_ms"], digest, state
+        except Exception:
+            # The attach remains live, but incomplete evidence must refuse G2.
+            return None, None, None, None
+
     def _bind_runtime_observation_context(self, *, installation_root, runtime_id,
                                           worker_instance_id, connection_epoch,
                                           server_instance_id, endpoint, legacy, configured_version=None):
@@ -2335,34 +2361,9 @@ class ManagedBackend:
         worker_state_dir = None
         worker_native_owner = None
         if sys.platform == "darwin" and os.name != "nt" and type(worker_process) is subprocess.Popen:
-            try:
-                process_pid = worker_process.pid
-                args = worker_process.args
-                if (type(process_pid) is int and process_pid > 1
-                        and type(args) in (list, tuple) and args
-                        and all(type(arg) is str and "\x00" not in arg for arg in args)
-                        and worker_process.poll() is None):
-                    from ._platform_process import process_identity
-                    observed = process_identity(process_pid, platform_name="darwin")
-                    if (isinstance(observed, Mapping) and observed.get("alive") is True
-                            and type(observed.get("start_epoch_ms")) is int
-                            and observed["start_epoch_ms"] > 0):
-                        worker_process_pid = process_pid
-                        worker_process_start_epoch_ms = observed["start_epoch_ms"]
-                        worker_process_argv_sha256 = hashlib.sha256(json.dumps(
-                            list(args), ensure_ascii=False, separators=(",", ":"),
-                        ).encode("utf-8")).hexdigest()
-                        state_dir = getattr(self.worker, "state_dir", None)
-                        if isinstance(state_dir, (str, os.PathLike)) and not Path(state_dir).is_symlink():
-                            worker_state_dir = str(Path(state_dir).resolve(strict=True))
-            except Exception:
-                # The attach itself remains authoritative for its live Worker;
-                # the new G2 adapter will refuse if this optional fixed birth
-                # binding could not be recorded.
-                worker_process_pid = None
-                worker_process_start_epoch_ms = None
-                worker_process_argv_sha256 = None
-                worker_state_dir = None
+            (worker_process_pid, worker_process_start_epoch_ms,
+             worker_process_argv_sha256, worker_state_dir) = ManagedBackend._bind_popen_worker_observation(
+                 self, worker_process, platform_name="darwin")
         elif (sys.platform == "win32" or os.name == "nt"):
             try:
                 from ._windows_t037 import _native_g2_session_launch_owner
@@ -2388,6 +2389,10 @@ class ManagedBackend:
                             worker_process_argv_sha256 = owner.argv_sha256
                             worker_state_dir = str(Path(state_dir).resolve(strict=True))
                             worker_native_owner = owner
+                elif owner is None and type(worker_process) is subprocess.Popen:
+                    (worker_process_pid, worker_process_start_epoch_ms,
+                     worker_process_argv_sha256, worker_state_dir) = ManagedBackend._bind_popen_worker_observation(
+                         self, worker_process, platform_name="nt")
             except Exception:
                 # Keep attach ownership authoritative; G2 remains closed unless
                 # this exact HANDLE, birth, argv and private state are bound.

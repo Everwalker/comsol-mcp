@@ -2515,7 +2515,7 @@ class _Disposition(C.Structure):
 
 
 class _ControlStatus(C.Structure):
-    # The legacy 7-DWORD SERVICE_STATUS buffer that ControlServiceW writes.
+    # The legacy 7-DWORD SERVICE_STATUS buffer that ControlService writes.
     _fields_ = [(n, DWORD) for n in ("service_type", "state", "controls", "win32_exit",
                 "service_exit", "checkpoint", "wait_hint")]
 
@@ -2838,7 +2838,7 @@ class _Windows:
             "SetServiceObjectSecurity": (self.advapi, B, [P, D, P]),
             "DeleteService": (self.advapi, B, [P]),
             "StartServiceW": (self.advapi, B, [P, D, C.POINTER(W)]),
-            "ControlServiceW": (self.advapi, B, [P, D, C.POINTER(_ControlStatus)]),
+            "ControlService": (self.advapi, B, [P, D, C.POINTER(_ControlStatus)]),
             "LookupAccountNameW": (self.advapi, B, [W, W, P, C.POINTER(D), W, C.POINTER(D), C.POINTER(D)]),
             "ConvertStringSecurityDescriptorToSecurityDescriptorW": (self.advapi, B, [W, D, C.POINTER(P), C.POINTER(D)]),
             "GetKernelObjectSecurity": (self.advapi, B, [P, D, P, D, C.POINTER(D)]),
@@ -3323,9 +3323,9 @@ class _Windows:
         self.owner.call("StartServiceW", (handle.arg(), 0, None))
 
     def stop_service(self, handle):
-        # One ControlServiceW(SERVICE_CONTROL_STOP) per attempt.
+        # One ControlService(SERVICE_CONTROL_STOP) per attempt.
         status = _ControlStatus()
-        self.owner.call("ControlServiceW", (handle.arg(), 1, C.byref(status)), outputs=(status,))
+        self.owner.call("ControlService", (handle.arg(), 1, C.byref(status)), outputs=(status,))
 
     def service_status(self, handle):
         status, needed = _ServiceStatus(), DWORD()

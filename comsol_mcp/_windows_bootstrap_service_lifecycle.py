@@ -20,7 +20,7 @@ Start order is companion (broker) then primary. A receipted stop closes both
 effect gates, stops and removes the companion, transfers its genuine RESTORE
 while the primary remains running, and then stops the primary. The legacy
 unreceipted stop orders primary then companion. Each attempt issues exactly one StartServiceW or
-ControlServiceW(SERVICE_CONTROL_STOP) per service through a freshly opened
+ControlService(SERVICE_CONTROL_STOP) per service through a freshly opened
 query-plus-start (0x14) or query-plus-stop (0x24) handle, followed only by
 QueryServiceStatusEx observations inside a bounded window.  An ambiguous
 start or stop is never retried and never compensated by an action on the

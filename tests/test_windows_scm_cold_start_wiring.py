@@ -361,6 +361,7 @@ def test_session_backend_preserves_host_control_source(tmp_path, monkeypatch):
         assert result["success"] is True, result
         session_id = result["data"]["session_id"]
         assert daemon._session_backends[(project_id, session_id)].host_control_config == label
+        assert daemon._session_backends[(project_id, session_id)].service._windows_t037_profile is None
     finally:
         daemon.close()
         # ControlDaemon.close() closes the default backend but not the session

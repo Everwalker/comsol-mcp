@@ -9136,6 +9136,9 @@ class ControlDaemon:
                     owned_server_handle=owned_server_handle,
                     worker_process_factory=t037_factory,
                 )
+                # Preserve the daemon's launch policy on the exact session service
+                # so G2 cannot downgrade a T037-configured session to Popen proof.
+                backend.service._windows_t037_profile = self._windows_t037_profile
                 dispatched = True
                 worker = attached["worker"]
                 self._session_worker_handles[(project_id, session_id)] = worker

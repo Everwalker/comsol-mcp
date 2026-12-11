@@ -892,7 +892,8 @@ def _session_isolation_refusal(message: str, *, code: str = "ISOLATION_PROOF_REQ
 
 
 def _verify_macos_live_command(pid: int, argv: Any, *, label: str,
-                              timeout_s: float = 2.0, admission_owner: Any = None) -> None:
+                              timeout_s: float = 2.0, admission_owner: Any = None,
+                              is_windows: bool = False) -> None:
     if type(timeout_s) not in (int, float) or not 0 < timeout_s < float("inf"):
         raise _session_isolation_refusal("the live command probe requires a finite positive timeout")
     if (type(argv) not in (list, tuple) or not argv
@@ -915,7 +916,7 @@ def _verify_macos_live_command(pid: int, argv: Any, *, label: str,
             f"the live {label} command identity is unavailable",
             code="ISOLATION_PROOF_UNAVAILABLE",
         )
-    expected = " ".join(" ".join(argv).split())
+    expected = subprocess.list2cmdline(list(argv)) if is_windows else " ".join(" ".join(argv).split())
     if command != expected:
         raise _session_isolation_refusal(f"the live {label} command differs from its retained startup identity")
 
@@ -923,9 +924,9 @@ def _verify_macos_live_command(pid: int, argv: Any, *, label: str,
 def _session_popen_alive(process: Any, pid: int, *, label: str) -> None:
     if type(process) is not subprocess.Popen or type(pid) is not int or pid <= 1:
         raise _session_isolation_refusal(
-            f"the reviewed macOS adapter requires the exact retained {label} subprocess.Popen owner",
+            f"the reviewed adapter requires the exact retained {label} subprocess.Popen owner",
             code="ISOLATION_PROOF_UNAVAILABLE",
-            details={"owner_type": type(process).__name__, "platform_scope": "macOS_only"},
+            details={"owner_type": type(process).__name__, "platform_scope": "macOS_and_Windows"},
         )
     if getattr(process, "pid", None) != pid or not callable(getattr(process, "poll", None)):
         raise _session_isolation_refusal(f"the retained {label} Popen identity changed")
@@ -1187,8 +1188,8 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
 
     This route uses the daemon's immutable SessionRuntimeContext, retained
     Server Popen and OwnedServerProcessIdentity. Windows T037 CreateProcess
-    Windows support uses only the sealed original T037 API/HANDLE owner and
-    existing read-only process/socket probes. This route does not consult a
+    uses only the sealed original T037 API/HANDLE owner and existing read-only
+    process/socket probes. This route does not consult a
     process global, environment variable, or
     request-supplied receipt. The Worker UUID, epoch, startup Popen and state
     directory are bound through the exact original in-process Worker object;
@@ -1196,11 +1197,22 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
     """
     try:
         _require_isolation_adapter()
-        if sys.platform == "win32" or os.name == "nt":
-            return _verify_windows_session_owned_server(
-                context, backend=backend, worker=worker, service=service,
-            )
-        if sys.platform != "darwin" or os.name == "nt":
+        is_windows = sys.platform == "win32" or os.name == "nt"
+        if is_windows:
+            from ._windows_t037 import _native_g2_session_launch_owner
+            server_handle = getattr(context, "server_handle", None)
+            worker_handle = getattr(worker, "_process", None)
+            binding = getattr(backend, "_runtime_observation_binding", None)
+            if not (type(server_handle) is subprocess.Popen
+                    and type(worker_handle) is subprocess.Popen
+                    and getattr(service, "_windows_t037_profile", None) is None
+                    and _native_g2_session_launch_owner(server_handle) is None
+                    and _native_g2_session_launch_owner(worker_handle) is None
+                    and getattr(binding, "worker_native_owner", None) is None):
+                return _verify_windows_session_owned_server(
+                    context, backend=backend, worker=worker, service=service,
+                )
+        if not is_windows and sys.platform != "darwin":
             raise _session_isolation_refusal(
                 "the session-owned G2 process adapter is unavailable on this platform",
                 code="UNSUPPORTED_PLATFORM",
@@ -1257,6 +1269,10 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
                 code="ISOLATION_PROOF_UNAVAILABLE", details={"cause_type": type(exc).__name__},
             ) from exc
         identity_binding = backend.worker_identity
+        identity_before = dict(identity_binding)
+        ledger_before = service.ledger
+        ledger_identity_before = (ledger_before.session_id, ledger_before.server_ownership,
+                                  ledger_before.server_instance_id)
         if (identity_binding.get("server_ownership") != "mcp_managed"
                 or identity_binding.get("runtime_id") != context.runtime.runtime_id
                 or identity_binding.get("worker_instance_id") != context.worker_instance_id
@@ -1290,7 +1306,7 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
         ).resolve(strict=True)
         server_directories = _server_directories(session_home / "owned-server")
         server_command = build_server_command(
-            server_directories, platform_name="darwin", validate_launcher=False,
+            server_directories, platform_name="win32" if is_windows else "darwin", validate_launcher=False,
             server_np=server_identity.server_np,
         )
         if (server_identity.runtime_id != context.runtime.runtime_id
@@ -1301,7 +1317,7 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
         try:
             preferences = owned_server_preferences_directory(
                 context.runtime, context.project_id, context.session_id,
-                server_identity, platform_name="darwin",
+                server_identity, platform_name="win32" if is_windows else "darwin",
             )
         except Exception as exc:
             raise _session_isolation_refusal(
@@ -1310,8 +1326,9 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
             ) from exc
         expected_preferences = server_directories.preferences.resolve(strict=True)
         executable = Path(server_identity.executable).resolve(strict=True)
-        source_executable = (Path(context.runtime.installation_root).resolve(strict=True)
-                             / "bin" / "comsol").resolve(strict=True)
+        source_executable = Path(context.runtime.installation_root).resolve(strict=True) / "bin"
+        source_executable = (source_executable / "win64" / "comsolmphserver.exe" if is_windows
+                             else source_executable / "comsol").resolve(strict=True)
         private_executable_sha = _sha256_file(executable) if executable.is_file() else None
         source_executable_sha = _sha256_file(source_executable) if source_executable.is_file() else None
         if (preferences != expected_preferences or executable != Path(server_command[0]).resolve(strict=True)
@@ -1323,7 +1340,7 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
             )
         _session_popen_alive(server_process, server_identity.pid, label="Server")
         try:
-            server_birth_before = process_identity(server_identity.pid)
+            server_birth_before = process_identity(server_identity.pid, **({"platform_name": "nt"} if is_windows else {}))
         except Exception as exc:
             raise _session_isolation_refusal(
                 "the Server kernel birth could not be read", code="ISOLATION_PROOF_UNAVAILABLE",
@@ -1363,6 +1380,8 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
             raise _session_isolation_refusal("the exact Worker Popen startup command changed after attach")
         owner = getattr(worker, "_coupled_admission_owner", None)
         if owner is not None:
+            if is_windows:
+                raise _session_isolation_refusal("coupled native probe owner requires macOS", code="UNSUPPORTED_PLATFORM")
             from tools.w24_coupled_admission import require_admission_owner
             owner = require_admission_owner(owner)
             owner_server = getattr(owner, "server", None)
@@ -1376,11 +1395,12 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
                 raise _session_isolation_refusal("coupled admission owner differs from the selected session Popen/endpoint")
             owner.before_effect("managed_G2_session_process_birth", 2.0)
         _verify_macos_live_command(worker_pid, worker_args, label="Worker",
-                                   timeout_s=2.0, admission_owner=owner)
+                                   timeout_s=2.0, admission_owner=owner,
+                                   **({"is_windows": True} if is_windows else {}))
         if getattr(worker, "generation", None) != context.worker_epoch:
             raise _session_isolation_refusal("the exact Worker object has a different connection epoch")
         try:
-            worker_birth_before = process_identity(worker_pid)
+            worker_birth_before = process_identity(worker_pid, **({"platform_name": "nt"} if is_windows else {}))
         except Exception as exc:
             raise _session_isolation_refusal(
                 "the Worker kernel birth could not be read", code="ISOLATION_PROOF_UNAVAILABLE",
@@ -1429,14 +1449,31 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
         _session_popen_alive(server_process, server_identity.pid, label="Server")
         _session_popen_alive(worker_process, worker_pid, label="Worker")
         if (context.server_handle is not server_process or context.process_identity is not server_identity
-                or context.worker is not worker or backend.worker is not worker
-                or backend.service is not service or getattr(worker, "generation", None) != context.worker_epoch):
+                or context.backend is not backend or context.worker is not worker or context.service is not service
+                or backend.worker is not worker or backend.service is not service
+                or getattr(worker, "_process", None) is not worker_process
+                or getattr(backend, "_runtime_observation_binding", None) is not worker_binding
+                or getattr(worker, "generation", None) != context.worker_epoch
+                or getattr(service, "ledger", None) is not ledger_before
+                or (ledger_before.session_id, ledger_before.server_ownership,
+                    ledger_before.server_instance_id) != ledger_identity_before
+                or getattr(backend, "worker_identity", None) is not identity_binding
+                or identity_binding != identity_before or backend.endpoint_key != endpoint
+                or getattr(worker, "state_dir", None) != worker_state
+                or Path(worker_state).is_symlink()
+                or Path(worker_state).resolve(strict=True) != expected_worker_state.resolve(strict=True)
+                or _sha256_argv(getattr(server_process, "args", None)) != server_identity.launch_argv_sha256
+                or _sha256_argv(getattr(worker_process, "args", None)) != worker_binding.worker_process_argv_sha256
+                or (is_windows and (getattr(service, "_windows_t037_profile", None) is not None
+                    or worker_binding.worker_native_owner is not None
+                    or _native_g2_session_launch_owner(server_process) is not None
+                    or _native_g2_session_launch_owner(worker_process) is not None))):
             raise _session_isolation_refusal("the active session binding changed during endpoint verification")
         if owner is not None:
             owner.before_effect("managed_G2_session_process_birth_recheck", 2.0)
         try:
-            server_birth_after = process_identity(server_identity.pid)
-            worker_birth_after = process_identity(worker_pid)
+            server_birth_after = process_identity(server_identity.pid, **({"platform_name": "nt"} if is_windows else {}))
+            worker_birth_after = process_identity(worker_pid, **({"platform_name": "nt"} if is_windows else {}))
         except Exception as exc:
             raise _session_isolation_refusal(
                 "process birth changed or became unavailable during endpoint verification",
@@ -1448,7 +1485,8 @@ def verify_session_owned_server(context: Any, *, backend: Any, worker: Any,
                 or worker_birth_after.get("start_epoch_ms") != worker_start):
             raise _session_isolation_refusal("Server or Worker kernel birth changed during endpoint verification")
         _verify_macos_live_command(worker_pid, worker_args, label="Worker",
-                                   timeout_s=2.0, admission_owner=owner)
+                                   timeout_s=2.0, admission_owner=owner,
+                                   **({"is_windows": True} if is_windows else {}))
         if owner is not None:
             owner.wait_cap(1.01)
         return {
