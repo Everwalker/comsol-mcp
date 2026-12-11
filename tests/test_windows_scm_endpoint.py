@@ -223,6 +223,32 @@ def sdk(monkeypatch):
 def verify(sdk):return m._software_verify(LOCATOR,sdk.exports,lambda:sdk.last_error)
 
 
+def test_r20_access_denied_fails_closed_before_transport(sdk, monkeypatch):
+    """R20-shaped software fault: no access grant or native Windows claim."""
+    attempted = []
+
+    def denied(rights, inherit, pid):
+        attempted.append((rights, inherit, pid))
+        sdk.last_error = 5
+        return 0
+
+    sdk.exports['OpenProcess'] = sdk.function('OpenProcess', denied)
+    monkeypatch.setenv(m.ENV, LOCATOR)
+    monkeypatch.setattr(m, '_native_api', lambda: m._SoftwareApi(
+        sdk.exports, lambda: sdk.last_error, seal=m._SOFTWARE))
+    monkeypatch.setattr(client, '_request', lambda *a, **kw: pytest.fail('transport used'))
+    monkeypatch.setattr(client, 'control_home', lambda: pytest.fail('fallback used'))
+    monkeypatch.setattr(client, '_spawn_control_daemon', lambda *a: pytest.fail('spawn used'))
+    result = client.dispatch('project.inspect', {}, dict(request_id='r', idempotency_key='k'))
+    assert attempted == [(0x101000, 0, 1234)]
+    assert result['success'] is False
+    assert result['error']['code'] == 'CONTROL_REQUEST_NOT_SUBMITTED'
+    assert result['data']['status'] == 'NOT_SUBMITTED'
+    assert result['data']['operation_dispatched'] is False
+    assert result['data']['control_startup_outcome'] == 'NOT_ATTEMPTED'
+    assert sdk.secret not in json.dumps(result)
+
+
 def test_complete_raw_reader_is_software_only_original_cleanup_and_secret_safe(sdk):
     endpoint=verify(sdk)
     assert endpoint._origin is m._SOFTWARE and endpoint['port']==4321
