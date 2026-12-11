@@ -357,23 +357,24 @@ def _verify_broker_profile_document(executor, profile_path, profile_digest):
 
     The profile is never re-adopted from a bare path read: the same original
     Windows handle/ACL chain supplies the bytes whose digest must equal the
-    config's profile_document_sha256, and the parsed closed T037 v2 profile
+    config's profile_document_sha256, and the parsed closed T037 v2/v3/v4 profile
     must be exactly the host profile this executor runs.
     """
-    from ._windows_t037 import MAX_PROFILE_BYTES, parse_profile_v2_document
+    from ._windows_t037 import MAX_PROFILE_BYTES, parse_closed_profile_wrapper_document
+    from ._windows_t037_privileged_broker import strict_json_loads
     actual = _read_pinned_file(executor, profile_path, _limit=MAX_PROFILE_BYTES, with_bytes=True)
     if actual['sha256'] != profile_digest:
         fail('HOST_CHANGE_SCM_BROKER_PROFILE_DIGEST_CHANGED',
              'pinned profile document bytes differ from the broker config profile digest')
     try:
-        parsed = json.loads(actual['raw'].decode('utf-8'))
-        wrapper = parse_profile_v2_document(
+        parsed = strict_json_loads(actual['raw'].decode('utf-8'))
+        wrapper = parse_closed_profile_wrapper_document(
             parsed, source_sha256=actual['sha256'],
             source_identity=actual['security']['identity'],
             security_semantics=actual['security']['security_semantics'])
     except Exception:
         fail('HOST_CHANGE_SCM_BROKER_PROFILE_INVALID',
-             'pinned profile document is not a closed Windows T037 v2 profile')
+             'pinned profile document is not a closed Windows T037 v2/v3/v4 profile')
     if wrapper.host_resource_profile.sha256 != executor.profile.sha256:
         fail('HOST_CHANGE_SCM_BROKER_PROFILE_HOST_MISMATCH',
              'pinned profile document is not the host profile this executor runs')

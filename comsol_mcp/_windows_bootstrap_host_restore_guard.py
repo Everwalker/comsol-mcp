@@ -72,7 +72,6 @@ that is a refusal, never a pass.
 """
 from __future__ import annotations
 
-import json
 import re
 
 from . import _windows_host_bootstrap as b
@@ -137,7 +136,7 @@ def _frozen_policy(bootstrap):
     document bytes, so a policy read here is bound in both directions of the
     profile<->config pin chain.
     """
-    from ._windows_t037 import parse_profile_v2_document
+    from ._windows_t037 import parse_closed_profile_wrapper_document
     from ._windows_scm_config_materialization import BROKER_CONFIG_PATH, CONFIG_PATHS
     cfg = getattr(bootstrap, "_configuration", None)
     if cfg is None or getattr(cfg, "resolved", None) is None:
@@ -163,8 +162,8 @@ def _frozen_policy(bootstrap):
     from ._windows_t037_privileged_broker import CONFIG_SCHEMA, config_core_sha256, strict_json_loads
     try:
         document = strict_json_loads(config_raw.decode("utf-8"))
-        wrapper = parse_profile_v2_document(json.loads(profile_raw.decode("utf-8")),
-                                            source_sha256=profile_sha)
+        wrapper = parse_closed_profile_wrapper_document(strict_json_loads(profile_raw.decode("utf-8")),
+                                                        source_sha256=profile_sha)
         core = config_core_sha256(document)
     except Exception as exc:
         _fail("HOST_RESTORE_PROFILE_UNBOUND",

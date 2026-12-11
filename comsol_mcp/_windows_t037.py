@@ -364,6 +364,20 @@ def parse_profile_v4_document(document: Any, *, source_sha256: str,
         reference)
 
 
+def parse_closed_profile_wrapper_document(document: Any, *, source_sha256: str,
+                                          source_identity: Mapping[str, Any] | None = None,
+                                          security_semantics: str = "UNVERIFIED") -> WindowsT037ProfileV2:
+    """Dispatch only closed v2/v3/v4 wrappers, preserving their validators."""
+    parsers = {PROFILE_SCHEMA_V2: parse_profile_v2_document,
+               PROFILE_SCHEMA_V3: parse_profile_v3_document,
+               PROFILE_SCHEMA_V4: parse_profile_v4_document}
+    schema = document.get("schema") if isinstance(document, Mapping) else None
+    if not isinstance(schema, str) or schema not in parsers:
+        _refuse(ERROR_PROFILE_INVALID, "T037 closed profile wrapper schema is unsupported")
+    return parsers[schema](document, source_sha256=source_sha256,
+                           source_identity=source_identity, security_semantics=security_semantics)
+
+
 def load_trusted_profile(path: str | os.PathLike[str], *,
                          host_fingerprint_reader: Callable[[], str] | None = None) -> WindowsT037Profile | WindowsT037ProfileV2:
     """Read a private, ACL-verified profile through a pinned Windows handle.
@@ -420,19 +434,10 @@ def load_trusted_profile(path: str | os.PathLike[str], *,
                     document, source_sha256=digest, source_identity=expected_identity,
                     security_semantics=before["security_semantics"],
                 )
-            elif isinstance(document, Mapping) and document.get("schema") == PROFILE_SCHEMA_V2:
-                profile = parse_profile_v2_document(
-                    document, source_sha256=digest, source_identity=expected_identity,
-                    security_semantics=before["security_semantics"],
-                )
-            elif isinstance(document, Mapping) and document.get("schema") == PROFILE_SCHEMA_V3:
-                profile = parse_profile_v3_document(document, source_sha256=digest,
-                    source_identity=expected_identity, security_semantics=before["security_semantics"])
-            elif isinstance(document, Mapping) and document.get("schema") == PROFILE_SCHEMA_V4:
-                profile = parse_profile_v4_document(document, source_sha256=digest,
-                    source_identity=expected_identity, security_semantics=before["security_semantics"])
             else:
-                _refuse(ERROR_PROFILE_INVALID, "T037 profile schema version is unsupported")
+                profile = parse_closed_profile_wrapper_document(
+                    document, source_sha256=digest, source_identity=expected_identity,
+                    security_semantics=before["security_semantics"])
         finally:
             _finish_loader_api(api)
     except WindowsT037Error:
@@ -3310,6 +3315,7 @@ __all__ = [
     "PROFILE_SCHEMA", "T037PolicyAssessment", "WindowsT037Error",
     "WindowsT037Observer", "WindowsT037Profile", "WindowsT037ProfileV2", "T037SessionProcessFactory",
     "assess_t037_readiness", "build_changes_manifest", "feasibility_snapshot",
-    "load_trusted_profile", "parse_profile_document", "parse_profile_v2_document", "restore_changes_manifest",
+    "load_trusted_profile", "parse_profile_document", "parse_profile_v2_document",
+    "parse_closed_profile_wrapper_document", "restore_changes_manifest",
     "windows_host_fingerprint", "apply_changes_manifest",
 ]
