@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "02bb698aa3ba95baa8d858c667d8024993233d88",
-  "candidate_tree": "0c6da65999a2e8853d0192206f52428cc92d9209",
+  "candidate_commit": "3d77862718e9f9e7a69c55ba983aeb3c7a7492f2",
+  "candidate_tree": "1fbe1ff3d93a90003f6efd5686b82141fdec7ded",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -6160,8 +6160,8 @@
               "path": "comsol_mcp/_managed_backend.py",
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
-              "line": 3141,
-              "end_line": 3609,
+              "line": 3146,
+              "end_line": 3614,
               "decorators": []
             }
           ],
@@ -6174,12 +6174,12 @@
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3141,
+              "line": 3146,
               "excerpt": "def _invoke_g2_model(self, operation, arguments, execution, operation_id, event_callback):"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3499,
+              "line": 3504,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
