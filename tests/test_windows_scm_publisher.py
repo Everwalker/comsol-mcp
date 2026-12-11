@@ -201,13 +201,26 @@ class SDK(ReaderSDK):
         row.state=self.model.state;row.process_id=os.getpid()
         C.cast(used,C.POINTER(n.D))[0]=C.sizeof(e.Status);return 1
     def process(self,rights,inherit,pid):
-        assert rights==0x101000 and inherit==0 and pid==os.getpid()
+        assert rights==0x1000 and inherit==0 and pid==os.getpid()
         self.process_calls.append((rights,inherit,pid));return self.handle(('process',pid))
 
 
 def software_api(sdk,home,profile):
     return n._SoftwareApi(sdk.exports,lambda:sdk.last_error,sdk.borrow,
         {str(home):HOME,str(profile):PROFILE},seal=n._SOFTWARE)
+
+
+def test_scm_listener_binds_numeric_loopback_without_reverse_dns(monkeypatch):
+    from http.server import BaseHTTPRequestHandler
+    monkeypatch.setattr('socket.getfqdn',lambda *_:pytest.fail('reverse DNS reached'))
+    server=pub._Server(('127.0.0.1',0),BaseHTTPRequestHandler)
+    try:
+        assert server.server_name=='127.0.0.1'
+        assert server.server_address[0]=='127.0.0.1' and server.server_port>0
+    finally:
+        server.server_close()
+    with pytest.raises(ValueError):
+        pub._Server(('0.0.0.0',0),BaseHTTPRequestHandler)
 
 
 def test_fake_or_constructed_runtime_refuses_before_sdk_or_lock(monkeypatch,tmp_path):

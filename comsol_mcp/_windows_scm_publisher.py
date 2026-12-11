@@ -16,6 +16,7 @@ import re
 import secrets
 import socket
 from http.server import ThreadingHTTPServer
+from socketserver import TCPServer
 
 from . import _managed_backend as backend
 from . import _windows_scm_publisher_native as n
@@ -24,7 +25,18 @@ from ._windows_t037_broker import _require_original_runtime, _require_runtime_id
 _ROOTS = {}
 _Lock = backend.ProcessLock
 _New, _Init, _Close = _Lock.__new__, _Lock.__init__, _Lock.close
-_Server = ThreadingHTTPServer
+
+
+class _LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        if self.server_address[0] != '127.0.0.1':
+            raise ValueError('control listener must bind numeric IPv4 loopback')
+        TCPServer.server_bind(self)
+        self.server_name = '127.0.0.1'
+        self.server_port = self.server_address[1]
+
+
+_Server = _LoopbackServer
 _ServerInit, _ServerClose = _Server.__init__, _Server.server_close
 _Secret, _StageName = secrets.token_urlsafe, secrets.token_hex
 

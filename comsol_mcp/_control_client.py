@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from urllib.request import Request, urlopen
+from urllib.request import Request, ProxyHandler, HTTPRedirectHandler, build_opener
 from uuid import uuid4
 
 from ._platform_process import process_identity
@@ -134,6 +134,17 @@ def control_home(*, create: bool = True) -> Path:
 def _request(endpoint: dict, payload: dict, timeout: float) -> dict:
     from ._control_privacy import request_if_current
     return request_if_current(endpoint, lambda current: _submit_request(current, payload, timeout))
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def urlopen(request, timeout):
+    # Discovery is strictly loopback: neither environment proxies nor a
+    # redirect may carry the bearer token or request body to another host.
+    return build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout)
 
 
 def _submit_request(endpoint: dict, payload: dict, timeout: float) -> dict:

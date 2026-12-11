@@ -29,8 +29,7 @@ _ROOTS, _LOCK = {}, threading.RLock()
 SY, BA = 'S-1-5-18', 'S-1-5-32-544'
 TI = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 D, B, H = C.c_uint32, C.c_int32, C.c_void_p
-PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = 0x1000, 0x00100000
-WAIT_TIMEOUT = 258
+PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE = 0x1000, 259
 
 
 class AttachError(RuntimeError):
@@ -90,7 +89,7 @@ SPECS = {
         'GetCurrentProcess': (H, [], 'PSEUDO'),
         'GetCurrentThread': (H, [], 'PSEUDO'),
         'OpenProcess': (H, [D,B,D], 'PTR'),
-        'WaitForSingleObject': (D, [H,D], 'DWORD'),
+        'GetExitCodeProcess': (B,[H,C.POINTER(D)],'BOOL'),
         'GetProcessId': (D, [H], 'DWORD'),
         'GetProcessTimes': (B,[H,*([C.POINTER(p._FileTime)]*4)],'BOOL'),
         'QueryFullProcessImageNameW': (B,[H,D,C.c_wchar_p,C.POINTER(D)],'BOOL'),
@@ -583,9 +582,18 @@ def _service_sid(owner,name):
 
 
 def _process(owner,handle,pid):
-    wait,_=owner.call('WaitForSingleObject',handle,0)
-    if wait==0:_bad('PROCESS_NOT_RUNNING')
-    if wait!=WAIT_TIMEOUT:_bad('PROCESS_LIVENESS_UNKNOWN')
+    # Strict least privilege: the handle carries only PROCESS_QUERY_LIMITED_INFORMATION,
+    # so the process object cannot be waited on. GetExitCodeProcess is the liveness
+    # source: reject any code other than STILL_ACTIVE. A process can also exit
+    # with code 259, so the surrounding SCM and process identity checks remain
+    # essential. On FALSE retain the original owner instead of closing or retrying.
+    code=D()
+    try:
+        owner.bool('GetExitCodeProcess',handle,C.byref(code))
+    except AttachError as error:
+        if error.code=='READ_REFUSED':owner.opaque=True
+        raise
+    if code.value!=STILL_ACTIVE:_bad('PROCESS_NOT_RUNNING')
     actual,_=owner.call('GetProcessId',handle)
     times=tuple(p._FileTime() for _ in range(4))
     owner.bool('GetProcessTimes',handle,*(C.byref(t) for t in times))
@@ -657,11 +665,16 @@ def _verify(locator,api):
                 _bad('ENDPOINT_SCHEMA')
             if values['pid']!=before[0]:_bad('PROCESS_IDENTITY')
             process=owner.returned('OpenProcess','CloseHandle',
-                PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,0,values['pid'])
+                PROCESS_QUERY_LIMITED_INFORMATION,0,values['pid'])
             identity=_process(owner,process,values['pid'])
             if (identity[0]!=values['process_start_epoch_ms'] or ntpath.normcase(identity[1])!=ntpath.normcase(before[1][0])
                     or _user(owner,process)!=SY):_bad('PROCESS_IDENTITY')
-            if _service(owner,service,name,home)!=before or _process(owner,process,values['pid'])!=identity:
+            try:
+                after=_service(owner,service,name,home)
+            except AttachError as error:
+                if error.code=='SCM_NOT_RUNNING':_bad('SCM_OR_PROCESS_DRIFT')
+                raise
+            if after!=before or _process(owner,process,values['pid'])!=identity:
                 _bad('SCM_OR_PROCESS_DRIFT')
             for handle,directory,fp,sd in owner.pins:
                 if _fingerprint(owner,handle,directory)!=fp or _descriptor(owner,handle)[0]!=sd:
