@@ -2237,6 +2237,7 @@ FILE_INFORMATION_CLASS_ACCESS = 8  # FILE_INFORMATION_CLASS.FileAccessInformatio
 SE_FILE_OBJECT = 1  # SE_OBJECT_TYPE.SeFileObject
 DACL_SECURITY_INFORMATION = 0x00000004
 OWNER_SECURITY_INFORMATION = 0x00000001
+GROUP_SECURITY_INFORMATION = 0x00000002
 PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 # Windows LLP64 fixed-width typedefs.  On non-Windows hosts ctypes.wintypes maps
@@ -2837,8 +2838,10 @@ class WindowsNativeReceiptStoreIO:
         dacl = C.c_void_p()
         descriptor = C.c_void_p()
         try:
-            status = self.advapi.GetSecurityInfo(C.c_void_p(handle), 1, 1 | 4, C.byref(owner),
-                                                 None, C.byref(dacl), None, C.byref(descriptor))
+            status = self.advapi.GetSecurityInfo(
+                C.c_void_p(handle), 1,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                C.byref(owner), None, C.byref(dacl), None, C.byref(descriptor))
         except BaseException as error:
             if descriptor.value:
                 self._retain_allocation(descriptor, "unconfirmed security descriptor")

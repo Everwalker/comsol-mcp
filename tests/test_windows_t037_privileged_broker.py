@@ -1925,7 +1925,7 @@ def test_query_service_configw_layout_matches_winsvc_h():
                      "lpDisplayName"]
     kinds = [kind for _, kind in QUERY_SERVICE_CONFIGW._fields_]
     assert kinds == [ctypes.c_uint32] * 3 + [ctypes.c_wchar_p] * 2 + [ctypes.c_uint32] \
-        + [ctypes.c_wchar_p] * 3
+        + [ctypes.c_void_p] + [ctypes.c_wchar_p] * 2
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         offsets = {name: getattr(QUERY_SERVICE_CONFIGW, name).offset for name in names}
         assert offsets == {"dwServiceType": 0, "dwStartType": 4, "dwErrorControl": 8,
@@ -2430,16 +2430,21 @@ class _FakeNativeApi(CtypesBrokerIdentityApi):
         layout.lpBinaryPathName = wide(rows.get("command_line", BROKER_COMMAND_LINE))
         layout.lpLoadOrderGroup = wide(rows.get("load_order_group", ""))
         layout.dwTagId = int(rows.get("tag_id", 0))
-        layout.lpDependencies = wide(rows.get("dependencies", ""))
+        dependencies = rows.get("dependencies", "")
+        dep_raw = (str(dependencies).rstrip("\0") + "\0\0").encode("utf-16-le")
+        layout.lpDependencies = ctypes.addressof(buffer) + ctypes.sizeof(layout) if dependencies else None
         layout.lpServiceStartName = wide(rows.get("start_name", "LocalSystem"))
         layout.lpDisplayName = wide(rows.get("display_name", "ComsolMCP broker"))
         raw = bytes(layout)
-        if int(size) < len(raw):
-            _deref(needed).value = len(raw)
+        total = len(raw) + (len(dep_raw) if dependencies else 0)
+        if int(size) < total:
+            _deref(needed).value = total
             self.error = 122
             return 0
         ctypes.memmove(buffer, raw, len(raw))
-        _deref(needed).value = len(raw)
+        if dependencies:
+            ctypes.memmove(ctypes.addressof(buffer) + len(raw), dep_raw, len(dep_raw))
+        _deref(needed).value = total
         return 1
 
     # --- pinned durable file objects ---------------------------------------
@@ -4682,6 +4687,32 @@ def test_service_config_buffer_limit_and_complete_readback():
                       "image_path": DAEMON_IMAGE, "start_name": "LocalSystem",
                       "display_name": "Display", "dependencies": ["dep"],
                       "load_order_group": "group", "tag_id": 42}
+    assert api.scm_requests[-1] == ("close", 4001)
+
+
+def test_service_config_reads_multiple_dependencies_and_null():
+    api = _FakeNativeApi(service_config_rows={"dependencies": "depA\0depB\0\0"})
+    assert api.service_config(BROKER_NAME)["dependencies"] == ["depA", "depB"]
+    assert _FakeNativeApi(service_config_rows={}).service_config(BROKER_NAME)["dependencies"] == []
+
+
+@pytest.mark.parametrize("fault", ["outside", "unterminated", "bad_utf16"])
+def test_service_config_refuses_invalid_dependency_buffer(fault):
+    class Invalid(_FakeNativeApi):
+        def call_QueryServiceConfigW(self, service, buffer, size, needed):
+            result = super().call_QueryServiceConfigW(service, buffer, size, needed)
+            config = QUERY_SERVICE_CONFIGW.from_buffer(buffer)
+            if fault == "outside":
+                config.lpDependencies = ctypes.addressof(buffer) + size
+            elif fault == "unterminated":
+                _deref(needed).value -= 2
+            else:
+                ctypes.memmove(config.lpDependencies, b"\x00\xd8", 2)
+            return result
+
+    api = Invalid(service_config_rows={"dependencies": "dep"})
+    with pytest.raises(LookupError):
+        api.service_config(BROKER_NAME)
     assert api.scm_requests[-1] == ("close", 4001)
 
 

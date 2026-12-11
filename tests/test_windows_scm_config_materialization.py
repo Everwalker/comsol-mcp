@@ -715,6 +715,10 @@ def _normal_loader_environment(monkeypatch, tmp_path, *, existing_root=True, win
             return 1
 
         def token_info(self,token,kind,buffer,size,needed):
+            if kind==11:
+                C.cast(needed,C.POINTER(C.c_uint32))[0]=4
+                if buffer is None:return 0
+                C.memset(buffer,0,4);return 1
             assert kind==1
             C.cast(needed,C.POINTER(C.c_uint32))[0]=32
             if buffer is None:return 0

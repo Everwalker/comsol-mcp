@@ -259,6 +259,13 @@ class _FakeAdvapi:
         return 1
 
     def _get_token_information(self, _token, _kind, output, size, needed):
+        if _kind == 11:
+            C.cast(needed, C.POINTER(C.c_uint32)).contents.value = 4
+            if not output or not size:
+                return 0
+            C.memset(output, 0, 4)
+            return 1
+        assert _kind == 1
         offset = (C.sizeof(C.c_void_p) + C.sizeof(C.c_uint32) + 7) & ~7
         required = offset + len(self.owner_bytes)
         C.cast(needed, C.POINTER(C.c_uint32)).contents.value = required

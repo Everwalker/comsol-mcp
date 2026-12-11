@@ -735,7 +735,7 @@ class QUERY_SERVICE_CONFIGW(ctypes.Structure):
                 ("lpBinaryPathName", ctypes.c_wchar_p),
                 ("lpLoadOrderGroup", ctypes.c_wchar_p),
                 ("dwTagId", ctypes.c_uint32),
-                ("lpDependencies", ctypes.c_wchar_p),
+                ("lpDependencies", ctypes.c_void_p),
                 ("lpServiceStartName", ctypes.c_wchar_p),
                 ("lpDisplayName", ctypes.c_wchar_p)]
 
@@ -7312,6 +7312,32 @@ class CtypesBrokerIdentityApi:
                 raise LookupError("QueryServiceConfigW failed: Win32 error %d" % self.last_error())
 
             config = QUERY_SERVICE_CONFIGW.from_buffer_copy(buffer, 0)
+            dependencies = []
+            if config.lpDependencies:
+                # pcbBytesNeeded may remain zero on success; then the supplied
+                # allocation is the hard bound for every pointer read.
+                used = int(needed.value) or len(buffer)
+                base = C.addressof(buffer)
+                offset = int(config.lpDependencies) - base
+                if (used > len(buffer) or used < C.sizeof(QUERY_SERVICE_CONFIGW)
+                        or offset < C.sizeof(QUERY_SERVICE_CONFIGW) or offset % 2
+                        or offset + 2 > used):
+                    raise LookupError("service dependencies pointer is outside the query buffer")
+                raw = bytes(buffer[offset:used])
+                start = 0
+                terminated = False
+                for index in range(0, len(raw) - 1, 2):
+                    if raw[index:index + 2] == b"\0\0":
+                        if index == start:
+                            terminated = True
+                            break
+                        try:
+                            dependencies.append(raw[start:index].decode("utf-16-le", "strict"))
+                        except UnicodeDecodeError as error:
+                            raise LookupError("invalid service dependency UTF-16") from error
+                        start = index + 2
+                if not terminated:
+                    raise LookupError("unterminated service dependencies")
             command_line = str(config.lpBinaryPathName or "")
             parsed_image = parse_service_binary_path(command_line)
             return {"service_type": int(config.dwServiceType),
@@ -7323,8 +7349,7 @@ class CtypesBrokerIdentityApi:
                     "image_path": parsed_image or "",
                     "start_name": str(config.lpServiceStartName or ""),
                     "display_name": str(config.lpDisplayName or ""),
-                    "dependencies": [item for item in
-                                     str(config.lpDependencies or "").split(chr(0)) if item],
+                    "dependencies": dependencies,
                     "load_order_group": str(config.lpLoadOrderGroup or ""),
                     "tag_id": int(config.dwTagId)}
         finally:

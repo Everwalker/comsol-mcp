@@ -884,6 +884,7 @@ def test_security_accepts_bounded_self_relative_owner_and_acl():
     observed = inst.security(55)
     assert observed["raw_sd"] == raw and observed["owner_sid"] == "S-1-5-18"
     assert observed["dacl_present"] is True and len(observed["aces"]) == 2
+    assert inst.advapi.GetSecurityInfo.calls[0][2] == 7
 
 
 def test_security_rejects_acl_count_disagreement_before_enumeration():
@@ -916,6 +917,24 @@ def test_security_rejects_acl_count_disagreement_before_enumeration():
     inst.advapi.GetAclInformation.returns(1).then(get_acl)
     raises_store(lambda: inst.security(55), "RECEIPT_LEDGER_DACL_UNREADABLE")
     assert not inst.advapi.GetAce.calls
+
+
+def test_security_guard_rejects_group_sid_only_drift():
+    from tests.test_windows_host_bootstrap import raw_sd
+
+    original = raw_sd()
+    changed = bytearray(original)
+    group = int.from_bytes(original[8:12], "little")
+    # The original group is BUILTIN Administrators; alter only its final RID.
+    changed[group + 12:group + 16] = (545).to_bytes(4, "little")
+    assert bytes(changed[:group]) == original[:group]
+    assert bytes(changed[group + 16:]) == original[group + 16:]
+    assert st.canonical_security_descriptor_sha256(original) != st.canonical_security_descriptor_sha256(changed)
+    security = {"raw_sd": bytes(changed), "owner_sid": "S-1-5-18", "aces": []}
+    raises_store(lambda: st._security_guard(
+        security, expected_sd_sha256=st.canonical_security_descriptor_sha256(original),
+        expected_rows=(), owner_actor="s-1-5-18", what="store", actor_user_sid="S-1-5-18"),
+        "RECEIPT_LEDGER_SECURITY_DESCRIPTOR_MISMATCH")
 
 
 def test_failed_native_security_conversions_keep_any_unconfirmed_output():
