@@ -449,7 +449,7 @@ def _owned_metadata_fixture_context(api):
     owner = hold_original(api); token = C.c_void_p(100); sids = [C.c_void_p(201), C.c_void_p(202)]
     owner.capture(token, family='handle', closer=owner.function('CloseHandle', api.k))
     for sid in sids: owner.capture(sid, family='local', closer=owner.function('LocalFree', api.k))
-    return 'daemon-sid', ['daemon-sid', 'system-sid', 'admins-sid'], (token, sids, object())
+    return 'daemon-sid', ['daemon-sid', 'system-sid', 'admins-sid'], (token, sids, object(), None)
 
 
 def test_windows_verifier_mock_abi_checks_identity_hash_and_closes_handles(monkeypatch):

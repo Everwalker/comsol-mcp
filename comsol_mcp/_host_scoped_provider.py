@@ -850,6 +850,12 @@ def _windows_security_context(api):
     advapi.GetTokenInformation.restype = wintypes.BOOL
     advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, C.POINTER(C.c_void_p)]
     advapi.ConvertStringSidToSidW.restype = wintypes.BOOL
+    advapi.IsValidSid.argtypes = [C.c_void_p]
+    advapi.IsValidSid.restype = wintypes.BOOL
+    advapi.GetLengthSid.argtypes = [C.c_void_p]
+    advapi.GetLengthSid.restype = wintypes.DWORD
+    advapi.EqualSid.argtypes = [C.c_void_p, C.c_void_p]
+    advapi.EqualSid.restype = wintypes.BOOL
     kernel.GetCurrentProcess.restype = C.c_void_p
     kernel.CloseHandle.argtypes = [C.c_void_p]
     kernel.CloseHandle.restype = wintypes.BOOL
@@ -891,7 +897,49 @@ def _windows_security_context(api):
                 raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "trusted Windows host SID could not be constructed")
             allocated.append(sid)
             trusted.append(sid)
-        return C.c_void_p(daemon_sid), trusted, (token, allocated, buffer)
+        restricted_buffer = None
+        if scalar(advapi.EqualSid(C.c_void_p(daemon_sid), trusted[1]), 'BOOL'):
+            rneeded = wintypes.DWORD()
+            scalar(actual_owner.function('GetTokenInformation', advapi)(
+                token, 11, None, 0, C.byref(rneeded)), 'BOOL')
+            if not 4 <= rneeded.value <= 1024 * 1024:
+                raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID token size is invalid")
+            restricted_buffer = C.create_string_buffer(rneeded.value)
+            actual_owner.hold(token, restricted_buffer, rneeded)
+            if (not scalar(actual_owner.function('GetTokenInformation', advapi)(
+                    token, 11, restricted_buffer, len(restricted_buffer), C.byref(rneeded)), 'BOOL')
+                    or not 4 <= rneeded.value <= len(restricted_buffer)):
+                raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID token could not be read")
+            count = int.from_bytes(C.string_at(restricted_buffer, 4), 'little')
+            if count > 1024:
+                raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID count exceeds bounds")
+            offset = (4 + C.sizeof(C.c_void_p) - 1) // C.sizeof(C.c_void_p) * C.sizeof(C.c_void_p)
+            if count and offset + count * C.sizeof(_SidAndAttributes) > rneeded.value:
+                raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID table exceeds buffer")
+            rstart = C.addressof(restricted_buffer)
+            rend = rstart + rneeded.value
+            services = []
+            write_restricted = False
+            for index in range(count):
+                sid = _SidAndAttributes.from_address(rstart + offset + index * C.sizeof(_SidAndAttributes)).Sid
+                if not sid or not rstart <= sid <= rend - 8:
+                    raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID is outside buffer")
+                header = C.string_at(sid, 8)
+                length = 8 + 4 * header[1]
+                if header[0] != 1 or header[1] > 15 or sid + length > rend:
+                    raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID extent is invalid")
+                if not scalar(advapi.IsValidSid(C.c_void_p(sid)), 'BOOL'):
+                    raise ExecutionContractError("HOST_PROVIDER_UNSUPPORTED", "restricted SID is invalid")
+                raw = C.string_at(sid, length)
+                if raw[2:8] == b'\x00\x00\x00\x00\x00\x05':
+                    first = int.from_bytes(raw[8:12], 'little') if header[1] else None
+                    if header[1] == 1 and first == 33:
+                        write_restricted = True
+                    elif header[1] == 6 and first == 80:
+                        services.append(sid)
+            if write_restricted and len(services) == 1:
+                trusted.append(C.c_void_p(services[0]))
+        return C.c_void_p(daemon_sid), trusted, (token, allocated, buffer, restricted_buffer)
     except BaseException as error:
         error._original_preflight_owner = actual_owner
         finish_original(api, error)
@@ -1043,7 +1091,7 @@ def _verify_windows_private_path_owned(api, path, *, directory, expected_identit
     if not persistent_acls:
         raise ExecutionContractError("HOST_PROVIDER_CONFIG_INVALID", "Windows volume does not provide persistent ACLs")
     daemon_sid, trusted_sids, cleanup = _windows_security_context(api)
-    token, allocated_sids, _token_buffer = cleanup
+    token, allocated_sids, _token_buffer, _restricted_buffer = cleanup
     handles = []
     try:
         handles = (api.open_security_path(path, directory=directory, read_data=True)

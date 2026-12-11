@@ -50,6 +50,10 @@ class SDK:
         if self.fault=='token_io':raise self.primary
         return False if self.fault=='token_bool' else 0 if self.fault=='token_false' else 1
     def tokeninfo(self,token,kind,buffer,size,needed):
+        if kind==11:
+            C.cast(needed,C.POINTER(C.c_uint32))[0]=4
+            if buffer is None:return 0
+            C.memset(buffer,0,4);return 1
         C.cast(needed,C.POINTER(C.c_uint32))[0]=32
         if buffer is None:return 0
         C.cast(buffer,C.POINTER(C.c_void_p))[0]=C.addressof(buffer)+16
@@ -106,6 +110,87 @@ def install(monkeypatch,sdk):
     monkeypatch.setattr(C,'WinError',lambda code=5:OSError(code,'public-native-error'),raising=False)
     monkeypatch.setattr(C,'get_last_error',lambda:5,raising=False)
     monkeypatch.setattr(paths,'os',SimpleNamespace(name='nt',fspath=os.fspath))
+
+
+def _binary_sid(*subauths):
+    return bytes((1,len(subauths),0,0,0,0,0,5))+b''.join(x.to_bytes(4,'little') for x in subauths)
+
+
+def _restricted_sdk(monkeypatch, sids, fault=None, system=True):
+    sdk=SDK(); install(monkeypatch,sdk)
+    sdk.owner_sid=C.create_string_buffer(_binary_sid(18 if system else 19))
+    def sid(text,out):
+        parts=tuple(int(x) for x in text.split('-')[3:])
+        b=C.create_string_buffer(_binary_sid(*parts));sdk.keep.append(b)
+        C.cast(out,C.POINTER(C.c_void_p))[0]=C.cast(b,C.c_void_p);return 1
+    def sid_bytes(p):
+        address=getattr(p,'value',p);header=C.string_at(address,8)
+        return C.string_at(address,8+4*header[1])
+    sdk.a.ConvertStringSidToSidW=Function(sid)
+    sdk.a.EqualSid=Function(lambda a,b:int(sid_bytes(a)==sid_bytes(b)))
+    if fault=='invalid_sid':sdk.a.IsValidSid=Function(lambda p:0)
+    original=sdk.tokeninfo
+    def info(token,kind,buffer,size,needed):
+        if kind!=11:return original(token,kind,buffer,size,needed)
+        offset=(4+C.sizeof(C.c_void_p)-1)//C.sizeof(C.c_void_p)*C.sizeof(C.c_void_p)
+        class Entry(C.Structure):_fields_=[('sid',C.c_void_p),('attrs',wintypes.DWORD)]
+        length=offset+len(sids)*C.sizeof(Entry)+sum(map(len,sids)) if sids else 4
+        if fault=='zero_probe':length=0
+        C.cast(needed,C.POINTER(wintypes.DWORD))[0]=length
+        if buffer is None:return 0
+        if fault=='read_fail':return 0
+        C.memset(buffer,0,size)
+        C.cast(buffer,C.POINTER(C.c_uint32))[0]=1025 if fault=='oversized_count' else len(sids)
+        pos=offset+len(sids)*C.sizeof(Entry)
+        for i,raw in enumerate(sids):
+            addr=C.addressof(buffer)+pos
+            Entry.from_buffer(buffer,offset+i*C.sizeof(Entry)).sid=(C.addressof(buffer)+size if fault=='outside' else addr)
+            C.memmove(addr,raw,len(raw));pos+=len(raw)
+        if fault=='extent':C.c_ubyte.from_address(C.addressof(buffer)+size-len(sids[-1])+1).value=15
+        if fault=='truncated_table':C.cast(needed,C.POINTER(wintypes.DWORD))[0]=4
+        return 1
+    sdk.a.GetTokenInformation=Function(info)
+    return sdk,sid_bytes
+
+
+def test_restricted_service_sid_is_trusted_and_readonly_override_remains_enforced(monkeypatch):
+    service=_binary_sid(80,1,2,3,4,5);write=_binary_sid(33)
+    sdk,sid_bytes=_restricted_sdk(monkeypatch,[service,write])
+    daemon,trusted,keepalive=provider._windows_security_context(sdk)
+    assert [sid_bytes(p) for p in trusted]==[_binary_sid(18),_binary_sid(18),_binary_sid(32,544),service]
+    assert len(keepalive)==4 and keepalive[3] is not None
+    gc.collect();assert sid_bytes(trusted[-1])==service
+    base=dict(owner_trusted=True,owner_is_daemon=True,require_daemon_owner=True,dacl_present=True)
+    service_row=dict(type=0,flags=3,sid_trusted=True,access_mask=0x1301bf)
+    provider._validate_windows_acl_policy(**base,ace_rows=[service_row])
+    for _ in ('service-state','.model-publication-check-child'):
+        provider._validate_windows_acl_policy(**base,ace_rows=[service_row])
+    with pytest.raises(ExecutionContractError):
+        provider._validate_windows_acl_policy(**base,ace_rows=[dict(service_row,sid_allowed_readonly=True)],allowed_readonly_present=True)
+    provider._validate_windows_acl_policy(**base,ace_rows=[dict(service_row,sid_allowed_readonly=True,access_mask=0x1200a9)],allowed_readonly_present=True)
+    for untrusted in (_binary_sid(80,6,7,8,9,10),write,_binary_sid(21,1,2,3,1001)):
+        assert untrusted not in [sid_bytes(p) for p in trusted]
+        with pytest.raises(ExecutionContractError):
+            provider._validate_windows_acl_policy(**base,ace_rows=[dict(service_row,sid_trusted=False)])
+    owned.finish_original(sdk)
+
+
+@pytest.mark.parametrize('sids,system', [([],True),([_binary_sid(80,1,2,3,4,5)],True),
+    ([_binary_sid(80,1,2,3,4,5),_binary_sid(80,6,7,8,9,10),_binary_sid(33)],True),
+    ([_binary_sid(80,1,2,3,4,5),_binary_sid(33)],False)])
+def test_restricted_sid_not_trusted_without_unique_system_service(monkeypatch,sids,system):
+    sdk,_=_restricted_sdk(monkeypatch,sids,system=system)
+    _,trusted,keepalive=provider._windows_security_context(sdk)
+    assert len(trusted)==3 and (keepalive[3] is not None)==system
+    owned.finish_original(sdk)
+
+
+@pytest.mark.parametrize('fault',['zero_probe','read_fail','oversized_count','outside','extent','truncated_table','invalid_sid'])
+def test_restricted_sid_malformed_fails_closed(monkeypatch,fault):
+    sdk,_=_restricted_sdk(monkeypatch,[_binary_sid(80,1,2,3,4,5),_binary_sid(33)],fault=fault)
+    with pytest.raises(ExecutionContractError) as exc:provider._windows_security_context(sdk)
+    assert exc.value.code=='HOST_PROVIDER_UNSUPPORTED'
+    owned.cleanup_original(sdk)
 
 
 def verify():return provider._verify_windows_private_path(Path('C:/host/private/config'),directory=False,expected_identity=None)
