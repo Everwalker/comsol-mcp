@@ -6501,6 +6501,7 @@ NATIVE_EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("advapi32", "GetSecurityDescriptorLength", "GetSecurityDescriptorLength"),
     ("kernel32", "CancelIoEx", "CancelIoEx"),
     ("kernel32", "GetFileInformationByHandle", "GetFileInformationByHandle"),
+    ("kernel32", "GetFileInformationByHandleEx", "GetFileInformationByHandleEx"),
     ("kernel32", "GetFinalPathNameByHandleW", "GetFinalPathNameByHandleW"),
     ("advapi32", "OpenProcessToken", "OpenProcessToken"),
     ("advapi32", "GetTokenInformation", "GetTokenInformation"),
@@ -6673,6 +6674,13 @@ def configure_broker_native_signatures(fn: Mapping[str, Any]) -> None:
     fn["CancelIoEx"].restype = C.c_int32
     fn["GetFileInformationByHandle"].argtypes = [H, C.c_void_p]
     fn["GetFileInformationByHandle"].restype = C.c_int32
+    # BOOL GetFileInformationByHandleEx(HANDLE, FILE_INFO_BY_HANDLE_CLASS,
+    # LPVOID, DWORD): the same four-parameter shape as
+    # SetFileInformationByHandle.  The class and size must be declared or a
+    # Win64 varargs call truncates the 64-bit HANDLE before the FileIdInfo
+    # query ever reaches the kernel.
+    fn["GetFileInformationByHandleEx"].argtypes = [H, C.c_int32, C.c_void_p, D]
+    fn["GetFileInformationByHandleEx"].restype = C.c_int32
     fn["GetFinalPathNameByHandleW"].argtypes = [H, LPW, D, D]
     fn["GetFinalPathNameByHandleW"].restype = D
 
@@ -6694,6 +6702,12 @@ class BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
                 ("nFileSizeHigh", ctypes.c_uint32), ("nFileSizeLow", ctypes.c_uint32),
                 ("nNumberOfLinks", ctypes.c_uint32),
                 ("nFileIndexHigh", ctypes.c_uint32), ("nFileIndexLow", ctypes.c_uint32)]
+
+
+class FILE_ID_INFO(ctypes.Structure):
+    # FILE_ID_INFO contains a 64-bit volume serial and a 16-byte FILE_ID_128.
+    _fields_ = [("VolumeSerialNumber", ctypes.c_uint64),
+                ("FileId", ctypes.c_ubyte * 16)]
 
 
 # OVERLAPPED blocks, completion events and I/O buffers that a cancelled
@@ -7408,14 +7422,32 @@ class CtypesBrokerIdentityApi:
 
     _FILETIME = FILETIME
     _BY_HANDLE_FILE_INFORMATION = BY_HANDLE_FILE_INFORMATION
+    _FILE_ID_INFO = FILE_ID_INFO
+    # winbase.h FILE_INFO_BY_HANDLE_CLASS: FileIdInfo.  The only class that
+    # names the object by its full 64-bit volume serial and full 128-bit
+    # file id; the legacy GetFileInformationByHandle index pair truncates
+    # NTFS 128-bit ids and the volume serial to 32 bits, so distinct objects
+    # can collide in the truncated identity (Bug 12).
+    FILE_INFO_FILE_ID_INFO = 18
 
     def identity_from_handle(self, handle: Any) -> tuple[int, int, int, str]:
-        """(volume serial, 64-bit file id, attributes, resolved final path).
+        """(volume serial, file id, attributes, resolved final path).
 
         The identity is read from the object the handle already denotes, not
         from whatever the path happens to resolve to now.  A reparse point is
         refused rather than followed, so a symlink or junction cannot stand in
         for the pinned OperationStore or the claim ledger.
+
+        The object numbers are FILE_ID_INFO numbers: GetFileInformationByHandleEx
+        with class FileIdInfo (18) returns the full 64-bit volume serial and
+        the full 128-bit file id little-endian.  When that export is bound, a
+        failed FileIdInfo read is a hard LookupError carrying the kernel error:
+        there is no fallback to the truncated 32-bit serial / 64-bit index
+        pair, because a truncated identity can name two distinct objects.  The
+        legacy GetFileInformationByHandle read is still taken for the
+        attributes the reparse check needs, and only a call table that does
+        not carry the Ex key at all (a synthetic offline fixture) uses the
+        legacy identity numbers.
         """
         C = ctypes
         info = self._BY_HANDLE_FILE_INFORMATION()
@@ -7424,13 +7456,31 @@ class CtypesBrokerIdentityApi:
         attributes = int(info.dwFileAttributes)
         if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
             raise LookupError("path resolves to a reparse point")
+        fn_ex = self._fn.get("GetFileInformationByHandleEx")
+        if fn_ex is not None:
+            file_id_info = self._FILE_ID_INFO()
+            # The class and size are plain ints: the declared argtypes convert
+            # them for the real DLL, and an offline stand-in can read them
+            # directly.  byref() hands the kernel the 24-byte struct itself.
+            if not fn_ex(
+                    handle, self.FILE_INFO_FILE_ID_INFO,
+                    C.byref(file_id_info), C.sizeof(file_id_info)):
+                raise LookupError("GetFileInformationByHandleEx(FileIdInfo) failed: "
+                                  + str(self.last_error()))
+            volume_serial = int(file_id_info.VolumeSerialNumber)
+            file_id = int.from_bytes(bytes(file_id_info.FileId), "little")
+        else:
+            # Legacy identity numbers only for a call table without the Ex
+            # key: production _native_table() binds every NATIVE_EXPORTS
+            # entry and configure_broker_native_signatures refuses a table
+            # that lacks it, so this branch exists for offline fixtures.
+            volume_serial = int(info.dwVolumeSerialNumber)
+            file_id = int((int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow))
         buffer = C.create_unicode_buffer(4096)
         length = int(self._fn["GetFinalPathNameByHandleW"](handle, buffer, 4096, 0))
         if not 0 < length < 4096:
             raise LookupError("final path could not be resolved")
-        return (int(info.dwVolumeSerialNumber),
-                int((int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)),
-                attributes, buffer.value)
+        return (volume_serial, file_id, attributes, buffer.value)
 
     def open_pinned_handle(self, path: str) -> tuple[Any, tuple[int, int, int, str]]:
         """Open the share-checked, delete-denying pin for one durable object.

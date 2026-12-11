@@ -70,6 +70,10 @@ from comsol_mcp._windows_t037_privileged_broker import (SERVICE_QUERY_ONLY_RIGHT
 from comsol_mcp._windows_host_change import _normalize_supported_actions
 from comsol_mcp._windows_t037_native import canonical_security_descriptor_sha256
 from comsol_mcp import _w26_os_resources as resources
+# The host bootstrap owns the canonical _FileIdInfo layout.  The class-18
+# regression tests below bind both the fake kernel bytes and the expected
+# decode to that one definition, so broker and bootstrap cannot drift apart.
+from comsol_mcp import _windows_host_bootstrap as host_bootstrap
 from tests.test_windows_broker_profile import _broker
 from tests.test_windows_host_change import (
     APPCONTAINER_SID, FILTER_KEY, PROVIDER_KEY, SUBLAYER_KEY, SERVER_PATH, SERVICE_SID,
@@ -2055,6 +2059,11 @@ class _FakeNativeApi(CtypesBrokerIdentityApi):
         self.overlapped_result = 1
         # pending_io makes ReadFile/WriteFile return ERROR_IO_PENDING (997).
         self.pending_io = False
+        # fileid_error makes the class-18 (FileIdInfo) read fail with that
+        # kernel error; fileid_calls records (handle, class, size) per call so
+        # the class-18 / 24-byte pins can be asserted, not assumed.
+        self.fileid_error = 0
+        self.fileid_calls = []
         # None models an unreadable ancestor; a mapping gives per-prefix
         # attributes, anything else is an ordinary directory.
         self.ancestor_attributes = {}
@@ -2450,6 +2459,32 @@ class _FakeNativeApi(CtypesBrokerIdentityApi):
         target.nFileIndexLow = entry["file_id"] & 0xFFFFFFFF
         return 1
 
+    def call_GetFileInformationByHandleEx(self, handle, info_class, buffer, size):
+        """Class-18 (FileIdInfo) stand-in, encoded by the host bootstrap struct.
+
+        The bytes handed back are exactly the 24-byte layout the host
+        bootstrap's _FileIdInfo declares: ULONGLONG volume serial at offset 0,
+        then the 16-byte little-endian file id at offset 8.  Production only
+        reports the full numbers when its own struct and decode agree with
+        that canonical encoding, so this stand-in cannot quietly train a
+        truncated expectation.
+        """
+        self.fileid_calls.append((handle, int(info_class),
+                                  int(getattr(size, "value", size))))
+        if self.fileid_error:
+            self.error = int(self.fileid_error)
+            return 0
+        entry = self.entries_by_handle[handle]
+        file_id = int(entry["file_id"])
+        if not 0 <= file_id < (1 << 128):
+            raise ValueError("fixture file id exceeds the 128-bit FILE_ID_128")
+        fid = host_bootstrap._FileIdInfo()
+        fid.volume = int(entry["volume"]) & 0xFFFFFFFFFFFFFFFF
+        fid.file_id = (ctypes.c_ubyte * 16).from_buffer_copy(file_id.to_bytes(16, "little"))
+        ctypes.memmove(buffer, bytes(fid), ctypes.sizeof(fid))
+        self.error = 0
+        return 1
+
     def call_GetFinalPathNameByHandleW(self, handle, buffer, size, flags):
         entry = self.entries_by_handle[handle]
         # Windows wchar_t is UTF-16; a non-Windows ctypes build uses 4-byte
@@ -2757,6 +2792,119 @@ def test_pinned_handle_identity_comes_from_the_retained_handle(tmp_path):
         api.identity_from_handle(778)
     api.close_pinned_handle(handle)
     assert api.closed[-1] == handle
+
+
+# ---------------------------------------------------------------------------
+# FILE_ID_INFO (class 18) object numbers: full-width identity, never truncated
+# ---------------------------------------------------------------------------
+
+# A volume serial wider than the legacy 32-bit serial field and a file id
+# wider than the legacy 32+32 index pair.  NTFS assigns 128-bit file ids, so
+# the truncated pair can name distinct objects identically (Bug 12); only the
+# class-18 read carries either number at full width.
+FILEID_VOLUME_64 = 0x48205f48205f3c5e
+FILEID_ID_128 = (0xf00dcafebeef1234 << 64) | 0x0badf00d13579bdf
+
+
+def _fileid_api(volume=FILEID_VOLUME_64, file_id=FILEID_ID_128,
+                attributes=0x20, final="FINAL:fileid"):
+    api = _native_api()
+    api.entries_by_handle[777] = {"attributes": attributes, "volume": volume,
+                                  "file_id": file_id, "final": final}
+    return api
+
+
+def test_identity_carries_the_full_64_bit_volume_and_128_bit_file_id():
+    api = _fileid_api()
+    identity = api.identity_from_handle(777)
+    # The legacy stand-in above answers this same handle with the 32-bit-
+    # masked serial and the truncated index pair, so seeing the full numbers
+    # here proves they came from the FILE_ID_INFO read, not the legacy one.
+    assert identity[0] == FILEID_VOLUME_64 and identity[0] > 0xFFFFFFFF
+    assert identity[1] == FILEID_ID_128 and (identity[1] >> 64) != 0
+    assert identity[1].bit_length() == 128
+    assert identity[2:] == (0x20, "FINAL:fileid")
+    assert api.fileid_calls == [(777, 18, 24)]
+
+
+def test_file_id_info_call_pins_class_18_and_the_24_byte_struct():
+    assert ctypes.sizeof(broker_module.FILE_ID_INFO) == 24
+    assert getattr(broker_module.FILE_ID_INFO, "VolumeSerialNumber").offset == 0
+    assert getattr(broker_module.FILE_ID_INFO, "FileId").offset == 8
+    assert ctypes.sizeof(host_bootstrap._FileIdInfo) == 24
+    assert getattr(host_bootstrap._FileIdInfo, "volume").offset == 0
+    assert getattr(host_bootstrap._FileIdInfo, "file_id").offset == 8
+    api = _fileid_api()
+    fn_ex = api._fn["GetFileInformationByHandleEx"]
+    assert fn_ex.argtypes == [ctypes.c_void_p, ctypes.c_int32,
+                              ctypes.c_void_p, ctypes.c_uint32]
+    assert fn_ex.restype is ctypes.c_int32
+    api.identity_from_handle(777)
+    handle, info_class, size = api.fileid_calls[-1]
+    assert handle == 777
+    assert info_class == CtypesBrokerIdentityApi.FILE_INFO_FILE_ID_INFO == 18
+    assert size == ctypes.sizeof(host_bootstrap._FileIdInfo) == 24
+
+
+def test_file_id_numbers_match_the_host_bootstrap_little_endian_encoding():
+    # The canonical encoder: whatever the host bootstrap's _FileIdInfo says
+    # these bytes mean is exactly what the broker identity must decode to.
+    fid = host_bootstrap._FileIdInfo()
+    fid.volume = FILEID_VOLUME_64
+    fid.file_id = (ctypes.c_ubyte * 16).from_buffer_copy(
+        FILEID_ID_128.to_bytes(16, "little"))
+    expected = (int(fid.volume), int.from_bytes(bytes(fid.file_id), "little"))
+    assert expected == (FILEID_VOLUME_64, FILEID_ID_128)
+    api = _fileid_api()
+    assert api.identity_from_handle(777) == (expected[0], expected[1], 0x20,
+                                             "FINAL:fileid")
+
+
+def test_failed_file_id_info_read_raises_lookup_error_carrying_last_error():
+    # The legacy numbers behind this handle name a different object (7, 80).
+    # An identity built from them would be a silent collision risk, so a
+    # failed class-18 read must raise with the kernel error instead of
+    # returning a truncated fallback.
+    api = _fileid_api(volume=7, file_id=80)
+    api.fileid_error = 5
+    with pytest.raises(LookupError) as caught:
+        api.identity_from_handle(777)
+    assert api.fileid_calls == [(777, 18, 24)]
+    assert str(caught.value) == "GetFileInformationByHandleEx(FileIdInfo) failed: 5"
+
+
+def test_unsupported_file_id_info_class_refuses_instead_of_truncating():
+    # ERROR_NOT_SUPPORTED (50) is exactly the code that tempts a legacy
+    # fallback; the host bootstrap's FileIdInfo gate refuses it outright
+    # ("no legacy identity fallback"), and the broker must do the same.
+    api = _fileid_api(volume=7, file_id=80)
+    api.fileid_error = 50
+    with pytest.raises(LookupError) as caught:
+        api.identity_from_handle(777)
+    assert re.search(r"\b50\b", str(caught.value))
+
+
+def test_reparse_attribute_is_refused_before_any_file_id_is_adopted():
+    api = _fileid_api(attributes=0x20 | FILE_ATTRIBUTE_REPARSE_POINT)
+    with pytest.raises(LookupError) as caught:
+        api.identity_from_handle(777)
+    assert "reparse" in str(caught.value)
+    # Full-width object numbers do not make a reparse point acceptable: the
+    # refusal lands before the class-18 read is even attempted.
+    assert api.fileid_calls == []
+
+
+def test_call_table_without_the_ex_export_uses_the_legacy_identity_numbers():
+    # The legacy identity pair survives ONLY for a synthetic offline call
+    # table that never carried the export: production _native_table() binds
+    # every NATIVE_EXPORTS entry and configure_broker_native_signatures
+    # refuses a table that lacks it.  This pins that documented boundary so
+    # the offline convenience cannot become a real runtime fallback.
+    api = _fileid_api(volume=7, file_id=80)
+    del api._fn["GetFileInformationByHandleEx"]
+    assert api.identity_from_handle(777) == (7, 80, 0x20, "FINAL:fileid")
+    assert api.fileid_calls == []
+
 
 def _msfsa_share_conflict(new_access, new_share, existing_access, existing_share):
     """[MS-FSA] 2.1.5.1.2.2 as written. Software model only, never OS evidence.
