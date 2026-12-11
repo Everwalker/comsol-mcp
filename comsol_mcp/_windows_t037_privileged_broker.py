@@ -145,6 +145,9 @@ from ._execution_contract import ExecutionContractError
 from ._w26_os_resources import HostResourceProfile, WindowsHostBrokerIdentity
 from ._windows_t037_native import canonical_security_descriptor_sha256
 
+# QueryServiceConfigW's SCM RPC buffer limit is 8 KiB.
+MAX_SCM_CONFIG_BUFFER = 8192
+
 # /2 adds the raw creation FILETIME to HELLO and ACK.  A millisecond birth stamp
 # cannot separate two processes started in the same millisecond, so a recycled
 # PID could otherwise answer a re-check with a different process's identity;
@@ -7302,11 +7305,11 @@ class CtypesBrokerIdentityApi:
         C = ctypes
         service = self._open_service(service_name, SERVICE_QUERY_CONFIG)
         try:
-            buffer = C.create_string_buffer(16384)
+            buffer = C.create_string_buffer(MAX_SCM_CONFIG_BUFFER)
             needed = C.c_uint32(0)
             if not self._fn["QueryServiceConfigW"](service, buffer, len(buffer),
                                                    C.byref(needed)):
-                raise LookupError("QueryServiceConfigW failed")
+                raise LookupError("QueryServiceConfigW failed: Win32 error %d" % self.last_error())
 
             config = QUERY_SERVICE_CONFIGW.from_buffer_copy(buffer, 0)
             command_line = str(config.lpBinaryPathName or "")

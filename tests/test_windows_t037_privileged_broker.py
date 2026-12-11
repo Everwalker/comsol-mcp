@@ -2415,6 +2415,9 @@ class _FakeNativeApi(CtypesBrokerIdentityApi):
         # Fill the real QUERY_SERVICE_CONFIGW layout with pointers to wide
         # buffers, so the struct field order and the lpBinaryPathName meaning
         # (full command line, not an image path) are exercised.
+        if int(size) > 8192:
+            self.error = 1783  # RPC_X_BAD_STUB_DATA
+            return 0
         rows = self.service_config_rows
         def wide(text):
             block = ctypes.create_unicode_buffer(str(text))
@@ -4660,6 +4663,47 @@ def test_service_status_reads_the_pid_at_its_own_offset_not_the_state():
         stopped = _FakeNativeApi(service_status=_status_bytes(state=state, pid=424242))
         with pytest.raises(LookupError):
             stopped.service_running_pid(BROKER_NAME)
+
+
+def test_service_config_buffer_limit_and_complete_readback():
+    rows = {"service_type": 16, "start_type": 3, "error_control": 2,
+            "command_line": DAEMON_COMMAND_LINE, "load_order_group": "group",
+            "tag_id": 42, "dependencies": "dep", "start_name": "LocalSystem",
+            "display_name": "Display"}
+    api = _FakeNativeApi(service_config_rows=rows)
+    api._recorded = []
+    result = api.service_config(BROKER_NAME)
+    sizes = [args[2] for name, args in api._recorded if name == "QueryServiceConfigW"]
+    assert sizes == [8192]
+    assert result == {"service_type": 16, "start_type": 3, "error_control": 2,
+                      "service_command_line": DAEMON_COMMAND_LINE,
+                      "service_command_line_sha256": hashlib.sha256(
+                          DAEMON_COMMAND_LINE.encode("utf-8")).hexdigest(),
+                      "image_path": DAEMON_IMAGE, "start_name": "LocalSystem",
+                      "display_name": "Display", "dependencies": ["dep"],
+                      "load_order_group": "group", "tag_id": 42}
+    assert api.scm_requests[-1] == ("close", 4001)
+
+
+def test_service_config_error_includes_win32_code_and_closes_service():
+    class Denied(_FakeNativeApi):
+        def call_QueryServiceConfigW(self, service, buffer, size, needed):
+            assert size == 8192
+            self.error = 5
+            return 0
+
+    api = Denied()
+    with pytest.raises(LookupError, match=r"QueryServiceConfigW failed.*5"):
+        api.service_config(BROKER_NAME)
+    assert api.scm_requests[-1] == ("close", 4001)
+
+
+def test_fake_query_service_config_enforces_rpc_limit():
+    api = _FakeNativeApi()
+    buffer = ctypes.create_string_buffer(8193)
+    needed = ctypes.c_uint32()
+    assert api.call_QueryServiceConfigW(0, buffer, len(buffer), ctypes.byref(needed)) == 0
+    assert api.last_error() == 1783
 
 
 def test_service_config_and_sid_type_read_the_real_structures():
