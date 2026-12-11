@@ -8685,7 +8685,10 @@ def _startup_admission_for_broker(identity_api: Any, *, identity: Any, server: A
         # the receiver proved the frame, the peer and the handed handles: the
         # backend never sees a barrier that was not adopted from a proven handoff.
         barrier = BrokerBirthAdmissionBarrier(
-            gate_api, integration=dict(record),
+            gate_api, integration={**record, "service_role": "companion",
+                                   "primary_service_name": str(server.profile.windows_isolation.service_name),
+                                   "bootstrap_request_path": None,
+                                   "bootstrap_request_sha256": None},
             gate_names=owner.gate_names(str(record["plan_sha256"]),
                                        str(record["service_name"])))
         backend.bind_birth_admission_barrier(barrier)

@@ -18095,7 +18095,11 @@ def _start_scm_startup_admission(daemon, profile, *, native=None,
         # The barrier re-validates protocol, the role/right split and the gate
         # name derivation on its own; neither side trusts the other's copy.
         return BrokerBirthAdmissionBarrier(
-            gate_api, integration=dict(record),
+            gate_api, integration={**record, "service_role": "primary",
+                                   "primary_service_name": service_name,
+                                   "bootstrap_request_path": pinned_request,
+                                   "bootstrap_request_sha256": getattr(
+                                       admission, "_owner_approved_bootstrap_sha256", None)},
             gate_names=owner.gate_names(str(record["plan_sha256"]),
                                         str(record["service_name"])))
 

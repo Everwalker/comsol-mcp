@@ -1230,6 +1230,40 @@ def test_a_barrier_start_binds_the_pinned_owner_into_the_consumer():
     admission.stop_watchers()
 
 
+@pytest.mark.parametrize("request_path", [None, r"C:\COMSOL\request.json"])
+def test_primary_startup_builds_real_barrier_with_owner_keys(monkeypatch, request_path):
+    from comsol_mcp import _control_daemon as cd
+    from comsol_mcp import _windows_bootstrap_service_quiescence as owner
+    from comsol_mcp import _windows_t037_privileged_broker as broker
+
+    monkeypatch.setattr(adm.WindowsServiceStartupAdmission, "start", lambda self: None)
+    profile = _wiring_profile("9" * 64)
+    profile.host_resource_profile.windows_isolation.service_name = "ComsolMCP_W30_SVC64"
+    native = _WiringNative()
+    native.command_line = lambda: (ARGV + (" " + adm.FORBIDDEN_AUTOSTART_FLAG + " " + request_path
+                                          if request_path else ""))
+    admission = cd._start_scm_startup_admission(
+        _lane_daemon(), profile, native=native, owner_publication=_publication(),
+        bootstrap_request=request_path)
+    digest = "d" * 64 if request_path else None
+    admission._owner_approved_bootstrap_sha256 = digest
+    record = {"protocol": adm.ADMISSION_PROTOCOL, "service_name": "ComsolMCP_W30_SVC64",
+              "service_sid": SERVICE_SID, "plan_sha256": PLAN,
+              "barrier_flag": adm.BARRIER_FLAG,
+              "barrier_source_relpath": adm.CONSUMER_SOURCE_RELPATH,
+              "barrier_source_sha256": adm.consumer_source_sha256()[1]}
+    barrier = admission._build_barrier(record)
+    assert type(barrier) is broker.BrokerBirthAdmissionBarrier
+    assert set(barrier.integration) == set(owner.ADMISSION_INTEGRATION_KEYS)
+    assert barrier.integration == {**record, "service_role": "primary",
+                                   "primary_service_name": "ComsolMCP_W30_SVC64",
+                                   "bootstrap_request_path": request_path,
+                                   "bootstrap_request_sha256": digest}
+    from comsol_mcp._windows_host_bootstrap import BootstrapError
+    with pytest.raises(BootstrapError):
+        admission._build_barrier({**record, "plan_sha256": "invalid"})
+
+
 def test_a_no_client_round_keeps_the_same_pending_pipe_instance():
     # An exact False is a normal listen round.  The lane must NOT release this
     # pinned instance and create another one: the owner connects exactly once, and

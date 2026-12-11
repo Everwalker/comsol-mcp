@@ -7002,6 +7002,44 @@ def test_admission_barrier_refuses_a_protocol_or_name_mismatch():
     assert api.opens == []
 
 
+def test_companion_startup_builds_real_barrier_with_all_owner_keys(monkeypatch):
+    from types import SimpleNamespace
+    from comsol_mcp import _windows_service_admission as receiver
+    from comsol_mcp import _windows_bootstrap_service_quiescence as owner
+    from comsol_mcp import _windows_t037_privileged_broker as broker
+
+    monkeypatch.setattr(receiver.WindowsServiceStartupAdmission, "start", lambda self: None)
+    identity = SimpleNamespace(service_name="ComsolMCP_W30_BRK64", service_sid=BROKER_SID)
+    profile = SimpleNamespace(windows_isolation=SimpleNamespace(service_name="ComsolMCP_W30_SVC64"))
+    server = SimpleNamespace(profile=profile, bind_startup_admission=lambda admission: None)
+    bound = []
+    backend = SimpleNamespace(require_birth_admission_barrier=lambda: None,
+                              bind_birth_admission_barrier=bound.append)
+    publication = {"installer_pid": 412,
+                   "installer_birth_filetime_hex": "01e0000000000000",
+                   "installer_image_path": r"C:\Protected\python.exe",
+                   "installer_image_sha256": "1" * 64,
+                   "installer_image_security_sha256": "2" * 64}
+    admission = broker._startup_admission_for_broker(
+        SimpleNamespace(command_line=lambda: "python " + receiver.BARRIER_FLAG),
+        identity=identity, server=server, backend=backend, native=object(),
+        owner_publication=publication)
+    record, _ = _admission_integration(service_name=identity.service_name)
+    record = {k: v for k, v in record.items() if k not in {
+        "service_role", "primary_service_name", "bootstrap_request_path", "bootstrap_request_sha256"}}
+    barrier = admission._build_barrier(record)
+    assert type(barrier) is broker.BrokerBirthAdmissionBarrier
+    assert set(barrier.integration) == set(owner.ADMISSION_INTEGRATION_KEYS)
+    assert barrier.integration == {**record, "service_role": "companion",
+                                   "primary_service_name": "ComsolMCP_W30_SVC64",
+                                   "bootstrap_request_path": None,
+                                   "bootstrap_request_sha256": None}
+    assert bound == [barrier]
+    from comsol_mcp._windows_host_bootstrap import BootstrapError
+    with pytest.raises(BootstrapError):
+        admission._build_barrier({**record, "plan_sha256": "not-a-digest"})
+
+
 def test_admission_barrier_pin_proves_the_split_by_capability():
     api, barrier = _prepared_barrier()
     assert barrier.pinned is True
