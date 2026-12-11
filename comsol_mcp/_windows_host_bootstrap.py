@@ -53,6 +53,18 @@ MAX_SCM_BUFFER = 8192
 NODE_BINDING_CHUNK = 64
 SY = "S-1-5-18"
 BA = "S-1-5-32-544"
+# The ControlDaemon's ``--home`` is exactly this installer-owned directory (see
+# service_argv), so the only unlisted children this owner can ever observe there
+# are the product of a real owned service run.  These four closed names are the
+# ONLY ones a restore may clean; everything else under service-state -- a
+# directory, a SQLite -wal/-shm sidecar, control.json, an .scm-endpoint stage
+# file, a log, any other or foreign name -- stays preserved and refuses.
+_DAEMON_HOME_RELATIVE = "service-state"
+_DAEMON_HOME_CLEANUP_FILES = frozenset({
+    "control.lock", "docs_index.sqlite3",
+    "control-daemon-identity.json", "control_daemon_identity.json"})
+# A configured client may have only read-only rights on an artifact.
+_DAEMON_HOME_READ_ONLY_CEILING = 0x1200A9
 PRIVILEGES = ("SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege",
               "SeIncreaseQuotaPrivilege", "SeChangeNotifyPrivilege")
 SDK_SOURCES = (
@@ -450,17 +462,18 @@ def _sid_bytes(text):
         n.to_bytes(4, "little") for n in values[1:])
 
 
-def decode_sd(raw):
+def decode_sd(raw, *, allow_null_group=False):
     """Bounded self-relative SD/standard ACE parser; raw bytes remain primary."""
     if type(raw) is not bytes or not 20 <= len(raw) <= MAX_SD:
         fail("SD_BOUNDS", "bounded serialized SD required")
     revision, _, control, owner, group, sacl, dacl = struct.unpack_from("<BBHIIII", raw)
     if revision != 1 or not control & 0x8000 or not control & 4 or not dacl or sacl:
         fail("SD_SHAPE", "self-relative owner/group/non-null DACL without SACL required")
-    if any(n < 20 or n >= len(raw) for n in (owner, group, dacl)):
+    if any(n < 20 or n >= len(raw) for n in (owner, dacl)) or (
+            group == 0 and not allow_null_group) or (group and (group < 20 or group >= len(raw))):
         fail("SD_BOUNDS", "SD offset outside serialized bytes")
     owner_sid, _ = _sid(raw, owner)
-    group_sid, _ = _sid(raw, group)
+    group_sid = _sid(raw, group)[0] if group else None
     if dacl + 8 > len(raw):
         fail("SD_BOUNDS", "ACL header outside SD")
     rev, _, size, count, _ = struct.unpack_from("<BBHHH", raw, dacl)
@@ -1015,6 +1028,13 @@ class Bootstrap:
         self._runtime_mutable_seal = None
         self._runtime_children_observed = {}
         self._runtime_children_cleaned = []
+        # W30 daemon-home (service-state) cleanup children: (relative, name) ->
+        # the object identity proven by the last pre-destructive read-only
+        # observation, plus the evidence row of each child restore deleted.  The
+        # closed name set is the module constant; nothing here ever creates or
+        # registers one of them as runtime-mutable.
+        self._daemon_home_observed = {}
+        self._daemon_home_cleaned = []
         # (relative, name) -> original object identity of each ledger child THIS
         # owner created through its audited SDK create path.  A ledger child with
         # no entry here was never proven created by this owner, so it is never
@@ -1948,6 +1968,18 @@ class Bootstrap:
             spec = self.runtime_mutable.get(relative)
             actual = self.backend.names(node.path)
             if spec is None:
+                extras = actual - children.get(node.path, set())
+                if relative == _DAEMON_HOME_RELATIVE and extras:
+                    # The daemon-home exception is the ONLY unlisted namespace
+                    # this owner may ever see: each name must be one closed
+                    # cleanup name, one pinned read-only regular single-link
+                    # non-reparse file, and carry this plan's state-policy ACL,
+                    # under a settled stopped-and-exit-proven lifecycle.  A
+                    # directory, a SQLite sidecar, control.json, a stage file, a
+                    # foreign trustee or a DENY ACE stays preserved and refuses,
+                    # exactly as every other unlisted child does.
+                    self._observe_daemon_home_children(node, extras)
+                    actual = actual - extras
                 if actual != children.get(node.path, set()):
                     fail("EXTRA_CHILDREN", "new/unknown directory children are preserved")
                 continue
@@ -2030,6 +2062,161 @@ class Bootstrap:
                 fail("RUNTIME_CHILD_DRIFT",
                      "the ledger child is not the object this owner's audited create produced")
             self._runtime_children_observed[(relative, name)] = image.identity
+
+    def _daemon_home_cleanup_allowed(self, relative):
+        """Only a settled broker install may observe or clean daemon-home children.
+
+        The ControlDaemon writes these files, and the only route by which a
+        daemon ever ran under this owner is the W30 lifecycle of the installed
+        primary/companion pair.  Without the broker there is no such route, so an
+        unlisted service-state child is foreign.  A RUNNING or AMBIGUOUS phase, or
+        a claimed STOP whose started processes never proved termination on their
+        retained ORIGINAL process HANDLE, means a writer may still hold them.  No
+        phase or exit claim here is a self-report: it is the same
+        ``_lifecycle_exit_proven`` witness restore itself demands.
+        """
+        configuration = self._configuration
+        return (relative == _DAEMON_HOME_RELATIVE
+                and configuration is not None and getattr(configuration, "broker", None) is not None
+                and self._lifecycle["phase"] == "STOPPED" and self._lifecycle_exit_proven())
+
+    def _daemon_home_child_ceilings(self):
+        """Closed trustee -> mask-ceiling map for one service-state child.
+
+        The authority is THIS plan's pinned state policy, never the ACL the child
+        reports about itself: the closed recipe format is re-validated, the
+        service trustee must be the actual SCM-observed SID this owner installed,
+        and the only additional trustee is the optional configured client, admitted
+        at a read-only bit-subset ceiling.
+        """
+        from ._windows_scm_config_materialization import _state_policy
+        configuration = self._configuration
+        # Absent configuration/recipe/state_policy is not an authorization: the
+        # closed validator below refuses it exactly as it refuses a malformed one.
+        recipe = {} if configuration is None else configuration.recipe
+        policy = recipe.get("state_policy", {})
+        configured_sid = "" if configuration is None else configuration.service_sid
+        try:
+            _state_policy(policy)
+        except BootstrapError as exc:
+            fail("EXTRA_CHILDREN",
+                 "the closed state policy that would authorize a daemon-home child ACL is unavailable: "
+                 + str(exc))
+        service_sid = self.service_sid
+        if (type(service_sid) is not str or service_sid != configured_sid
+                or not re.fullmatch(r"S-1-5-80-(\d+-){4}\d+", service_sid)):
+            fail("EXTRA_CHILDREN", "the daemon-home ACL ceiling needs this owner's actual service SID")
+        ceilings = {SY: None, BA: None, service_sid: None}
+        if policy["client"] is not None:
+            ceilings[policy["client"]["sid"]] = _DAEMON_HOME_READ_ONLY_CEILING
+        return ceilings
+
+    def _check_daemon_home_child(self, relative, name, image):
+        """One closed cleanup child: pinned regular file plus closed owner/DACL.
+
+        Kind, link count and reparse status are checked even though the bounded
+        image read already refuses substitution, because this pass, not the
+        reader, owns the deletion decision.  The security gate is structural:
+        an approved owner and group, a present and non-empty DACL, no
+        DENY or non-allow ACE, no trustee outside the closed plan set, and any
+        configured client ACE within the read-only mask.
+        """
+        if relative != _DAEMON_HOME_RELATIVE or name not in _DAEMON_HOME_CLEANUP_FILES:
+            fail("EXTRA_CHILDREN", "only the closed control.lock/docs-index/identity names under "
+                 + _DAEMON_HOME_RELATIVE + " are ever cleaned; the unlisted child is preserved")
+        if image.directory or image.links != 1 or image.attributes & 0x400:
+            fail("EXTRA_CHILDREN", "a daemon-home cleanup child must be one pinned regular "
+                 "single-link non-reparse file, never a directory or substitute")
+        ceilings = self._daemon_home_child_ceilings()
+        try:
+            sd = decode_sd(image.raw_sd, allow_null_group=True)
+        except BootstrapError as exc:
+            fail("EXTRA_CHILDREN", "the daemon-home child descriptor is not one bounded owner/group/"
+                 "DACL image parseable by this owner (no SACL, no object ACE): " + str(exc))
+        if sd["owner"] not in {SY, BA, self.service_sid} or sd["group"] not in {None, SY, BA, self.service_sid}:
+            fail("EXTRA_CHILDREN", "the daemon-home child has an unapproved owner or group")
+        if not sd["control"] & 0x4 or not sd["aces"]:
+            fail("EXTRA_CHILDREN", "the daemon-home child needs a present, non-empty explicit DACL")
+        for kind, _flags, mask, sid in sd["aces"]:
+            if kind != 0:
+                fail("EXTRA_CHILDREN", "a DENY or non-allow ACE on a daemon-home child is never cleaned")
+            if sid not in ceilings:
+                fail("EXTRA_CHILDREN", "a foreign trustee ACE on a daemon-home child is never cleaned")
+            ceiling = ceilings[sid]
+            if ceiling is not None and mask & ~ceiling:
+                fail("EXTRA_CHILDREN", "a daemon-home child ACE carries bits outside its pinned ceiling")
+
+    def _observe_daemon_home_children(self, node, extras, *, recheck=False):
+        """Pre-destructive read-only proof of every unlisted service-state child.
+
+        Each name is one closed cleanup name, opened through this owner's own
+        read-only acquisition, re-read as a bounded image and closed on every
+        path; its object identity is recorded so the later DELETE pin must name
+        the same object.  Nothing here adopts, repairs, closes a writer or
+        deletes: an unallowed name, kind or ACL refuses and preserves it.
+        """
+        if not self._daemon_home_cleanup_allowed(node.relative):
+            fail("EXTRA_CHILDREN",
+                 "unlisted children under the daemon home are preserved unless this owner installed the "
+                 "broker pair AND both started services proved actual termination after a settled STOP")
+        if not extras <= _DAEMON_HOME_CLEANUP_FILES:
+            fail("EXTRA_CHILDREN", "unknown daemon-home children are preserved")
+        for name in sorted(extras):
+            child_path = ntpath.join(node.path, name)
+            try:
+                handle = self.backend.bridge_node(child_path, False)
+            except BootstrapError as exc:
+                fail("EXTRA_CHILDREN", "the daemon-home child will not open read-only for this owner and is "
+                     "preserved (cause " + str(exc.code) + ")")
+            try:
+                image = self.backend.image(handle, child_path, False)
+                self._check_daemon_home_child(node.relative, name, image)
+            except BootstrapError as exc:
+                # A kind, link, path, reparse or security refusal is exactly the
+                # disallowed-child case, and this pass ran no effect: it is
+                # reported as EXTRA_CHILDREN so an unlisted child never hides a
+                # different code, with the failed acquisition named as the cause.
+                fail("EXTRA_CHILDREN", "the daemon-home child is not one closed pinned regular-file "
+                     "cleanup candidate and is preserved (cause " + str(exc.code) + ")")
+            finally:
+                handle.close()
+            key = (node.relative, name)
+            if recheck and self._daemon_home_observed.get(key) != image.identity:
+                fail("EXTRA_CHILDREN", "the daemon-home child changed since the pre-destructive comparison")
+            self._daemon_home_observed[key] = image.identity
+
+    def _cleanup_daemon_home_children(self, node, extras):
+        """Delete each proven daemon-home child through its own fresh DELETE pin.
+
+        Runs strictly before this owner touches the pinned service-state
+        directory: a fresh compared DELETE acquisition, the same kind/link and
+        security re-validation as the pre-destructive observation, the same
+        object identity as that observation, then the disposition and the close
+        through this owner.  A child that changed, was replaced, or no longer
+        matches its ceiling is preserved and the pass refuses; no name-only or
+        ACL-self-report cleanup exists, and none of these names is ever added to
+        the runtime-mutable class.
+        """
+        for name in sorted(extras):
+            child_path = ntpath.join(node.path, name)
+            handle = None
+            try:
+                handle = self.backend.restore_node(child_path, False)
+                image = self.backend.image(handle, child_path, False)
+                self._check_daemon_home_child(node.relative, name, image)
+                if self._daemon_home_observed.get((node.relative, name)) != image.identity:
+                    fail("EXTRA_CHILDREN",
+                         "the daemon-home child is not the object observed before deletion; it is preserved")
+            except BootstrapError as exc:
+                fail("EXTRA_CHILDREN", "the daemon-home child failed its fresh acquisition or pre-deletion "
+                     "re-proof and is preserved (cause " + str(exc.code) + ")")
+            else:
+                self.backend.delete_node(handle)
+            finally:
+                if handle is not None:
+                    handle.close()
+            self._daemon_home_cleaned.append((node.relative, name, image.identity, image.size,
+                                              image.sha256, digest(image.raw_sd)))
 
     def provision_runtime_child(self, relative, name):
         """The original owner's audited creation of one approved ledger child.
@@ -2267,11 +2454,22 @@ class Bootstrap:
                 spec = self.runtime_mutable.get(node.relative) if node.image.directory else None
                 expected_names = {name for path, name in children.get(node.path, {}).items()
                                   if path not in removed}
-                if node.image.directory and spec is None \
-                        and self.backend.names(node.path) != expected_names:
-                    fail("EXTRA_CHILDREN", "unexpected children appeared during restore; preserve them")
+                names_now = self.backend.names(node.path) if node.image.directory else set()
+                if node.image.directory and spec is None:
+                    extras = names_now - expected_names
+                    if node.relative == _DAEMON_HOME_RELATIVE and extras:
+                        # Each closed daemon-home child is re-proved and deleted
+                        # through its own fresh compared DELETE pin BEFORE this
+                        # owner touches the pinned directory itself.  The
+                        # runtime-mutable class, the store's SQLite sidecars and
+                        # every other name stay outside this set: they are never
+                        # pre-created, never registered, and never auto-deleted.
+                        self._observe_daemon_home_children(node, extras, recheck=True)
+                        self._cleanup_daemon_home_children(node, extras)
+                        names_now = self.backend.names(node.path)
+                    if names_now != expected_names:
+                        fail("EXTRA_CHILDREN", "unexpected children appeared during restore; preserve them")
                 if spec is not None:
-                    names_now = self.backend.names(node.path)
                     if names_now - expected_names - set(spec["children"]):
                         fail("EXTRA_CHILDREN",
                              "unlisted child appeared under a runtime-mutable directory during restore")
