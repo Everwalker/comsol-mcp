@@ -27,7 +27,7 @@ from comsol_mcp import _windows_bootstrap_receipt_store as st
 from comsol_mcp import _windows_bootstrap_receipt_authority as ra
 from comsol_mcp import _windows_t037_privileged_broker as pb
 from comsol_mcp._w26_os_resources import WINDOWS_HOST_BROKER_SCHEMA
-from tests.test_windows_host_bootstrap import PREFIX, SERVICE_SID
+from tests.test_windows_host_bootstrap import PREFIX, SERVICE_SID, policy_sd
 from tests.test_windows_scm_config_materialization import ConfigWindows, recipe_doc
 
 HOST = {'hostname': 'SOFTWARE-fixture', 'machine_fingerprint_sha256': 'e' * 64}
@@ -144,6 +144,30 @@ class BrokerConfigWindows(ConfigWindows):
     runtime_node_mutable = b._Windows.runtime_node_mutable
 
 
+class CollapsingBrokerConfigWindows(BrokerConfigWindows):
+    """Simulate NTFS retaining one of two identical SYSTEM ACEs."""
+
+    @staticmethod
+    def collapse(raw):
+        decoded = b.decode_sd(raw)
+        rows = tuple(decoded['aces'])
+        duplicates = {row for row in rows if rows.count(row) > 1}
+        if not duplicates or any(row[3].casefold() != st.LOCAL_SYSTEM_SID for row in duplicates):
+            return raw
+        return policy_sd(decoded['owner'], decoded['group'], list(dict.fromkeys(rows)),
+                         control=decoded['control'])
+
+    def add(self, path, directory, data=b'', sd=None):
+        return super().add(path, directory, data, None if sd is None else self.collapse(sd))
+
+    def _security(self, *args):
+        result = super()._security(*args)
+        if len(args) == 7 and args[2] == 0x80000007:
+            row = self.tree[self.target(args[0])]
+            row['sd'] = self.collapse(row['sd'])
+        return result
+
+
 def installed_broker(*, receipts=True, attach_owner=True):
     doc, source, server = broker_receipt_doc(receipts=receipts)
     backend = BrokerConfigWindows(source, server)
@@ -157,6 +181,38 @@ def installed_broker(*, receipts=True, attach_owner=True):
     assert result['runtime_qualification'] == 'NOT_QUALIFIED'
     assert original.state == 'INSTALLED_STOPPED_START_BLOCKED'
     return original, backend
+
+
+def test_bootstrap_apply_accepts_collapsed_receipt_readbacks_only():
+    doc, source, server = broker_receipt_doc()
+    backend = CollapsingBrokerConfigWindows(source, server)
+    original = b.Bootstrap(b.parse_plan(b.canonical(doc)), backend, seal=b._TEST_SEAL)
+    original.prepare()
+    python_row = next(f for f in doc['files'] if f['role'] == 'python')
+    rp.attach_receipt_identity_api(
+        original, OwnerIdentity(ntpath.join(PREFIX, *python_row['path'].split('/'))))
+    result = original.apply(approved_plan_sha256=original.intent.sha256)
+    assert result['runtime_qualification'] == 'NOT_QUALIFIED'
+    config = original._configuration
+    assert config is not None
+    for key, count in (("store_dir_relative", 2), ("store_file_relative", 2),
+                       ("witness_dir_relative", 3), ("witness_file_relative", 3)):
+        image = original.nodes[config.receipts[key]].image
+        assert len(b.decode_sd(image.raw_sd)['aces']) == count
+    collapsed = original.nodes[config.receipts['store_file_relative']].image.raw_sd
+    expected = config.receipt_descriptors['store_file']
+    assert not m._same_security_policy(collapsed, expected, allow_auto_inherited=True)
+    assert m._same_security_policy(collapsed, expected, allow_auto_inherited=True,
+                                   receipt_actor_sid=b.SY)
+    assert not m._same_security_policy(collapsed, expected, allow_auto_inherited=True,
+                                       receipt_actor_sid='S-1-5-21-1-2-3-1001')
+    sd = b.decode_sd(collapsed)
+    for owner, group, control in ((b.BA, sd['group'], sd['control']),
+                                  (sd['owner'], b.SY, sd['control']),
+                                  (sd['owner'], sd['group'], sd['control'] & ~0x1000)):
+        hostile = policy_sd(owner, group, sd['aces'], control=control)
+        assert not m._same_security_policy(hostile, expected, allow_auto_inherited=True,
+                                           receipt_actor_sid=b.SY)
 
 
 def frozen_pair(original):

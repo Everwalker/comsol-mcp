@@ -167,7 +167,8 @@ def check_sealed_sd(raw, *, kind, daemon_service_sid, actor_user_sid) -> None:
     sd = b.decode_sd(raw)
     expected = st.expected_ace_rows(
         sealed_sddl(kind, daemon_service_sid=daemon_service_sid, actor_user_sid=actor_user_sid))
-    if not sd["control"] & 0x1000 or st._normalized_ace_rows(sd["aces"]) != expected:
+    if not sd["control"] & 0x1000 or not st.aces_match_expected(
+            sd["aces"], expected, actor_user_sid=actor_user_sid):
         b.fail("CONFIG_RECEIPT_SECURITY",
                "the receipt namespace object does not read back the sealed store-lane DACL")
     if sd["owner"].casefold() != sealed_owners(kind, actor_user_sid):

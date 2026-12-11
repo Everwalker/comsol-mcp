@@ -583,6 +583,21 @@ def _normalized_ace_rows(aces: Any) -> tuple:
     return tuple(rows)
 
 
+def acceptable_live_ace_tuples(expected_rows: tuple, *, actor_user_sid: str | None = None) -> tuple[tuple, ...]:
+    """Allow only NTFS's collapse of identical SYSTEM ACEs, in original order."""
+    if actor_user_sid is not None and actor_user_sid.casefold() != LOCAL_SYSTEM_SID:
+        return (expected_rows,)
+    duplicates = {row for row in expected_rows if expected_rows.count(row) > 1}
+    if duplicates and all(row[3] == LOCAL_SYSTEM_SID for row in duplicates):
+        return (expected_rows, tuple(dict.fromkeys(expected_rows)))
+    return (expected_rows,)
+
+
+def aces_match_expected(aces: Any, expected_rows: tuple, *, actor_user_sid: str | None = None) -> bool:
+    return _normalized_ace_rows(aces) in acceptable_live_ace_tuples(
+        expected_rows, actor_user_sid=actor_user_sid)
+
+
 def _half_grant(rows: tuple, principals: frozenset) -> int:
     allow = 0
     deny = 0
@@ -917,7 +932,8 @@ def _final_path_guard(actual: Any, expected: str, what: str) -> None:
 
 
 def _security_guard(security: Mapping[str, Any], *, expected_sd_sha256: str,
-                    expected_rows: tuple, owner_actor: str, what: str) -> None:
+                    expected_rows: tuple, owner_actor: str, what: str,
+                    actor_user_sid: str) -> None:
     if not isinstance(security, Mapping):
         _fail("RECEIPT_LEDGER_DACL_UNREADABLE", what + " security read is malformed")
     raw_sd = security.get("raw_sd")
@@ -930,7 +946,7 @@ def _security_guard(security: Mapping[str, Any], *, expected_sd_sha256: str,
     if str(security.get("owner_sid", "")).casefold() != owner_actor:
         _fail("RECEIPT_LEDGER_SECURITY_DESCRIPTOR_MISMATCH",
               "the " + what + " owner is not the pinned original creator")
-    if _normalized_ace_rows(security.get("aces")) != expected_rows:
+    if not aces_match_expected(security.get("aces"), expected_rows, actor_user_sid=actor_user_sid):
         _fail("RECEIPT_LEDGER_SECURITY_DESCRIPTOR_MISMATCH",
               "the live " + what + " DACL ACE rows differ from the sealed plan")
 
@@ -1026,7 +1042,7 @@ def provision_receipt_store(*, native: Any, parent_path: str, file_name: str,
         _kind_guard(parent_ident, directory=True)
         _final_path_guard(native.final_path(dir_handle), parent_path, "parent directory")
         parent_security = native.security(dir_handle)
-        if _normalized_ace_rows(parent_security["aces"]) != parent_rows:
+        if not aces_match_expected(parent_security["aces"], parent_rows, actor_user_sid=actor):
             _fail("RECEIPT_LEDGER_PROVISION_PARENT_NOT_SEALED",
                   "the receipt-store parent directory does not carry the exact sealed parent DACL; "
                   "the store is never created under an unsealed or different namespace")
@@ -1047,7 +1063,7 @@ def provision_receipt_store(*, native: Any, parent_path: str, file_name: str,
                                            creation_sddl=creation_sddl)
         native.set_dacl(child_handle, file_sddl)
         file_security = native.security(child_handle)
-        if _normalized_ace_rows(file_security["aces"]) != file_rows:
+        if not aces_match_expected(file_security["aces"], file_rows, actor_user_sid=actor):
             _fail("RECEIPT_LEDGER_PROVISION_DACL_READBACK",
                   "the created store object does not read back the sealed file DACL")
         file_owner = str(file_security.get("owner_sid", "")).casefold()
@@ -1095,7 +1111,7 @@ def provision_receipt_store(*, native: Any, parent_path: str, file_name: str,
             native.set_dacl(witness_file_handle, witness_file_sddl_text)
             native.set_owner(witness_file_handle, LOCAL_SYSTEM_SID)
             witness_security = native.security(witness_file_handle)
-            if _normalized_ace_rows(witness_security["aces"]) != witness_file_rows:
+            if not aces_match_expected(witness_security["aces"], witness_file_rows, actor_user_sid=actor):
                 _fail("RECEIPT_LEDGER_PROVISION_DACL_READBACK",
                       "the created witness object does not read back the sealed witness DACL")
             if str(witness_security.get("owner_sid", "")).casefold() != LOCAL_SYSTEM_SID:
@@ -1114,7 +1130,7 @@ def provision_receipt_store(*, native: Any, parent_path: str, file_name: str,
             native.set_dacl(witness_dir_handle, witness_parent_sddl_text)
             native.set_owner(witness_dir_handle, LOCAL_SYSTEM_SID)
             witness_parent_security = native.security(witness_dir_handle)
-            if _normalized_ace_rows(witness_parent_security["aces"]) != witness_parent_rows:
+            if not aces_match_expected(witness_parent_security["aces"], witness_parent_rows, actor_user_sid=actor):
                 _fail("RECEIPT_LEDGER_PROVISION_DACL_READBACK",
                       "the created witness directory does not read back the sealed witness "
                       "parent DACL")
@@ -1501,7 +1517,8 @@ class CompanionReceiptLedger:
         parent_security = self.native.security(self._dir_handle)
         _security_guard(parent_security, expected_sd_sha256=plan.expected_parent_sd_sha256,
                         expected_rows=parent_rows,
-                        owner_actor=plan.expected_owner_sid.casefold(), what="parent directory")
+                        owner_actor=plan.expected_owner_sid.casefold(), what="parent directory",
+                        actor_user_sid=plan.actor_user_sid)
         parent_identity = self.native.identity(self._dir_handle)
         _kind_guard(parent_identity, directory=True)
         if (int(parent_identity["file_id"]) != plan.expected_parent_file_id
@@ -1520,7 +1537,8 @@ class CompanionReceiptLedger:
         file_security = self.native.security(self._file_handle)
         _security_guard(file_security, expected_sd_sha256=plan.expected_file_sd_sha256,
                         expected_rows=file_rows,
-                        owner_actor=plan.expected_owner_sid.casefold(), what="store file")
+                        owner_actor=plan.expected_owner_sid.casefold(), what="store file",
+                        actor_user_sid=plan.actor_user_sid)
         file_identity = self.native.identity(self._file_handle)
         _kind_guard(file_identity, directory=False)
         if int(file_identity["links"]) != 1:
@@ -1551,7 +1569,7 @@ class CompanionReceiptLedger:
                         expected_sd_sha256=plan.expected_witness_parent_sd_sha256,
                         expected_rows=expected_ace_rows(plan.witness_parent_sddl),
                         owner_actor=plan.witness_owner_sid.casefold(),
-                        what="witness parent directory")
+                        what="witness parent directory", actor_user_sid=plan.actor_user_sid)
         witness_parent_identity = self.native.identity(self._witness_dir_handle)
         _kind_guard(witness_parent_identity, directory=True)
         if (int(witness_parent_identity["file_id"]) != plan.expected_witness_parent_file_id
@@ -1573,7 +1591,8 @@ class CompanionReceiptLedger:
         witness_security = self.native.security(self._witness_file_handle)
         _security_guard(witness_security, expected_sd_sha256=plan.expected_witness_sd_sha256,
                         expected_rows=expected_ace_rows(plan.witness_file_sddl),
-                        owner_actor=plan.witness_owner_sid.casefold(), what="witness file")
+                        owner_actor=plan.witness_owner_sid.casefold(), what="witness file",
+                        actor_user_sid=plan.actor_user_sid)
         witness_identity = self.native.identity(self._witness_file_handle)
         _kind_guard(witness_identity, directory=False)
         if int(witness_identity["links"]) != 1:

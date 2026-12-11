@@ -1905,6 +1905,7 @@ def test_session_connect_uses_injected_worker_and_observed_shared_peer_without_g
         assert data["remote_engine_build_source"] == "NOT_REPORTED"
         context = daemon.session_registry.get(project_id, data["session_id"])
         assert context.worker is worker
+        assert context.service._windows_t037_profile is daemon._windows_t037_profile
         assert context.endpoint.owned_process is None
         assert context.endpoint.observed_peer == CanonicalSocket("127.0.0.1", 2046)
         assert context.server_ownership == "shared"

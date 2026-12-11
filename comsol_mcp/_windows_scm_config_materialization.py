@@ -96,7 +96,8 @@ def _planned_sd(directory):
 SE_DACL_AUTO_INHERITED = 0x0400
 
 
-def _same_security_policy(actual_raw, expected_raw, *, allow_auto_inherited=False):
+def _same_security_policy(actual_raw, expected_raw, *, allow_auto_inherited=False,
+                          receipt_actor_sid=None):
     """Fail-closed SD policy equality across Windows serialization layouts.
 
     Windows never re-serializes a security descriptor in the shape it was handed.
@@ -116,8 +117,16 @@ def _same_security_policy(actual_raw, expected_raw, *, allow_auto_inherited=Fals
         return False
     # SetSecurityInfo writes the protected DACL verbatim, so the approved ACE
     # order survives the readback; any reordering is treated as drift.
-    if actual['aces'] != expected['aces']:
-        return False
+    # The receipt-only path also permits collapse of identical SYSTEM ACEs.
+    if receipt_actor_sid is None:
+        if actual['aces'] != expected['aces']:
+            return False
+    else:
+        from . import _windows_bootstrap_receipt_store as receipt_store
+        expected_rows = receipt_store._normalized_ace_rows(expected['aces'])
+        if not receipt_store.aces_match_expected(actual['aces'], expected_rows,
+                                                  actor_user_sid=receipt_actor_sid):
+            return False
     if actual['control'] == expected['control']:
         return True
     return (allow_auto_inherited
@@ -1158,7 +1167,9 @@ class _Configuration:
         image=self.backend.image(node.handle,node.path,node.image.directory)
         label=self.native.read_label(node.handle)
         if (replace(image,raw_sd=b"") != replace(record.before,raw_sd=b"")
-                or not _same_security_policy(image.raw_sd,record.raw,allow_auto_inherited=True)
+                or not _same_security_policy(
+                    image.raw_sd, record.raw, allow_auto_inherited=True,
+                    receipt_actor_sid=self.receipt_actor_sid if self._receipt_special(node) else None)
                 or label != record.before_label):
             b.fail('CONFIG_SET_DRIFT','DACL-only update changed original identity/content/LABEL')
         self._ack_node(node,image,label,record)
