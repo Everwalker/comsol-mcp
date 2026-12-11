@@ -306,6 +306,69 @@ def _protected_manifest_document():
         "configuration_files": configurations}
 
 
+def _load_test_protected_manifest(document):
+    return prepared.load_protected_manifest(b.canonical(document),
+        path=ntpath.join(PREFIX, *prepared.MANIFEST_PATH.split("/")), profile_sha256="c" * 64,
+        server_image_sha256=b.digest(SERVER_SOURCE), worker_image_sha256="f" * 64)
+
+
+@pytest.mark.parametrize("with_broker", [False, True])
+def test_protected_manifest_configuration_inventory_accepts_exact_order(with_broker):
+    document = _protected_manifest_document()
+    if with_broker:
+        document["configuration_files"].append(
+            {"path": config.BROKER_CONFIG_PATH, "sha256": "d" * 64, "size": 32})
+    loaded = _load_test_protected_manifest(document)
+    assert [row["path"] for row in loaded.configuration_files] == [
+        *config.CONFIG_PATHS, *([config.BROKER_CONFIG_PATH] if with_broker else [])]
+
+
+@pytest.mark.parametrize("mutation", ["missing", "reordered", "extra", "foreign_fifth",
+                                       "duplicate", "non_dict"])
+def test_protected_manifest_configuration_inventory_rejects_invalid_order(mutation):
+    document = _protected_manifest_document()
+    rows = document["configuration_files"]
+    broker = {"path": config.BROKER_CONFIG_PATH, "sha256": "d" * 64, "size": 32}
+    if mutation == "missing":
+        rows.pop(1)
+    elif mutation == "reordered":
+        rows[1], rows[2] = rows[2], rows[1]
+    elif mutation == "extra":
+        rows.extend([broker, dict(broker)])
+    elif mutation == "foreign_fifth":
+        rows.append({**broker, "path": "profiles/foreign.json"})
+    elif mutation == "duplicate":
+        rows.append(dict(rows[0]))
+    else:
+        rows.append(None)
+    with pytest.raises(ValueError, match="configuration source record"):
+        _load_test_protected_manifest(document)
+
+
+@pytest.mark.parametrize("change", ["extra_field", "missing_field", "invalid_digest",
+                                    "zero_size", "oversize", "bool_size", "profile_digest"])
+def test_protected_manifest_broker_configuration_rows_remain_strict(change):
+    document = _protected_manifest_document()
+    rows = document["configuration_files"]
+    rows.append({"path": config.BROKER_CONFIG_PATH, "sha256": "d" * 64, "size": 32})
+    if change == "extra_field":
+        rows[-1]["extra"] = True
+    elif change == "missing_field":
+        del rows[-1]["size"]
+    elif change == "invalid_digest":
+        rows[-1]["sha256"] = "z" * 64
+    elif change == "zero_size":
+        rows[-1]["size"] = 0
+    elif change == "oversize":
+        rows[-1]["size"] = b.MAX_PLAN + 1
+    elif change == "bool_size":
+        rows[-1]["size"] = True
+    else:
+        rows[0]["sha256"] = "d" * 64
+    with pytest.raises(ValueError):
+        _load_test_protected_manifest(document)
+
+
 def test_protected_manifest_accepts_only_retired_fixed_compiler_material():
     document = _protected_manifest_document()
     loaded = prepared.load_protected_manifest(b.canonical(document),

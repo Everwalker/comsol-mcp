@@ -654,11 +654,12 @@ def load_protected_manifest(raw: bytes, *, path: str, profile_sha256: str,
             raise ValueError("prepared role cwd identity is malformed")
         _manifest_hex(row["security_sha256"])
         normalized_cwd_facts[role] = MappingProxyType(dict(row))
+    from ._windows_scm_config_materialization import CONFIG_PATHS, BROKER_CONFIG_PATH
     config_rows = document["configuration_files"]
-    if type(config_rows) is not list or [row.get("path") for row in config_rows if type(row) is dict] != [
-            "profiles/trusted-profile.json", "profiles/host-provider.json",
-            "profiles/memory-resource.json", "profiles/disk-resource.json"]:
-        raise ValueError("prepared four-config source record is incomplete or reordered")
+    if (type(config_rows) is not list or any(type(row) is not dict for row in config_rows)
+            or tuple(row.get("path") for row in config_rows) not in
+            (CONFIG_PATHS, (*CONFIG_PATHS, BROKER_CONFIG_PATH))):
+        raise ValueError("prepared configuration source record is incomplete or reordered")
     normalized_configs = []
     for row in config_rows:
         _manifest_fields(row, {"path", "sha256", "size"}, "configuration file")
