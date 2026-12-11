@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "df0edeb752f446ac83e1f00b27a97c966b9ee50a",
-  "candidate_tree": "9c09b8c92acc01b76de4aa645d514edeef4e3a5d",
+  "candidate_commit": "f2227c7e0005dd00e050c663b2d070e910bf5b95",
+  "candidate_tree": "f88f97056af8585f4b18cbd37ddd80408f72f523",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1315,
+    "files_scanned": 1318,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 523,
+      "test_binding_total": 525,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3394,7 +3394,7 @@
         {
           "token": "STOPPED",
           "definition_sites": [],
-          "reference_count": 176,
+          "reference_count": 177,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_control_daemon.py",
@@ -3590,7 +3590,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 61,
+      "test_binding_total": 63,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3676,7 +3676,7 @@
             },
             {
               "path": "comsol_mcp/_control_client.py",
-              "line": 355,
+              "line": 366,
               "excerpt": "\"execution_state_unknown\": False,"
             },
             {
