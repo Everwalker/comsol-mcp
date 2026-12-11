@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "e3964b08fa83ad80d62330bd9dbabc2e37d63ba9",
-    "tree": "72bcbd3ccc77e7000eeef0a5e8ce41dbf2019fca",
+    "commit": "f78d72073c77d1f02a0694006e1f8f786b2f225a",
+    "tree": "733320e71f3fbc1728c26adce64d79539e020e77",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -1101,10 +1101,10 @@
     },
     {
       "path": "comsol_mcp/_host_scoped_provider.py",
-      "candidate_sha256": "3133e5cf3bc4ee3be9d80d47696effa809ca6631dfab915be2024aee274187a2",
-      "candidate_bytes": 93543,
-      "worktree_sha256": "3133e5cf3bc4ee3be9d80d47696effa809ca6631dfab915be2024aee274187a2",
-      "worktree_bytes": 93543,
+      "candidate_sha256": "3d11ed3fa1480a5d60ce8d3fe7d332c28615eecb3ac602e4122551d93e989f07",
+      "candidate_bytes": 96809,
+      "worktree_sha256": "3d11ed3fa1480a5d60ce8d3fe7d332c28615eecb3ac602e4122551d93e989f07",
+      "worktree_bytes": 96809,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2803,7 +2803,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "71de7f9b9cfee3b52dc167ac426dcd20ac71cd4f5b9b10016ea095851f3aadf8",
+      "candidate_sha256": "8edde796a548bcaa5b3e0b4a1521cf402a9e27c7445904f55c9ca6d709553fb0",
       "candidate_bytes": 1729650,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -4663,10 +4663,10 @@
     },
     {
       "path": "tests/test_host_scoped_provider.py",
-      "candidate_sha256": "ff313d15627f278ab8ec8813ef19d3a0fcc97557a263ee5768a39841abdc914c",
-      "candidate_bytes": 72822,
-      "worktree_sha256": "ff313d15627f278ab8ec8813ef19d3a0fcc97557a263ee5768a39841abdc914c",
-      "worktree_bytes": 72822,
+      "candidate_sha256": "ab66b3ad3e59ed0b124f20580223043b07037c9b0a6fb79c9da2bb8660e0afd8",
+      "candidate_bytes": 72828,
+      "worktree_sha256": "ab66b3ad3e59ed0b124f20580223043b07037c9b0a6fb79c9da2bb8660e0afd8",
+      "worktree_bytes": 72828,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10203,10 +10203,10 @@
     },
     {
       "path": "tests/test_windows_host_preflight_owner.py",
-      "candidate_sha256": "3d23d6ceeb82303bfbfe095a67fe3d8d9dcdeb109a486124e955dedb8344d222",
-      "candidate_bytes": 23081,
-      "worktree_sha256": "3d23d6ceeb82303bfbfe095a67fe3d8d9dcdeb109a486124e955dedb8344d222",
-      "worktree_bytes": 23081,
+      "candidate_sha256": "67fda6169b910a4446957fffd0e0591ada2137081be508d0af55d9c8c38dc0f1",
+      "candidate_bytes": 27963,
+      "worktree_sha256": "67fda6169b910a4446957fffd0e0591ada2137081be508d0af55d9c8c38dc0f1",
+      "worktree_bytes": 27963,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12500,12 +12500,11 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_control_daemon.py",
-      "comsol_mcp/_windows_t037_privileged_broker.py",
-      "tests/test_control_daemon_windows_admission.py",
-      "tests/test_windows_t037_privileged_broker.py"
+      "comsol_mcp/_host_scoped_provider.py",
+      "tests/test_host_scoped_provider.py",
+      "tests/test_windows_host_preflight_owner.py"
     ],
-    "candidate_commit_changed_path_count": 4,
+    "candidate_commit_changed_path_count": 3,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1075,
