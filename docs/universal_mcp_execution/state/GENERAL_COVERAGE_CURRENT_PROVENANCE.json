@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "4e4707ca843a4427043278cccba7317e2a1be774",
-    "tree": "627e26a4e2606e99587ed3136253ead4b177618a",
+    "commit": "91af4459a697dd02e0128018eb4754b623f33311",
+    "tree": "151f75333b238a9525f481c986e4ed421bed1818",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -1841,9 +1841,9 @@
     },
     {
       "path": "comsol_mcp/_windows_bootstrap_admission_channel.py",
-      "candidate_sha256": "a214d780871a95562837817ccebff7fffb80d0f25806e2b5d30fc053eac66683",
+      "candidate_sha256": "0c56752fed4289c556dabcefbd21653c8c4baf0bcade8c06a01d22eab25cf432",
       "candidate_bytes": 102518,
-      "worktree_sha256": "a214d780871a95562837817ccebff7fffb80d0f25806e2b5d30fc053eac66683",
+      "worktree_sha256": "0c56752fed4289c556dabcefbd21653c8c4baf0bcade8c06a01d22eab25cf432",
       "worktree_bytes": 102518,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
@@ -2151,10 +2151,10 @@
     },
     {
       "path": "comsol_mcp/_windows_service_admission.py",
-      "candidate_sha256": "f2c14136c9beb96f522c7ff0b9d0410cec52344962ad532692f58d652b82fb64",
-      "candidate_bytes": 119828,
-      "worktree_sha256": "f2c14136c9beb96f522c7ff0b9d0410cec52344962ad532692f58d652b82fb64",
-      "worktree_bytes": 119828,
+      "candidate_sha256": "0a75d43ed316fc961fd6540476198cadd3ffe46c8f51d14b1f6ddb4289d68d25",
+      "candidate_bytes": 119834,
+      "worktree_sha256": "0a75d43ed316fc961fd6540476198cadd3ffe46c8f51d14b1f6ddb4289d68d25",
+      "worktree_bytes": 119834,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -2803,7 +2803,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "224979187df8bfe933336946ce8a1e00ccd43daf0a7125e87ec59f3ce8ca96fd",
+      "candidate_sha256": "48d4c709ec43a892c0cd310f13bc7cde7bbd267b075c0ff2ca85781402887c36",
       "candidate_bytes": 1729650,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -9653,10 +9653,10 @@
     },
     {
       "path": "tests/test_windows_bootstrap_admission_channel.py",
-      "candidate_sha256": "ac51f08f2f9f14e3e3826d44e7a333276fdea3625831971843a785c6b6b576fd",
-      "candidate_bytes": 67891,
-      "worktree_sha256": "ac51f08f2f9f14e3e3826d44e7a333276fdea3625831971843a785c6b6b576fd",
-      "worktree_bytes": 67891,
+      "candidate_sha256": "cda89c9adc0fe7819cd241b25557201312e8f0d3737ba8fb31a30db80ea9709f",
+      "candidate_bytes": 69371,
+      "worktree_sha256": "cda89c9adc0fe7819cd241b25557201312e8f0d3737ba8fb31a30db80ea9709f",
+      "worktree_bytes": 69371,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -10843,10 +10843,10 @@
     },
     {
       "path": "tests/test_windows_service_admission.py",
-      "candidate_sha256": "4fe15b622fd3cbb14cbeef9e3bbffc730015fe03224dfa6df6371995eec35d33",
-      "candidate_bytes": 68491,
-      "worktree_sha256": "4fe15b622fd3cbb14cbeef9e3bbffc730015fe03224dfa6df6371995eec35d33",
-      "worktree_bytes": 68491,
+      "candidate_sha256": "a60b7a4743a01655de0dd5d1892ffe6358b99d7716534177bd0f6907369cd738",
+      "candidate_bytes": 69481,
+      "worktree_sha256": "a60b7a4743a01655de0dd5d1892ffe6358b99d7716534177bd0f6907369cd738",
+      "worktree_bytes": 69481,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12500,10 +12500,10 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_windows_bootstrap_host_restore_guard.py",
-      "comsol_mcp/_windows_scm_broker_sid.py",
-      "comsol_mcp/_windows_t037.py",
-      "tests/test_windows_closed_profile_restore.py"
+      "comsol_mcp/_windows_bootstrap_admission_channel.py",
+      "comsol_mcp/_windows_service_admission.py",
+      "tests/test_windows_bootstrap_admission_channel.py",
+      "tests/test_windows_service_admission.py"
     ],
     "candidate_commit_changed_path_count": 4,
     "all_candidate_commit_changes_tracked": true,
