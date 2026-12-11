@@ -27,6 +27,8 @@ from comsol_mcp import _windows_bootstrap_admission_channel as ch
 from comsol_mcp import _windows_bootstrap_service_lifecycle as lifecycle
 from comsol_mcp import _windows_bootstrap_service_quiescence as fence
 from comsol_mcp import _windows_service_admission as adm
+from comsol_mcp import _windows_t037_privileged_broker as broker
+from comsol_mcp import _worker_ipc as ipc
 
 C = ctypes
 EPOCH = adm.FILETIME_EPOCH_100NS
@@ -765,6 +767,7 @@ def test_pinned_first_instance_servers_and_names():
     created = [row for row in kernel.calls if row[0] == "CreateNamedPipeW"]
     assert {row[1] for row in created} == names
     assert all(row[4] == 1 for row in created)
+    assert all(row[2] == 0x40080003 and row[3] == 0x0000000E for row in created)
     status = channel.integrity()
     assert {row["service_name"] for row in status["services"]} == {SERVICE_A, SERVICE_B}
     assert all(row["pipe_created"] for row in status["services"])
@@ -776,6 +779,32 @@ def test_pinned_first_instance_servers_and_names():
         second.create_servers()
     assert caught.value.code == "ADMISSION_CHANNEL_PIPE_CREATE_FAILED"
     assert caught.value.safe_retry is False
+
+
+@pytest.mark.parametrize("winerror", [5, 87])
+@pytest.mark.parametrize("invalid_handle", [-1, (1 << 64) - 1, None])
+def test_pipe_create_invalid_handle_refuses_without_retry(winerror, invalid_handle):
+    kernel = OwnerKernel(Core())
+    calls = []
+
+    def fail_create(name_buf, access, pipe_mode, max_instances,
+                    out_buffer, in_buffer, default_timeout, sa_ref):
+        calls.append((name_buf, access, pipe_mode, max_instances,
+                      out_buffer, in_buffer, default_timeout, sa_ref))
+        kernel.last_error = winerror
+        return invalid_handle
+
+    kernel.CreateNamedPipeW = fail_create
+    with pytest.raises(ch.OwnerAdmissionChannelRefused) as caught:
+        build(kernel=kernel)
+    assert caught.value.code == "ADMISSION_CHANNEL_PIPE_CREATE_FAILED"
+    assert caught.value.safe_retry is False
+    assert f"winerror {winerror}" in str(caught.value)
+    assert ("already exists" in str(caught.value)) == (winerror == 5)
+    assert len(calls) == 1
+    assert calls[0][1] == 0x40080003
+    assert kernel.core.pipes == {}
+    assert kernel.core.sd_allocs == {}
 
 
 def test_pipe_sd_drift_refuses_before_any_handoff():
@@ -1488,7 +1517,9 @@ def test_owner_request_pin_passes_real_channel_receiver_and_dispatch(monkeypatch
 def test_native_abi_fixed_constants_are_the_documented_values():
     assert ch.PIPE_ACCESS_DUPLEX == 0x00000003
     assert ch.FILE_FLAG_OVERLAPPED == 0x40000000
-    assert ch.FILE_FLAG_FIRST_PIPE_INSTANCE == 0x00008000
+    assert ch.FILE_FLAG_FIRST_PIPE_INSTANCE == 0x00080000
+    assert ch.FILE_FLAG_FIRST_PIPE_INSTANCE == broker.FILE_FLAG_FIRST_PIPE_INSTANCE
+    assert ch.FILE_FLAG_FIRST_PIPE_INSTANCE == ipc.WindowsPipeNativeApi.FILE_FLAG_FIRST_PIPE_INSTANCE
     assert ch.PIPE_TYPE_MESSAGE == 0x00000004
     assert ch.PIPE_READMODE_MESSAGE == 0x00000002
     assert ch.PIPE_WAIT == 0x00000000

@@ -162,7 +162,7 @@ PIPE_NAME_PREFIX = consumer.CHANNEL_PREFIX
 # Documented pipe/object-manager values, pinned here exactly once.
 PIPE_ACCESS_DUPLEX = 0x00000003
 FILE_FLAG_OVERLAPPED = 0x40000000
-FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00008000
+FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
 # winbase.h: PIPE_TYPE_BYTE/PIPE_READMODE_BYTE/PIPE_WAIT are the zero bits,
 # PIPE_TYPE_MESSAGE = 0x4 and PIPE_READMODE_MESSAGE = 0x2 are the message-mode
 # bits, PIPE_REJECT_REMOTE_CLIENTS = 0x8 keeps the pipe local.  0x1 in this

@@ -1297,9 +1297,37 @@ def test_the_pinned_image_open_asks_for_read_control_and_sequential_scan():
     assert seen["flags"] & adm.FILE_FLAG_OPEN_REPARSE_POINT
     assert adm.FILE_FLAG_SEQUENTIAL_SCAN == 0x08000000
     assert adm.FILE_FLAG_BACKUP_SEMANTICS == 0x02000000
-    # 0x10 is DIRECTORY, 0x20 is DEVICE
+    # 0x10 is DIRECTORY, 0x20 is ARCHIVE, 0x40 is DEVICE
     assert adm.FILE_ATTRIBUTE_DIRECTORY == 0x00000010
-    assert adm.FILE_ATTRIBUTE_DEVICE == 0x00000020
+    assert adm.FILE_ATTRIBUTE_DEVICE == 0x00000040
+
+
+@pytest.mark.parametrize("attributes", [0x20, 0x20 | 0x80])
+def test_pinned_image_info_accepts_archive_attributes(attributes):
+    def get_info(handle, out):
+        assert handle == 77
+        out._obj.dwFileAttributes = attributes
+        out._obj.nFileSizeLow = 123
+        out._obj.nNumberOfLinks = 1
+        return 1
+
+    native = _offline_native_table(GetFileInformationByHandle=get_info)
+    result = native.pinned_image_info(77)
+    assert result["size_bytes"] == 123
+    assert result["hard_links"] == 1
+
+
+def test_pinned_image_info_refuses_device_attribute():
+    def get_info(handle, out):
+        assert handle == 77
+        out._obj.dwFileAttributes = 0x40
+        return 1
+
+    native = _offline_native_table(GetFileInformationByHandle=get_info)
+    with pytest.raises(adm.ServiceAdmissionUnknown) as caught:
+        native.pinned_image_info(77)
+    assert caught.value.code == "ADMISSION_OWNER_PIN_IMAGE_DEVICE"
+    assert caught.value.safe_retry is False
 
 
 def _field_offset(structure, name, probe=0x5A4B3A29):
