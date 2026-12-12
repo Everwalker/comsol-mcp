@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_53EC1D51_ACTIVE_NATIVE_CORE_SCOPED_DESKTOP_BLOCKED_U11_NOT_RUN",
+  "candidate_status": "DEVELOPMENT_53EC1D51_CORE_SCOPED_DESKTOP_BLOCKED_U11_FAILED_T49_ACTIVE",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "按 53ec1d51 与 wheel 152cfa39 固定迁移试验候选。独立选题、两版迁移、Desktop 与通用验收继续单列。保留旧 UNKNOWN 与进度问题。",
+  "next_action": "完成 T49 通用修复并重冻。原 T48 实际失败保持未验收。单列 Desktop、服务及独立批准。",
   "independent_review": {
     "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -161,10 +161,11 @@
       "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T11"
+        "references/CURRENT_20261123.json#/tasks/T11",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Two components with same-tag rectangles, path-scoped label and property checks on Mac ARM. Broader tree coverage unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T12": {
       "status": "IMPLEMENTED",
@@ -173,10 +174,11 @@
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T12",
         "comsol_mcp/_g2_contract.py",
-        "tests/test_t12_typed_property_roundtrip.py"
+        "tests/test_t12_typed_property_roundtrip.py",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+      "evidence_scope": "Typed string and schema readback on Mac ARM. Full type matrix unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "session_scope_note": "Synthetic int64-to-float64 precision correction tested; native typed round-trip and full acceptance remain open."
     },
     "T13": {
@@ -307,7 +309,7 @@
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Budget and retry policy implemented. Native Parametric step failed before solve. Multi-case stop remains unverified.",
+      "evidence_scope": "Two-case public orchestration and pre-write budget stop on Mac ARM. Integrated Parametric route failed before solve in this build.",
       "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T25": {
@@ -319,7 +321,7 @@
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Public gateway and scalar mapping software verified. Native target initialization and two-stage transfer unverified.",
+      "evidence_scope": "Project Java mapped handoff at three points on Mac ARM. Native stage.state_transfer end-to-end not established.",
       "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T26": {
@@ -377,7 +379,7 @@
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Scoped native validation on d3929a11 kept external observations separate. No general physical acceptance.",
+      "evidence_scope": "Mac registered numerical observation passed. External data and incomplete project report evaluated separately. No general physical approval.",
       "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "supplemental_software_evidence": {
         "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
@@ -600,35 +602,36 @@
       "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T47": {
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
+      "evidence_refs": [
+        "references/CURRENT_20261123.json#/tasks/T47",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+      ],
+      "evidence_scope": "New independent selection recorded after the U11 candidate freeze. This does not grant any execution result.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+    },
+    "T48": {
+      "status": "BLOCKED",
+      "implementation_done": false,
+      "execution_complete": true,
+      "evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+      ],
+      "evidence_scope": "One recorded failure before solver dispatch. No passed cells. Frozen run stopped and preserved for T49.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+    },
+    "T49": {
       "status": "RUNNING",
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T47",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
-      "evidence_scope": "Production source and release frozen for a limited migration experiment. Independent selection and four results outstanding.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
-    },
-    "T48": {
-      "status": "TODO",
-      "implementation_done": false,
-      "execution_complete": false,
-      "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T48"
-      ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
-    },
-    "T49": {
-      "status": "TODO",
-      "implementation_done": false,
-      "execution_complete": false,
-      "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T49"
-      ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "General coordinate validation fix. New candidate, variants and actual negative controls pending.",
+      "source_commit": "bd197a657a587818d739905abe00facabf3fa2c6"
     },
     "T50": {
       "status": "TODO",
@@ -1187,36 +1190,49 @@
   },
   "held_out_matrix": {
     "reviewer_family_A/windows-x64-6.3": {
-      "status": "TODO",
-      "actual_candidate": null,
+      "status": "NOT_RUN",
+      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
       "evidence_refs": [
-        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
-      "note": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 A1); u11_reviewer_freeze/freeze_spec.json (sha256=276c4d2aca3ec313bb8035afdbfd7f8b8855034d18dd5c401912322780670cd3) was last bound to w24_final (496c9cfc / 3c29f8a0...); rebind and native execution on w28_final (0cbe05a4...) deferred; eligibility_status=UNVERIFIED; NOT_RUN."
+      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
     },
     "reviewer_family_A/windows-x64-6.4": {
-      "status": "TODO",
-      "actual_candidate": null,
+      "status": "NOT_RUN",
+      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
       "evidence_refs": [
-        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
-      "note": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 A1); u11_reviewer_freeze/freeze_spec.json (sha256=276c4d2aca3ec313bb8035afdbfd7f8b8855034d18dd5c401912322780670cd3) was last bound to w24_final (496c9cfc / 3c29f8a0...); rebind and native execution on w28_final (0cbe05a4...) deferred; eligibility_status=UNVERIFIED; NOT_RUN."
+      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
     },
     "reviewer_family_B/windows-x64-6.3": {
-      "status": "TODO",
-      "actual_candidate": null,
+      "status": "NOT_RUN",
+      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
       "evidence_refs": [
-        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
-      "note": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 A1); u11_reviewer_freeze/freeze_spec.json (sha256=276c4d2aca3ec313bb8035afdbfd7f8b8855034d18dd5c401912322780670cd3) was last bound to w24_final (496c9cfc / 3c29f8a0...); rebind and native execution on w28_final (0cbe05a4...) deferred; eligibility_status=UNVERIFIED; NOT_RUN."
+      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
     },
     "reviewer_family_B/windows-x64-6.4": {
-      "status": "TODO",
-      "actual_candidate": null,
+      "status": "FAIL",
+      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
       "evidence_refs": [
-        "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/u11_reviewer_freeze/freeze_spec.json"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
-      "note": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 A1); u11_reviewer_freeze/freeze_spec.json (sha256=276c4d2aca3ec313bb8035afdbfd7f8b8855034d18dd5c401912322780670cd3) was last bound to w24_final (496c9cfc / 3c29f8a0...); rebind and native execution on w28_final (0cbe05a4...) deferred; eligibility_status=UNVERIFIED; NOT_RUN."
+      "note": "Actual project client failure before solve. Terminal jobs verified. Task retained. Original skipped record in ee955209.",
+      "execution": "FAIL",
+      "numerical": "UNVERIFIED",
+      "physical": "UNVERIFIED",
+      "negative_control": "NOT_RUN",
+      "solve_dispatches": 0
     }
   },
   "notes": [
@@ -2682,6 +2698,31 @@
       "retained": "Four Windows environments and original UNKNOWN entries preserved. Authorized Mac diagnostic stops separate from normal retirement.",
       "experiment_freeze_local": "2026-12-12T18:21:38+08:00",
       "experiment_freeze_scope": "Limited U11 only. No product approval. Later T24 trial build excluded."
+    },
+    {
+      "kind": "new_independent_u11_selection",
+      "date_local": "2026-12-12",
+      "candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "selection_local": "2026-12-12T18:33:23+08:00",
+      "prior_selection": "Unverified, skipped in prior goal. Preserved in ee955209. No result imported.",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+      ],
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "frozen_transfer_attempt",
+      "date_local": "2026-12-12",
+      "candidate": "53ec1d51118414423f4a272570e9202123c90341",
+      "attempted": 1,
+      "passed": 0,
+      "unrun": 3,
+      "server_changes_during_attempt": false,
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+      ],
+      "product_dod": "NOT_CLOSED"
     }
   ]
 }
