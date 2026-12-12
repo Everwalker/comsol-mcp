@@ -21,11 +21,12 @@ import base64
 import hashlib
 import os
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 import uuid
 
 from ._artifact_store import ArtifactStore, trusted_project_root
-from ._execution_contract import ExecutionContractError
+from ._execution_contract import ExecutionContractError, PreWriteRefusal
+from ._g2_contract import NodePath
 from ._g2_engine import _call, _worker_failure_unknown
 from ._g3_common import (
     bound_model,
@@ -34,6 +35,7 @@ from ._g3_common import (
     require_bool,
     require_int,
     require_mapping,
+    require_number,
     require_string,
     tag_list,
 )
@@ -1067,8 +1069,70 @@ def plot_geometry_render(worker: Any, model_tag: str, arguments: Mapping[str, An
     }
 
 
+# COMSOL Programming Reference, model.view(), Camera Settings (6.4 table 2-145).
+# The path ends at the view. Only this adapter selects the camera and its getters.
+_CAMERA_GETTERS = {
+    "position": "getDoubleArray", "target": "getDoubleArray", "up": "getDoubleArray",
+    "rotationpoint": "getDoubleArray", "projection": "getString", "zoomanglefull": "getDouble",
+}
+
+
+def _camera_value(name: str, value: Any) -> Any:
+    label = f"camera.{name}"
+    if name == "projection":
+        if value not in ("perspective", "orthographic"):
+            raise ExecutionContractError("INVALID_REQUEST", "camera.projection requires perspective or orthographic")
+        return value
+    if name == "zoomanglefull":
+        angle = require_number(value, label)
+        if not 0 < angle < 180:
+            raise ExecutionContractError("INVALID_REQUEST", "camera.zoomanglefull must be between 0 and 180 degrees")
+        return angle
+    if _CAMERA_GETTERS.get(name) != "getDoubleArray":
+        raise ExecutionContractError("INVALID_REQUEST", f"unsupported camera property {name!r}")
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ExecutionContractError("INVALID_REQUEST", f"{label} requires three coordinates")
+    vector = [require_number(item, label) for item in value]
+    if name == "up" and not any(vector):
+        raise ExecutionContractError("INVALID_REQUEST", "camera.up must be nonzero")
+    return vector
+
+
+def _camera_readback(camera: Any, names: Iterable[str]) -> dict[str, Any]:
+    observed = {}
+    for name in names:
+        getter = _CAMERA_GETTERS.get(name)
+        if getter == "getDoubleArray":
+            value = _call(camera, "getDoubleArray", name)
+        elif getter == "getString":
+            value = _call(camera, "getString", name)
+        elif getter == "getDouble":
+            value = _call(camera, "getDouble", name)
+        else:
+            raise ExecutionContractError("INVALID_REQUEST", "unsupported camera property")
+        try:
+            observed[name] = _camera_value(name, value)
+        except ExecutionContractError as exc:
+            raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", f"invalid camera.{name} readback") from exc
+    return observed
+
+
+def _view_target(path: Any) -> tuple[str | None, str]:
+    if isinstance(path, Mapping):
+        parts = NodePath.from_wire(path, allow_empty=False).segments
+        if len(parts) == 1 and parts[0].collection == "view":
+            return None, str(parts[0].tag)
+        if len(parts) == 2 and parts[0].collection == "component" and parts[1].collection == "view":
+            return str(parts[0].tag), str(parts[1].tag)
+        raise ExecutionContractError("INVALID_NODE_PATH", "expected a view or component/view NodePath")
+    tag = require_string(path, "path").strip().strip("/").removeprefix("result/view/").removeprefix("view/")
+    if not tag or "/" in tag:
+        raise ExecutionContractError("INVALID_NODE_PATH", "use a view tag or a component/view NodePath")
+    return None, tag
+
+
 def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Inspect or manage model views, axes, and camera settings."""
+    """Create/update with definition.camera, or inspect the current 3D camera."""
     action_val = arguments.get("action")
     if not action_val:
         if "properties" in arguments or "definition" in arguments:
@@ -1080,12 +1144,36 @@ def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     else:
         action = require_string(action_val, "action").lower()
 
-    path = arguments.get("path") or arguments.get("tag")
-    view_tag = _resolve_tag(path) if path else "view1"
-    definition = arguments.get("definition") or arguments.get("properties") or {}
+    try:
+        component, view_tag = _view_target(arguments.get("path", arguments.get("tag", "view1")))
+        if "camera" in arguments or ("definition" in arguments and "properties" in arguments):
+            raise ExecutionContractError("INVALID_REQUEST", "use definition.camera and definition.properties")
+        definition = require_mapping(arguments.get("definition", arguments.get("properties", {})), "definition")
+        props = dict(definition)
+        dim = require_int(props.pop("dimension", 3), "dimension", minimum=1, maximum=3) if action == "create" else None
+        requested = {}
+        if "camera" in props:
+            settings = require_mapping(props.pop("camera"), "definition.camera")
+            if action not in {"create", "update"} or not settings or dim in (1, 2):
+                raise ExecutionContractError("INVALID_REQUEST", "camera requires a nonempty 3D view create or update")
+            requested = {name: _camera_value(name, value) for name, value in settings.items()}
+            if "position" in requested and requested["position"] == requested.get("target"):
+                raise ExecutionContractError("INVALID_REQUEST", "camera.position and target must differ")
+        if "properties" in props:
+            if len(props) != 1:
+                raise ExecutionContractError("INVALID_REQUEST", "do not mix flat and nested view properties")
+            props = require_mapping(props["properties"], "definition.properties")
+        if "camera" in props or "dimension" in props:
+            raise ExecutionContractError("INVALID_REQUEST", "camera and dimension are not view properties")
+    except ExecutionContractError as exc:
+        raise PreWriteRefusal(exc.code, str(exc)) from exc
 
     model = bound_model(worker, model_tag)
-    views = _call(model, "view")
+    owner = _existing_node(_call(model, "component"), component, "component") if component else model
+    views = _call(owner, "view")
+    result: dict[str, Any] = {"view": view_tag, "view_tag": view_tag}
+    if component:
+        result["component"] = component
 
     if action == "list":
         tags = list(_call(views, "tags") or [])
@@ -1101,33 +1189,51 @@ def plot_view_manage(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                 view_items.append({"tag": v_tag})
         return {"views": view_items, "total_count": len(view_items)}
 
-    if action == "inspect":
-        v = _existing_node(views, view_tag, "view")
-        props = _read_properties(v)
-        return {"view": view_tag, "view_tag": view_tag, "properties": props}
+    if action in {"inspect", "create", "update"}:
+        v = _call(views, "create", view_tag, dim) if action == "create" else _existing_node(views, view_tag, "view")
+        camera = None
+        if requested or (action == "inspect" and callable(getattr(v, "getSDim", None))):
+            actual_dim = _call(v, "getSDim")
+            if type(actual_dim) is not int or actual_dim not in (1, 2, 3) or (dim is not None and dim != actual_dim):
+                raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "invalid or conflicting view dimension readback")
+            result.update(model_tag=model_tag, dimension=actual_dim)
+            if requested and actual_dim != 3:
+                raise PreWriteRefusal("INVALID_REQUEST", "camera requires a 3D view")
+            if actual_dim == 3:
+                camera = _call(v, "camera")
+                if camera is None:
+                    raise ExecutionContractError("API_UNSUPPORTED", "3D view did not expose a camera")
+        if action == "inspect":
+            if camera is not None:
+                result["camera"] = _camera_readback(camera, _CAMERA_GETTERS)
+            return {**result, "properties": _read_properties(v)}
 
-    if action == "create":
-        dim = definition.get("dimension", 3)
-        v = _call(views, "create", view_tag, dim)
-        if "properties" in definition:
-            _apply_properties(v, definition["properties"])
-        elif isinstance(definition, Mapping):
-            _apply_properties(v, definition)
-        return {"view": view_tag, "view_tag": view_tag, "created": True, "definition": definition}
-
-    if action == "update":
-        v = _existing_node(views, view_tag, "view")
-        props = definition.get("properties") or definition
-        if isinstance(props, Mapping) and props:
-            _apply_properties(v, props)
-        return {"view": view_tag, "view_tag": view_tag, "updated": True, "properties": props}
+        _apply_properties(v, props)
+        if requested:
+            for name, value in requested.items():
+                _call(camera, "set", name, list(value) if isinstance(value, list) else value)
+            # A later setter can change an earlier field. Verify the final state.
+            observed = _camera_readback(camera, requested)
+            match = observed == requested
+            result.update(camera=observed, requested_camera=requested, readback_match=match,
+                          verification={"scope": "camera", "status": "PASSED" if match else "FAILED"})
+            if not match:
+                return {**result, "ok": False, "status": "PARTIAL_FAILURE", "error": {
+                    "code": "CAMERA_READBACK_MISMATCH",
+                    "message": "camera readback differs from the requested settings", "safe_retry": False,
+                }}
+        if action == "create":
+            return {**result, "created": True, "definition": definition}
+        return {**result, "updated": True, "properties": props}
 
     if action == "remove":
         try:
             _call(views, "remove", view_tag)
         except Exception as exc:
+            if _worker_failure_unknown(exc):
+                raise
             raise node_not_found(f"view {view_tag!r} could not be removed: {exc}") from exc
-        return {"view": view_tag, "view_tag": view_tag, "removed": True}
+        return {**result, "removed": True}
 
     raise ExecutionContractError("API_UNSUPPORTED", f"unsupported view action {action!r}")
 

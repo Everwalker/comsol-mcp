@@ -131,22 +131,44 @@ class MockResult:
         return self._export_list
 
 
+class MockCamera(MockPropFeature):
+    def __init__(self) -> None:
+        super().__init__("camera")
+        self.props.update(position=[0., 0., 5.], target=[0., 0., 0.], up=[0., 1., 0.],
+                          rotationpoint=[0., 0., 0.], projection="perspective", zoomanglefull=30.)
+
+    def getDoubleArray(self, key: str) -> list[float]:
+        return list(self.props[key])
+
+
+class MockView(MockPropFeature):
+    def __init__(self, tag: str, dim: int) -> None:
+        super().__init__(tag, f"View{dim}D")
+        self.dim = dim
+        self._camera = MockCamera() if dim == 3 else None
+
+    def getSDim(self) -> int:
+        return self.dim
+
+    def camera(self) -> MockCamera:
+        assert self._camera is not None, "2D view must never receive camera()"
+        return self._camera
+
+
 class MockViewList:
     def __init__(self) -> None:
-        self._views: dict[str, MockPropFeature] = {
-            "view1": MockPropFeature("view1", "View3D"),
-        }
+        self._views = {"view1": MockView("view1", 3)}
 
     def tags(self) -> list[str]:
         return list(self._views.keys())
 
-    def get(self, tag: str) -> MockPropFeature:
+    def get(self, tag: str) -> MockView:
         if tag not in self._views:
             raise KeyError(tag)
         return self._views[tag]
 
-    def create(self, tag: str, dim: int = 3) -> MockPropFeature:
-        v = MockPropFeature(tag, f"View{dim}D")
+    def create(self, tag: str, dim: int = 3) -> MockView:
+        v = MockView(tag, dim)
         self._views[tag] = v
         return v
 
@@ -364,16 +386,133 @@ def test_plot_view_manage(tmp_path: Path) -> None:
         worker, "m1", {"action": "create", "path": "view2", "definition": {"dimension": 3}}
     )
     assert v_create["created"] is True
+    assert worker._model.view("view2").props == {}
 
     # Update view
     v_update = DISPATCH["plot.view_manage"](
         worker, "m1", {"action": "update", "path": "view2", "definition": {"zoom": "fit"}}
     )
     assert v_update["updated"] is True
+    assert worker._model.view("view2").props == {"zoom": "fit"}
 
     # Remove view
     v_remove = DISPATCH["plot.view_manage"](worker, "m1", {"action": "remove", "path": "view2"})
     assert v_remove["removed"] is True
+
+
+def test_view_camera_create_and_inspect_bound_component(tmp_path: Path) -> None:
+    worker = MockWorker(tmp_path)
+    component = MockModel()
+    components = MockFeatureList()
+    components._features["comp2"] = component
+    worker._model.component = lambda: components
+    path = {"segments": [{"collection": "component", "tag": "comp2"},
+                         {"collection": "view", "tag": "side"}]}
+    camera = {"position": [4, 0, 1], "target": [0, 0, 1], "up": [0, 0, 1],
+              "rotationpoint": [1, 2, 3], "projection": "orthographic", "zoomanglefull": 41}
+    created = dispatch("plot.view_manage", worker, "m1", {
+        "action": "create", "path": path,
+        "definition": {"dimension": 3, "properties": {"locked": True}, "camera": camera},
+    })
+    assert created["created"] and created["readback_match"]
+    assert created["camera"] == camera and created["component"] == "comp2"
+    assert "side" not in worker._model.view().tags()
+    view = component.view("side")
+    assert view.props == {"locked": True}
+    assert view.camera().props == camera
+    assert all(type(n) is float for n in view.camera().props["position"])
+    assert type(view.camera().props["zoomanglefull"]) is float
+    view.camera().props["position"] = [6., 0., 1.]
+    inspected = dispatch("plot.view_manage", worker, "m1", {"action": "inspect", "path": path})
+    assert inspected["camera"] == view.camera().props
+    assert inspected["camera"]["position"] != created["camera"]["position"]
+
+
+@pytest.mark.parametrize("camera", [
+    None, {}, {"position": [1, 2]}, {"up": [False, 1, 0]}, {"target": [0, 0, float("nan")]},
+    {"up": [0, 0, 0]}, {"projection": "parallel"}, {"zoomanglefull": float("inf")},
+    {"position": [1, 2, 3], "target": [1, 2, 3]}, {"projection": "perspective", "zoom": "fit"},
+])
+def test_view_camera_rejects_invalid_definition_before_create(tmp_path: Path, camera: Any) -> None:
+    worker = MockWorker(tmp_path)
+    with pytest.raises(ExecutionContractError) as error:
+        dispatch("plot.view_manage", worker, "m1", {
+            "action": "create", "path": "new", "definition": {"camera": camera},
+        })
+    assert error.value.code == "INVALID_REQUEST" and error.value.stage == "validation"
+    assert worker._model.view().tags() == ["view1"]
+
+
+def test_view_camera_rejects_wrong_dimension_and_path_before_writes(tmp_path: Path) -> None:
+    worker = MockWorker(tmp_path)
+    flat = worker._model.view().create("flat", 2)
+    settings = {"properties": {"locked": True}, "camera": {"projection": "perspective"}}
+    for action, path, definition in [
+        ("create", "new", {"dimension": 2, **settings}),
+        ("update", "flat", settings),
+        ("update", {"segments": [{"collection": "mesh", "tag": "view1"}]}, settings),
+        ("update", "view1", {"properties": {"camera": settings["camera"]}}),
+        ("update", "view1", {"dimension": 2, "camera": settings["camera"]}),
+        ("remove", "view1", settings),
+    ]:
+        with pytest.raises(ExecutionContractError) as error:
+            dispatch("plot.view_manage", worker, "m1", {"action": action, "path": path, "definition": definition})
+        assert error.value.stage == "validation"
+    assert worker._model.view().tags() == ["view1", "flat"]
+    assert not flat.props and not worker._model.view("view1").props
+    assert "camera" not in dispatch("plot.view_manage", worker, "m1", {"action": "inspect", "path": "flat"})
+
+
+def test_view_camera_failed_final_readback_is_not_success(tmp_path: Path) -> None:
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    worker = MockWorker(tmp_path)
+    camera = worker._model.view("view1").camera()
+    original_set = camera.set
+
+    def adjust_position(key, value):
+        original_set(key, value)
+        if key == "zoomanglefull":
+            camera.props["position"][:] = [0., 0., 10.]
+
+    camera.set = adjust_position
+    requested = {"position": [1, 2, 3], "zoomanglefull": 42}
+    result = ManagedBackend._dispatch_with_witness("plot.view_manage", lambda: dispatch(
+        "plot.view_manage", worker, "m1", {"action": "update", "path": "view1",
+                                        "definition": {"camera": requested}}), effect="project_write")
+    assert result["success"] is False
+    assert result["error"]["code"] == "CAMERA_READBACK_MISMATCH"
+    data = result["data"]
+    assert data["ok"] is False and data["status"] == "PARTIAL_FAILURE"
+    assert data["readback_match"] is False and not data.get("updated")
+    assert data["requested_camera"] == requested
+    assert data["camera"] == {"position": [0., 0., 10.], "zoomanglefull": 42.}
+
+
+@pytest.mark.parametrize("failure", ["set", "getDoubleArray", "malformed"])
+def test_view_camera_unknown_stops_dispatch(tmp_path: Path, failure: str) -> None:
+    from comsol_mcp._java_worker import JavaWorkerError
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    worker = MockWorker(tmp_path)
+    camera = worker._model.view("view1").camera()
+    calls = []
+
+    def unresolved(*args):
+        calls.append(args[0])
+        if failure == "malformed":
+            return [True, 2, 3]
+        raise JavaWorkerError("unresolved camera call", reply={"status": "FAILED", "failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+        }})
+
+    setattr(camera, "set" if failure == "set" else "getDoubleArray", unresolved)
+    with pytest.raises(ExecutionContractError) as error:
+        ManagedBackend._dispatch_with_witness("plot.view_manage", lambda: dispatch(
+            "plot.view_manage", worker, "m1", {"action": "update", "path": "view1", "definition": {
+                "camera": {"position": [1, 2, 3], "target": [2, 2, 2]}}}), effect="project_write")
+    assert error.value.code == "EXECUTION_STATE_UNKNOWN" and not error.value.safe_retry
+    assert calls == ["position"]
 
 
 def test_export_lifecycle(tmp_path: Path) -> None:
