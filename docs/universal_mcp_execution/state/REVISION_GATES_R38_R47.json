@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "d1a90a2b41360a458058de06bcac3dbd3a487bd2",
-  "candidate_tree": "9b11d36e3bdb2fd53daca3a426d9239e5b5d5e41",
+  "candidate_commit": "ce2691694769687654a172ad0874ed6786d52d94",
+  "candidate_tree": "2187435464e5a2a65bccc4214d270b31347f04f2",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -3243,15 +3243,15 @@
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_unresolved_raised_label_read_keeps_unknown_and_fences_the_parent_job",
-          "def_line": 1307,
-          "end_line": 1339,
+          "def_line": 1313,
+          "end_line": 1345,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_engine_call_preserves_unresolved_state_and_never_advertises_a_retry",
-          "def_line": 1372,
-          "end_line": 1412,
+          "def_line": 1378,
+          "end_line": 1418,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -5034,22 +5034,22 @@
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_unresolved_raised_label_read_keeps_unknown_and_fences_the_parent_job",
-          "def_line": 1307,
-          "end_line": 1339,
+          "def_line": 1313,
+          "end_line": 1345,
           "binding_basis": "TEST_NAME_PATTERN"
         },
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_unresolved_returned_label_read_keeps_unknown_and_fences_the_parent_job",
-          "def_line": 1342,
-          "end_line": 1369,
+          "def_line": 1348,
+          "end_line": 1375,
           "binding_basis": "TEST_NAME_PATTERN"
         },
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_engine_call_preserves_unresolved_state_and_never_advertises_a_retry",
-          "def_line": 1372,
-          "end_line": 1412,
+          "def_line": 1378,
+          "end_line": 1418,
           "binding_basis": "TEST_NAME_PATTERN"
         },
         {
@@ -5546,22 +5546,22 @@
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_unresolved_raised_label_read_keeps_unknown_and_fences_the_parent_job",
-          "def_line": 1307,
-          "end_line": 1339,
+          "def_line": 1313,
+          "end_line": 1345,
           "binding_basis": "TEST_NAME_PATTERN"
         },
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_unresolved_returned_label_read_keeps_unknown_and_fences_the_parent_job",
-          "def_line": 1342,
-          "end_line": 1369,
+          "def_line": 1348,
+          "end_line": 1375,
           "binding_basis": "TEST_NAME_PATTERN"
         },
         {
           "path": "tests/test_desktop_service.py",
           "test": "test_engine_call_preserves_unresolved_state_and_never_advertises_a_retry",
-          "def_line": 1372,
-          "end_line": 1412,
+          "def_line": 1378,
+          "end_line": 1418,
           "binding_basis": "TEST_NAME_PATTERN"
         }
       ],
