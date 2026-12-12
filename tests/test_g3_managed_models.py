@@ -608,38 +608,63 @@ def test_tree_uses_existing_cursor_bound_to_revision_and_depth(monkeypatch, env)
     assert observed["query"]["_managed_tree_depth"] == 1
 
 
-@pytest.mark.parametrize("operation,handler,arguments", [
+_SAVE_AND_CLONE = [
     ("model.save", models.save_model, {"destination": "out.mph", "overwrite": False}),
     ("model.clone", models.clone_model, {"label": "Clone"}),
-])
-@pytest.mark.parametrize("after_save", [False, True])
+]
+
+
+@pytest.mark.parametrize("operation,handler,arguments", _SAVE_AND_CLONE)
+@pytest.mark.parametrize("refusal", ["initial", "directory", "file"])
 def test_private_staging_acl_refusal_depends_on_save_dispatch(
-        env, monkeypatch, operation, handler, arguments, after_save):
+        env, monkeypatch, operation, handler, arguments, refusal):
     from comsol_mcp import _host_scoped_provider as provider
 
     verify = provider.verify_private_path_security
+    refused = []
 
-    def check_directory(path, *, directory, **kwargs):
-        if directory and (kwargs.get("expected_identity") is not None) == after_save:
+    def check_path(path, *, directory, **kwargs):
+        check = "directory" if kwargs.get("expected_identity") is not None else "initial"
+        if (check if directory else "file") == refusal:
+            refused.append(path)
             provider._validate_windows_acl_policy(
                 owner_trusted=True, owner_is_daemon=True, require_daemon_owner=True,
                 dacl_present=True, ace_rows=[{"type": 0, "flags": 0, "sid_trusted": False}])
         return verify(path, directory=directory, **kwargs)
 
-    monkeypatch.setattr(provider, "verify_private_path_security", check_directory)
+    monkeypatch.setattr(provider, "verify_private_path_security", check_path)
     worker = env["worker"]
 
     def run_model():
         return handler(worker, "m", _args(env["context"], **arguments))
 
-    if after_save:
+    if refusal == "directory":
+        accesses = []
+
+        def trace(method):
+            def traced(path, *args, **kwargs):
+                if path.name in {"model.mph", "clone.mph", "failure_receipt.json"} or path in refused:
+                    accesses.append((method.__name__, path.name))
+                return method(path, *args, **kwargs)
+            return traced
+
+        for name in ("is_file", "stat", "open", "unlink", "rmdir"):
+            monkeypatch.setattr(Path, name, trace(getattr(Path, name)))
+    if refusal != "initial":
         with pytest.raises(ExecutionContractError) as raised:
             run_model()
         assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
         assert raised.value.stage == "post_dispatch"
         assert raised.value.details["cause_code"] == "HOST_PROVIDER_CONFIG_INVALID"
         assert raised.value.details["safe_retry"] is False
-        assert Path(raised.value.details["failure_receipt"]).is_file()
+        assert raised.value.safe_retry is False
+        assert len(refused) == 1
+        if refusal == "directory":
+            assert accesses == []
+            assert "failure_receipt" not in raised.value.details
+            assert "recovery_directory" not in raised.value.details
+        else:
+            assert Path(raised.value.details["failure_receipt"]).is_file()
     else:
         result = ManagedBackend._dispatch_with_witness(operation, run_model, effect="project_write")
         assert result["data"]["status"] == "REFUSED"
@@ -650,7 +675,7 @@ def test_private_staging_acl_refusal_depends_on_save_dispatch(
         assert result["error"]["message"] == "Windows DACL grants access to an untrusted SID"
         assert result["error"]["safe_retry"] is False
         assert worker.models["m"].calls == []
-    assert [name for name, _ in worker.models["m"].calls].count("saveModelPackage") == int(after_save)
+    assert [name for name, _ in worker.models["m"].calls].count("saveModelPackage") == int(refusal != "initial")
     assert not (env["root"] / "out.mph").exists()
     assert set(worker.models) == {"m", "foreign"}
 
@@ -681,6 +706,44 @@ def test_save_interrupted_in_worker_remains_unknown(env, monkeypatch):
     receipt = json.loads(Path(raised.value.details["failure_receipt"]).read_text())
     assert receipt["dispatched"] is True and receipt["stage"] == "save_copy"
     assert receipt["cause_type"] == "PermissionError"
+
+
+@pytest.mark.parametrize("operation,handler,arguments", _SAVE_AND_CLONE)
+@pytest.mark.parametrize("staging", ["replaced", "receipt_exists"])
+def test_staging_failure_preserves_worker_error(env, monkeypatch, operation, handler, arguments, staging):
+    java = env["worker"].models["m"]
+    call = java._call
+    monkeypatch.setattr(models.tempfile, "gettempdir", lambda: str(env["root"].parent))
+
+    def interrupt(method, *args):
+        result = call(method, *args)
+        if method != "saveModelPackage":
+            return result
+        scratch = Path(args[0]).parent
+        if staging == "replaced":
+            scratch.rename(scratch.with_name("original-staging"))
+            scratch.mkdir(mode=0o700)
+        else:
+            (scratch / "failure_receipt.json").write_bytes(b"occupied")
+        raise PermissionError("injected during saveModelPackage")
+
+    monkeypatch.setattr(java, "_call", interrupt)
+    with pytest.raises(ExecutionContractError) as raised:
+        handler(env["worker"], "m", _args(env["context"], **arguments))
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.stage == "post_dispatch"
+    assert raised.value.details["safe_retry"] is False
+    assert raised.value.details["cause_type"] == "PermissionError"
+    assert isinstance(raised.value.__cause__, PermissionError)
+    assert "failure_receipt" not in raised.value.details
+    assert "recovery_directory" not in raised.value.details
+    scratch = Path(java.calls[-1][1][0]).parent
+    if staging == "replaced":
+        assert raised.value.details["failure_receipt_error"] == "AUTHORIZATION_STATE_UNKNOWN"
+        assert list(scratch.iterdir()) == []
+    else:
+        assert raised.value.details["failure_receipt_error"] == "FileExistsError"
+        assert (scratch / "failure_receipt.json").read_bytes() == b"occupied"
 
 
 def test_save_uses_savecopy_no_clobber_register_and_preserves_live_path(env):

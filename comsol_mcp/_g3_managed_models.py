@@ -127,7 +127,7 @@ def _private_model_staging(context: Mapping[str, Any], prefix: str) -> tuple[Pat
         _check_bound_project_root(binding)
     root = Path(context["project_root"]).resolve(strict=True)
     # Both callers run this before touching the Worker. The same ACL check in
-    # _private_saved_file runs after saveModelPackage and must stay fail-closed.
+    # _verify_model_staging runs after saveModelPackage and must stay fail-closed.
     try:
         parent = Path(tempfile.gettempdir()).resolve(strict=True)
         if parent == root or root in parent.parents:
@@ -144,11 +144,16 @@ def _private_model_staging(context: Mapping[str, Any], prefix: str) -> tuple[Pat
     return scratch, dict(evidence["identity"])
 
 
-def _private_saved_file(scratch: Path, source: Path, root_identity: Mapping[str, Any]) -> dict[str, Any]:
-    """Authenticate the private directory and the Worker-created regular file."""
+def _verify_model_staging(scratch: Path, root_identity: Mapping[str, Any]) -> None:
     from ._host_scoped_provider import verify_private_path_security
 
     verify_private_path_security(scratch, directory=True, expected_identity=dict(root_identity))
+
+
+def _private_saved_file(source: Path) -> dict[str, Any]:
+    """Authenticate the Worker-created regular file inside verified staging."""
+    from ._host_scoped_provider import verify_private_path_security
+
     if os.name != "nt":
         fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
         try:
@@ -159,6 +164,32 @@ def _private_saved_file(scratch: Path, source: Path, root_identity: Mapping[str,
         finally:
             os.close(fd)
     return dict(verify_private_path_security(source, directory=False)["identity"])
+
+
+def _model_failure_receipt(source: Path, root_identity: Mapping[str, Any], payload: dict[str, Any]) -> dict[str, str]:
+    """Report a receipt only after a verified write, preserving the original failure."""
+    scratch = source.parent
+    try:
+        # The Worker may have failed before the first post-dispatch check.
+        _verify_model_staging(scratch, root_identity)
+        if source.is_file():
+            try:
+                from ._artifact_store import _hash_regular_artifact
+                digest, identity = _hash_regular_artifact(source)
+                payload["retained_mph"] = {"path": str(source), "sha256": digest, "size_bytes": identity["size"]}
+            except Exception as readback_exc:
+                payload["retained_mph"] = {"path": str(source), "state": "UNKNOWN",
+                                           "cause_type": type(readback_exc).__name__}
+        # Hashing a large MPH can take time. Recheck before creating a file.
+        _verify_model_staging(scratch, root_identity)
+        receipt_path = scratch / "failure_receipt.json"
+        with receipt_path.open("xb") as handle:
+            handle.write(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception as exc:
+        return {"failure_receipt_error": getattr(exc, "code", type(exc).__name__)}
+    return {"recovery_directory": str(scratch), "failure_receipt": str(receipt_path)}
 
 
 def _hash_named_in_directory(directory_fd: int, name: str) -> tuple[str, dict[str, int]]:
@@ -1074,6 +1105,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "model.save cannot preserve the prior saved baseline") from exc
     scratch, scratch_identity = _private_model_staging(context, "model-save-")
     source = scratch / "model.mph"
+    staging_rejected = False
     try:
         live_model = worker.client().model(model_tag).java
         before_path = str(live_model._call("getFilePath") or "")
@@ -1082,10 +1114,15 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
         stage = "save_copy"
         dispatched = True
         receipt = live_model._call("saveModelPackage", str(source), include_solution)
+        try:
+            _verify_model_staging(scratch, scratch_identity)
+        except Exception:
+            staging_rejected = True
+            raise
         if not source.is_file() or source.stat().st_size <= 0:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "COMSOL saveCopy produced no nonempty MPH", stage="post_dispatch",
                                          details={"safe_retry": False, "receipt": receipt})
-        source_identity = _private_saved_file(scratch, source, scratch_identity)
+        source_identity = _private_saved_file(source)
         from ._artifact_store import _hash_regular_artifact, publish_project_file_no_clobber
         sha, identity = _hash_regular_artifact(source)
         size = int(identity["size"])
@@ -1225,8 +1262,8 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                                  "rollback_cause_type": type(rollback_exc).__name__})
             else:
                 windows_overwrite = None
-        receipt_path = scratch / "failure_receipt.json"
-        if dispatched:
+        receipt_details = {}
+        if dispatched and not staging_rejected:
             payload = {"schema": "comsol-mcp-model-save-failure", "version": 1,
                        "request_id": context.get("request_id"), "operation_id": context.get("operation_id"),
                        "model_ref": context.get("model_ref"),
@@ -1249,15 +1286,6 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                                   "old_sha256": overwrite_receipt.get("old_sha256"),
                                                   "new_sha256": overwrite_receipt.get("new_sha256"),
                                                   "registration_succeeded": registration_succeeded}
-            if source.is_file():
-                try:
-                    from ._artifact_store import _hash_regular_artifact
-                    digest, identity = _hash_regular_artifact(source)
-                    payload["retained_mph"] = {"path": str(source),
-                                               "sha256": digest, "size_bytes": identity["size"]}
-                except Exception as readback_exc:
-                    payload["retained_mph"] = {"path": str(source), "state": "UNKNOWN",
-                                               "cause_type": type(readback_exc).__name__}
             if admitted_root_binding is not None or target.exists():
                 try:
                     from ._artifact_store import _capture_project_artifact_identity, _hash_regular_artifact, _pinned_record_identity
@@ -1271,20 +1299,15 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 except Exception as readback_exc:
                     payload["destination_readback"] = {"state": "UNKNOWN",
                                                         "cause_type": type(readback_exc).__name__}
-            with receipt_path.open("xb") as handle:
-                handle.write(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-                handle.flush()
-                os.fsync(handle.fileno())
-            if isinstance(exc, ExecutionContractError):
-                exc.details = {**exc.details, "recovery_directory": str(scratch),
-                               "failure_receipt": str(receipt_path), "save_stage": stage,
-                               "safe_retry": False}
-                raise exc
-        if dispatched and not isinstance(exc, ExecutionContractError):
+            receipt_details = _model_failure_receipt(source, scratch_identity, payload)
+        if dispatched and isinstance(exc, ExecutionContractError):
+            exc.safe_retry = False
+            exc.details = {**exc.details, **receipt_details, "save_stage": stage, "safe_retry": False}
+            raise exc
+        if dispatched:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model.save did not complete with a verified artifact receipt",
                                          stage="post_dispatch", details={"cause_type": type(exc).__name__,
-                                                                          "recovery_directory": str(scratch),
-                                                                          "failure_receipt": str(receipt_path),
+                                                                          **receipt_details,
                                                                           "safe_retry": False}) from exc
         raise
     finally:
@@ -1305,6 +1328,7 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
         raise PreWriteRefusal("INVALID_REQUEST", "clone requires a bounded label and boolean include_solution")
     scratch, scratch_identity = _private_model_staging(context, "model-clone-")
     mph_path = scratch / "clone.mph"
+    staging_rejected = False
     binding = context.get("project_root_binding")
     dispatched = False
     succeeded = False
@@ -1324,9 +1348,14 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
             _check_bound_project_root(binding)
         dispatched = True
         source._call("saveModelPackage", str(mph_path), include_solution)
+        try:
+            _verify_model_staging(scratch, scratch_identity)
+        except Exception:
+            staging_rejected = True
+            raise
         if not mph_path.is_file() or mph_path.stat().st_size <= 0:
             raise RuntimeError("saveCopy produced no nonempty clone source")
-        source_identity = _private_saved_file(scratch, mph_path, scratch_identity)
+        source_identity = _private_saved_file(mph_path)
         if binding is not None:
             _check_bound_project_root(binding)
         tag = str(client.uniquetag("mcp_clone"))
@@ -1412,8 +1441,8 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
             exc = ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model.clone was dispatched before completion failed",
                                          stage="post_dispatch", details={**exc.details, "safe_retry": False,
                                                                           "cause_code": exc.code})
-        if dispatched:
-            receipt_path = scratch / "failure_receipt.json"
+        receipt_details = {}
+        if dispatched and not staging_rejected:
             known_new_tags = None
             try:
                 known_new_tags = sorted({str(item) for item in client.tags()} - before_tags)
@@ -1428,29 +1457,15 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
             if staged_project_identity is not None:
                 payload["staged_project_source"] = {"path": staged_project_source,
                                                     "file_identity": dict(staged_project_identity)}
-            if mph_path.is_file():
-                try:
-                    from ._artifact_store import _hash_regular_artifact
-                    digest, identity = _hash_regular_artifact(mph_path)
-                    payload["retained_mph"] = {"path": str(mph_path),
-                                               "sha256": digest, "size_bytes": identity["size"]}
-                except Exception as readback_exc:
-                    payload["retained_mph"] = {"path": str(mph_path), "state": "UNKNOWN",
-                                               "cause_type": type(readback_exc).__name__}
-            with receipt_path.open("xb") as handle:
-                handle.write(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-                handle.flush()
-                os.fsync(handle.fileno())
-            if isinstance(exc, ExecutionContractError):
-                exc.details = {**exc.details, "recovery_directory": str(scratch),
-                               "failure_receipt": str(receipt_path),
-                               "safe_retry": False}
-                raise exc
-        if dispatched and not isinstance(exc, (PreWriteRefusal, ExecutionContractError)):
+            receipt_details = _model_failure_receipt(mph_path, scratch_identity, payload)
+        if dispatched and isinstance(exc, ExecutionContractError):
+            exc.safe_retry = False
+            exc.details = {**exc.details, **receipt_details, "safe_retry": False}
+            raise exc
+        if dispatched:
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "clone was dispatched; inspect source and new ModelUtil tags before retry",
                                          stage="post_dispatch", details={"cause_type": type(exc).__name__,
-                                                                          "recovery_directory": str(scratch),
-                                                                          "failure_receipt": str(receipt_path),
+                                                                          **receipt_details,
                                                                           "safe_retry": False}) from exc
         raise
     finally:
