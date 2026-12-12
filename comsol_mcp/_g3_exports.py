@@ -776,23 +776,33 @@ def _check_mph_members(mph: zipfile.ZipFile) -> None:
     _check_bundle_input(names)
 
 
-def _check_bundle_content(row: Mapping[str, Any]) -> None:
+def _check_bundle_content(row: Mapping[str, Any], *, saved_mph: bool = False,
+                          allow_terminal_nul: bool = False) -> None:
     """Bind the format screen to the same digest required at final ZIP copy."""
     from ._artifact_store import _assert_pinned_artifact_stable, _open_pinned_artifact
     from ._g2_artifact_preview import PNG_SIGNATURE, _png_dimensions
 
     path = Path(row["path"])
-    source, before = _open_pinned_artifact(path)
     denied = PreWriteRefusal("ACCESS_VIOLATION", "restricted or unrecognized evidence content")
+    if saved_mph:
+        # A Worker copy did not pass through the registered model loader.
+        # Apply the same bounded ZIP structure and special-member checks.
+        from ._g3_model_delivery import _hash_embedded_resources
+        try:
+            _hash_embedded_resources(path, ())
+        except ExecutionContractError as exc:
+            if exc.code != "MODEL_PACKAGE_FORMAT_UNVERIFIED":
+                raise
+            raise denied from None
+    source, before = _open_pinned_artifact(path)
     with source:
         if before.st_size != row["size_bytes"]:
             raise PreWriteRefusal("ARTIFACT_CHANGED", "evidence size changed before screening")
         header = source.read(33)
         source.seek(0)
         text = True
-        if row.get("registered_mph"):
-            # Already checked by the model loader. A ZIP signature, user role
-            # or MIME type alone is never a trusted model exemption.
+        if saved_mph or row.get("registered_mph"):
+            # Neither a ZIP signature nor a user role or MIME type proves MPH.
             if not header.startswith(b"PK\x03\x04"):
                 raise denied
             try:
@@ -827,10 +837,15 @@ def _check_bundle_content(row: Mapping[str, Any]) -> None:
                 raise PreWriteRefusal("ARTIFACT_CHANGED", "evidence grew during screening")
             digest.update(block)
             if text:
+                final = source.tell() == before.st_size
                 try:
-                    window = tail + decoder.decode(block, final=source.tell() == before.st_size)
+                    window = tail + decoder.decode(block, final=final)
                 except UnicodeDecodeError:
                     raise denied from None
+                # Some project data tables end with one NUL. Keep it in the
+                # digest and copied bytes, and reject any interior NUL as usual.
+                if allow_terminal_nul and final and len(window) > 1:
+                    window = window.removesuffix("\0")
                 if (_BUNDLE_RESTRICTED_TEXT.search(window)
                         or any(_restricted_bundle_label(m[1]) for m in _BUNDLE_ASSIGNMENT.finditer(window))):
                     raise denied
@@ -1123,6 +1138,9 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
                      "project_relative_path": None, "provenance": {"source_model_ref": ref.as_dict(),
                                                                      "source_revision": state.revision,
                                                                      "include_solution": include_solution}}
+        stage = "screen_saved_model"
+        _check_bundle_input((mph_path.name,), model_row)
+        _check_bundle_content(model_row, saved_mph=True)
         all_rows = [model_row, *selected_rows]
         member_rows = []
         categories: dict[str, list[dict[str, Any]]] = {key: [] for key in ("mph", "recipe", "rawdata", "plots", "other")}
@@ -1181,6 +1199,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
                                                          if isinstance(source_snapshot_before, Mapping) and isinstance(source_snapshot_after, Mapping)
                                                          else None)},
                 "bundle_status": bundle_status,
+                "dependency_closure": "INCOMPLETE",
                 "missing_required_categories": missing,
                 "acceptance_scope": "byte/hash provenance; no native, numerical, or physical acceptance implied",
             }
@@ -1191,6 +1210,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
             member_rows.append({"role": "provenance", **provenance_member})
             manifest = {"schema": BUNDLE_SCHEMA, "version": 1, "format_version": BUNDLE_FORMAT,
                         "bundle_status_scope": "required member categories only",
+                        "dependency_closure": provenance["dependency_closure"],
                         "bundle_status": bundle_status, "model": {"model_ref": ref.as_dict(),
                                                                      "source_revision": state.revision,
                                                                      "include_solution": include_solution,
@@ -1227,6 +1247,10 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
             recovery = _failure_receipt(root, scratch, "export.evidence_bundle", destination, stage, exc,
                                         artifacts=[{"model_mph": str(mph_path.relative_to(root)),
                                                     "exists": mph_path.is_file()}])
+            if isinstance(exc, ExecutionContractError) and exc.stage == "validation":
+                # A file admission refusal cannot undo an already dispatched save.
+                raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "evidence bundle refused after saveCopy",
+                                             stage="post_dispatch", details={**recovery, "cause_code": exc.code}) from exc
             if isinstance(exc, ExecutionContractError):
                 exc.details.update(recovery)
                 exc.details["safe_retry"] = False

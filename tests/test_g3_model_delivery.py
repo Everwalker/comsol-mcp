@@ -36,6 +36,7 @@ class _Model:
         self.live_path = str(root / "live.mph")
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self.file_resources: list[dict[str, str]] = []
+        self.saved_members = {"model/fixture.txt": b"synthetic saved MPH bytes"}
         self.java = self
 
     def _call(self, method: str, *args):
@@ -43,7 +44,8 @@ class _Model:
         if method == "saveModelPackage":
             path, _include_solution = args
             with zipfile.ZipFile(path, "w") as mph:
-                mph.writestr("model/fixture.txt", "synthetic saved MPH bytes")
+                for name, data in self.saved_members.items():
+                    mph.writestr(name, data)
             return {"saved": True, "live_path_preserved": True}
         raise AssertionError(f"unexpected typed Worker method: {method}")
 
@@ -423,6 +425,8 @@ def test_rebuild_step_failure_is_unknown_nonreplayable_and_marks_first_attempt(t
 
 def test_package_publishes_mph_manifest_and_pinned_dependency_no_clobber(tmp_path, monkeypatch):
     daemon, worker, _service, project, workspace, ref, _install_root = _environment(tmp_path)
+    worker.models["m"].saved_members.update({"fileversion": b"6.4", "model.xml": b"<model/>",
+                                             "usedlicenses.txt": b"COMSOL\nHEATTRANSFER\n"})
     # The software fixture cannot provide a real owned-server isolation proof.
     # Keep this test focused on the package route and publisher contract.
     monkeypatch.setattr(daemon.backend, "_require_g2_isolation", lambda: {"test_stub": True})
@@ -578,6 +582,104 @@ def test_package_publishes_mph_manifest_and_pinned_dependency_no_clobber(tmp_pat
     save_calls = [call for call in worker.models["m"].calls if call[0] == "saveModelPackage"]
     assert len(save_calls) == 2 and save_calls[1][1][1] is False
     daemon.close()
+
+
+@pytest.fixture
+def package_case(tmp_path, monkeypatch):
+    daemon, worker, _service, project, workspace, ref, _install_root = _environment(tmp_path)
+    monkeypatch.setattr(daemon.backend, "_require_g2_isolation", lambda: {"test_stub": True})
+    monkeypatch.setattr(delivery, "_model_component_details", lambda *_: ([], []))
+    monkeypatch.setattr("comsol_mcp._g3_w13.function_list", lambda *_: {"functions": []})
+    references = []
+    monkeypatch.setattr(delivery, "_feature_filename_refs", lambda *_: ([dict(row) for row in references], []))
+    (workspace / "inputs").mkdir()
+    (workspace / "packages").mkdir()
+    request = {"operation": "model.package", "arguments": {"destination": "packages/out.zip"},
+               "execution": _execution(project, ref, request="package-admission")}
+    try:
+        yield daemon, worker.models["m"], workspace, references, request
+    finally:
+        daemon.close()
+
+
+@pytest.mark.parametrize("name,payload,restricted_name", [
+    ("demo.jar", b"inert", True), ("demo.lic", b"inert", True), ("api_key.json", b"inert", True),
+    ("renamed.csv", b"FEATURE TEST LMCOMSOL 0.0 inert\n", False),
+    ("renamed.bin", b"api_key=inert\x00", False), ("data.bin", b"inert\x00bytes", False),
+    ("double.bin", b"inert\x00\x00", False), ("data.csv", b"inert\x00", False),
+    ("table.bin", b"\x7fELFinert", False),
+])
+def test_package_refuses_restricted_dependency_before_save(package_case, monkeypatch, name, payload, restricted_name):
+    daemon, model, workspace, references, request = package_case
+    path = workspace / "inputs" / name
+    path.write_bytes(payload)
+    references.append({"kind": "cad_geometry", "source_path": str(path)})
+    hashed = []
+    original = delivery._stat_digest
+    monkeypatch.setattr(delivery, "_stat_digest", lambda p: hashed.append(p) or original(p))
+    result = daemon.dispatch(request)
+    assert result["success"] is False and result["error"]["code"] == "ACCESS_VIOLATION", result
+    assert result["data"]["dispatch_stage"] == "validation"
+    assert (path in hashed) == (not restricted_name)
+    assert not model.calls and not list(workspace.glob("model-delivery-*"))
+    assert not list((workspace / "packages").iterdir()) and not daemon.backend.store.list_metadata("artifacts")
+
+
+def test_package_verified_receipt_cannot_authorize_restricted_name():
+    source = {"state": "VERIFIED", "project_relative_path": "inputs/demo.jar",
+              "sha256": hashlib.sha256(b"inert").hexdigest(), "size_bytes": 5}
+    report = {"file_references": [{"kind": "function_data", "authorized_source": source}]}
+    with pytest.raises(delivery.PreWriteRefusal) as denied:
+        delivery._resolved_project_dependencies(report)
+    assert denied.value.code == "ACCESS_VIOLATION" and denied.value.stage == "validation"
+
+
+@pytest.mark.parametrize("name,data", [
+    ("inputs/demo.jar", b"inert"), ("inputs/demo.lic", b"inert"),
+    ("usedlicenses.txt", b"COMSOL\nUNREVIEWED\n"), ("META-INF/MANIFEST.MF", b"inert"),
+])
+def test_package_rejects_saved_copy_as_unknown_without_publication(package_case, name, data):
+    daemon, model, workspace, _, request = package_case
+    model.saved_members.update({"model.xml": b"<model/>", "fileversion": b"6.4", name: data})
+    result = daemon.dispatch(request)
+    assert result["success"] is False and result["error"]["code"] == "EXECUTION_STATE_UNKNOWN", result
+    details = result["error"]["details"]
+    assert details["execution_state_unknown"] and details["partial_change"] and not details["safe_retry"]
+    recovery = details["recovery_artifact"]
+    receipt = json.loads((workspace / recovery["receipt"]).read_text(encoding="utf-8"))
+    assert receipt["stage"] == "screen_saved_model" and receipt["cause_code"] == "ACCESS_VIOLATION"
+    assert receipt["save_model_package"] == "DISPATCHED" and receipt["publication"] == "NOT_DISPATCHED"
+    scratch = workspace / recovery["directory"]
+    assert (scratch / "model.mph").is_file() and not (scratch / "package.zip").exists()
+    assert not list((workspace / "packages").iterdir()) and not daemon.backend.store.list_metadata("artifacts")
+    assert daemon.dispatch(request) == result
+    assert [method for method, _ in model.calls] == ["saveModelPackage"]
+
+
+@pytest.mark.parametrize("cause", ["ARTIFACT_CHANGED", "ARTIFACT_NOT_FOUND"])
+def test_package_rechecks_screened_dependency_when_copying(package_case, monkeypatch, cause):
+    daemon, model, workspace, references, request = package_case
+    path = workspace / "inputs/table.csv"
+    path.write_bytes(b"x\n1\n")
+    references.append({"kind": "cad_geometry", "source_path": str(path)})
+    write = delivery._write_project_dependencies
+
+    def replace_then_write(root, archive, dependencies):
+        if cause == "ARTIFACT_NOT_FOUND":
+            path.unlink()
+        else:
+            path.write_bytes(b"x\n2\n")
+        write(root, archive, dependencies)
+
+    monkeypatch.setattr(delivery, "_write_project_dependencies", replace_then_write)
+    result = daemon.dispatch(request)
+    assert result["success"] is False and result["error"]["code"] == "EXECUTION_STATE_UNKNOWN", result
+    details = result["error"]["details"]
+    assert details["execution_state_unknown"] and not details["safe_retry"]
+    receipt = json.loads((workspace / details["recovery_artifact"]["receipt"]).read_text(encoding="utf-8"))
+    assert receipt["cause_code"] == cause and receipt["publication"] == "NOT_DISPATCHED"
+    assert daemon.dispatch(request) == result
+    assert len(model.calls) == 1 and not list((workspace / "packages").iterdir())
 
 
 def test_package_refuses_missing_and_outside_dependencies_without_touching_them(tmp_path, monkeypatch):

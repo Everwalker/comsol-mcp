@@ -77,7 +77,7 @@ def _stat_digest(path: Path) -> tuple[str, int, dict[str, int]]:
     return digest, int(identity["size"]), identity
 
 
-def _project_file(root: Path, raw: Any, *, hash_file: bool) -> dict[str, Any]:
+def _project_file(root: Path, raw: Any, *, hash_file: bool, for_package: bool = False) -> dict[str, Any]:
     """Resolve only an authorized, project-local regular path; never probe outside."""
     from ._artifact_store import ArtifactStore, _assert_no_symlink_components
 
@@ -102,6 +102,9 @@ def _project_file(root: Path, raw: Any, *, hash_file: bool) -> dict[str, Any]:
     if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
         return {"state": "UNVERIFIED", "project_relative_path": None, "reason": "path_traversal_or_noncanonical"}
     rel = PurePosixPath(*relative.parts).as_posix()
+    if for_package:
+        from ._g3_exports import _check_bundle_input
+        _check_bundle_input((rel,))
     try:
         authorized = ArtifactStore(root_real).resolve_safe_path(rel, allow_overwrite=True)
         _assert_no_symlink_components(authorized, field="model dependency")
@@ -406,7 +409,8 @@ def _dependencies_report(worker: Any, model_tag: str, context: Mapping[str, Any]
     if any(resource.get("archive_status") != "ENUMERATED" for resource in resources):
         coverage["model_file_resource_api"] = "PARTIAL"
     for row in file_refs:
-        row["authorized_source"] = _project_file(root, row.pop("source_path"), hash_file=verify_hashes)
+        row["authorized_source"] = _project_file(root, row.pop("source_path"), hash_file=verify_hashes,
+                                                 for_package=context.get("_for_package") is True)
     for resource in resources:
         resource["embedded_sha256"] = None
         resource["embedded_size_bytes"] = None
@@ -605,6 +609,8 @@ def _source_refusal(report: Mapping[str, Any]) -> None:
 
 
 def _resolved_project_dependencies(report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from ._g3_exports import _check_bundle_input
+
     by_path: dict[str, dict[str, Any]] = {}
     for row in report.get("file_references", []):
         source = row.get("authorized_source") if isinstance(row, Mapping) else None
@@ -615,6 +621,9 @@ def _resolved_project_dependencies(report: Mapping[str, Any]) -> list[dict[str, 
         size = source.get("size_bytes")
         if not isinstance(relative, str) or not isinstance(digest, str) or type(size) is not int:
             raise PreWriteRefusal("DEPENDENCY_INVENTORY_UNAVAILABLE", "verified dependency has an incomplete pinned receipt")
+        # A VERIFIED receipt identifies bytes. Screen the original name before
+        # replacing it with a digest-based archive path.
+        _check_bundle_input((relative,), row, source, {"role": row.get("kind")})
         item = by_path.get(relative)
         if item is None:
             path_key = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:16]
@@ -731,6 +740,7 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
         raise PreWriteRefusal("INVALID_REQUEST", "include_solution must be a boolean")
     root = Path(str(context["project_root"])).resolve(strict=True)
     from ._artifact_store import ArtifactStore, publish_project_file_no_clobber, register_project_artifact
+    from ._g3_exports import _check_bundle_content
     # The daemon dispatch entry opens a ProjectRootBinding for the admitted
     # project root and carries it in the managed context. Keep its identity
     # so publication refuses a root name that no longer names that directory
@@ -743,9 +753,12 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
     except ExecutionContractError as exc:
         raise PreWriteRefusal(exc.code, str(exc), details=exc.details) from exc
     relative_dest = dest.relative_to(root).as_posix()
-    report = _dependencies_report(worker, model_tag, context, verify_hashes=True)
+    report = _dependencies_report(worker, model_tag, {**context, "_for_package": True}, verify_hashes=True)
     _source_refusal(report)
     project_dependencies = _resolved_project_dependencies(report)
+    for item in project_dependencies:
+        source = store.resolve_safe_path(item["project_relative_path"], allow_overwrite=True)
+        _check_bundle_content({**item, "path": source}, allow_terminal_nul=source.suffix.lower() == ".bin")
     scratch = Path(tempfile.mkdtemp(prefix="model-delivery-", dir=root))
     mph_path = scratch / "model.mph"
     zip_path = scratch / "package.zip"
@@ -777,8 +790,10 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
                                          stage="post_dispatch", details={"safe_retry": False, "save_receipt": save_receipt})
         stage = "hash_saved_model"
         mph_sha, mph_size, mph_identity = _stat_digest(mph_path)
+        stage = "screen_saved_model"
+        _check_bundle_content({"path": mph_path, "sha256": mph_sha, "size_bytes": mph_size}, saved_mph=True)
         resources = report.get("file_resources", [])
-        embedded, embedded_unknown = _hash_embedded_resources(mph_path, resources)
+        embedded, embedded_unknown = _hash_embedded_resources(mph_path, resources) if resources else ([], [])
         manifest = {
             "schema": PACKAGE_SCHEMA,
             "version": 1,
@@ -879,6 +894,11 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
                 cause=exc, save_dispatched=save_dispatched, save_receipt=save_receipt,
                 publication_dispatched=publication_dispatched, registered=registered,
             )
+            # Local file checks can fail during screening or streaming. At
+            # this point the save has already been dispatched.
+            if not publication_dispatched and isinstance(exc, ExecutionContractError) and exc.stage == "validation":
+                raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "model package refused after saveCopy",
+                                             stage="post_dispatch", details={**recovery, "cause_code": exc.code}) from exc
             if isinstance(exc, ExecutionContractError):
                 exc.details.update(recovery)
                 exc.details["safe_retry"] = False

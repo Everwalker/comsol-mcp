@@ -35,6 +35,7 @@ class _Model:
     def __init__(self, root: Path, tag: str = "m"):
         self.tag_value = tag
         self.live_path = str(root / "live-model.mph")
+        self.save_copy = _archive_bytes(**{"model/fixture.txt": b"synthetic MPH saved by software fixture"})
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self.java = self
 
@@ -44,8 +45,7 @@ class _Model:
             return self.live_path
         if method == "saveModelPackage":
             path, _include_solution = args
-            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
-                archive.writestr("model/fixture.txt", "synthetic MPH saved by software fixture")
+            Path(path).write_bytes(self.save_copy)
             return {"saved": True, "live_filepath_preserved": True}
         raise AssertionError(f"unexpected typed model method: {method}")
 
@@ -200,6 +200,8 @@ def test_export_report_uses_bound_tree_durable_registry_and_no_clobber(env):
     ("inputs/data.bin", "rawdata", "application/java-archive"),
     ("inputs/data.bin", "rawdata", "application/vnd.comsol.library"),
     ("inputs/demo.JAR", "rawdata", "application/octet-stream"),
+    ("inputs/demo.jar", "project_dependency", "application/octet-stream"),
+    ("inputs/demo.lic", "project_dependency", "text/plain"),
     ("inputs/demo.DLL", "rawdata", "application/octet-stream"),
     ("inputs/libdemo.so.2", "rawdata", "application/octet-stream"),
     ("inputs/libdemo.dylib", "rawdata", "application/octet-stream"),
@@ -345,21 +347,60 @@ def test_registered_mph_blocks_unrecognized_product_lists(env, name, contents):
     assert error.value.code == "ACCESS_VIOLATION" and worker.models["m"].calls == []
 
 
-def test_bundle_rechecks_member_at_copy_even_after_screening(env, monkeypatch):
+@pytest.mark.parametrize("payload", [
+    _archive_bytes(**{"model.xml": b"<model/>", "inputs/demo.jar": b"inert"}),
+    _archive_bytes(**{"model.xml": b"<model/>", "inputs/demo.lic": b"inert"}),
+    _archive_bytes(**{"model.xml": b"<model/>", "inputs/api_key.json": b"inert"}),
+    _archive_bytes(**{"model.xml": b"<model/>", "META-INF/MANIFEST.MF": b"inert"}),
+    _archive_bytes(**{"model.xml": b"<model/>", "fileversion": b"6.4", "usedlicenses.txt": b"UNREVIEWED\n"}),
+    _archive_bytes(**{"model.xml": b"<model/>", "/absolute.txt": b"inert"}),
+    _archive_bytes(**{"inputs/sample.csv": b"inert"}),
+    b"inert non-model",
+], ids=["jar", "license", "sensitive-name", "jar-manifest", "product-list", "unsafe-path", "zip", "text"])
+def test_bundle_rejects_same_mph_before_and_after_save(env, payload):
     root, store, worker, _service, _ref, context = env
-    artifact_id = _register(env, "raw.csv", b"x\n1\n", "rawdata")
-    registered = root / store.get_metadata("artifacts", artifact_id)["path"]
+    model = worker.models["m"]
+    model.save_copy = payload
+    artifact_id = _register(env, "models/copy.mph", payload, "saved_model",
+                            artifact_type="application/vnd.comsol.mph", format_version="comsol-mph-savecopy/1")
+    request = {"destination": "bundles/refused.zip", "_managed_context": context}
+    with pytest.raises(exports.PreWriteRefusal) as before:
+        exports.export_evidence_bundle(worker, "m", {**request, "definition": {"artifact_ids": [artifact_id]}})
+    assert before.value.code == "ACCESS_VIOLATION" and before.value.stage == "validation"
+    assert not model.calls and not list(root.glob("evidence-bundle-*"))
+
+    with pytest.raises(ExecutionContractError) as after:
+        exports.export_evidence_bundle(worker, "m", {**request, "definition": {}})
+    error = after.value
+    assert not isinstance(error, exports.PreWriteRefusal)
+    assert error.code == "EXECUTION_STATE_UNKNOWN" and error.stage == "post_dispatch"
+    assert error.details["cause_code"] == "ACCESS_VIOLATION"
+    assert error.details["execution_state_unknown"] and error.details["partial_change"]
+    assert error.safe_retry is False and error.details["safe_retry"] is False
+    assert sum(method == "saveModelPackage" for method, _ in model.calls) == 1
+    recovery = error.details["recovery_artifact"]
+    receipt = json.loads((root / recovery["receipt"]).read_text(encoding="utf-8"))
+    assert receipt["stage"] == "screen_saved_model" and receipt["cause_code"] == "ACCESS_VIOLATION"
+    assert (root / recovery["directory"] / "model.mph").read_bytes() == payload
+    assert not (root / recovery["directory"] / "bundle.zip").exists()
+    assert not list((root / "bundles").iterdir()) and len(store.list_metadata("artifacts")) == 1
+
+
+@pytest.mark.parametrize("role", ["rawdata", "project_dependency", "model_mph_copy"])
+def test_bundle_rechecks_member_at_copy_even_after_screening(env, monkeypatch, role):
+    root, _store, worker, _service, _ref, context = env
+    ids = [] if role == "model_mph_copy" else [_register(env, "inputs/raw.csv", b"x\n1\n", role)]
     copy = exports._zip_pinned_file
 
     def change_after_admission(archive, name, row):
-        if row["artifact_id"] == artifact_id:
-            registered.write_bytes(b"x\n2\n")
+        if row["role"] == role:
+            Path(row["path"]).write_bytes(b"x" * row["size_bytes"])
         return copy(archive, name, row)
 
     monkeypatch.setattr(exports, "_zip_pinned_file", change_after_admission)
     with pytest.raises(ExecutionContractError) as changed:
         exports.export_evidence_bundle(worker, "m", {
-            "definition": {"artifact_ids": [artifact_id]}, "destination": "bundles/refused.zip",
+            "definition": {"artifact_ids": ids}, "destination": "bundles/refused.zip",
             "_managed_context": context,
         })
     assert changed.value.code == "ARTIFACT_HASH_MISMATCH"
@@ -504,16 +545,21 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
                         artifact_type="image/png")
     saved = _archive_bytes(**{"fileversion": b"6.4", "model.xml": b"<model/>",
                               "usedlicenses.txt": b"COMSOL\r\nHEATTRANSFER\r\n"})
+    worker.models["m"].save_copy = saved
     saved_id = _register(env, "models/saved.mph", saved, "saved_model",
                          artifact_type="application/vnd.comsol.mph", format_version="comsol-mph-savecopy/1")
     java = b"package demo; import com.comsol.model.*; class Example {}"
     java_id = _register(env, "src/Example.java", java, "project_java_source",
                         artifact_type="text/x-java-source")
+    dependency = b'{"status":"COMPLETE"}'
+    dependency_id = _register(env, "inputs/dependencies.json", dependency, "project_dependency",
+                              artifact_type="application/json")
     (root / "src/Example.java").unlink()  # Only the pinned registered copy is an input.
     unselected = _register(env, "inputs/unused.lic", b"inert unrelated fixture", "license_file")
     _seed_model_job(store, context)
     result = exports.export_evidence_bundle(worker, "m", {
-        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id, java_id, saved_id], "include_solution": True},
+        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id, java_id, saved_id, dependency_id],
+                       "include_solution": True},
         "destination": "bundles/evidence.zip", "_managed_context": context,
     })
     _assert_data_schema("export.evidence_bundle", result)
@@ -528,11 +574,15 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["absolute_paths_in_manifest"] is False
         assert manifest["bundle_status"] == "COMPLETE"
+        assert manifest["bundle_status_scope"] == "required member categories only"
+        assert manifest["dependency_closure"] == "INCOMPLETE"
         assert manifest["portability_status"] == "UNVERIFIED"
         assert manifest["external_code_and_runtime_libraries"] == "UNVERIFIED"
         assert archive.read(f"evidence/other/{java_id}.java") == java
+        assert archive.read(f"evidence/other/{dependency_id}.json") == dependency
         assert archive.read(f"evidence/plots/{plot_id}.png") == png
         assert archive.read(f"evidence/other/{saved_id}.mph") == saved
+        assert archive.read("evidence/mph/bound-model.mph") == saved
         assert manifest["redistribution_status"] == "UNVERIFIED"
         report = archive.read("report.json")
         assert unselected not in report.decode()
@@ -553,6 +603,7 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
                    for row in logs["events"])
         provenance = json.loads(archive.read("provenance.json"))
         assert provenance["model_ref"] == ref.as_dict()
+        assert provenance["dependency_closure"] == "INCOMPLETE"
         assert provenance["save_copy"]["live_filepath_unchanged"] is True
     model = worker.client().model("m")
     assert sum(method == "saveModelPackage" for method, _args in model.calls) == 1
@@ -963,5 +1014,21 @@ def test_report_and_bundle_use_control_daemon_bound_model_context(tmp_path, monk
         assert len(observed_contexts) == 2
         assert (project_root / "reports" / "production.json").is_file()
         assert (project_root / "bundles" / "production.zip").is_file()
+
+        worker.models["m"].save_copy = _archive_bytes(**{"model.xml": b"<model/>", "inputs/demo.jar": b"inert"})
+        unsafe_request = {
+            **bundle_request,
+            "arguments": {"definition": {}, "destination": "bundles/rejected-copy.zip"},
+            "execution": {**bundle_request["execution"], "expected_revision": bundle["execution"]["revision"],
+                          "request_id": "reject-copy", "idempotency_key": "reject-copy"},
+        }
+        rejected = daemon.dispatch(unsafe_request)
+        assert rejected["success"] is False and rejected["error"]["code"] == "EXECUTION_STATE_UNKNOWN", rejected
+        details = rejected["error"]["details"]
+        assert details["execution_state_unknown"] and details["partial_change"] and not details["safe_retry"]
+        assert (project_root / details["recovery_artifact"]["receipt"]).is_file()
+        assert not (project_root / "bundles" / "rejected-copy.zip").exists()
+        assert daemon.dispatch(unsafe_request) == rejected
+        assert sum(method == "saveModelPackage" for method, _ in worker.models["m"].calls) == 2
     finally:
         daemon.close()
