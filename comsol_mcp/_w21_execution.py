@@ -234,6 +234,14 @@ def op_parameter_case_manage(worker, model_tag, arguments):
     return record
 
 
+def _checked_cache_value(value):
+    from ._java_worker import _structured_worker_unknown
+    if _structured_worker_unknown(value) or _execution_is_unknown(value):
+        raise ExecutionContractError('EXECUTION_STATE_UNKNOWN', 'Unresolved cache dependency read',
+                                     stage='post_dispatch', details={'execution_state_unknown': True})
+    return value
+
+
 def exported_input_identity(source, model):
     """Replace export-only interpolation paths with verified payload identities.
 
@@ -246,10 +254,13 @@ def exported_input_identity(source, model):
 
     def replace(match):
         try:
-            function = _call(model, 'func', json.loads(match.group(2)))
-            if _call(function, 'getType') != 'Interpolation':
+            function = _checked_cache_value(_call(model, 'func', json.loads(match.group(2))))
+            kind = _checked_cache_value(_call(function, 'getType'))
+            require(isinstance(kind, str) and kind and kind == kind.strip(), 'Function type unavailable')
+            if kind != 'Interpolation':
                 return match.group(0)
-            filename = _call(function, 'getString', 'filename')
+            filename = _checked_cache_value(_call(function, 'getString', 'filename'))
+            require(isinstance(filename, str) and filename.strip(), 'Import filename unavailable')
             payload = Path(json.loads(match.group(3))).read_bytes()
             bindings.append({'function': json.loads(match.group(2)), 'filename': filename,
                              'imported_sha256': hashlib.sha256(payload).hexdigest()})
@@ -274,18 +285,19 @@ def model_identity(worker, tag, parameter_names, definition, study):
     artifacts = ArtifactStore(trusted_project_root(worker))
     path = artifacts.resolve_safe_path('w21/config/Config' + uuid.uuid4().hex + '.java')
     path.parent.mkdir(parents=True, exist_ok=True)
-    model = bound_model(worker, tag)
+    checked = _checked_cache_value
+    model = checked(bound_model(worker, tag))
     # RemoteModel.save is the atomic MPH publisher, whose second argument is
     # copy (not the Java file type). Dispatch this documented native overload
     # explicitly through the same Worker/witness channel.
     from ._java_worker import RemoteJava
     # Compact command history into the current configuration. This does not
     # reset a physical solution/history; prior exports remain append-only.
-    _call(model, 'resetHist')
+    checked(_call(model, 'resetHist'))
     if isinstance(model, RemoteJava):
-        model._call('save', str(path), 'java')
+        checked(model._call('save', str(path), 'java'))
     else:
-        _call(model, 'save', str(path), 'java')
+        checked(_call(model, 'save', str(path), 'java'))
     source, imported_inputs = exported_input_identity(path.read_text(encoding='utf-8'), model)
     # COMSOL Java export header carries wall-clock time and class filename.
     lines = []
@@ -299,36 +311,83 @@ def model_identity(worker, tag, parameter_names, definition, study):
     for name in definition.get('input_artifacts', []):
         input_path = artifacts.resolve_safe_path(name, allow_overwrite=True)
         inputs.append([str(input_path), hashlib.sha256(input_path.read_bytes()).hexdigest()])
+
     initial_sources = []
-    cache_policy = 'REUSE_VERIFIED_CONFIGURATION'
+    unresolved_initial = None
     try:
         from ._observation_store import solution_identity
-        study_node = _call(model, 'study', study)
-        for step_tag in tag_list(_call(study_node, 'feature')):
-            step = _call(study_node, 'feature', step_tag)
-            if _call(step, 'getString', 'useinitsol') != 'on':
+        study_node = checked(_call(model, 'study', study))
+        for step_tag in tag_list(checked(_call(study_node, 'feature'))):
+            step = checked(_call(study_node, 'feature', step_tag))
+            try:
+                step_type = checked(_call(step, 'getType'))
+                require(isinstance(step_type, str) and step_type and step_type == step_type.strip(),
+                        'Study step type unavailable')
+                if step_type == 'Parametric':
+                    names = checked(_call(step, 'properties'))
+                    require(isinstance(names, (list, tuple)) and names
+                            and all(isinstance(name, str) and name and name == name.strip() for name in names)
+                            and len(set(names)) == len(names), 'Parametric step properties unavailable')
+                    if 'useinitsol' not in names:
+                        # Absence of this getter does not prove independence of initial data.
+                        unresolved_initial = 'Parametric step does not expose useinitsol'
+                        continue
+            except Exception as exc:
+                if _exception_is_unknown(exc):
+                    raise
+                # Inconclusive metadata cannot exempt a step from the original source check.
+                unresolved_initial = 'Study step type or properties unavailable'
+            initial_mode = checked(_call(step, 'getString', 'useinitsol'))
+            if initial_mode != 'on':
+                if initial_mode != 'off':
+                    unresolved_initial = 'Initial solution setting unavailable'
                 continue
-            source_study = _call(step, 'getString', 'initstudy')
-            source_solutions = [sol for sol in tag_list(_call(model, 'sol'))
-                                if _call(_call(model, 'sol', sol), 'study') == source_study]
+            source_study = checked(_call(step, 'getString', 'initstudy'))
+            require(isinstance(source_study, str) and source_study and source_study == source_study.strip(),
+                    'Initial source study unavailable')
+            source_solutions = []
+            for sol in tag_list(checked(_call(model, 'sol'))):
+                require(sol and sol == sol.strip(), 'Solution tag unavailable')
+                node = checked(_call(model, 'sol', sol))
+                owner = checked(_call(node, 'study'))
+                require(isinstance(owner, str) and owner and owner == owner.strip(), 'Solution study unavailable')
+                if owner == source_study:
+                    source_solutions.append(sol)
             require(source_solutions, 'Initial source solution is not resolved')
-            initial_sources.extend(solution_identity(worker, tag, sol) for sol in source_solutions)
+            for sol in source_solutions:
+                identity = checked(solution_identity(worker, tag, sol, checked=checked))
+                require(isinstance(identity, dict) and identity.get('solution') == sol
+                        and identity.get('study') == source_study, 'Initial source binding unavailable')
+                date = identity.get('computation_date')
+                version = identity.get('computation_version')
+                times = identity.get('times')
+                require(((type(date) is int and date > 0) or (isinstance(date, str) and date.strip()))
+                        and isinstance(version, str) and version.strip()
+                        and isinstance(times, (list, tuple)) and times
+                        and all(type(t) in (int, float) and math.isfinite(t) for t in times),
+                        'Initial source computation identity unavailable')
+                initial_sources.append(identity)
     except Exception as exc:
         if _exception_is_unknown(exc):
             raise
         # An unresolved dependency bypasses cache reuse; uncertain Worker state
         # was re-raised above.
-        cache_policy = 'BYPASS_UNRESOLVED_INITIAL_DEPENDENCY: ' + str(exc)
-        initial_sources = [{'non_reusable_request': uuid.uuid4().hex}]
+        unresolved_initial = str(exc)
+    cache_policy = 'REUSE_VERIFIED_CONFIGURATION'
+    if unresolved_initial is not None:
+        cache_policy = 'BYPASS_UNRESOLVED_INITIAL_DEPENDENCY: ' + unresolved_initial
+        initial_sources.append({'non_reusable_request': uuid.uuid4().hex})
+    elif any('unresolved_import' in item for item in imported_inputs):
+        cache_policy = 'BYPASS_UNRESOLVED_IMPORT'
     return dict(model_ref=current_context()['model_ref'], configuration_sha256=digest(lines),
-                engine=_engine_identity(worker), inputs=inputs, imported_inputs=imported_inputs, initial_sources=initial_sources,
+                engine=checked(_engine_identity(worker)), inputs=inputs, imported_inputs=imported_inputs, initial_sources=initial_sources,
                 cache_policy=cache_policy)
 
 
 def validate_definition(worker, tag, study, definition):
     require(isinstance(study, str) and study, 'Explicit study tag required')
-    model = bound_model(worker, tag)
-    require(study in tag_list(_call(model, 'study')), 'Requested study does not exist')
+    model = _checked_cache_value(bound_model(worker, tag))
+    require(study in tag_list(_checked_cache_value(_call(model, 'study'))), 'Requested study does not exist')
     require(isinstance(definition, dict) and definition.get('sample'), 'Explicit definition.sample required')
     sample = definition['sample']
     require(sample.get('spec', {}).get('solution', {}).get('dataset'), 'Explicit stored dataset required')
@@ -529,7 +588,8 @@ def _dispatch_case(worker, tag, study, definition, values, budget, case_id, *,
     cache = ResultCache(ctx['store'])
     # Every experiment case must prove its exact attempt and own a same-Worker
     # model copy; a previous W21 cache entry cannot provide that identity.
-    record = None if experiment_case_requested else cache.get(cache_key)
+    reusable = not experiment_case_requested and identity['cache_policy'] == 'REUSE_VERIFIED_CONFIGURATION'
+    record = cache.get(cache_key) if reusable else None
     if record and record.get('status') == 'COMPLETED':
         result = copy.deepcopy(record['result'])
         require(digest(result) == record['result_digest'], 'Cached result integrity mismatch')
@@ -621,7 +681,9 @@ def _dispatch_case(worker, tag, study, definition, values, budget, case_id, *,
         budget.cases_failed = 0
         post_identity = model_identity(worker, tag, values, definition, study)
         post_key = ResultCache.compute_key(digest(post_identity), values, dict(definition=definition, study=study), post_identity['engine']['comsol_version'])
-        if not experiment_case_requested:
+        if post_identity['cache_policy'] != 'REUSE_VERIFIED_CONFIGURATION':
+            result['cache_policy'] = post_identity['cache_policy']
+        elif reusable:
             cache.store(post_key, {'status': 'COMPLETED', 'identity': post_identity,
                     'result': result, 'result_digest': digest(result)})
     except Exception as exc:

@@ -8,9 +8,11 @@ import sys
 import unittest
 import uuid
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,6 +118,9 @@ class SyntheticStep:
     def __init__(self, mode, error=None):
         self.mode = mode
         self.error = error
+
+    def getType(self):
+        return "Transient"
 
     def getString(self, name):
         if name == "useinitsol":
@@ -291,6 +296,7 @@ class CacheUnknownRepairTests(unittest.TestCase):
         namespace = {
             "ArtifactStore": SyntheticArtifactStore,
             "BaseException": BaseException,
+            "ExecutionContractError": SyntheticExecutionContractError,
             "Mapping": Mapping,
             "Path": VirtualPath,
             "PreWriteRefusal": SyntheticPreWriteRefusal,
@@ -313,8 +319,8 @@ class CacheUnknownRepairTests(unittest.TestCase):
             "__name__": package_name + "._w21_execution",
         }
         compile_nodes(W21_SOURCE, {
-            "_exception_chain", "_exception_is_unknown", "digest", "require",
-            "exported_input_identity", "model_identity", "execute_case",
+            "_exception_chain", "_exception_is_unknown", "_execution_is_unknown", "digest", "require",
+            "_checked_cache_value", "exported_input_identity", "model_identity", "execute_case",
             "_case_retry_limit", "_dispatch_case", "op_study_sweep_manage", "op_optimization_bounded_run",
         }, namespace)
         namespace["validate_parameters"] = lambda *args, **kwargs: None
@@ -481,6 +487,221 @@ class CacheUnknownRepairTests(unittest.TestCase):
         rendered = json.dumps(public_sweep, sort_keys=True)
         self.assertNotIn("SENSITIVE_SYNTHETIC_CAUSE_MESSAGE", rendered)
         self.assertNotIn("SENSITIVE_SYNTHETIC_DETAIL", rendered)
+
+
+class StudyStepCacheTests(unittest.TestCase):
+    """Real W21 and observation code with an in-memory model and export."""
+
+    def setUp(self):
+        from comsol_mcp import _w21_execution as execution
+        from comsol_mcp._observation_store import observation_context
+
+        self.assertEqual(Path(execution.__file__).resolve(), W21_SOURCE.resolve())
+        self.execution = execution
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(observation_context(Mock(), {"model_tag": "m"}, 1, "producer", "project"))
+        stack.enter_context(patch.object(execution, "ArtifactStore", SyntheticArtifactStore))
+        self.addCleanup(VIRTUAL_FILES.clear)
+        self.param, self.time = Mock(), Mock()
+        self.param.getType.return_value = "Parametric"
+        self.param.properties.return_value = ["pname", "plistarr"]
+        self.param.getString.side_effect = self.unknown()
+        self.time.getType.return_value = "Transient"
+        self.time.getString.side_effect = {"useinitsol": "on", "initstudy": "source"}.__getitem__
+        steps = {"param": self.param, "time": self.time}
+        study = SimpleNamespace(feature=lambda *args: steps[args[0]] if args else SimpleNamespace(tags=lambda: list(steps)))
+        source = SimpleNamespace(getLastComputationDate=lambda: 42, getLastComputationVersion=lambda: "test")
+        solution = SimpleNamespace(study=lambda: "source", getPVals=lambda: [0.0, 0.125])
+        model = SyntheticModel("// in-memory export")
+        self.model, self.source = model, source
+        model.study = {"std1": study, "source": source}.__getitem__
+        model.sol = lambda *args: solution if args else SimpleNamespace(tags=lambda: ["sol2"])
+        self.version = Mock(return_value="test")
+        self.worker = SimpleNamespace(project_root=ROOT, client=lambda: SimpleNamespace(
+            model=lambda tag: model, getComsolVersion=self.version))
+
+    @staticmethod
+    def unknown():
+        from comsol_mcp._execution_contract import ExecutionContractError
+        return ExecutionContractError("ENGINE_CALL_FAILED", "Unknown_property",
+                                      details={"execution_state_unknown": True})
+
+    def identity(self):
+        return self.execution.model_identity(self.worker, "m", [], {}, "std1")
+
+    def test_missing_parametric_key_bypasses_but_checks_next_source(self):
+        first, second = self.identity(), self.identity()
+        self.param.getString.assert_not_called()
+        self.time.properties.assert_not_called()
+        self.assertTrue(first["cache_policy"].startswith("BYPASS_UNRESOLVED_INITIAL_DEPENDENCY: "))
+        self.assertEqual(first["initial_sources"][0], {
+            "study": "source", "solution": "sol2", "computation_date": 42,
+            "computation_version": "test", "times": [0.0, 0.125]})
+        self.assertIn("non_reusable_request", first["initial_sources"][-1])
+        self.assertNotEqual(self.execution.digest(first), self.execution.digest(second))
+
+    def test_present_key_and_other_step_types_keep_source_readback(self):
+        self.param.properties.return_value = ["pname", "useinitsol"]
+        self.param.getString.side_effect = self.time.getString.side_effect
+        self.time.getString.side_effect = lambda name: "off"
+        for kind in ("Parametric", "Transient"):
+            self.param.reset_mock()
+            self.param.getType.return_value = kind
+            result = self.identity()
+            self.assertEqual(self.param.getString.call_args_list, [call("useinitsol"), call("initstudy")])
+            self.assertEqual(result["initial_sources"][0]["solution"], "sol2")
+            self.assertEqual(result["cache_policy"], "REUSE_VERIFIED_CONFIGURATION")
+
+    def test_ambiguous_metadata_never_authorizes_reuse_or_hides_a_source(self):
+        self.param.getString.side_effect = self.time.getString.side_effect
+        self.time.getString.side_effect = lambda name: "off"
+        for names in (None, [], "pname", [None], ["pname", ""], ["useinitsol", None], ["pname", "pname"]):
+            with self.subTest(names=names):
+                self.param.properties.return_value = names
+                result = self.identity()
+                self.assertTrue(result["cache_policy"].startswith("BYPASS_"))
+                self.assertEqual(result["initial_sources"][0]["solution"], "sol2")
+
+    def test_first_unknown_stops_before_further_step_or_engine_reads(self):
+        self.param.properties.return_value = ["useinitsol"]
+        for method in ("getType", "properties", "getString"):
+            with self.subTest(method=method):
+                error = self.unknown()
+                target = getattr(self.param, method)
+                target.side_effect = error
+                self.param.reset_mock()
+                with self.assertRaises(type(error)) as raised:
+                    self.identity()
+                self.assertIs(raised.exception, error)
+                self.assertEqual(self.param.method_calls[-1][0], method)
+                self.time.getType.assert_not_called()
+                self.version.assert_not_called()
+                target.side_effect = None
+
+    def test_structured_unknown_result_never_falls_through_to_source_or_version(self):
+        from comsol_mcp._execution_contract import ExecutionContractError
+        self.param.getString.side_effect = None
+        self.param.getString.return_value = "off"
+        self.param.properties.return_value = ["useinitsol"]
+        for method in ("getType", "properties", "getString"):
+            with self.subTest(method=method), patch.object(
+                    self.param, method, return_value={"failure": {"execution_state_unknown": True}}):
+                with self.assertRaises(ExecutionContractError) as raised:
+                    self.identity()
+                self.assertEqual(raised.exception.code, "EXECUTION_STATE_UNKNOWN")
+                self.time.getType.assert_not_called()
+                self.version.assert_not_called()
+
+    def dispatch_case(self):
+        from comsol_mcp import _g3_w21, _g3_w20_validation
+        with patch.object(_g3_w21, "ResultCache") as cache, patch.object(
+                _g3_w20_validation, "validate_solution", return_value={"numerical_verification_status": "PASS"}), \
+                patch.multiple(self.execution, validate_parameters=Mock(), apply_parameters=Mock(return_value={}),
+                               study_run=Mock(return_value={"status": "APPLIED"}),
+                               result_at_points=Mock(return_value={"status": "PASS", "dataset": "dset1"}),
+                               stored_times=Mock(return_value=([0.0], {})), register_observation=Mock(return_value={}),
+                               extract_metrics=Mock(return_value={})):
+            cache.return_value.get.return_value = None
+            self.cache, self.write, self.solve = cache, self.execution.apply_parameters, self.execution.study_run
+            self.param.getString.side_effect = lambda name: "off"
+            return self.execution.execute_case(self.worker, "m", "std1", {
+                "units": {"p": "m"}, "sample": {}, "times": [0.0], "validation": {}, "metrics": {},
+            }, {"p": 1.0}, _g3_w21.ComputationBudget(), "case-1")
+
+    def test_bypass_blocks_cache_lookup_and_publication(self):
+        for dependency in ("parametric", "import", "source_version"):
+            for before, after in ((False, False), (False, True), (True, False), (True, True)):
+                with self.subTest(dependency=dependency, before=before, after=after), \
+                        patch.object(self.execution, "Path", VirtualPath), \
+                        patch.object(VirtualPath, "read_bytes", side_effect=[
+                            b"payload" if ok else OSError("unreadable export") for ok in (before, after)
+                        ]) as read:
+                    self.model.source = ('model.func("f").set("filename", "export.csv");'
+                                         if dependency == "import" else "// in-memory export")
+                    self.param.properties.side_effect = [
+                        ["pname"] if dependency == "parametric" and not ok else ["useinitsol"]
+                        for ok in (before, after)]
+                    self.source.getLastComputationVersion = Mock(side_effect=[
+                        "" if dependency == "source_version" and not ok else "test" for ok in (before, after)])
+                    data = self.dispatch_case()
+                    self.assertEqual(data["status"], "COMPLETED")
+                    self.solve.assert_called_once()
+                    self.assertEqual(read.call_count, 2 if dependency == "import" else 0)
+                    self.assertEqual(self.source.getLastComputationVersion.call_count, 2)
+                    cache = self.cache.return_value
+                    self.assertEqual((cache.get.call_count, cache.store.call_count,
+                                      data["cache_policy"].startswith("BYPASS_")),
+                                     (int(before), int(before and after), not (before and after)))
+
+    def test_unknown_intermediate_stops_dispatch_immediately(self):
+        from comsol_mcp import _g2_engine, _g3_common
+        from comsol_mcp._execution_contract import ExecutionContractError
+        self.param.properties.return_value = ["useinitsol"]
+        self.model.source = 'model.func("f").set("filename", "export.csv");'
+        VIRTUAL_FILES["export.csv"] = "payload"
+        original = self.execution._call
+        # The source identity re-resolves sol and study. Guard both passes and
+        # each getter, before the next call can overwrite the unknown result.
+        for method, index in (("model", 1), ("model", 2), ("resetHist", 1), ("save", 1),
+                              ("func", 1), ("getType", 1),
+                              ("getString", 1), ("study", 1), ("feature", 1), ("tags", 1),
+                              ("feature", 2), ("sol", 1), ("tags", 2), ("sol", 2), ("study", 2),
+                              ("sol", 3), ("study", 3), ("study", 4), ("getLastComputationDate", 1),
+                              ("getLastComputationVersion", 1), ("getPVals", 1)):
+            self.version.reset_mock()
+            calls = []
+
+            def inject(node, name, *args):
+                calls.append(name)
+                if name == method and calls.count(name) == index:
+                    return {"failure": {"execution_state_unknown": True}}
+                return original(node, name, *args)
+
+            client = self.worker.client()
+            with self.subTest(method=method, index=index), patch.object(self.execution, "Path", VirtualPath), \
+                    patch.object(self.worker, "client", return_value=SimpleNamespace(
+                        model=lambda tag: inject(client, "model", tag), getComsolVersion=self.version)), \
+                    patch.object(self.execution, "_call", inject), patch.object(_g2_engine, "_call", inject), \
+                    patch.object(_g3_common, "_call", inject):
+                with self.assertRaises(ExecutionContractError) as raised:
+                    self.dispatch_case()
+                self.assertEqual(raised.exception.code, "EXECUTION_STATE_UNKNOWN")
+                self.assertEqual((calls[-1], calls.count(method)), (method, index))
+                self.version.assert_not_called()
+                self.write.assert_not_called()
+                self.solve.assert_not_called()
+                self.assertEqual(self.cache.mock_calls, [])
+
+    def test_incomplete_or_mismatched_source_identity_is_not_reusable(self):
+        from comsol_mcp import _observation_store
+        self.param.properties.return_value = ["useinitsol"]
+        valid = {"study": "source", "solution": "sol2", "computation_date": 42,
+                 "computation_version": "test", "times": [0.0, 0.125]}
+        missing = [{k: v for k, v in valid.items() if k != field} for field in valid]
+        invalid = [dict(valid, **change) for change in (
+            {"study": "other"}, {"solution": "sol3"}, {"computation_date": 0},
+            {"computation_date": None}, {"computation_version": " "}, {"times": []},
+            {"times": [True]}, {"times": [float("nan")]}, {"times": None})]
+        for identity in missing + invalid:
+            with self.subTest(identity=identity), patch.object(
+                    _observation_store, "solution_identity", return_value=identity):
+                data = self.dispatch_case()
+                self.assertEqual(data["status"], "COMPLETED")
+                self.assertTrue(data["cache_policy"].startswith("BYPASS_UNRESOLVED_INITIAL_DEPENDENCY"))
+                self.cache.return_value.get.assert_not_called()
+                self.cache.return_value.store.assert_not_called()
+
+    def test_empty_live_import_binding_is_not_reusable(self):
+        self.param.properties.return_value = ["useinitsol"]
+        self.model.source = 'model.func("f").set("filename", "export.csv");'
+        VIRTUAL_FILES["export.csv"] = "payload"
+        with patch.object(self.execution, "Path", VirtualPath), \
+                patch.object(SyntheticInterpolation, "getString", return_value=""):
+            data = self.dispatch_case()
+        self.assertEqual(data["status"], "COMPLETED")
+        self.cache.return_value.get.assert_not_called()
+        self.cache.return_value.store.assert_not_called()
 
 
 if __name__ == "__main__":

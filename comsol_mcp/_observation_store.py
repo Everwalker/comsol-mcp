@@ -29,17 +29,18 @@ def current_context():
         raise PreWriteRefusal('PROVENANCE_CONTEXT_REQUIRED', 'Managed execution context is required')
     return ctx
 
-def solution_identity(worker, model_tag, solution):
+def solution_identity(worker, model_tag, solution, *, checked=lambda value: value):
+    """Let cache reads stop at an unresolved receiver or field before the next call."""
     from ._g3_common import bound_model
     from ._g2_engine import _call
-    model = bound_model(worker, model_tag)
-    sol = _call(model, 'sol', solution)
-    study = _call(sol, 'study')
-    node = _call(model, 'study', study)
+    model = checked(bound_model(worker, model_tag))
+    sol = checked(_call(model, 'sol', solution))
+    study = checked(_call(sol, 'study'))
+    node = checked(_call(model, 'study', study))
     return {'solution': solution, 'study': study,
-            'computation_date': _call(node, 'getLastComputationDate'),
-            'computation_version': _call(node, 'getLastComputationVersion'),
-            'times': _call(sol, 'getPVals')}
+            'computation_date': checked(_call(node, 'getLastComputationDate')),
+            'computation_version': checked(_call(node, 'getLastComputationVersion')),
+            'times': checked(_call(sol, 'getPVals'))}
 
 
 def verify_producer(ctx, producer):
