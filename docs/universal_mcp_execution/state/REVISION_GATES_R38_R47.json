@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "d3929a11403a53ef0757be014e62819e48ffabba",
-  "candidate_tree": "88c87c5507faf6827f05bcbd875d53d9774cd06b",
+  "candidate_commit": "4f20d13930bbb64337a0ee0de744108f7ebdaa7e",
+  "candidate_tree": "863e87b7c5f6aec54ca2da860d983864535299fc",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 536,
+      "test_binding_total": 540,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3164,7 +3164,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 473,
+          "reference_count": 475,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3360,7 +3360,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 101,
+      "test_binding_total": 102,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3635,7 +3635,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 473,
+          "reference_count": 475,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 561,
+      "test_binding_total": 564,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -6160,8 +6160,8 @@
               "path": "comsol_mcp/_managed_backend.py",
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
-              "line": 3146,
-              "end_line": 3614,
+              "line": 3152,
+              "end_line": 3620,
               "decorators": []
             }
           ],
@@ -6174,12 +6174,12 @@
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3146,
+              "line": 3152,
               "excerpt": "def _invoke_g2_model(self, operation, arguments, execution, operation_id, event_callback):"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3504,
+              "line": 3510,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
