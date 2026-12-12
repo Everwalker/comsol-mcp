@@ -375,9 +375,27 @@ def _write_status(extra: dict[str, Any] | None = None) -> None:
     _ensure_dirs()
     payload = _status_payload(extra)
     status_file = Path(_runtime_setting("STATUS_FILE"))
-    tmp_path = status_file.with_suffix(".json.tmp")
-    tmp_path.write_text(_json(payload), encoding="utf-8")
-    os.replace(tmp_path, status_file)
+    # One private temporary file per call.  Concurrent frontends share this
+    # directory, and a fixed temporary name lets the first os.replace remove
+    # the file another writer is about to rename (FileNotFoundError crash).
+    # pid+uuid4 cannot collide with another writer, and the failure path below
+    # unlinks only the file this call exclusively created with mode "x".
+    tmp_path = status_file.with_name(
+        f"{status_file.name}.{os.getpid()}.{uuid4().hex}.tmp"
+    )
+    tmp_created = False
+    try:
+        with tmp_path.open("x", encoding="utf-8") as handle:
+            tmp_created = True
+            handle.write(_json(payload))
+        os.replace(tmp_path, status_file)
+    except BaseException:
+        if tmp_created:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _append_operation(event: dict[str, Any]) -> None:
