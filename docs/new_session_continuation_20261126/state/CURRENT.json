@@ -1,43 +1,33 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-12-09",
+  "updated_local_date": "2026-12-12",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "CODE_COMMIT_33A4C74E_W28; LEDGERS_FB65ED23_20777_PASS_0_FAIL; W28_FINAL_WHEEL_0CBE05A4; FINAL_AUDIT_W29_ITEM1_PASS_SCOPED_17908_OF_17908; MAC_ARM64_6_4_W28_OVERALL_NOT_CLOSED_UNKNOWN_DISCONNECT_JOB_E5F5F451_AND_AX_BLOCKED_SCOPED_PASS_ON_T44_T46_T30C_T36B_CONTROL_T37_T38_AND_T45_533_OF_533; WIN_6_3_6_4_W26_MINIMAL_SID_TYPE_3_NETISOL_DENIED_AND_DISABLEHWACCEL_CAPTURE_VERIFIED_REMAINING_WIN_USER_SKIPPED; MACOS_X64_6_4_DEFERRED_WAITING_EXTERNAL; REVIEW_JSON_NOT_RUN",
+  "candidate_status": "DEVELOPMENT_ONLY_D1A90A2B_VERIFICATION_CE269169_LEDGERS_6A63B0A5_WHEEL_69CEABE4_MAC_ARM64_T46_PASS_SCOPED_WINDOWS_T46_NOT_RUN_R8_UNKNOWN_RETAINED_T45_PARTIAL_U11_0_OF_4_DOD_NOT_CLOSED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "已完成 Item 1，Item 4 经 W29 r2 复核后已补齐 R2-F1(W21 历史快照标注)并待 W29 r3 复审与推送；Item 2 Mac ARM64 完成实机验证但总体报告为 NOT_CLOSED（代码 33a4c74e6040c24157e19de13ffbc554aecc0e0c / comsol_mcp 树 c8fc38a9248883adeebe6fa331de9e4d7fad43de / 账本 fb65ed23575c495ed691e7fc0208cb9dc58b05dd / w28_final 0cbe05a4945735e9d62215979d401899661900584f33bc4baa7361c7819e5762）：(1) Item 1（final_audit_w29_item1，报告 eff4707f...）：PASS_SCOPED。20,777 账本校验 0 失败 0 工作树失配；w28_final 与 33a4c74e 216/216 字节一致；完整非 live 套件（-m 'not comsol_server'，剔除 1 项整机 ps 检查）17,908 passed / 320 skipped / 1 deselected / 0 failed / 0 errors（保留首次 python3 入口 1 失败记录 full_suite_attempt1.xml）；-W error 回归 6,094 passed / 101 skipped / 0 failed。(2) Item 2 Mac ARM64 6.4.0.293（w28_mac_final_verify，基于 w28_final，报告 7916ba56...）：总体 NOT_CLOSED / NOT_ACCEPTED（zero-UNKNOWN closure: FAIL）。因隔离态 session.disconnect 作业 e5f5f451-daf8-4922-bedd-7beb35af4a9c 保持 UNKNOWN（engine_dispatched=false，EXECUTION_STATE_UNKNOWN；全库 225 SUCCEEDED / 17 FAILED / 2 CANCELLED / 1 UNKNOWN，任务库已清理故无法后续核销），同时保留各自限定通过项：T30.c 参数化与三级网格收敛（1,2,3 -> 3312/13248/52992 -> 3.309e-14 -> 5.171e-16 -> 8.082e-18，单点 2.118e-12；getPNames 仍为 UNVERIFIED_WITH_READ_ERRORS）、T36.b 强停控制路径（UNAUTHORIZED_FORCE_STOP / 独立 CANCELLED 求解作业）、T44（先期驱动断言失败后全生命周期 5 次 pip check=0，DB 99bcb132... 与模型 82b1a7e9... 不变）、T10(26/26)/T12/T15/T16/T31/34/35/36.a/T37/T38、T45（首跑 442 passed / 12 failed / 79 errors 退出 1，经临时夹具与环境补齐后 533/533 -W error 通过，实机 AX 仍 BLOCKED_PERMISSION）、T46（114 工具，误差 1.4541868869066832e-06 <= 0.001，800x600 非空白 PNG，重开 3,844 doubles/d25b5752...，4 负对照，model.dependencies 仍 INCOMPLETE，0/324 残留，11/11 受保护 PID 存活）；另有 docs/ 递归检索合规缺口（restricted_search_audit.json，是否打开 4 个受限文件名状态为 UNKNOWN）。(3) Windows 实证与用户跳过决策（2026-12-09T11:04:01+08:00 ask_question A1 明确指示「暂时跳过所有和windows有关的项目」）：w24–w26 已确认 6.3/6.4 Session-1 私有桌面生产截图通过 -disablehwacceleration 满足门限（11 bins，亮度跨度 251.0/255.0），并在极简 Session-0 对照服务上实测 sid_type=3 在 NetworkIsolationSetAppContainerConfig 返回 DWORD 0x00000005（ERROR_ACCESS_DENIED，4 次）而 sid_type=1 返回 0x00000000 并恢复基线（2 次；W25 原生 failure 未捕获具体 HRESULT，原因仍为 UNKNOWN）；剩余 Windows 会话 0 SCM / T43–T46 / U11 暂跳过；macos-x64-6.4 继续跳过（WAITING_EXTERNAL）。(4) 总体产品 DOD 诚实保持 NOT_CLOSED（actual_qualified_candidate 为 null，REVIEW.json 为 NOT_RUN 4a97f4e8...）。",
+  "next_action": "本轮软件与限定实机验收已复核。保留 R8 的原始 UNKNOWN_RETAINED、原目录及计划任务。推进 Windows 前先解决原流程保留限制、独立会话资格及实际停止授权，按 6.4、6.3 顺序补齐同候选 T43/T46 和服务资格。补经验证的 Desktop 选择器与正向操作、Intel 构件及证明。待资格和就绪证据齐备后执行 U11 两族四格，再进行统一复审。",
   "independent_review": {
-    "status": "FINAL_AUDIT_W29_ITEM1_PASS_SCOPED_MAC_W28_NOT_CLOSED_AWAITING_W29_CLOSURE_R3",
+    "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "Item 1 audit requested GPT-6 / two omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S subagents (actual UNKNOWN); final_audit_w29_closure requested gpt-6.1-terra max (actual UNKNOWN; issued CHANGES_REQUIRED F1-F3 on af6ec305); final_audit_w29_closure_r2 requested gpt-6.1-terra max / two omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S subagents (actual UNKNOWN; passed F1 & F2 reconciliation, issued CHANGES_REQUIRED R2-F1 on 7bc1a79c for W21 u11_reviewer_freeze attribution); fresh final_audit_w29_closure_r3 (-m gpt-6.1-terra max) pending against this corrected commit.",
-    "review_date_local": "2026-12-09",
-    "evaluated_commit": "33a4c74e6040c24157e19de13ffbc554aecc0e0c",
-    "ledger_head_commit": "fb65ed23575c495ed691e7fc0208cb9dc58b05dd",
+    "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+    "review_date_local": "2026-12-12",
+    "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
+    "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
     "actual_candidate": null,
     "reports": [
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_w29_item1/report.md sha256=eff4707fe8d4f89f0bdb277d3e0b03a3628571ff05c857372dacd1149ec554fb",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_w29_closure/acceptance_report.md sha256=4b28aa2c0e7871b2ad961420997687dea8ec138450c7361fe80ba0a75874c837",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_w29_closure_r2/acceptance_report.md sha256=c6af20854fc09e0823035995794c0b3bbaae8f319c9051dae7cbea8aa65dd57b",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_build_final_release_kit/report.md sha256=10881bdb2608e8a581428f395bae2320abb9df415381c524a2729259bbb059eb",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md sha256=7916ba56d404252772a9c0ab91a57937b52b1fc14f262fe73bc25c4d2a341115",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md sha256=cf2f791c366f1f7add7148468508a2070da61f84b2391bf71c4ae84375c683f0",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w25_win_scm_and_capture_fix/report.md sha256=0787c166ebb972d78d81d7495d2d0d1d5c500ca5904ad42c9c6cf6af1ca5fa6b",
-      "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md sha256=d525a8cdbb0e013b2785082079e2c8d074b60843e414bc1b8933c7393261b890"
+      "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
     ],
     "verdicts": [
-      "Item 1 (final_audit_w29_item1 on local --no-local clone + 18-char basetemp /private/tmp/c2/f9, commit fb65ed23 / 33a4c74e): PASS_SCOPED for non-live software verification. Ledger verifier 20,777 checks PASS / 0 fail / 0 worktree mismatch; w28_final wheel (0cbe05a4945735e9d62215979d401899661900584f33bc4baa7361c7819e5762) 216/216 byte-identical to 33a4c74e; full non-live suite (-m 'not comsol_server', 1 W26 host-ps test deselected) 17,908 passed / 320 skipped / 1 deselected / 0 failed / 0 errors (XML d6f12acc...; earlier python3-entry attempt 1 failure in full_suite_attempt1.xml 255311db... retained); -W error regression 6,094 passed / 101 skipped / 0 failed.",
-      "Item 2 (w28_mac_final_verify on COMSOL 6.4.0.293 ARM64 & w28_final 0cbe05a4...): Overall NOT_CLOSED / NOT_ACCEPTED because zero-UNKNOWN closure FAILED on unresolved session.disconnect job e5f5f451-daf8-4922-bedd-7beb35af4a9c (UNKNOWN, engine_dispatched=false, EXECUTION_STATE_UNKNOWN; 225 SUCCEEDED, 17 FAILED, 2 CANCELLED, 1 UNKNOWN in cleaned task stores). Individual narrower scoped checks passed: T44 (after preliminary driver assertion failures), T46 (manufactured model; model.dependencies INCOMPLETE), T30.c (getPNames UNVERIFIED_WITH_READ_ERRORS), T36.b force-stop control (UNAUTHORIZED_FORCE_STOP / CANCELLED solve), T10 (26/26), T12, T15, T16, T31/34/35/36.a, T37, T38, and T45 software 533/533 (-W error, after initial 442 passed / 12 failed / 79 errors before fixture/env fixes); T45 live Accessibility remains BLOCKED_PERMISSION; docs/ recursive search incident disclosed in restricted_search_audit.json (compliance UNKNOWN).",
-      "Windows 192.168.100.2 (w24-w26 historical + minimal comparison probe, then USER_SKIPPED_FOR_THIS_GOAL at 2026-12-09T11:04:01+08:00): w24_final passed T43/T44 & SCM prepare/apply/Defect G 10/10/handoff (and left unresolved server_start op 1c2c53ce... / job e2697e4e... UNKNOWN with task DB later deleted); w26 verified Session-1 private-desktop COMSOL 6.4 (11 bins, span 251.0) and 6.3 (11 bins, span 255.0) production capture via -disablehwacceleration, and in a minimal comparison service observed sid_type=3 return DWORD 0x00000005 (ERROR_ACCESS_DENIED, 4 runs) on NetworkIsolationSetAppContainerConfig while sid_type=1 returned 0x00000000 and restored baseline (2 runs; W25 original HOST_CHANGE_LOOPBACK_NATIVE_FAILURE lacks captured native HRESULT so specific cause remains UNKNOWN). All remaining Windows tasks are deferred per explicit user decision.",
-      "Item 3 (macos-x64-6.4): WAITING_EXTERNAL (user-requested skip != pass).",
-      "Overall DOD: NOT_CLOSED; actual_qualified_candidate: null; REVIEW.json: NOT_RUN (4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad)."
+      "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
+      "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
     ],
     "ledgers_verified_by_review": {
-      "GENERAL_COVERAGE_U01_U12.json": "0e03c41fea69919100d91fd07b3b35c34a942da44776df08805df22b3eb47855",
-      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "a67f2a36ea51c3e01299ade57cc872b1a5cbe64a5eb89413470390c191d23d2b",
-      "REVISION_GATES_R38_R47.json": "50f70888a4a4d73d5eb3b40b0ab8374171d82a4fac14e2d6f8ce503bbd5546e8",
+      "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
+      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
+      "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
       "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
     }
   },
@@ -925,11 +915,12 @@
       "blocker": null,
       "status_scope": "PASS_SCOPED on prior w24_final wheel (3c29f8a0...); w28_final (0cbe05a4...) rerun deferred per USER_SKIPPED_FOR_THIS_GOAL.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/evidence/t43_stdio_limited_result.json",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64"
       ],
-      "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.3. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision."
+      "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.3. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification."
     },
     "T43/windows-x64-6.4": {
       "status": "PASS_SCOPED",
@@ -937,18 +928,20 @@
       "blocker": null,
       "status_scope": "PASS_SCOPED on prior w24_final wheel (3c29f8a0...); w28_final (0cbe05a4...) rerun deferred per USER_SKIPPED_FOR_THIS_GOAL.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/evidence/t43_stdio_limited_result.json",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64"
       ],
-      "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.4. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision."
+      "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.4. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification."
     },
     "T44/windows-x64-6.3": {
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on prior w24_final wheel (3c29f8a0...); w28_final (0cbe05a4...) rerun deferred per USER_SKIPPED_FOR_THIS_GOAL.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Isolated package upgrade, downgrade, re-upgrade, removal and preservation of fixtures. No application data migration attestation.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/evidence/t44/63/result.json",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64"
@@ -959,8 +952,9 @@
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on prior w24_final wheel (3c29f8a0...); w28_final (0cbe05a4...) rerun deferred per USER_SKIPPED_FOR_THIS_GOAL.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Isolated package upgrade, downgrade, re-upgrade, removal and preservation of fixtures. No application data migration attestation.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/evidence/t44/64/result.json",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64"
@@ -971,8 +965,9 @@
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on w28_final wheel (0cbe05a4...) per w28_mac_final_verify.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Isolated package upgrade, downgrade, re-upgrade, removal and preservation of fixtures. No application data migration attestation.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/evidence/t44/summary.json"
       ],
@@ -1004,10 +999,11 @@
     "T45/macos-arm64-6.4": {
       "status": "PARTIAL",
       "evidence_refs": [],
-      "blocker": "macOS Accessibility permission untrusted in headless launch context (accessibility_trusted=false -> BLOCKED_PERMISSION on live UI control); full 18-module software suite passed 533/533 on installed w28_final.",
-      "status_scope": "PARTIAL on w28_final (0cbe05a4...): software suite 533/533 (-W error) PASS, live Accessibility BLOCKED_PERMISSION.",
+      "blocker": "In the tested Mac caller context Accessibility and Screen Recording were available. The observed selector profile was UNAVAILABLE.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Public status only. Binding, showing, node selection and capture remain unverified.",
       "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/evidence/t45/run_20261209T060204Z/attempt2_full/summary.json"
       ]
@@ -1015,10 +1011,11 @@
     "T46/windows-x64-6.3": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 ask_question A1: 暂时跳过所有和windows有关的项目) following minimal Session-0 comparison observation in w26 that sid_type=3 returns DWORD 0x00000005 (ERROR_ACCESS_DENIED, 4 runs) on NetworkIsolationSetAppContainerConfig while sid_type=1 returns 0x00000000 and restores baseline (2 runs; W25 original HOST_CHANGE_LOOPBACK_NATIVE_FAILURE lacked a captured native HRESULT and remains UNKNOWN).",
-      "status_scope": "NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL (w24_win_final_verify passed SCM prepare/apply/Defect G 10/10/handoff; w25 fixed Session-0 lock DACL/module identity/dual parent pin/service_image drift; Session-0 loopback security-preserving resolution and T46 solve deferred per user).",
+      "blocker": "R8 original record retained, prior daemon absent. Offline comparison is not live reconciliation or stop confirmation. No new Windows solve.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Native Windows T46 NOT_RUN. Earlier evidence and the earlier skip are historical.",
       "partial_scope": "w24/w25/w26 verified prepare/apply/Defect G 10/10/handoff and minimal Session-0 sid_type=3 vs sid_type=1 NetworkIsolationSetAppContainerConfig comparison; OriginalQualificationRun, Session-0 AppContainer Java launch, and T46 live solve are NOT_RUN.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w25_win_scm_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
@@ -1027,10 +1024,11 @@
     "T46/windows-x64-6.4": {
       "status": "TODO",
       "evidence_refs": [],
-      "blocker": "USER_SKIPPED_FOR_THIS_GOAL (2026-12-09T11:04:01+08:00 ask_question A1: 暂时跳过所有和windows有关的项目) following minimal Session-0 comparison observation in w26 that sid_type=3 returns DWORD 0x00000005 (ERROR_ACCESS_DENIED, 4 runs) on NetworkIsolationSetAppContainerConfig while sid_type=1 returns 0x00000000 and restores baseline (2 runs; W25 original HOST_CHANGE_LOOPBACK_NATIVE_FAILURE lacked a captured native HRESULT and remains UNKNOWN).",
-      "status_scope": "NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL (w24_win_final_verify passed SCM prepare/apply/Defect G 10/10/handoff; w25 fixed Session-0 lock DACL/module identity/dual parent pin/service_image drift; Session-0 loopback security-preserving resolution and T46 solve deferred per user).",
+      "blocker": "R8 original record retained, prior daemon absent. Offline comparison is not live reconciliation or stop confirmation. No new Windows solve.",
+      "status_scope": "2026-12-12, wheel 69ceabe4. Native Windows T46 NOT_RUN. Earlier evidence and the earlier skip are historical.",
       "partial_scope": "w24/w25/w26 verified prepare/apply/Defect G 10/10/handoff and minimal Session-0 sid_type=3 vs sid_type=1 NetworkIsolationSetAppContainerConfig comparison; OriginalQualificationRun, Session-0 AppContainer Java launch, and T46 live solve are NOT_RUN.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w25_win_scm_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
@@ -1040,9 +1038,10 @@
       "status": "PASS_SCOPED",
       "evidence_refs": [],
       "blocker": null,
-      "status_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w28_final wheel (0cbe05a4...) per w28_mac_final_verify; overall w28_mac_final_verify closure remains NOT_CLOSED (zero-UNKNOWN closure: FAIL on UNKNOWN disconnect job e5f5f451...).",
+      "status_scope": "2026-12-12, wheel 69ceabe4. COMSOL 6.4 Mac arm64, connection text reports build 293. PDE, same-solution PNG and fresh Worker stored-solution reopen scoped pass. Dependency inventory incomplete.",
       "partial_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w28_final wheel (0cbe05a4...): 114 unique tools, Java compile + 1 study.run (max abs err 1.4541868869066832e-06 <= 0.001), 800x600 nonblank PNG, model.save + fresh Worker reopen (3,844 big-endian doubles / 30,752 IEEE-754 bytes sha256 d25b5752...), 4 negative controls, 0/324 sampled task survivors; model.dependencies remains INCOMPLETE, physical validation UNVERIFIED, and separate session.disconnect job e5f5f451-daf8-4922-bedd-7beb35af4a9c remains UNKNOWN (preventing zero-UNKNOWN closure of w28_mac_final_verify).",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/evidence/live/w28_live_acceptance_receipt.json"
       ]
@@ -2441,6 +2440,26 @@
         "report": "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/final_audit_w29_closure_r2/acceptance_report.md sha256=c6af20854fc09e0823035995794c0b3bbaae8f319c9051dae7cbea8aa65dd57b",
         "verdict": "CHANGES_REQUIRED on 7bc1a79c (Item 1 PASS_SCOPED; Item 2 Mac ARM64 NOT_CLOSED / F1 & F2 reconciliation PASS; Item 4 R2-F1 remaining on W21 w21_final_local_reports[1] u11_reviewer_freeze link & premature completion wording, both corrected in this follow-up commit; awaiting final_audit_w29_closure_r3)"
       }
+    },
+    {
+      "date_local": "2026-12-12",
+      "kind": "p0_p2_development_acceptance",
+      "commits": {
+        "product": "d1a90a2b41360a458058de06bcac3dbd3a487bd2",
+        "verification": "ce2691694769687654a172ad0874ed6786d52d94",
+        "ledgers": "6a63b0a50f78079125fc022ba9df82b752ea2db2"
+      },
+      "wheel_sha256": "69ceabe40e094b4ec7589e1ab64efa0cd53bd4652e310aca148f44e6cb86e906",
+      "evidence": "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
+      "regression": {
+        "passed": 19729,
+        "skipped": 322
+      },
+      "supplemental_opt_in_passes": 4,
+      "original_failed_tests": 3,
+      "scope": "PASS_SCOPED",
+      "product_dod": "NOT_CLOSED",
+      "retained": "R8 UNKNOWN_RETAINED and earlier unresolved records preserved. No live Windows solve or U11 execution."
     }
   ]
 }
