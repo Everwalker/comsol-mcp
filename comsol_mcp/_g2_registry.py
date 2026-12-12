@@ -130,6 +130,13 @@ MCP_ALIASES = {
     "registry.manifest": "registry_manifest",
 }
 
+# The catalog remains the published contract. Two domain handlers refine its
+# effect. Keep the descriptions and the G3 dispatch table on the same values.
+DOMAIN_EFFECT_OVERRIDES = {
+    "study.sweep_manage": ("COMPUTE", "w21_native_execution"),
+    "validate.solution": ("READ", "registered_observation_read_only_validation"),
+}
+
 # The fallback is an explicit compatibility map for the original 51-tool
 # surface.  It is intentionally separate from the 272-action design catalog:
 # hiding a legacy tool from ``tools/list`` must not remove its managed backend
@@ -297,6 +304,10 @@ class ActionEntry:
             "notes": self.notes,
             "executable": is_implemented(self.operation_id) or self.operation_id in LEGACY_FALLBACK_NAMES,
         }
+        if self.operation_id in DOMAIN_EFFECT_OVERRIDES:
+            result["domain_effect"] = DOMAIN_EFFECT_OVERRIDES[self.operation_id][0]
+        if self.operation_id in CONTROL_IMPLEMENTED_OPERATIONS and self.operation_id.startswith("job."):
+            result["wire_compatibility"]["required_execution_fields"] = ["project_id"]
         if self.operation_id == "job.status" and self.catalog_output_schema is not None:
             result["catalog_output_schema"] = json.loads(json.dumps(self.catalog_output_schema))
         if self.operation_id in {"parameter.import", "parameter.export"}:
@@ -749,7 +760,7 @@ _ACTION_RESULT_SCHEMA: dict[str, Any] = {
 _WIRE_COMPATIBILITY: dict[str, Any] = {
     "transport": "MCP structuredContent plus text mirror; isError equals not success",
     "request_execution": "execution is a keyword-only MCP field; registry_call/operation_call carries the same fields in its outer request",
-    "execution_fields": ["session_id", "model_ref", "expected_revision", "idempotency_key", "request_id", "rpc_timeout_s", "queue_timeout_s", "execution_timeout_s"],
+    "execution_fields": ["project_id", "session_id", "model_ref", "expected_revision", "idempotency_key", "request_id", "rpc_timeout_s", "queue_timeout_s", "execution_timeout_s", "no_progress_warning_s"],
     "model_ref": "structured ModelRef object {schema_version,session_id,server_instance_id,model_tag,generation}; catalog string form is accepted only as historical metadata and is not the production wire shape",
     "result_fields": ["success", "data", "error", "execution"],
 }

@@ -3208,6 +3208,7 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
         })
 
     parameters: dict[str, Any] = {}
+    parameters_complete = pair_mapping_complete
     if typed_binding:
         # Preserve pair identity in a nested response while providing a small
         # name-oriented summary for clients that only need parameter columns.
@@ -3215,12 +3216,22 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
         for pair in typed_binding.get("solnum_pairs", []):
             key = f"{pair['outer']}:{pair['inner']}"
             pair_key = (int(pair["outer"]), int(pair["inner"]))
-            names = typed_binding.get("parameter_names_by_pair", {}).get(pair_key, [])
-            values = typed_binding.get("parameter_values_by_pair", {}).get(pair_key, [])
-            units = typed_binding.get("parameter_units_by_pair", {}).get(pair_key, [])
-            row = {"names": list(names), "values": list(values), "units": list(units), "solnum": pair["solnum"]}
+            if key in parameters_by_pair:
+                pair_mapping_complete = parameters_complete = False
+                read_errors.append({"method": "getSolnum", "code": "SOLUTION_METADATA_ERROR",
+                                    "message": f"duplicate outer/inner solution pair {key}"})
+            names = typed_binding.get("parameter_names_by_pair", {}).get(pair_key)
+            values = typed_binding.get("parameter_values_by_pair", {}).get(pair_key)
+            units = typed_binding.get("parameter_units_by_pair", {}).get(pair_key)
+            if (names is None or values is None or units is None
+                    or not (len(set(names)) == len(names) == len(values) == len(units))
+                    or any(not name.strip() for name in names)
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in values)):
+                parameters_complete = False
+            row = {"names": list(names or []), "values": list(values or []),
+                   "units": list(units or []), "solnum": pair["solnum"]}
             parameters_by_pair[key] = row
-            for name, value in zip(names, values):
+            for name, value in zip(row["names"], row["values"]):
                 parameters.setdefault(str(name), []).append(value)
         parameters["by_pair"] = parameters_by_pair
     else:
@@ -3276,10 +3287,7 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
         "outer_indices": outer_indices,
         "level_names": level_names,
         "parameters": parameters,
-        # §4: index-pairing two arrays is not proof of the full parameter
-        # combination, so completeness is reported instead of asserted (the
-        # combination map would need SolutionInfo.mapToSolnum()).
-        "parameters_complete": bool(typed_binding and typed_binding.get("parameter_values_by_pair")) if typed_mapping_available else False,
+        "parameters_complete": parameters_complete,
         "parameters_source": (
             "SolutionInfo.getPNames(int[][])/getPvals(int[][])/getUnits(int[][])"
             if typed_mapping_available else "SolverSequence.getParamNames()/getParamVals() (index-paired)"
@@ -5298,7 +5306,7 @@ def _field_array_context(
         outer = int(pair["outer"])
         inner = int(pair["inner"])
         key = (outer, inner)
-        names = [str(name) for name in (names_by_pair.get(key) or []) if str(name)]
+        names = [str(name) for name in (names_by_pair.get(key) or [])]
         values = list(values_by_pair.get(key) or [])
         raw_units = list(units_by_pair.get(key) or [])
         parameter_values: dict[str, Any] = {}
@@ -5306,16 +5314,18 @@ def _field_array_context(
         pair_time_value: Any = None
         pair_frequency_value: Any = None
         for index, name in enumerate(names):
+            if not name.strip():
+                continue
             parameter_values[name] = values[index] if index < len(values) else None
             unit = raw_units[index] if index < len(raw_units) else None
             parameter_units[name] = None if unit in (None, "") else str(unit)
             lower = name.lower()
-            if lower in {"t", "time"}:
+            if name == "t" or lower == "time":
                 has_time_parameter = True
                 pair_time_value = parameter_values[name]
                 if time_unit is None:
                     time_unit = parameter_units[name]
-            if lower in {"f", "freq", "frequency"}:
+            if name == "f" or lower in {"freq", "frequency"}:
                 has_frequency_parameter = True
                 pair_frequency_value = parameter_values[name]
                 if frequency_unit is None:
@@ -5418,6 +5428,46 @@ def validate_native_default_unit_requests(expressions: Any, requested_units: Any
         )
 
 
+def _require_result_axes(binding: Mapping[str, Any], solution_spec: Mapping[str, Any]) -> None:
+    """One rectangular field needs the same ordered inner labels for every outer."""
+    inner = binding["inner_indices"]
+    if (len(set(inner)) != len(inner)
+            or any(binding["inner_indices_by_outer"].get(outer) != inner for outer in binding["outer_indices"])):
+        raise PreWriteRefusal(
+            "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+            "the native solution pairs do not share one ordered, unique inner axis",
+            details={"mutation_issued": False},
+        )
+    # FieldArray also supports positional offsets. A numeric SolutionSpec
+    # names an actual solution label, even for a non-contiguous axis.
+    for axis in ("outer", "inner"):
+        requested = solution_spec.get(axis)
+        if requested is None or isinstance(requested, str):
+            continue
+        labels = set(binding[f"{axis}_indices"])
+        for label in (requested if isinstance(requested, Sequence) else [requested]):
+            if type(label) is int and label not in labels:
+                raise PreWriteRefusal(
+                    "INVALID_REQUEST", f"{axis} index {label} out of range for the bound solution axis",
+                    details={"mutation_issued": False},
+                )
+
+
+def _select_result_field(field: Any, selectors: Mapping[str, Any]) -> Any:
+    """Slice pair metadata in exactly the order of the selected numeric axes."""
+    selected = field.select(**selectors)
+    pairs = selected.metadata.get("solution_pairs")
+    if pairs is not None:
+        positions = {(pair["outer"], pair["inner"]): i for i, pair in enumerate(pairs)}
+        indices = [positions[outer, inner] for outer in selected.coords["outer"]
+                   for inner in selected.coords["inner"]]
+        selected.metadata["solution_pairs"] = [pairs[i] for i in indices]
+        for name in ("parameters", "params", "time", "frequency"):
+            if name in selected.coords:
+                selected.coords[name] = [selected.coords[name][i] for i in indices]
+    return selected
+
+
 def _field_array_with_values(
     template: Any,
     values: Any,
@@ -5444,7 +5494,7 @@ def _field_array_with_values(
         is_complex=is_complex,
     )
     if selectors:
-        result = result.select(**dict(selectors))
+        result = _select_result_field(result, selectors)
     return result
 
 
@@ -7707,6 +7757,9 @@ def _result_evaluate_body(
                     "mutation_issued": False,
                 },
             )
+
+    if pair_mapping_complete:
+        _require_result_axes(solution_binding, solution_spec)
 
     # Native Int*/Av* already aggregate before their result is read. Only
     # Python point sums and mean normalization need retained components so
@@ -11933,6 +11986,8 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     )
     if explicit_axes and not pair_mapping_complete:
         raise PreWriteRefusal("SOLUTION_AXIS_METADATA_UNAVAILABLE", "explicit outer/inner selection requires complete SolutionInfo mapping")
+    if pair_mapping_complete:
+        _require_result_axes(solution_binding, solution_spec)
     if not pair_mapping_complete and single_solution_count_observation is None:
         single_solution_count_observation = _single_stored_solution_count_observation(
             model, dataset_binding, solution_tag)
@@ -12242,7 +12297,7 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
             if solution_spec.get("inner") is not None:
                 selectors["inner"] = solution_spec["inner"]
             if selectors:
-                field_array_payload = field_array_payload.select(**selectors)
+                field_array_payload = _select_result_field(field_array_payload, selectors)
             transformed = field_array_payload.values
 
         try:
@@ -12344,6 +12399,20 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                 },
             ) from exc
         raise
+    unit_source = "NumericalFeature.getStringArray('unit') after result.at_points evaluation"
+    output_units = dict(expression_units)
+    if complex_mode == "phase" and transformed is not None:
+        # The Interp property describes the input to atan2, not its output.
+        output_units = {expression: "rad" for expression in expressions}
+        unit_source = "PYTHON_MATH_ATAN2"
+        if field_array_payload is not None:
+            field_array_payload.units["expression"] = dict(output_units)
+            field_array_payload.metadata.update({
+                "expression_units": dict(output_units),
+                "native_expression_units": dict(expression_units),
+                "unit_readback_scope": "native_numerical_feature_property",
+                "expression_unit_source": unit_source,
+            })
     return {
         "values": transformed,
         "points": points,
@@ -12397,8 +12466,9 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         },
         "coordinate_unit": coordinate_unit,
         "frame": frame,
-        "expression_units": dict(expression_units),
-        "expression_unit_source": "NumericalFeature.getStringArray('unit') after result.at_points evaluation",
+        "expression_units": output_units,
+        "native_expression_units": dict(expression_units),
+        "expression_unit_source": unit_source,
         "coordinate_readback": {
             "status": readback_status,
             "coordinates": readback_coords,

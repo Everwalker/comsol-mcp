@@ -29,7 +29,7 @@ from __future__ import annotations
 import importlib
 from typing import Any, Callable, Mapping, cast
 
-from ._g2_registry import BY_ID
+from ._g2_registry import BY_ID, DOMAIN_EFFECT_OVERRIDES
 
 #: The G3 domain modules, in workstream order.  W14-W16 are scheduled; this
 #: tuple is the single place that names them.  ``_g3_runtime`` publishes the
@@ -185,13 +185,8 @@ def _effect_sources() -> tuple[dict[str, str], dict[str, str]]:
         # The grid sweep is W21 compute. Canonical solution transfer is a
         # selector write (no hidden study.run); legacy stage transfer remains
         # an explicitly named COMPUTE extension below.
-        if operation_id == "study.sweep_manage":
-            effects[operation_id] = "COMPUTE"
-            sources[operation_id] = "w21_native_execution"
-            continue
-        if operation_id == "validate.solution":
-            effects[operation_id] = "READ"
-            sources[operation_id] = "registered_observation_read_only_validation"
+        if operation_id in DOMAIN_EFFECT_OVERRIDES:
+            effects[operation_id], sources[operation_id] = DOMAIN_EFFECT_OVERRIDES[operation_id]
             continue
         entry = BY_ID.get(operation_id)
         effect = getattr(entry, "effect", None) if entry is not None else None

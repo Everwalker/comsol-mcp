@@ -10,9 +10,13 @@
 
 通用核心仍在开发，尚未完成统一验收。目标平台包括 Windows x64 + COMSOL 6.3/6.4，以及 macOS ARM64 + COMSOL 6.4；现有证据不构成这些组合的完整产品验收。
 
-当前工作分支延续固定基线 `cd2c9cdc`，包含其后的未完成修改；源码当前提交以开发分支 HEAD 为准；接续合同与唯一可写账本分别见[主任务](docs/new_session_continuation_20261126/MASTER_GOAL.md)和[当前状态](docs/new_session_continuation_20261126/state/CURRENT.json)。[历史进度](PROGRESS.md)中的阶段结论仅适用于各自记录的日期与候选。历史 **0.1.16** 构件对应较早源码快照 `660eda98`。[构件证据](docs/universal_mcp_execution/evidence/coherent-016-distribution-bytes-20261029.json)核验了当时的应用 wheel、三个架构的离线包及单独组装的源码包的字节和元数据；构件归档保存在私有位置，公开仓库提供源码和紧凑证据。[Mac ARM64 运行证据](docs/universal_mcp_execution/evidence/public-mcp-0.1.16-macos-arm64-20261029.json)记录了 0.1.16 一次实际离线安装和限定范围的公开 stdio MCP 交互，包括 112 个工具 schema；这不代表全部工具均已执行。该次未验证 COMSOL 原生运行、许可证或卸载。Windows 0.1.16 的第二阶段[传输终态未知](docs/universal_mcp_execution/evidence/windows-normal-016-stage2-transfer-unknown-20261031.json)，正常安装和公开 MCP 尚未执行。
+[当前候选、最近审查与未通过项](docs/new_session_continuation_20261126/state/CURRENT.json)随开发分支维护。[主任务](docs/new_session_continuation_20261126/MASTER_GOAL.md)规定验收范围。当前没有获批的通用核心候选。多个开发包共用版本号，请按源码提交和 wheel SHA-256 配对。参见[工具发现、身份核对与作业示例](docs/host-workflow.md)。
 
-本页在构件冻结后更新；现有 0.1.16 wheel 的描述元数据和源码包内 README 仍误写当前候选为 0.1.15，详见[限定证据](docs/universal_mcp_execution/evidence/0.1.16-artifact-documentation-drift-20261031.json)。现有构件字节未修改，后续构建需要包含本次文档修正。
+### 历史构件记录
+
+历史 **0.1.16** 构件对应较早源码快照 `660eda98`。[构件证据](docs/universal_mcp_execution/evidence/coherent-016-distribution-bytes-20261029.json)核验了当时的应用 wheel、三个架构的离线包及单独组装的源码包的字节和元数据；构件归档保存在私有位置，公开仓库提供源码和紧凑证据。[Mac ARM64 运行证据](docs/universal_mcp_execution/evidence/public-mcp-0.1.16-macos-arm64-20261029.json)记录了 0.1.16 一次实际离线安装和限定范围的公开 stdio MCP 交互，包括 112 个工具 schema；这不代表全部工具均已执行。该次未验证 COMSOL 原生运行、许可证或卸载。Windows 0.1.16 的第二阶段[传输终态未知](docs/universal_mcp_execution/evidence/windows-normal-016-stage2-transfer-unknown-20261031.json)，正常安装和公开 MCP 尚未执行。
+
+下述记录只适用于当时冻结的 0.1.16 wheel，彼时 wheel 的描述元数据和源码包内 README 仍误写当前候选为 0.1.15，详见[限定证据](docs/universal_mcp_execution/evidence/0.1.16-artifact-documentation-drift-20261031.json)。历史构件字节未修改。
 
 [0.1.11 发行字节证据](docs/universal_mcp_execution/evidence/distribution-0.1.11-20261027.json)和 [Mac ARM64 安装与卸载证据](docs/universal_mcp_execution/evidence/mac-arm64-normal-lifecycle-0.1.11-20261027.json)是较早版本的限定记录，不能替代 0.1.16 卸载验证。0.1.15 的 [Python runtime 兼容修复](docs/universal_mcp_execution/evidence/windows-bootstrap-empty-runtime-data-0.1.15-20261028.json)与[Mac 软件运行证据](docs/universal_mcp_execution/evidence/public-mcp-0.1.15-macos-arm64-20261028.json)也保留为历史记录。源码软件检查不能替代运行验收。全原生、T044、完整矩阵及最终验收均未通过。查看[当前状态](docs/new_session_continuation_20261126/state/CURRENT.json)、[历史交接](docs/universal_mcp_execution/CURRENT_HANDOFF.md)、[目标平台范围](docs/new_session_continuation_20261126/config/TARGETS.json)和[主任务](docs/new_session_continuation_20261126/MASTER_GOAL.md)。
 
@@ -107,6 +111,8 @@ MCP Host 配置形状示例（将路径换成实际路径）：
 仓库曾包含多个按日期记录的阶段快照、案例验收和暂停说明。它们用于追溯当时的源码、环境和验收边界，不是当前项目状态，也不能作为当前平台、发布包或通用核心的验收声明。本 README 的[原始已发布版本（历史文档）](https://github.com/Everwalker/comsol-mcp/blob/e4daac8f35cadd6fd6776466ef2e964aef43a36f/README.md)保留原有日期快照；当前状态请以本页顶部链接为准。
 
 ## English
+
+See the [current candidate and review status](docs/new_session_continuation_20261126/state/CURRENT.json) and [Host workflow](docs/host-workflow.md). Match development builds by source commit and wheel SHA-256. The artifact records below describe historical snapshots.
 
 `comsol-mcp` is a general MCP service connecting an AI host to COMSOL Multiphysics. It exposes managed project, session, model, job, result, and artifact workflows, while retaining a path for connecting to an existing COMSOL Server that Desktop can view. Work is driven by task inputs and project-level code, not a fixed set of scientific examples. Availability depends on COMSOL, its license, supported APIs, platform, and explicit authorization; returned values do not certify physical correctness.
 

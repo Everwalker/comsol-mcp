@@ -6,8 +6,9 @@ closure probe, an import-identity check and a packaged-resource inventory.
 
 Protected-name policy (W15F):
 
-* archive member names are listed (zip central directory); member bytes are
-  read only for dist-info METADATA, never for a protected name;
+* install and wheelhouse screening read only dist-info METADATA. The offline
+  identity check also hashes the package sources. Protected members are never
+  opened in any of these checks;
 * a member is protected when its lowercased, backslash-normalized name
   contains "licenseinfo" or "unknown_frozen", has any path segment ending in
   .pem, .lic, .key, .p12, .pfx, .crt or .srl, has a base name containing
@@ -65,6 +66,11 @@ Protected-name policy (W15F):
 
 Modes:
 
+    python tools/verify_wheel_install.py identity --wheel FILE --wheel-sha256 HEX
+        --tools-list LIST.json --session-health HEALTH.json [--profile full]
+        [--registry-manifest MANIFEST.json] [--initialize INIT.json]
+        [--host-os posix|windows]
+
     python tools/verify_wheel_install.py --run-dir DIR --wheelhouse DIR
         [--constraints FILE | --no-constraints] [--builder PY]
         [--wheel-out DIR]
@@ -81,13 +87,18 @@ directory; it never modifies the checkout.
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import zipfile
+from email.parser import BytesHeaderParser
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -778,8 +789,276 @@ def analyze_mode(args, run_dir: pathlib.Path) -> int:
     return 0 if not problems else 1
 
 
+def _identity_input(path: pathlib.Path) -> bytes:
+    if member_is_protected(path) or path.is_symlink() or member_is_protected(path.resolve()) or not path.is_file():
+        raise ValueError
+    return path.read_bytes()
+
+
+def _profile_definitions(source):
+    """Compare the publication rules without executing wheel code or coupling them to operation schemas."""
+    functions = {"current_tool_profile", "is_tool_published", "published_tool_names"}
+    return [ast.dump(node) for node in ast.parse(source).body
+            if (isinstance(node, ast.FunctionDef) and node.name in functions)
+            or (isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and (t.id == "NODE_ACTIONS" or t.id.startswith("_PROFILE_"))
+                for t in node.targets))]
+
+
+def _wheel_identity(archive, wheel, host_os):
+    """Give the real package_code_identity a read-only view, without extracting or importing the wheel."""
+    from comsol_mcp._code_identity import package_code_identity
+
+    # Native Path ordering differs for mixed-case package members on Windows.
+    path_type = pathlib.PureWindowsPath if host_os == "windows" else pathlib.PurePosixPath
+    files = [item.filename for item in archive.infolist() if not item.is_dir()]
+    if (len(set(map(path_type, files))) != len(files)
+            or any("\\" in n or ".." in n.split("/") or path_type(n).anchor
+                   or path_type(n).as_posix() != n for n in files)):
+        raise ValueError
+
+    def read(name):
+        if member_is_protected(name):
+            raise ValueError
+        return archive.read(name)
+
+    class PackagePath(path_type):
+        def rglob(self, pattern):
+            return (PackagePath(name) for name in files if name.startswith("comsol_mcp/"))
+
+        def is_file(self):
+            return True  # directories were filtered above
+
+        def read_bytes(self):
+            return read(self.as_posix())
+
+    metadata, = [n for n in files if n.endswith(".dist-info/METADATA")]
+    headers = BytesHeaderParser().parsebytes(read(metadata))
+    version = headers.get("Version", "")
+    if (headers.get_all("Name") != ["comsol-mcp"] or headers.get_all("Version") != [version]
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)
+            or metadata != f"comsol_mcp-{version}.dist-info/METADATA"
+            or not wheel.name.startswith(f"comsol_mcp-{version}-") or wheel.suffix != ".whl"):
+        raise ValueError
+
+    # Only apply this checkout's registration inventory and publication logic
+    # to wheels with matching registration sources. Unrelated fixes may differ.
+    package = ROOT / "comsol_mcp"
+    references = ["_code_identity.py", "mcp_server.py", "_g2_tools.py",
+                  "_mcp_gateway.py", "_mcp_public_validation.py", "_java_worker.py"]
+    references.extend(p.name for p in package.glob("_tools_*.py"))
+    aligned = all(read("comsol_mcp/" + name) == _identity_input(package / name) for name in references)
+    aligned = aligned and (_profile_definitions(read("comsol_mcp/_g2_registry.py"))
+                           == _profile_definitions(_identity_input(package / "_g2_registry.py")))
+    return version, package_code_identity(PackagePath("comsol_mcp")), aligned
+
+
+class _ConflictingReceipt(ValueError):
+    """Contradictory observations within one receipt."""
+
+
+def _unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise _ConflictingReceipt
+    return obj
+
+
+def _receipt(path, *, call=False):
+    """Accept JSON-RPC results, SDK replies and decoded successful business envelopes."""
+    obj = json.loads(_identity_input(path), object_pairs_hook=_unique_keys)
+    result = obj.get("result", obj)
+    if any(part.get("error") is not None or part.get("isError", False) is not False
+           or part.get("success", True) is not True for part in (obj, result)):
+        raise ValueError
+    if not call:
+        return result
+    payload = result.get("structuredContent")
+    if result.get("content"):
+        block, = result["content"]
+        if block["type"] != "text":
+            raise ValueError
+        text = json.loads(block["text"], object_pairs_hook=_unique_keys)
+        if payload is not None and json.dumps(payload, sort_keys=True) != json.dumps(text, sort_keys=True):
+            raise _ConflictingReceipt
+        payload = text
+    if payload is None:
+        payload = result
+    data = payload["data"]
+    if (payload.get("success") is not True or payload.get("error") is not None or payload.get("isError", False) is not False
+            or not isinstance(data, dict)
+            or any(part.get("execution_state_unknown") or part.get("cleanup_failed") for part in (payload, data))):
+        raise ValueError
+    return data
+
+
+_PROFILES = ("full", "domain", "expert")
+
+
+def _compare_tools(receipt, profile, report):
+    from comsol_mcp._g2_registry import published_tool_names
+    from tools._coverage_route_index import stdio_tool_names
+
+    wire = receipt.get("wire_116_unique", receipt)
+    if wire.get("nextCursor") is not None or wire.get("next_cursor") is not None:
+        raise ValueError  # a partial page cannot establish the publication profile
+    names = [tool["name"] for tool in wire["tools"]] if "tools" in wire else wire["tool_names"]
+    if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+        raise ValueError
+    observed = set(names)
+    counts = {"tool_count": len(names), "unique_count": len(observed)}
+    if (len(names) != len(observed) or wire.get("duplicates", []) != [] or names != wire.get("tool_names", names)
+            or any(k in wire and (type(wire[k]) is not int or wire[k] != v) for k, v in counts.items())
+            or ("unique_116" in wire and wire["unique_116"] is not (len(observed) == 116))):
+        report["conflicts"].append("tool_inventory")
+    registered = stdio_tool_names(ast.parse((ROOT / "tests/test_registration.py").read_bytes()))
+    profiles = {p: set(published_tool_names(registered, profile=p)) for p in _PROFILES}
+    matches = [p for p, tools in profiles.items() if observed == tools]
+    inferred = matches[0] if len(matches) == 1 else None
+    target = profile or report["publication_profile"] or inferred or "full"
+    extra = observed - profiles[target]
+    # Unknown names can contain private Host data. Only emit names from the public inventory.
+    report.update(counts, tools_profile=inferred, compared_profile=target,
+                  missing=sorted(profiles[target] - observed), extra_count=len(extra),
+                  extra_known=sorted(extra & profiles["full"]))
+    if not inferred or target != inferred or report["publication_profile"] not in (None, inferred):
+        report["conflicts"].append("tools_profile")
+
+
+def _compare_health(data, report):
+    from comsol_mcp._g2_public_api import normalize_public_runtime_version
+    from comsol_mcp._java_worker import _SOURCE_BINDING_PROTOCOL, _SOURCE_BINDING_WORKER_BUILD_ID
+
+    conflicts = report["conflicts"]
+    identity = data.get("code_identity")
+    if not isinstance(identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+        report["unknown"].append("code_identity")
+    else:
+        report["host_code_identity"] = identity
+        if identity != report["wheel_code_identity"]:
+            conflicts.append("code_identity")
+    if "status" in data and data["status"] != "READY":
+        report["unknown"].append("control_ready")
+
+    # The daemon publishes a cached session and a separately sampled Worker.
+    # Neither the wheel nor a configured runtime version proves an engine connection.
+    session = data.get("session", {})
+    worker = data.get("worker", {})
+    cached = session.get("worker", {})
+    connected = data.get("worker_connected")
+    if not all(isinstance(part, dict) for part in (worker, session, cached)):
+        raise ValueError
+    if connected is not None and type(connected) is not bool:
+        raise ValueError
+    report["worker_connected"] = connected
+    for source in (session, cached, worker):
+        if "connected" in source and source["connected"] is not connected:
+            conflicts.append("worker_connected")
+            break
+    for key in ("instance_id", "generation", "server"):
+        if key in worker and key in cached and (type(worker[key]) is not type(cached[key]) or worker[key] != cached[key]):
+            conflicts.append("worker_" + key)
+    instance = worker.get("instance_id")
+    if isinstance(instance, str) and instance:
+        report["worker_instance_sha256"] = hashlib.sha256(instance.encode()).hexdigest()
+    if "worker_build_id" in worker:
+        if worker["worker_build_id"] != _SOURCE_BINDING_WORKER_BUILD_ID:
+            conflicts.append("worker_build_id")
+        else:
+            report["worker_build_id"] = _SOURCE_BINDING_WORKER_BUILD_ID
+    if "source_binding_protocol" in worker:
+        protocol = worker["source_binding_protocol"]
+        if type(protocol) is not int or protocol != _SOURCE_BINDING_PROTOCOL:
+            conflicts.append("source_binding_protocol")
+        else:
+            report["source_binding_protocol"] = protocol
+
+    if connected and session.get("remote_engine_version"):
+        version, _ = normalize_public_runtime_version(session["remote_engine_version"])
+        build = session.get("remote_engine_build")
+        if build is not None and (str(build) != version.split(".")[-1]
+                                  or session.get("remote_engine_build_source") == "NOT_REPORTED"):
+            conflicts.append("remote_engine_build")
+        elif not any(c.startswith("worker_") or c == "source_binding_protocol" for c in conflicts):
+            report["remote_engine_version"] = version
+            report["remote_engine_build"] = str(build) if build is not None else None
+
+
+def identity_mode(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="verify_wheel_install.py identity", allow_abbrev=False,
+        description="Compare saved Host receipts with a pinned wheel offline. No install, extraction or RPC.",
+        epilog="Exit 0 = code and tools match, 1 = conflict, 2 = incomplete or invalid evidence. "
+               "Null observations are unknown. No live engine or installation attestation.")
+    parser.add_argument("--wheel", type=pathlib.Path, required=True)
+    parser.add_argument("--wheel-sha256", required=True, help="independently pinned wheel SHA-256")
+    parser.add_argument("--host-os", choices=("posix", "windows"), default="windows" if os.name == "nt" else "posix",
+                        help="Host path ordering for code_identity (default: local OS)")
+    parser.add_argument("--profile", choices=_PROFILES, help="expected publication profile")
+    parser.add_argument("--tools-list", type=pathlib.Path, help="complete tools/list result or wire_116_unique receipt")
+    parser.add_argument("--session-health", type=pathlib.Path, help="session_health or server_info result")
+    parser.add_argument("--registry-manifest", type=pathlib.Path, help="registry_manifest result with publication_profile")
+    parser.add_argument("--initialize", type=pathlib.Path, help="initialize result (server version can be SDK version)")
+    args = parser.parse_args(argv)
+    report = dict(scope="offline_code_and_tools", host_os=args.host_os, expected_profile=args.profile,
+                  publication_profile=None, tools_profile=None, host_code_identity=None, server_version=None,
+                  protocol_version=None, remote_engine_version=None, remote_engine_build=None,
+                  worker_connected=None, worker_build_id=None,
+                  worker_instance_sha256=None, source_binding_protocol=None, conflicts=[], unknown=[])
+    # Preserve independent observations even when one of the Host replies is unusable.
+    for stage in ("wheel", "initialize", "registry_manifest", "tools_list", "session_health"):
+        path = getattr(args, stage)
+        if path is None:
+            if stage in ("tools_list", "session_health"):
+                report["unknown"].append(stage)
+            continue
+        try:
+            if stage == "wheel":
+                raw = _identity_input(path)
+                report["wheel_sha256"] = hashlib.sha256(raw).hexdigest()
+                if report["wheel_sha256"] != args.wheel_sha256.lower():
+                    report["conflicts"].append("wheel_sha256")
+                    break
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    version, identity, aligned = _wheel_identity(archive, path, args.host_os)
+                report.update(wheel_version=version, wheel_code_identity=identity)
+                if not aligned:
+                    report["unknown"].append("checkout_reference")
+            elif stage == "initialize":
+                init = _receipt(path)
+                version = init["serverInfo"]["version"]
+                protocol = init["protocolVersion"]
+                if not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}", version) or not re.fullmatch(
+                        r"[0-9]{4}-[0-9]{2}-[0-9]{2}", protocol):
+                    raise ValueError
+                report.update(server_version=version, protocol_version=protocol)
+            elif stage == "registry_manifest":
+                publication = _receipt(path, call=True)["publication_profile"]
+                if publication not in _PROFILES:
+                    raise ValueError
+                report["publication_profile"] = publication
+            elif stage == "tools_list":
+                _compare_tools(_receipt(path), args.profile, report)
+            elif stage == "session_health":
+                _compare_health(_receipt(path, call=True), report)
+        except _ConflictingReceipt:
+            report["conflicts"].append(stage)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, SyntaxError, zipfile.BadZipFile):
+            # Never echo receipt data, paths, exception messages or raw tool arguments.
+            report["unknown"].append(stage)
+            if stage == "wheel":
+                break
+    status = "MISMATCH" if report["conflicts"] else "UNKNOWN" if report["unknown"] else "MATCH"
+    print(json.dumps(dict(report, status=status), sort_keys=True))
+    return {"MATCH": 0, "MISMATCH": 1, "UNKNOWN": 2}[status]
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    if sys.argv[1:2] == ["identity"]:
+        if __name__ == "__main__":
+            sys.path.insert(0, str(ROOT))
+        return identity_mode(sys.argv[2:])
+    parser = argparse.ArgumentParser(epilog="For offline Host receipt comparison, run with identity --help.")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--builder", default=sys.executable, help="interpreter used to build the wheel")
     parser.add_argument("--wheelhouse", help="offline dependency wheelhouse (required for install mode)")

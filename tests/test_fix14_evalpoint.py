@@ -56,6 +56,16 @@ def _assert_unknown_numeric_cause(error: BaseException) -> None:
     assert cause.failure["execution_state_unknown"] is True
 
 
+@pytest.fixture
+def managed_result(request, tmp_path, monkeypatch):
+    def create(tree, *, operation="result.evaluate"):
+        fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree, operation=operation)
+        request.addfinalizer(backend.store.close)
+        request.addfinalizer(backend.close)
+        return fixtures, backend
+    return create
+
+
 def _managed_result_backend(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -1312,7 +1322,7 @@ def test_complete_mapping_recheck_preserves_unknown_tokens(
     ids=["managed-run-rebind", "managed-getreal-rebind"],
 )
 def test_complete_mapping_evalpoint_drift_is_partial_failure_through_backend_and_ledger(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
     drift: str,
     expected_stage: str,
@@ -1339,7 +1349,7 @@ def test_complete_mapping_evalpoint_drift_is_partial_failure_through_backend_and
     )
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     result = managed_fixtures._invoke(
         backend, "result.evaluate", body=body, request_id=f"fix14-{drift}",
@@ -1382,7 +1392,7 @@ def test_complete_mapping_evalpoint_drift_is_partial_failure_through_backend_and
 
 
 def test_managed_result_drift_cleanup_failure_remains_unknown(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1404,7 +1414,7 @@ def test_managed_result_drift_cleanup_failure_remains_unknown(
     tree.numerical.remove = fail_remove
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     with pytest.raises(ExecutionContractError) as raised:
         managed_fixtures._invoke(backend, "result.evaluate", body=body, request_id="fix14-cleanup-fail")
@@ -1423,7 +1433,7 @@ def test_managed_result_drift_cleanup_failure_remains_unknown(
 
 @pytest.mark.parametrize("unresolved", ["active_request", "unknown_reply"])
 def test_actual_binding_drift_with_unresolved_worker_witness_stays_unknown(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
     unresolved: str,
 ) -> None:
@@ -1447,7 +1457,7 @@ def test_actual_binding_drift_with_unresolved_worker_witness_stays_unknown(
     )
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     with pytest.raises(ExecutionContractError) as raised:
         managed_fixtures._invoke(
@@ -1466,7 +1476,7 @@ def test_actual_binding_drift_with_unresolved_worker_witness_stays_unknown(
 
 
 def test_result_evaluate_before_publish_drift_after_verified_cleanup_is_partial(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1486,7 +1496,7 @@ def test_result_evaluate_before_publish_drift_after_verified_cleanup_is_partial(
     tree.numerical.remove = remove_then_rebind
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     result = managed_fixtures._invoke(
         backend, "result.evaluate", body=body, request_id="fix14-before-publish",
@@ -1505,7 +1515,7 @@ def test_result_evaluate_before_publish_drift_after_verified_cleanup_is_partial(
 
 
 def test_result_binding_drift_post_snapshot_failure_remains_unknown(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1520,7 +1530,7 @@ def test_result_binding_drift_post_snapshot_failure_remains_unknown(
     _install_evalpoint(tree, real=[[123.0]], units=("K",), on_run=rebind_after_run)
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
     original_snapshot = backend.service.adapter.model_snapshot
     snapshots = {"count": 0}
 
@@ -1543,7 +1553,7 @@ def test_result_binding_drift_post_snapshot_failure_remains_unknown(
 
 
 def test_managed_result_true_binding_unknown_is_not_relabelled_as_drift(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1570,7 +1580,7 @@ def test_managed_result_true_binding_unknown_is_not_relabelled_as_drift(
     )
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     with pytest.raises(ExecutionContractError) as raised:
         managed_fixtures._invoke(backend, "result.evaluate", body=body, request_id="fix14-true-unknown")
@@ -1586,12 +1596,12 @@ def test_managed_result_true_binding_unknown_is_not_relabelled_as_drift(
 
 @pytest.mark.parametrize("active_request", [False, True], ids=["forged-code", "active-worker-request"])
 def test_managed_backend_does_not_accept_a_matching_drift_code_as_proof(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
     active_request: bool,
 ) -> None:
     tree = _complete_cutpoint_tree()
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     def forged_drift(_worker: Any, _model_tag: str, _arguments: Mapping[str, Any]) -> Any:
         record_engine_method("run", receiver="unowned-feature")
@@ -1622,7 +1632,7 @@ def test_managed_backend_does_not_accept_a_matching_drift_code_as_proof(
 
 
 def test_managed_backend_rejects_drift_proof_from_another_callback(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+    managed_result, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
     other_solver = fixtures._stationary_count_tree(1).solver
@@ -1639,7 +1649,7 @@ def test_managed_backend_rejects_drift_proof_from_another_callback(
         results.result_evaluate(tree.worker, "Model", body)
     assert observed.value.code == "NATIVE_RESULT_BINDING_DRIFT"
 
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     def replay(_worker: Any, _model_tag: str, _arguments: Mapping[str, Any]) -> Any:
         record_engine_method("run", receiver="unrelated-feature")
@@ -1655,14 +1665,14 @@ def test_managed_backend_rejects_drift_proof_from_another_callback(
 
 
 def test_managed_result_stable_complete_mapping_remains_successful(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
     created = _install_evalpoint(tree, real=[[123.0]], units=("K",))
     body = _evalpoint_body(["T"], ["K"])
     body["spec"]["solution"] = {"dataset": "cpt1"}
-    managed_fixtures, backend = _managed_result_backend(tmp_path, monkeypatch, tree)
+    managed_fixtures, backend = managed_result(tree)
 
     result = managed_fixtures._invoke(
         backend, "result.evaluate", body=body, request_id="fix14-stable-binding",
@@ -1675,7 +1685,7 @@ def test_managed_result_stable_complete_mapping_remains_successful(
 
 
 def test_result_at_points_binding_drift_gets_proof_only_after_interp_cleanup(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1705,9 +1715,7 @@ def test_result_at_points_binding_drift_gets_proof_only_after_interp_cleanup(
         return feature
 
     tree.numerical.factory = factory
-    managed_fixtures, backend = _managed_result_backend(
-        tmp_path, monkeypatch, tree, operation="result.at_points",
-    )
+    managed_fixtures, backend = managed_result(tree, operation="result.at_points")
     body = {
         "points": [[0.25, 1.5]],
         "coordinate_unit": "m",
@@ -1735,7 +1743,7 @@ def test_result_at_points_binding_drift_gets_proof_only_after_interp_cleanup(
 
 
 def test_result_at_points_cleanup_failure_keeps_binding_drift_unknown(
-    tmp_path: Any,
+    managed_result,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tree = _complete_cutpoint_tree()
@@ -1767,9 +1775,7 @@ def test_result_at_points_cleanup_failure_keeps_binding_drift_unknown(
         raise RuntimeError("synthetic Interp removal failure")
 
     tree.numerical.remove = fail_remove
-    managed_fixtures, backend = _managed_result_backend(
-        tmp_path, monkeypatch, tree, operation="result.at_points",
-    )
+    managed_fixtures, backend = managed_result(tree, operation="result.at_points")
     body = {
         "points": [[0.25, 1.5]], "coordinate_unit": "m",
         "spec": {"expressions": ["T"], "solution": {"dataset": "cpt1", "solution": "sol1"}},

@@ -8,6 +8,43 @@ import pytest
 from comsol_mcp import _control_client as client
 
 
+@pytest.mark.parametrize("route", ["project.create", "operation_call", "registry_call"])
+def test_project_idempotency_fallback_preserves_explicit_conflicts(monkeypatch, route):
+    monkeypatch.setattr(client, "ensure_control", lambda: {})
+    monkeypatch.setattr(client, "_request", lambda endpoint, body, timeout: body)
+    args = {"idempotency_key": "from-body"}
+    payload = args if route == "project.create" else {"operation_id": "project.create", "arguments": args}
+    assert client.dispatch(route, payload, {})["execution"]["idempotency_key"] == "from-body"
+    conflict = client.dispatch(route, payload, {"idempotency_key": "outer"})
+    assert conflict["execution"]["idempotency_key"] == "outer"
+    assert args["idempotency_key"] == "from-body"
+
+
+@pytest.mark.parametrize("route,wait,rpc,effective", [
+    ("job_wait", 60, None, 60), ("job.wait", 60, 5, 5), ("operation_call", 90, 0, 0),
+    ("registry_call", 600, None, 300), ("job_wait", None, 10, 10),
+])
+def test_wait_fits_transport_without_replaying(monkeypatch, route, wait, rpc, effective):
+    monkeypatch.setattr(client, "ensure_control", lambda: {})
+    calls = []
+    def request(endpoint, body, timeout):
+        calls.append((body, timeout))
+        return {"success": True, "data": {"wait_expired": True, "job_id": "original"}}
+    monkeypatch.setattr(client, "_request", request)
+    args = {"job_id": "original", "timeout_s": wait}
+    payload = {"operation_id": "job.wait", "arguments": args} if route.endswith("_call") else args
+    execution = {"project_id": "p"}
+    if rpc is not None:
+        execution["rpc_timeout_s"] = rpc
+    result = client.dispatch(route, payload, execution)
+    assert result["data"] == {"wait_expired": True, "job_id": "original"}
+    (body, timeout), = calls
+    sent = body["arguments"]
+    assert sent.get("arguments", sent)["timeout_s"] == effective
+    assert timeout >= effective + 5
+    assert args["timeout_s"] == wait
+
+
 def _healthy():
     return {"success": True, "data": {"code_identity": client.LOADED_CODE_IDENTITY,
                                       "control_pid": 1234, "control_start_epoch_ms": 202}}

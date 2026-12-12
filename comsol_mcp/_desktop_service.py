@@ -71,6 +71,16 @@ _ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
 }
 _GLOBAL_CAPTURE_REGIONS = frozenset({"desktop", "entire_desktop", "screen", "all_screens"})
 _OWNER_EVENT = "DesktopOperationClaimed"
+_WINDOW_REQUIREMENTS = {
+    "desktop.bind": "Use a live project-bound ModelRef encoded as JSON in model_ref. "
+                    "The observed server endpoint and active model must match.",
+    "desktop.show_model": "Use a live project-bound ModelRef encoded as JSON in model_ref. "
+                          "The show_model selector and displayed model must be verified.",
+    "desktop.select_node": "Use the same window_ref verified by desktop.bind or desktop.show_model "
+                           "and an exact NodePath selector.",
+    "desktop.capture": "Use the same window_ref verified by desktop.bind or desktop.show_model. "
+                       "Native capture requires PROJECT_WRITE, region='window' and a trusted project artifact sink.",
+}
 
 
 class DesktopOperationError(RuntimeError):
@@ -526,8 +536,13 @@ class DesktopCoordinator:
                 except Exception:
                     granted = False
                 if not granted:
+                    # A missing target session or binding can deny the same grant.
+                    # Give static prerequisites without disclosing which target exists.
+                    message = f"{permission} permission is required for {operation}"
+                    if operation in _WINDOW_REQUIREMENTS:
+                        message = f"Could not verify {permission} for {operation}. {_WINDOW_REQUIREMENTS[operation]}"
                     raise DesktopOperationError(
-                        "PERMISSION_REQUIRED", f"{permission} permission is required for {operation}",
+                        "PERMISSION_REQUIRED", message,
                         category=BLOCKED_PERMISSION, safe_retry=True,
                     )
             if operation == "desktop.status":
@@ -622,6 +637,22 @@ class DesktopCoordinator:
             return ("HOST_CONTROL", "PROJECT_WRITE")
         return ("HOST_CONTROL",)
 
+    @staticmethod
+    def _control_problem(status: Mapping[str, Any]) -> str:
+        problems = []
+        if status.get("permission_status") != AVAILABLE:
+            if status.get("platform") == "macos" and status.get("accessibility_trusted") is False:
+                problems.append("macOS Accessibility permission is unavailable.")
+            else:
+                problems.append("Platform permission is not currently verified.")
+        if status.get("control_status") != AVAILABLE:
+            profile = status.get("selector_profile")
+            if profile in ("UNAVAILABLE", "UNTRUSTED", "UNOBSERVED", "WRONG_PLATFORM"):
+                problems.append(f"Desktop selector profile is {profile}.")
+            else:
+                problems.append("Native adapter reports no verified controls.")
+        return " ".join(problems)
+
     def _status(self, args: Mapping[str, Any]) -> dict[str, Any]:
         runtime_id = args.get("runtime_id")
         status = dict(self.adapter.status(runtime_id))
@@ -665,18 +696,38 @@ class DesktopCoordinator:
                 "identity_status": binding_status,
                 "model_binding": "UNKNOWN",
             })
+        profile_rejected_all = (
+            status.get("selector_profile") == "INSTALLED_REQUIRES_EXACT_HOST_MATCH"
+            and bool(windows) and all(row["identity_status"] == UNSUPPORTED_CONTROL for row in windows)
+        )
         if status.get("permission_status") == BLOCKED_PERMISSION:
             category = BLOCKED_PERMISSION
         elif not metadata_available:
             category = UNSUPPORTED_CONTROL
         elif not windows:
             category = WINDOW_NOT_FOUND
-        elif not controls_available:
+        elif not controls_available or profile_rejected_all:
             category = UNSUPPORTED_CONTROL
         elif any(row["window_ref"] is None for row in windows):
             category = MODEL_BINDING_UNKNOWN
         else:
             category = AVAILABLE
+        if status.get("platform") in ("macos", "windows") and "selector_profile" in status:
+            # Static platform descriptions do not know this caller's permissions.
+            # A new lease proves window identity only, never model or action readiness.
+            gaps = dict(status.get("operation_gaps", {}))
+            problem = ("No observed window passed the selector profile check."
+                       if profile_rejected_all else self._control_problem(status))
+            state = "UNVERIFIED" if any(row["window_ref"] for row in windows) else category
+            for operation, requirement in _WINDOW_REQUIREMENTS.items():
+                code = state
+                message = f"{problem} {requirement}".lstrip()
+                if (operation == "desktop.capture" and status["platform"] == "macos"
+                        and status.get("screen_capture_allowed") is False):
+                    code = BLOCKED_PERMISSION
+                    message = "macOS Screen Recording permission is unavailable. " + message
+                gaps[operation] = f"{code}: {message}"
+            status["operation_gaps"] = gaps
         return self._success({"status": category, "adapter": status, "windows": windows}, operation="desktop.status")
 
     def _claim_and_execute(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1660,9 +1711,9 @@ class DesktopCoordinator:
         except Exception as exc:
             raise DesktopOperationError("PLATFORM_PERMISSION_UNKNOWN", f"platform permission probe failed: {type(exc).__name__}", category=BLOCKED_PERMISSION, safe_retry=True) from exc
         if platform_status.get("permission_status") != "AVAILABLE":
-            raise DesktopOperationError("PERMISSION_REQUIRED", "platform permission is not currently verified", category=BLOCKED_PERMISSION, safe_retry=True)
+            raise DesktopOperationError("PERMISSION_REQUIRED", self._control_problem(platform_status), category=BLOCKED_PERMISSION, safe_retry=True)
         if platform_status.get("control_status") != AVAILABLE:
-            raise DesktopOperationError("UNSUPPORTED_CONTROL", "native adapter reports no verified controls", category=UNSUPPORTED_CONTROL, safe_retry=True)
+            raise DesktopOperationError("UNSUPPORTED_CONTROL", self._control_problem(platform_status), category=UNSUPPORTED_CONTROL, safe_retry=True)
         try:
             current = self.adapter.revalidate_window(lease.observation.identity)
         except DesktopOperationError:

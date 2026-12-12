@@ -20,6 +20,18 @@ from comsol_mcp._g2_transactions import TransactionStore, preview_transaction, r
 from comsol_mcp._managed_backend import ManagedBackend
 
 
+def test_describe_reports_job_scope_and_distinct_domain_effects():
+    from comsol_mcp._g3_ops import EFFECTS
+    for op in ("job.status", "job.wait", "job.result.read", "job.log", "job.cancel"):
+        wire = operation_describe(op)["wire_compatibility"]
+        assert "project_id" in wire["execution_fields"]
+        assert "project_id" in wire["required_execution_fields"]
+    for op, catalog in (("study.sweep_manage", "WRITE"), ("validate.solution", "EVALUATE")):
+        row = operation_describe(op)
+        assert row["effect"] == catalog
+        assert row["domain_effect"] == EFFECTS[op] != catalog
+
+
 class _Node:
     def __init__(self):
         self.values = {"flag": True, "empty": [], "matrix": [[1.0, 2.0]], "expr": "a+b"}
@@ -336,10 +348,11 @@ def test_gateway_publication_profiles_do_not_remove_backend_fallback(monkeypatch
             assert "set_parameters" not in fake.names and "code_compile_java" in fake.names
 
 
-def test_offline_docs_are_version_separated_and_source_hashed(tmp_path):
+def test_offline_docs_are_version_separated_and_source_hashed(tmp_path, request):
     source = tmp_path / "COMSOL-6.4-guide.md"
     source.write_text("# PropFeature\ngetDoubleArray and setIndex", encoding="utf-8")
     index = OfflineDocsIndex(tmp_path / "index.sqlite3")
+    request.addfinalizer(index.close)
     indexed = index.index(runtime_id="COMSOL 6.4", sources=[str(source)])
     assert indexed["indexed_count"] == 1
     hit = index.search(query="getDoubleArray", version="6.4")["results"][0]

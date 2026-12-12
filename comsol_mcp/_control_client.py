@@ -15,6 +15,8 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from contextlib import suppress
+from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, HTTPRedirectHandler, build_opener
 from uuid import uuid4
 
@@ -378,19 +380,17 @@ def _not_submitted(exc, execution):
 
 def dispatch(operation: str, arguments: dict, execution: dict) -> dict:
     execution = dict(execution)
-    desktop_args = None
-    if isinstance(operation, str) and isinstance(arguments, dict):
-        if operation.startswith("desktop."):
-            desktop_args = arguments
-        elif operation in {"registry_call", "operation_call"}:
-            inner_operation = arguments.get("operation_id")
-            inner_arguments = arguments.get("arguments")
-            if (isinstance(inner_operation, str) and inner_operation.startswith("desktop.")
-                    and isinstance(inner_arguments, dict)):
-                desktop_args = inner_arguments
-    if desktop_args is not None:
-        for field in ("request_id", "idempotency_key"):
-            value = desktop_args.get(field)
+    nested = operation in ("registry_call", "operation_call") and isinstance(arguments, dict)
+    name = arguments.get("operation_id") if nested else operation
+    body = arguments.get("arguments") if nested else arguments
+    if isinstance(name, str) and isinstance(body, dict):
+        fields = ()
+        if name.startswith("desktop."):
+            fields = ("request_id", "idempotency_key")
+        elif name in {"project.create", "project.contract_set", "project.policy_set"}:
+            fields = ("idempotency_key",)
+        for field in fields:
+            value = body.get(field)
             if isinstance(value, str) and value:
                 execution.setdefault(field, value)
     execution.setdefault("request_id", str(uuid4()))
@@ -398,6 +398,17 @@ def dispatch(operation: str, arguments: dict, execution: dict) -> dict:
     rpc_timeout = execution.get("rpc_timeout_s", 30.0)
     if isinstance(rpc_timeout, bool) or not isinstance(rpc_timeout, (int, float)) or not 0 <= rpc_timeout <= 300:
         return {"success": False, "error": {"code": "INVALID_REQUEST", "message": "rpc_timeout_s must be between 0 and 300"}, "data": {}}
+
+    # Bound the read on the daemon, leaving the transport grace period intact.
+    # A caller can continue waiting on the same job after wait_expired.
+    if name in ("job.wait", "job_wait") and isinstance(body, dict):
+        wait = body.get("timeout_s", 30.0)
+        finite_wait = type(wait) in (int, float) and 0 <= wait < float("inf")
+        if finite_wait and "rpc_timeout_s" not in execution:
+            rpc_timeout = max(rpc_timeout, min(300.0, wait))
+        if (finite_wait and wait > rpc_timeout) or (wait is None and not nested and name == "job_wait"):
+            adjusted = {**body, "timeout_s": rpc_timeout}
+            arguments = {**arguments, "arguments": adjusted} if nested else adjusted
 
     try:
         endpoint = ensure_control()
@@ -410,6 +421,11 @@ def dispatch(operation: str, arguments: dict, execution: dict) -> dict:
         # This verifier failed before constructing/submitting the HTTP request.
         return _not_submitted(exc, execution)
     except Exception as exc:
+        if isinstance(exc, HTTPError):
+            # No consumer reads an unsuccessful response. Release its stream
+            # without allowing a close failure to obscure the unknown outcome.
+            with suppress(OSError):
+                exc.close()
         return {
             "success": False,
             "error": {"code": "EXECUTION_STATE_UNKNOWN", "type": type(exc).__name__,

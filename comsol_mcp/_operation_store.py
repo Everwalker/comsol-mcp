@@ -338,12 +338,29 @@ def session_recovery_evidence_sha256(value: dict[str, Any]) -> str:
     return hashlib.sha256(_dumps_canonical(value).encode("utf-8")).hexdigest()
 
 
+class _StoreConnection(sqlite3.Connection):
+    """A writable incremental blob can change bytes without bumping total_changes."""
+
+    writable_blob_opened = False
+
+    if hasattr(sqlite3.Connection, "blobopen"):
+        def blobopen(self, table, column, row, /, *, readonly=False, name="main"):
+            if not readonly:
+                # An incremental writer may outlive a page. Fall back to the full
+                # scan for the rest of this connection's life.
+                self.writable_blob_opened = True
+            return super().blobopen(table, column, row, readonly=readonly, name=name)
+
+
 class OperationStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         private_mkdir(self.path.parent, parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None,
+                                  factory=_StoreConnection)
+        self._result_snapshot = None
+        self._result_index = None
         try:
             self.db.row_factory = sqlite3.Row
             with self.lock:
@@ -3110,20 +3127,51 @@ class OperationStore:
             yield piece
             character_offset += len(text_piece)
 
+    def _result_version(self, metadata):
+        """Only reuse an index across authorized snapshots that this store owns."""
+        db = self.db
+        if (not isinstance(db, _StoreConnection) or db.writable_blob_opened
+                or not callable(getattr(db, "blobopen", None))
+                or self._result_snapshot != (metadata["job_id"], db.total_changes)
+                or not (_JOB_RESULT_READ_BLOCK_BYTES < metadata["result_size_bytes"]
+                        <= 4096 * _JOB_RESULT_READ_BLOCK_BYTES)):
+            return None
+        # data_version covers commits on other connections. total_changes
+        # covers local SQL writes. No result bytes or permissions are cached.
+        return (db, db.execute("PRAGMA main.data_version").fetchone()[0], db.total_changes,
+                metadata["job_id"], metadata["operation_id"], metadata["result_rowid"],
+                metadata["result_type"], metadata["result_size_bytes"], metadata["database_encoding"])
+
+    def _indexed_result_page(self, version, rowid, total_bytes, offset, limit, expected):
+        index = self._result_index
+        if not version or not index or version != index[0] or expected != index[1]:
+            return None
+        block = _JOB_RESULT_READ_BLOCK_BYTES
+        start = offset // block
+        end = min(offset + limit, total_bytes)
+        page = bytearray()
+        with self.db.blobopen("operations", "result", rowid, readonly=True) as blob:
+            if len(blob) != total_bytes:
+                raise RuntimeError("stored result size changed within a snapshot")
+            blob.seek(start * block)
+            for i in range(start, (end + block - 1) // block):
+                piece = blob.read(block)
+                if hashlib.sha256(piece).digest() != index[2][i]:
+                    self._result_index = None
+                    return None
+                page.extend(piece[max(0, offset - i * block):end - i * block])
+        return bytes(page)
+
     def job_result_page_bounded(
         self, job_id: str, offset: int, limit: int, *,
         expected_sha256: str | None = None,
     ) -> dict[str, Any] | None:
         """Read one exact JSON byte page and hash the same project snapshot.
 
-        Each request streams the whole stored value through bounded reads to
-        compute its SHA-256 version, retaining only the requested page.  A
-        continuation supplies the first page's digest; a changed result is
-        refused before any page bytes are returned.  The caller owns the
-        active, project-authorized SQLite read snapshot for the entire probe
-        and stream.  This bounds Python-side result residency, not SQLite C
-        allocations, process RSS, or the repeated I/O cost of rehashing each
-        page.
+        A complete scan establishes the UTF-8 and SHA-256 witness. For the last
+        eligible result, keep at most 4096 block digests. Continuations verify
+        the current snapshot and the requested blocks. A changed database,
+        caller-owned transaction or unsupported reader uses a full scan.
         """
         if not isinstance(job_id, str) or not job_id:
             raise ValueError("job_id must be a non-empty string")
@@ -3157,7 +3205,13 @@ class OperationStore:
             if offset > total_bytes:
                 raise JobResultReadError("INVALID_REQUEST", "offset exceeds the stored result byte length")
 
+            version = self._result_version(metadata)
+            chunk = self._indexed_result_page(version, rowid, total_bytes, offset, limit, expected_sha256)
+            if chunk is not None:
+                return self._result_page(job_id, offset, limit, total_bytes, expected_sha256, chunk)
+
             digest = hashlib.sha256()
+            blocks = []
             decoder = codecs.getincrementaldecoder("utf-8")("strict")
             page_end = offset + limit
             page = bytearray()
@@ -3170,6 +3224,11 @@ class OperationStore:
                         )
                     decoder.decode(piece, final=False)
                     digest.update(piece)
+                    if version is not None:
+                        if len(piece) == min(_JOB_RESULT_READ_BLOCK_BYTES, total_bytes - stream_offset):
+                            blocks.append(hashlib.sha256(piece).digest())
+                        else:
+                            version = None
                     overlap_start = max(offset, stream_offset)
                     overlap_end = min(page_end, stream_offset + len(piece))
                     if overlap_start < overlap_end:
@@ -3188,19 +3247,18 @@ class OperationStore:
                     "RESULT_VERSION_CHANGED",
                     "stored result changed between pages; restart from offset 0",
                 )
-            if len(page) != min(limit, total_bytes - offset):
-                raise RuntimeError("result page length differs from its requested byte range")
-            next_offset = offset + len(page)
-            return {
-                "job_id": metadata["job_id"],
-                "offset": offset,
-                "limit": limit,
-                "next_offset": next_offset,
-                "total_bytes": total_bytes,
-                "result_sha256": observed_sha256,
-                "chunk": bytes(page),
-                "complete": next_offset == total_bytes,
-            }
+            if version is not None:
+                self._result_index = (version, observed_sha256, blocks)
+            return self._result_page(job_id, offset, limit, total_bytes, observed_sha256, bytes(page))
+
+    @staticmethod
+    def _result_page(job_id, offset, limit, total_bytes, digest, chunk):
+        if len(chunk) != min(limit, total_bytes - offset):
+            raise RuntimeError("result page length differs from its requested byte range")
+        next_offset = offset + len(chunk)
+        return {"job_id": job_id, "offset": offset, "limit": limit, "next_offset": next_offset,
+                "total_bytes": total_bytes, "result_sha256": digest, "chunk": chunk,
+                "complete": next_offset == total_bytes}
 
     def job_for_status_wait(
         self, job_id: str, *, max_inline_result_bytes: int,
@@ -3693,7 +3751,12 @@ class OperationStore:
                         bound = (
                             consistent_project_id(job_metadata, operation_metadata) == project_id
                         )
-                yield bound
+                previous = self._result_snapshot
+                self._result_snapshot = (job_id, self.db.total_changes) if bound and started_transaction else None
+                try:
+                    yield bound
+                finally:
+                    self._result_snapshot = previous
                 if started_transaction and self.db.in_transaction:
                     self.db.execute("COMMIT")
             except BaseException:

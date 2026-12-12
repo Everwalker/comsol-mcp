@@ -2626,6 +2626,131 @@ def test_actual_at_points_applies_requested_units_before_getdata_and_preserves_n
     assert tree.numerical.items == {}
 
 
+def _mapped_result_axes(tree):
+    info = tree.solver.solution_info
+    info.props["getOuterSolnum"] = [4]
+    info.getSolnum = lambda outer, strict: [3, 7]
+    info.getPNames = lambda pairs: [["t", "T", "freq"] for _ in pairs]
+    info.getPvals = lambda pairs: [[inner / 10, 300 + inner, 10 * inner] for _, inner in pairs]
+    info.getUnits = lambda pairs: [["s", "K", "Hz"] for _ in pairs]
+    return info
+
+
+@pytest.mark.parametrize("short_units", [False, True])
+def test_solution_indices_parameter_completeness_requires_every_pair_column(short_units):
+    tree = _stationary_count_tree(2)
+    info = _mapped_result_axes(tree)
+    if short_units:
+        info.getUnits = lambda pairs: [["s", "K", "Hz"], ["s", "K"]]
+    result = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})
+    assert result["pair_mapping_complete"] is True
+    assert result["parameters_complete"] is (not short_units)
+    assert result["parameters"]["by_pair"]["4:7"]["units"] == (
+        ["s", "K"] if short_units else ["s", "K", "Hz"]
+    )
+
+
+def test_solution_indices_duplicate_inner_does_not_certify_a_unique_pair():
+    tree = _stationary_count_tree(2)
+    info = _mapped_result_axes(tree)
+    info.getSolnum = lambda outer, strict: [3, 3]
+    result = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})
+    assert result["pair_mapping_complete"] is result["binding_complete"] is False
+    assert result["parameters_complete"] is False
+    assert any(error["code"] == "SOLUTION_METADATA_ERROR" for error in result["read_errors"])
+
+
+def test_evaluate_reorders_solution_pair_metadata_with_noncontiguous_inner_labels(monkeypatch):
+    tree, _ = _raw_eval_stationary_fixture(monkeypatch, count=2, point_count=1)
+    _mapped_result_axes(tree)
+    result = results.result_evaluate(tree.worker, "Model", {"spec": {
+        "expressions": ["T"], "units": ["K"], "complex_mode": "real",
+        "solution": {"dataset": "dset1", "outer": 4, "inner": [7, 3]},
+    }})
+    field = result["field_array"]
+    assert result["values"] == [[[[100.0], [0.0]]]]
+    assert field["coords"]["inner"] == [7, 3]
+    assert [p["solnum"] for p in field["metadata"]["solution_pairs"]] == [7, 3]
+    assert field["coords"]["time"] == [0.7, 0.3]
+    assert field["coords"]["frequency"] == [70, 30]
+    assert field["units"]["time"] == "s"
+    assert [p["T"] for p in field["coords"]["parameters"]] == [307, 303]
+    assert field["coords"]["params"] == field["coords"]["parameters"]
+
+
+@pytest.mark.parametrize("operation,axis", [("evaluate", "inner"), ("at_points", "outer")])
+def test_numeric_solution_label_never_falls_back_to_position(monkeypatch, operation, axis):
+    if operation == "evaluate":
+        tree, nodes = _raw_eval_stationary_fixture(monkeypatch, count=2, point_count=1)
+        args = {"spec": {"expressions": ["T"], "units": ["K"], "solution": {"dataset": "dset1"}}}
+    else:
+        tree, nodes, args = _requested_unit_point_tree(monkeypatch)
+        monkeypatch.setattr(FInterp, "getData", lambda self: [[[3.0], [7.0]]])
+        monkeypatch.setattr(FInterp, "getImagData", lambda self: [[[0.0], [0.0]]])
+    _mapped_result_axes(tree)
+    args["spec"]["solution"][axis] = 1
+    with pytest.raises(PreWriteRefusal) as error:
+        dispatch(f"result.{operation}", tree.worker, "Model", args)
+    assert error.value.code == "INVALID_REQUEST"
+    assert not nodes
+
+
+def test_at_points_refuses_to_share_an_inner_axis_with_different_native_order(monkeypatch):
+    tree, nodes, args = _requested_unit_point_tree(monkeypatch)
+    info = _mapped_result_axes(tree)
+    info.props["getOuterSolnum"] = [4, 6]
+    info.getSolnum = lambda outer, strict: [3, 7] if outer == 4 else [7, 3]
+    monkeypatch.setattr(FInterp, "getData", lambda self: [
+        [[float(i)] for i in info.getSolnum(self.props["outersolnum"], True)]
+    ])
+    monkeypatch.setattr(FInterp, "getImagData", lambda self: [[[0.0], [0.0]]])
+    with pytest.raises(PreWriteRefusal) as error:
+        results.result_at_points(tree.worker, "Model", args)
+    assert error.value.code == "SOLUTION_AXIS_METADATA_UNAVAILABLE"
+    assert not nodes
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_at_points_phase_separates_native_units_from_returned_angles(monkeypatch, mapped):
+    tree, _, args = _requested_unit_point_tree(monkeypatch)
+    args["spec"].update(expressions=["field_a", "field_b"], units=["V", "A"], complex_mode="phase")
+    if mapped:
+        _mapped_result_axes(tree)
+        args["spec"]["solution"].update(outer=4, inner=7)
+    real = [[[1.0], [3.0]], [[2.0], [0.0]]] if mapped else [[[3.0]], [[0.0]]]
+    imag = [[[0.0], [4.0]], [[0.0], [-1.0]]] if mapped else [[[4.0]], [[-1.0]]]
+    monkeypatch.setattr(FInterp, "getData", lambda self: real)
+    monkeypatch.setattr(FInterp, "getImagData", lambda self: imag)
+    result = results.result_at_points(tree.worker, "Model", args)
+    assert result["status"]["ok"] is True
+    assert result["expression_unit_source"] == "PYTHON_MATH_ATAN2"
+    assert result["expression_units"] == {"field_a": "rad", "field_b": "rad"}
+    assert result["native_expression_units"] == {"field_a": "V", "field_b": "A"}
+    assert result["feature_readback"]["requested_unit_application"]["after"]["units"] == ["V", "A"]
+    angles = [math.atan2(4, 3), -math.pi / 2]
+    if mapped:
+        field = result["field_array"]
+        assert field["values"] == result["values"] == [[[[x]]] for x in angles]
+        assert field["units"]["expression"] == field["metadata"]["expression_units"] == result["expression_units"]
+        assert field["metadata"]["native_expression_units"] == result["native_expression_units"]
+        assert field["coords"]["time"] == [0.7]
+        assert field["coords"]["frequency"] == [70]
+        assert [p["solnum"] for p in field["metadata"]["solution_pairs"]] == [7]
+    else:
+        assert result["values"] == [[[x]] for x in angles]
+        assert result["field_array"] is None
+
+
+def test_at_points_phase_refuses_missing_imaginary_expression(monkeypatch):
+    tree, _, args = _requested_unit_point_tree(monkeypatch)
+    args["spec"].update(expressions=["field_a", "field_b"], units=["V", "A"], complex_mode="phase")
+    monkeypatch.setattr(FInterp, "getData", lambda self: [[[3.0]], [[0.0]]])
+    with pytest.raises(ExecutionContractError) as error:
+        results.result_at_points(tree.worker, "Model", args)
+    assert error.value.code == "COMPLEX_DATA_ERROR"
+    assert tree.numerical.items == {}
+
+
 @pytest.mark.parametrize("mode", ["setter_failure", "setter_ignored", "expr_missing", "expr_extra", "expr_wrong",
                                   "unit_missing", "unit_extra", "unit_getter_failure", "expr_getter_failure",
                                   "unit_after_drift", "expr_after_drift"])
@@ -4714,11 +4839,13 @@ def _fix1410c_fallback_worker_case(tmp_path, monkeypatch, *,
     tree.solver.isInitialized = lambda *args: True
     worker, transport = lease6f._worker(tmp_path, monkeypatch, tree)
     borrowed_root = worker.client().model("Model")
-    server = _server.session_server
-    monkeypatch.setattr(server, "_client", worker.client(), raising=False)
-    monkeypatch.setattr(server, "_client_connected", True, raising=False)
-    monkeypatch.setattr(server, "_current_model", borrowed_root, raising=False)
-    monkeypatch.setattr(server, "_current_model_origin", "bound-request", raising=False)
+    # Unscoped session_server writes go to module globals. Patch their owner
+    # so pytest can restore the original values from its __dict__ on teardown.
+    assert _server.active_runtime_context() is None
+    monkeypatch.setattr(_server, "_client", worker.client())
+    monkeypatch.setattr(_server, "_client_connected", True)
+    monkeypatch.setattr(_server, "_current_model", borrowed_root)
+    monkeypatch.setattr(_server, "_current_model_origin", "bound-request")
     monkeypatch.setattr(_state, "_setup_logging", lambda: None)
     monkeypatch.setattr(_state, "_read_workflow_state", lambda: {})
     monkeypatch.setattr(_state, "_append_operation", lambda *_args, **_kwargs: None)

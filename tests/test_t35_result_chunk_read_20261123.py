@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sqlite3
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -207,6 +208,57 @@ def test_failed_large_utf8_result_reassembles_across_split_codepoint(daemon_proj
     assert end_page["success"] is True
     assert base64.b64decode(end_page["data"]["chunk_base64"], validate=True) == b""
     assert end_page["data"]["complete"] is True
+
+
+@pytest.mark.skipif(not hasattr(sqlite3.Connection, "blobopen"), reason="requires incremental BLOB reads")
+@pytest.mark.parametrize("writer", ["other_connection", "blob", "rollback"])
+def test_stable_result_pages_scan_once_and_invalidate_changes(daemon_projects, monkeypatch, writer):
+    daemon, project, _, path = daemon_projects
+    store = daemon.store
+    record = _begin_job(daemon, project, "large-page-" + writer)
+    original = {"payload": "a" * 200000}
+    assert store.finish(record["operation_id"], status="SUCCEEDED", result=original)[0]
+    stream = store._iter_operation_result_bytes_bounded
+    scans = []
+    def counted(*args):
+        scans.append(1)
+        yield from stream(*args)
+    monkeypatch.setattr(store, "_iter_operation_result_bytes_bounded", counted)
+    def page(offset, digest=None):
+        args = {} if digest is None else {"result_sha256": digest}
+        return _call_job(daemon, "job.result.read", record["job_id"], project,
+                         offset=offset, limit=128, **args)
+    digest = page(0)["data"]["result_sha256"]
+    second = page(65530, digest)["data"]
+    assert base64.b64decode(second["chunk_base64"]) == b"a" * 128
+    assert len(scans) == 1
+
+    # Change a byte outside the requested continuation, keeping its size and rowid.
+    changed = _dumps_canonical({"payload": "b" + "a" * 199999})
+    sql = "UPDATE operations SET result=? WHERE operation_id=?"
+    values = (changed, record["operation_id"])
+    if writer == "other_connection":
+        other = sqlite3.connect(path, isolation_level=None)
+        try:
+            other.execute(sql, values)
+        finally:
+            other.close()
+    elif writer == "blob":
+        rowid = store.db.execute("SELECT rowid FROM operations WHERE operation_id=?",
+                                 (record["operation_id"],)).fetchone()[0]
+        with store.db.blobopen("operations", "result", rowid) as blob:
+            blob.seek(changed.index("b", changed.index(":")))
+            blob.write(b"b")
+    else:
+        store.db.execute("BEGIN")
+        try:
+            store.db.execute(sql, values)
+            digest = page(0)["data"]["result_sha256"]
+        finally:
+            store.db.rollback()
+    reply = page(65530, digest)
+    assert reply["error"]["code"] == "RESULT_VERSION_CHANGED"
+    assert "chunk_base64" not in reply["data"]
 
 
 def test_continuation_refuses_changed_result_version(daemon_projects):
