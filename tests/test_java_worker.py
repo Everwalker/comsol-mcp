@@ -1896,13 +1896,13 @@ WITHHELD_PENDING_TABLE_REPAIR = {
 WITHHELD_PENDING_TABLE_REPAIR_SITES = {
     "objects": {
         "_g3_common.py:1335",
-        "_g3_results.py:8720",
+        "_g3_results.py:8773",
         "_g3_results.py:557",
         "_g3_model_domains.py:447",
     },
     "object": {
         "_g3_common.py:1338",
-        "_g3_results.py:8724",
+        "_g3_results.py:8777",
         "_g3_results.py:557",
     },
 }
@@ -1919,16 +1919,16 @@ SPECIAL_CASED_WORKER_METHODS = {
 # This describe_public entry is retained by the scanner; the assertion below
 # identifies only _g2_public_api.py:432 as PersistentJavaWorker metadata.
 # DesktopService._engine_call literals are orchestration operation names. The
-# dynamic operation at _desktop_service.py:1485 is intentionally not inventoried.
+# dynamic operation at _desktop_service.py:1536 is intentionally not inventoried.
 KNOWN_NON_ENGINE_CALL_SITES = {
     "describe_public": {"_g2_public_api.py:432"},
-    "desktop.binding.label_get": {"_desktop_service.py:1082"},
+    "desktop.binding.label_get": {"_desktop_service.py:1133"},
     "desktop.binding.label_set": {
-        "_desktop_service.py:1094",
-        "_desktop_service.py:1109",
+        "_desktop_service.py:1145",
+        "_desktop_service.py:1160",
     },
-    "model.load": {"_desktop_service.py:1346"},
-    "desktop.binding.resolve": {"_desktop_service.py:1490"},
+    "model.load": {"_desktop_service.py:1397"},
+    "desktop.binding.resolve": {"_desktop_service.py:1541"},
     "GetCurrentProcessId": {"_windows_installer_context.py:391"},
     "GetCurrentProcess": {"_windows_installer_context.py:392"},
     "GetProcessTimes": {"_windows_installer_context.py:394"},
@@ -2013,13 +2013,13 @@ _PRIVATE_WORKER_HELPERS = frozenset({
 })
 _NAMED_DISPATCH_HELPERS = frozenset({"_call", "_engine_call", "call_probe"})
 _EXPECTED_DYNAMIC_DISPATCH_LINES = {
-    "_desktop_service.py": (1485,),
+    "_desktop_service.py": (1536,),
     "_g2_engine.py": (132, 1714, 180, 1046, 1064, 2291, 195, 1016, 1450, 1661,
                        230, 1221, 389, 390, 1183, 1194),
     "_g2_public_api.py": (488,),
     "_g3_common.py": (782, 797, 1765),
     "_g3_model_domains.py": (594, 849, 471),
-    "_g3_results.py": (636, 12480, 597, 690, 701, 2663, 7104, 13138, 13432, 13832, 557, 3750),
+    "_g3_results.py": (636, 12550, 597, 690, 701, 2663, 7154, 13208, 13502, 13902, 557, 3758),
     "_g3_solver_ops.py": (265,),
     "_g3_w13.py": (2365, 312, 316, 2581, 2291, 3075),
     "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
@@ -4562,7 +4562,7 @@ class _DispatchBindingScanner:
                     and spec_assignment.lineno < validated_spec_store.lineno < spec_retrieved.lineno < line):
                 return getters
 
-        if path == "_g3_results.py" and line == 13138:
+        if path == "_g3_results.py" and line == 13208:
             if (function is None or function["name"] != "_direct_binding_properties"
                     or site["expression"] != "method"):
                 return None
@@ -4612,7 +4612,7 @@ class _DispatchBindingScanner:
     def _private_worker_helper_exemption(self, site: dict[str, object]) -> str | None:
         """Exempt only the RemoteJava same-worker identity call after its type guard."""
         function = site["function"]
-        if (site["path"] != "_g3_results.py" or site["line"] != 13612
+        if (site["path"] != "_g3_results.py" or site["line"] != 13682
                 or site["helper"] != "_call" or site["expression"] != "'entity_identity'"
                 or function is None or function["name"] != "_require_direct_entity_reference"):
             return None
@@ -4743,7 +4743,7 @@ class _DispatchBindingScanner:
     def _local_helper_exemption(self, site: dict[str, object]) -> str | None:
         function = site["function"]
         class_node = function["class"] if function else None
-        if (site["path"] != "_desktop_service.py" or site["line"] != 1485
+        if (site["path"] != "_desktop_service.py" or site["line"] != 1536
                 or function is None or function["name"] != "_engine_snapshot"
                 or class_node is None or class_node.name != "DesktopCoordinator"
                 or site["expression"] != "operation"):
@@ -5426,7 +5426,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
     found, unresolved, sites, local_exemptions, open_proxy_sinks = _scan_dispatched_engine_sources(sources)
     if "_desktop_service.py" in sources:
         assert local_exemptions == {
-            "_desktop_service.py:1485":
+            "_desktop_service.py:1536":
                 "DesktopCoordinator forwards a managed queue operation, not a Java Worker method",
         }, f"local helper exemptions changed: {local_exemptions}"
         assert open_proxy_sinks == {
@@ -5446,7 +5446,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
             f"{site['path']}:{site['line']}": sorted(site["value"])
             for site in sites if site.get("classification") == "private_worker_helper"
         }
-        assert private_helper_sites == {"_g3_results.py:13612": ["entity_identity"]}, (
+        assert private_helper_sites == {"_g3_results.py:13682": ["entity_identity"]}, (
             f"private Worker helper exemptions changed: {private_helper_sites}"
         )
         for name, expected in KNOWN_NON_ENGINE_CALL_SITES.items():
