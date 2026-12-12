@@ -40,6 +40,33 @@ python tools/verify_wheel_install.py identity \
 
 若保存状态为 `UNKNOWN`，保留原会话、作业和操作标识，在原项目按权限调用 `job.status`、`job.reconcile` 和 `session.recover`。核对 `resolved_jobs`、`unresolved_items` 及模型修订证据。即使 Worker 已结束请求，保存结果仍可能未知。不要自动重放、覆盖目标或把未知标记成成功。
 
+## 多模型和相机操作
+
+为每个对象单独保存完整的 `model_ref` 及最新 `revision`。创建第二个模型后，操作第一个模型时仍使用第一个模型的引用。遇到 `REVISION_CONFLICT` 时先核实当前修订和目标状态。不要拿另一个模型的最新修订直接覆盖。
+
+要更改根标签，可用 `node.label_set`，传入 `{"path":{"segments":[]},"label":"Sample A"}`。用同一模型的新修订调用 `api.invoke` 读回，参数为 `{"path":{"segments":[]},"method":"label","arguments":[],"declared_effect":"READ"}`。部分运行环境下，直接用通用接口写标签后无法证明返回的是同一个 Java 对象。若已返回 `UNKNOWN`，须保留原请求和现场，此时不要改用另一写入接口重试。
+
+已有三维视图可通过 `plot.view_manage` 调整相机。下列内容仅为 `arguments`。将组件和视图替换为从目标模型读出的实际标签。
+
+```json
+{
+  "action": "update",
+  "path": {"segments": [
+    {"collection": "component", "tag": "comp1"},
+    {"collection": "view", "tag": "view1"}
+  ]},
+  "definition": {"camera": {"projection": "perspective", "zoomanglefull": 37}}
+}
+```
+
+检查 `readback_match`、`camera` 和返回修订。出图时另行核对图组所用视图、数据集、解和参数。
+
+## 预算、验证与导出
+
+- 扫描、实验设计或有界优化可在 `definition` 中设置 `"retry_policy":{"max_retries":1}`。它只允许对派发前的只读作业或实验登记检查所遇到的 SQLite 忙、锁定错误再试一次。每次冲突均计入预算。查看 `attempt_history` 区分准入失败与已运行的算例。
+- 用 `validate.solution` 的 `criteria.physical_rules` 列出所需规则。查看 `physical_rule_coverage` 中的 `NOT_COVERED` 与 `UNVERIFIED`。数值通过不能证明物理验证通过。
+- 导出时核对每个成员的来源、修订、解及摘要。项目历史可以包含不同解。即使包内类别齐全，也需另行审阅可否公开及是否可迁移。已登记的 MPH 和本次自动保存的副本须通过格式检查，才允许包含已知产品名称清单，独立的许可文件和未识别的二进制输入会被拒绝。
+
 ## 最小调用顺序
 
 下例给出传给 `operation_call` 的参数。尖括号标识须替换。每个操作生成新的请求 ID 和幂等键。描述中要求的 body 字段若同时放入外层 `execution`，两处值必须相同。项目创建、契约和策略更新可以只在 body 提供幂等键。冲突键会被拒绝。

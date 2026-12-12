@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_ONLY_ED97F6D0_WHEEL_1403AA36_SOFTWARE_AND_OFFLINE_SCOPED_NATIVE_NOT_RUN_PRIOR_C41EB2DA_WINDOWS_63_UNKNOWN_T45_BLOCKED_U11_NOT_RUN_DOD_NOT_CLOSED",
+  "candidate_status": "DEVELOPMENT_53EC1D51_ACTIVE_NATIVE_CORE_SCOPED_DESKTOP_BLOCKED_U11_NOT_RUN",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "保留三个 Windows 未决现场及历史 UNKNOWN。先按原身份核实最后一条 Worker 请求的终态和隔离条件。6.3 进度文件共享冲突尚未解决，空序列修正仅通过软件验证。新候选仍需顺序完成适用实机目标、Desktop 可信绑定、Windows 服务资格及 T47 前置项。",
+  "next_action": "按 53ec1d51 与 wheel 152cfa39 固定迁移试验候选。独立选题、两版迁移、Desktop 与通用验收继续单列。保留旧 UNKNOWN 与进度问题。",
   "independent_review": {
     "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -110,14 +110,16 @@
       "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
     },
     "T08": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T08"
+        "references/CURRENT_20261123.json#/tasks/T08",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "New project and Worker loaded byte-identical saved solutions without recomputation on Mac ARM and Windows 6.4. Dependency inventory remains incomplete.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T09": {
       "status": "DONE",
@@ -131,16 +133,28 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T10": {
-      "status": "BLOCKED",
-      "implementation_done": false,
-      "execution_complete": false,
-      "blocker": "One native attempt is UNKNOWN_FROZEN; the original owner is preserved and this attempt must not be replayed or cleaned. Product identity and permissions remain unverified; isolated software diagnosis may continue.",
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T10"
+        "references/CURRENT_20261123.json#/tasks/T10",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
-      "blocker_scope": "Preserve the exact historic action/resource restriction; other independently authorized software work may continue."
+      "evidence_scope": "Fresh authorized dual-model identity, targeting, stale revision, public read and Java readback on Mac ARM 6.4. Earlier frozen attempt retained separately.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "prior_attempt": {
+        "status": "BLOCKED",
+        "implementation_done": false,
+        "execution_complete": false,
+        "blocker": "One native attempt is UNKNOWN_FROZEN; the original owner is preserved and this attempt must not be replayed or cleaned. Product identity and permissions remain unverified; isolated software diagnosis may continue.",
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T10"
+        ],
+        "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
+        "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+        "blocker_scope": "Preserve the exact historic action/resource restriction; other independently authorized software work may continue."
+      }
     },
     "T11": {
       "status": "IMPLEMENTED",
@@ -286,23 +300,27 @@
     },
     "T24": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T24"
+        "references/CURRENT_20261123.json#/tasks/T24",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Budget and retry policy implemented. Native Parametric step failed before solve. Multi-case stop remains unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T25": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T25"
+        "references/CURRENT_20261123.json#/tasks/T25",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Public gateway and scalar mapping software verified. Native target initialization and two-stage transfer unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T26": {
       "status": "RUNNING",
@@ -339,24 +357,28 @@
     },
     "T29": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T29"
+        "references/CURRENT_20261123.json#/tasks/T29",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Camera readback and same-solution rendered data observed. Full visualization scope unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T30": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T30",
-        "docs/new_session_continuation_20261126/evidence/20261212/development.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/development.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Inherited task status at source_commit. The later software check is scoped separately in supplemental_software_evidence. Parent execution remains open.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+      "evidence_scope": "Scoped native validation on d3929a11 kept external observations separate. No general physical acceptance.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "supplemental_software_evidence": {
         "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
         "scope": "Unknown physical rules are explicit. Caller claims cannot certify physical validation."
@@ -414,13 +436,15 @@
     },
     "T35": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T35"
+        "references/CURRENT_20261123.json#/tasks/T35",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Separate bounded control output and error rotation. Native long-duration memory behavior unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T36": {
       "status": "RUNNING",
@@ -461,14 +485,16 @@
     },
     "T38": {
       "status": "RUNNING",
-      "implementation_done": false,
+      "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T38",
-        "docs/new_session_continuation_20261126/evidence/20261212/development.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/development.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Inherited task status at source_commit. The later software check is scoped separately in supplemental_software_evidence. Parent execution remains open.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+      "evidence_scope": "Saved copies and project input checks tested. Distribution and external dependency coverage unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "session_scope_note": "A synthetic same-dispatch root replacement is now rejected at final publication when the managed binding is present; earlier/later stages and missing-binding behavior remain open.",
       "supplemental_software_evidence": {
         "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
@@ -530,10 +556,12 @@
       "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T43",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "The two supported ordinary-user Windows runtime discoveries and public MCP calls were independently accepted. Service qualification and solver readiness are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Verified installed members, tool inventory or offline lifecycle on the applicable 53ec1d51 targets. No service qualification.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T44": {
       "status": "DONE",
@@ -541,10 +569,12 @@
       "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T44",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Independent lifecycle acceptance on two OS architectures and three active targets. Release qualification separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Verified installed members, tool inventory or offline lifecycle on the applicable 53ec1d51 targets. No service qualification.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T45": {
       "status": "RUNNING",
@@ -558,25 +588,27 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T46": {
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
+      "evidence_refs": [
+        "references/CURRENT_20261123.json#/tasks/T46",
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+      ],
+      "evidence_scope": "Public, interactive core chains. Direct 6.3 solver verified. Original study progress, service, Desktop and group acceptance separate.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+    },
+    "T47": {
       "status": "RUNNING",
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T46",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "references/CURRENT_20261123.json#/tasks/T47",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "See target_checks for current scoped verification and retained blockers. No blanket acceptance.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
-    },
-    "T47": {
-      "status": "TODO",
-      "implementation_done": false,
-      "execution_complete": false,
-      "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T47"
-      ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Production source and release frozen for a limited migration experiment. Independent selection and four results outstanding.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T48": {
       "status": "TODO",
@@ -709,9 +741,9 @@
       "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
     },
     "T30.c": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T30.c",
         "comsol_mcp/_g3_w20_validation.py",
@@ -721,10 +753,12 @@
         "tests/test_t30_daemon_report_20261123.py",
         "tests/test_t30_managed_report_20261123.py",
         "tests/test_t30_observation_project_20261123.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Scoped software review and direct dispatch regression for registered observations versus external data. Independent native check in the previous candidate.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "session_scope_note": "Synthetic range, convergence thresholds, UNKNOWN propagation, dataset binding and full convergence model identity checks tested; native same-solution, physical validation and full acceptance remain open."
     },
     "T05.a": {
@@ -893,10 +927,12 @@
       "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T43.a",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Normal offline installation and limited interactive public MCP plus both runtime discoveries. Earlier owner and UNKNOWN remain outside this run.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Verified installed members, tool inventory or offline lifecycle on the applicable 53ec1d51 targets. No service qualification.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
       "blocker_scope": "Preserve the exact historic action/resource restriction; other independently authorized software work may continue.",
       "historical_blocker": "The win63 public MCP metadata attempt is UNKNOWN_FROZEN and the original owner is held. Offline app installs and server executable file versions are only partial evidence; no runtime binding, wire success, license or native acceptance is established."
     },
@@ -912,38 +948,43 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T46.a": {
-      "status": "BLOCKED",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T46.a",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Target-specific evidence in current report. No attribution to an older release.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "blocker": "Current native study and separate pre-run probe remain unresolved. See target checks."
+      "evidence_scope": "Public, interactive core chains. Direct 6.3 solver verified. Original study progress, service, Desktop and group acceptance separate.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T46.b": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T46.b",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Target-specific evidence in current report. No attribution to an older release.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Public MCP core chain including native solve, raster, save and independent reload, 7 points and 13108 field values bitwise equal. Desktop and services separate.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T46.c": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T46.c",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "evidence_scope": "Target-specific evidence in current report. No attribution to an older release.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Public MCP core chain including native solve, raster, save and independent reload, 7 points and 13108 field values bitwise equal. Desktop and services separate.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T50.a": {
       "status": "TODO",
@@ -960,10 +1001,10 @@
     "T43/windows-x64-6.3": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6. Offline CPython 3.12.10 installation, limited interactive account, 116 exact names and runtime.discover for 6.3 build 290. No solver or service qualification inferred from discovery.",
+      "status_scope": "Installed package parity, 116 tools, limited runtime discovery. No engine qualification.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
@@ -971,15 +1012,17 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64"
       ],
       "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.3. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification.",
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
     },
     "T43/windows-x64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6. Offline CPython 3.12.10 installation, limited interactive account, 116 exact names and runtime.discover for 6.4 build 293. No solver or service qualification inferred from discovery.",
+      "status_scope": "Installed package parity, 116 tools, limited runtime discovery. No engine qualification.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
@@ -987,15 +1030,17 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t43--pass-for-63-and-64"
       ],
       "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.4. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification.",
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
     },
     "T44/windows-x64-6.3": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6, isolated 0.1.9 to 0.1.16, downgrade, re-upgrade and uninstall. External model and SQLite preservation. Separate version 0 to 1 fixture and future-version rejection. No user database migration.",
+      "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
@@ -1003,15 +1048,17 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64"
       ],
       "partial_scope": "w24_win_final_verify verified 0.1.9 -> 0.1.16 (w24_final 3c29f8a0...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with pip check=0 at each step and unchanged DB/.mph SHA-256 on 6.3; w28_final rerun skipped per 2026-12-09T11:04:01+08:00 user decision.",
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
     },
     "T44/windows-x64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6, isolated 0.1.9 to 0.1.16, downgrade, re-upgrade and uninstall. External model and SQLite preservation. Separate version 0 to 1 fixture and future-version rejection. No user database migration.",
+      "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md",
@@ -1019,22 +1066,26 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w20_win_t43_t44_t45/report.md#t44--pass-for-63-and-64"
       ],
       "partial_scope": "w24_win_final_verify verified 0.1.9 -> 0.1.16 (w24_final 3c29f8a0...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with pip check=0 at each step and unchanged DB/.mph SHA-256 on 6.4; w28_final rerun skipped per 2026-12-09T11:04:01+08:00 user decision.",
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
     },
     "T44/macos-arm64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6, isolated 0.1.9 to 0.1.16, downgrade, re-upgrade and uninstall. External model and SQLite preservation. Separate version 0 to 1 fixture and future-version rejection. No user database migration.",
+      "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/evidence/t44/summary.json"
       ],
       "partial_scope": "PASS_SCOPED on w28_final (0cbe05a4...) after preliminary driver assertion failures: isolated 0.1.9 -> 0.1.16 -> 0.1.9 -> 0.1.16 -> uninstall lifecycle, 5x pip check == 0, identical pre/post DB (99bcb132aaae2e0e25ba943180db62c4964e18952880c3948d36462f070fc254) and W20B-seeded model (82b1a7e9a2ea1a58017eced5390f5f24d65892a65a344fa274444d6755d78192) hashes, 11/11 protected PIDs alive.",
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
     },
     "T45/windows-x64-6.3": {
       "status": "BLOCKED",
@@ -1076,10 +1127,13 @@
       "observed_result": "PARTIAL"
     },
     "T46/windows-x64-6.3": {
-      "status": "BLOCKED",
-      "evidence_refs": [],
-      "blocker": "Progress file sharing conflict observed after sink disabled. Later independent solver probe has one Worker request without a terminal observation.",
-      "status_scope": "Wheel 22c3aaf6. 6.3 build 290. Managed study progress and independent direct solver preflight both UNKNOWN_RETAINED. No successful saved solution or reopen.",
+      "status": "DONE",
+      "evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+      ],
+      "blocker": null,
+      "status_scope": "6.3 build 290. New sequence, one runAll, same-solution values and PNG, save and load in independent project and Worker without recomputation. No transfer of prior UNKNOWN or study progress status.",
       "partial_scope": "w24/w25/w26 verified prepare/apply/Defect G 10/10/handoff and minimal Session-0 sid_type=3 vs sid_type=1 NetworkIsolationSetAppContainerConfig comparison; OriginalQualificationRun, Session-0 AppContainer Java launch, and T46 live solve are NOT_RUN.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
@@ -1088,15 +1142,18 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w25_win_scm_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
       ],
-      "observed_result": "UNKNOWN_RETAINED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "partial_scope_context": "Historical attempt only. See status_scope and source_commit for current scoped checks."
     },
     "T46/windows-x64-6.4": {
-      "status": "RUNNING",
+      "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
-      "blocker": "Same-store cross-project import is limited. Service and Desktop qualification remain separate.",
-      "status_scope": "Wheel 22c3aaf6. 6.4 build 293. One solve and save. Initial second project registration failed. A separate control store read a byte-identical copy with a new Worker. The original conflict is retained.",
+      "blocker": null,
+      "status_scope": "Public MCP core chain including native solve, raster, save and independent reload, 7 points and 13108 field values bitwise equal. Desktop and services separate.",
       "partial_scope": "w24/w25/w26 verified prepare/apply/Defect G 10/10/handoff and minimal Session-0 sid_type=3 vs sid_type=1 NetworkIsolationSetAppContainerConfig comparison; OriginalQualificationRun, Session-0 AppContainer Java launch, and T46 live solve are NOT_RUN.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
@@ -1104,22 +1161,28 @@
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w25_win_scm_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
       ],
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "partial_scope_context": "Historical attempt only. See status_scope and source_commit for current scoped checks."
     },
     "T46/macos-arm64-6.4": {
-      "status": "RUNNING",
+      "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
       ],
       "blocker": null,
-      "status_scope": "Wheel 22c3aaf6. Public MCP singleton solve, PNG, save, new control home, project, directory and Worker, 13108 values and seven points identical. No general dependency or Desktop sign-off.",
+      "status_scope": "Public MCP core chain including native solve, raster, save and independent reload, 7 points and 13108 field values bitwise equal. Desktop and services separate.",
       "partial_scope": "PASS_SCOPED on COMSOL 6.4.0.293 ARM64 and w28_final wheel (0cbe05a4...): 114 unique tools, Java compile + 1 study.run (max abs err 1.4541868869066832e-06 <= 0.001), 800x600 nonblank PNG, model.save + fresh Worker reopen (3,844 big-endian doubles / 30,752 IEEE-754 bytes sha256 d25b5752...), 4 negative controls, 0/324 sampled task survivors; model.dependencies remains INCOMPLETE, physical validation UNVERIFIED, and separate session.disconnect job e5f5f451-daf8-4922-bedd-7beb35af4a9c remains UNKNOWN (preventing zero-UNKNOWN closure of w28_mac_final_verify).",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/evidence/live/w28_live_acceptance_receipt.json"
       ],
-      "observed_result": "PASS_SCOPED"
+      "observed_result": "PASS_SCOPED",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "partial_scope_context": "Historical attempt only. See status_scope and source_commit for current scoped checks."
     }
   },
   "held_out_matrix": {
@@ -2596,6 +2659,29 @@
       "native_execution": "NOT_RUN",
       "product_dod": "NOT_CLOSED",
       "retained": "Earlier native results stay bound to their original wheels. All prior UNKNOWN records retained."
+    },
+    {
+      "date_local": "2026-12-12",
+      "kind": "candidate_53ec1d51_scoped_native_evidence",
+      "commits": [
+        "53ec1d51118414423f4a272570e9202123c90341",
+        "5baededc",
+        "e273815c"
+      ],
+      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+      ],
+      "regression": "4f20d139 full non-server A, 19924 passed, 324 skipped, 1058 subtests. 53ec1d51 targeted 665 after test-only location correction.",
+      "offline_install": "PASS_SCOPED on both platforms. Three lifecycle checks passed.",
+      "scope": "Development. Product acceptance remains open.",
+      "independent_review_scope": "Scoped review of T10, T24-T25, T29-T30, T35, T38, Windows stage admission. Requested gpt-6.3-astra max. Served model and effort UNKNOWN. T47 implementation prerequisites reviewed. T43/6.3 original discovery reviewed separately with the 6.3 admission.",
+      "native_execution": "Windows x64 6.4, 6.3 and Mac ARM 6.4 public MCP core chains. Readback by independent Worker. No recomputation.",
+      "product_dod": "NOT_CLOSED",
+      "retained": "Four Windows environments and original UNKNOWN entries preserved. Authorized Mac diagnostic stops separate from normal retirement.",
+      "experiment_freeze_local": "2026-12-12T18:21:38+08:00",
+      "experiment_freeze_scope": "Limited U11 only. No product approval. Later T24 trial build excluded."
     }
   ]
 }
