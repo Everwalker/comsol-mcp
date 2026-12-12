@@ -18,9 +18,13 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 import hashlib
+import json
+import subprocess
+from unittest.mock import Mock
 
 import pytest
 
+from comsol_mcp import _desktop_uia as uia
 from comsol_mcp._desktop_selector_profile import (
     PROFILE_SCHEMA,
     validate_profile,
@@ -380,6 +384,92 @@ def test_gateway_shell_and_save_validate_every_named_selector():
                                         "framework_id": "WPF"}) for name in save_names}
     gateway.save_copy(WINDOWS_ID, selectors, "C:\\stage.mph")
     assert len(calls) == 1 and set(calls[0]["selectors"]) == set(save_names)
+
+
+@pytest.fixture
+def uia_host(monkeypatch):
+    host = Mock(return_value=subprocess.CompletedProcess([], 0, b"{}", b""))
+    monkeypatch.setattr(uia.subprocess, "run", host)
+    monkeypatch.setattr(uia.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("PATH", "")
+    return host
+
+
+def test_transport_fixed_command_and_utf8_stdin(uia_host):
+    value = '目录 🧪\\窗口名.mph\n"$value"'
+    response = {"selector_id": "title", "value": value}
+    uia_host.return_value.stdout = json.dumps(response, ensure_ascii=False).encode("utf-8")
+    assert WindowsUIAutomationGateway().read(WINDOWS_ID, _selector("title", WINDOW_63)) == value
+    request = {"action": "shell_execute", "source": value, "destination": value}
+    assert uia._run_powershell(request) == response
+    first, last = uia_host.call_args_list
+    command = last.args[0]
+    line = subprocess.list2cmdline(command)
+    assert len(line.encode("utf-16-le")) // 2 + 1 <= 32767
+    assert command == first.args[0] == [
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL,
+    ]
+    assert last.kwargs["shell"] is False and "窗口名" not in line
+    assert last.kwargs["input"] == json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def test_transport_utf16_command_limit_includes_quotes_and_nul(uia_host, monkeypatch):
+    root = "C:\\Windows 🧪"
+    command = [root + r"\System32\WindowsPowerShell\v1.0\powershell.exe",
+               "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL]
+    units = len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 + 1
+    root += "x" * (32767 - units)
+    monkeypatch.setenv("SystemRoot", root)
+    assert uia._run_powershell({}) == {}
+    monkeypatch.setenv("SystemRoot", root + "x")
+    with pytest.raises(DesktopOperationError) as caught:
+        uia._run_powershell({})
+    assert caught.value.code == "UIA_COMMAND_LIMIT" and not caught.value.side_effect_started
+    uia_host.assert_called_once()
+
+
+def test_transport_checked_invocations_do_not_emit_booleans():
+    script = _POWERSHELL.splitlines()
+    assert not any(line.strip().startswith("Invoke-Exact ") for line in script)
+    checked = _POWERSHELL.split("function Invoke-Checked", 1)[1].split("\n}", 1)[0]
+    assert "$confirmed = Invoke-Exact $element $selector" in checked
+    assert "if ($confirmed -isnot [bool] -or -not $confirmed) { throw " in checked
+    assert "return " not in checked
+    assert [line.strip() for line in script if line.strip().startswith("Invoke-Checked ")] == [
+        "Invoke-Checked $element $sel", "Invoke-Checked $runElement $runSel",
+        "Invoke-Checked $saveCopy $r.selectors.save_copy", "Invoke-Checked $buttons[0] $r.selectors.save_confirm",
+    ]
+    assert "$selected = Invoke-Exact $element $sel" in _POWERSHELL
+
+
+def test_transport_single_utf8_response():
+    assert "$utf8 = [System.Text.UTF8Encoding]::new($false, $true)" in _POWERSHELL
+    assert _POWERSHELL.count("ConvertTo-Json") == 1
+    assert "$reply = $utf8.GetBytes((ConvertTo-Json -InputObject $result -Compress -Depth 8))" in _POWERSHELL
+    assert "[Console]::OpenStandardOutput().Write($reply, 0, $reply.Length)" in _POWERSHELL
+
+
+@pytest.mark.parametrize("output,code", [
+    (b'True\r\n{"invoked":true,"selector_id":"button"}', "UIA_READBACK_UNKNOWN"),
+    (b'{"invoked":true,"selector_id":"button"}\n{}', "UIA_READBACK_UNKNOWN"),
+    (b'{"invoked":false,"selector_id":"button"}', "UIA_READBACK_UNKNOWN"),
+    (b'{"invoked":true,"selector_id":"button","value":"\xff"}', "UIA_READBACK_UNKNOWN"),
+    (subprocess.CompletedProcess([], 1, b"{}", b"UIA_ACTION_UNVERIFIED"), "UIA_ACTION_UNVERIFIED"),
+    (subprocess.TimeoutExpired("powershell", 1), "UIA_TIMEOUT"),
+    (OSError("pipe error"), "UIA_UNAVAILABLE"),
+])
+def test_transport_uncertain_result_never_retries(uia_host, output, code):
+    if isinstance(output, Exception):
+        uia_host.side_effect = output
+    else:
+        uia_host.return_value = subprocess.CompletedProcess([], 0, output, b"") if isinstance(output, bytes) else output
+    with pytest.raises(DesktopOperationError) as caught:
+        WindowsUIAutomationGateway().invoke(WINDOWS_ID, _selector("button", SAVE_63, pattern="invoke"))
+    assert caught.value.code == code
+    assert caught.value.side_effect_started is True and caught.value.safe_retry is False
+    uia_host.assert_called_once()
 
 
 def test_native_script_searches_the_subtree_with_exact_flat_matching():

@@ -7,7 +7,6 @@ This module does not send global keyboard/mouse input.
 """
 from __future__ import annotations
 
-import base64
 import json
 import re
 import subprocess
@@ -22,9 +21,10 @@ from ._windows_system import windows_system_executable
 _MAX_REQUEST_BYTES = 1024 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_SOURCE_BYTES = 512 * 1024
+_MAX_COMMAND_UNITS_WITH_NUL = 32767
 _POWERSHELL = r'''$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-$raw = [Console]::In.ReadToEnd()
+$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+$raw = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8, $false).ReadToEnd()
 $r = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -230,6 +230,10 @@ function Invoke-Exact($element, $selector) {
         return $true
     } else { throw ('UIA_PROFILE_PATTERN_REJECTED:' + $selector.selector_id) }
 }
+function Invoke-Checked($element, $selector) {
+    $confirmed = Invoke-Exact $element $selector
+    if ($confirmed -isnot [bool] -or -not $confirmed) { throw 'UIA_ACTION_UNVERIFIED' }
+}
 function Set-Exact($element, $selector, $value) {
     $pin.AssertTarget($windowHandle)
     if ([string]$selector.pattern -ne 'value') { throw ('UIA_PROFILE_PATTERN_REJECTED:' + $selector.selector_id) }
@@ -249,14 +253,14 @@ switch ([string]$r.action) {
     'invoke' {
         $sel = $r.selector
         $element = Find-Exact $window $sel $r.process_id
-        Invoke-Exact $element $sel
+        Invoke-Checked $element $sel
         $result = @{ invoked = $true; selector_id = $sel.selector_id }
     }
     'select' {
         $sel = $r.selector
         $element = Find-Exact $window $sel $r.process_id
         $selected = Invoke-Exact $element $sel
-        $result = @{ selected = [bool]$selected; selector_id = $sel.selector_id; readback = (Read-Exact $element $sel) }
+        $result = @{ selected = $selected; selector_id = $sel.selector_id; readback = (Read-Exact $element $sel) }
     }
     'set_value' {
         $sel = $r.selector
@@ -278,7 +282,7 @@ switch ([string]$r.action) {
         if ($beforeBusy -cne $idle) { throw 'UIA_SHELL_NOT_IDLE' }
         $beforeOutput = Read-Exact $outputElement $outputSel
         Set-Exact $inputElement $inputSel ([string]$r.source)
-        Invoke-Exact $runElement $runSel
+        Invoke-Checked $runElement $runSel
         $deadline = [DateTime]::UtcNow.AddSeconds([int]$r.timeout_seconds)
         $busySeen = $false; $last = $beforeOutput; $stable = 0; $finalOutput = $beforeOutput
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -297,7 +301,7 @@ switch ([string]$r.action) {
     }
     'save_copy' {
         $saveCopy = Find-Exact $window $r.selectors.save_copy $r.process_id
-        Invoke-Exact $saveCopy $r.selectors.save_copy
+        Invoke-Checked $saveCopy $r.selectors.save_copy
         $deadline = [DateTime]::UtcNow.AddSeconds(10)
         $dialog = $null; $pathElement = $null; $confirm = $null
         while ([DateTime]::UtcNow -lt $deadline -and $null -eq $pathElement) {
@@ -320,21 +324,19 @@ switch ([string]$r.action) {
         $buttons = [System.Collections.Generic.List[System.Windows.Automation.AutomationElement]]::new()
         for ($i = 0; $i -lt $top.Count; $i++) { try { $buttons.Add((Find-Exact $top.Item($i) $r.selectors.save_confirm $r.process_id)) } catch {} }
         if ($buttons.Count -ne 1) { throw 'UIA_SAVE_CONFIRM_AMBIGUOUS' }
-        Invoke-Exact $buttons[0] $r.selectors.save_confirm
+        Invoke-Checked $buttons[0] $r.selectors.save_confirm
         $result = @{ save_dialog_confirmed = $true; destination = [string]$r.destination }
     }
     default { throw 'UIA_ACTION_UNSUPPORTED' }
 }
 $pin.AssertTarget($windowHandle)
-ConvertTo-Json -InputObject $result -Compress -Depth 8
+# Write one BOM-free UTF-8 object independently of the console code page.
+$reply = $utf8.GetBytes((ConvertTo-Json -InputObject $result -Compress -Depth 8))
+[Console]::OpenStandardOutput().Write($reply, 0, $reply.Length)
 } finally {
     $pin.Dispose()
 }
 '''
-
-
-def _encode_powershell(script: str = _POWERSHELL) -> str:
-    return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
 
 def _run_powershell(request: Mapping[str, Any], *, timeout_s: float = 65.0) -> Mapping[str, Any]:
@@ -344,16 +346,22 @@ def _run_powershell(request: Mapping[str, Any], *, timeout_s: float = 65.0) -> M
     if len(raw) > _MAX_REQUEST_BYTES:
         raise DesktopOperationError("UIA_REQUEST_LIMIT", "UI Automation request exceeds its fixed size limit", safe_retry=True)
     executable = windows_system_executable("WindowsPowerShell", "v1.0", "powershell.exe")
+    # Only the fixed script follows -Command. Account for Windows argv quoting
+    # and the terminating NUL before dispatching any UI action.
+    command = [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL]
+    if len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 + 1 > _MAX_COMMAND_UNITS_WITH_NUL:
+        raise DesktopOperationError("UIA_COMMAND_LIMIT", "Windows UI Automation command exceeds the Windows command line limit")
     try:
         completed = subprocess.run(
-            [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", _encode_powershell()],
+            command,
             input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout_s,
             check=False, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.TimeoutExpired as exc:
         raise DesktopOperationError("UIA_TIMEOUT", "Windows UI Automation gateway exceeded its bounded deadline", side_effect_started=True, safe_retry=False) from exc
     except OSError as exc:
-        raise DesktopOperationError("UIA_UNAVAILABLE", "Windows UI Automation gateway could not start its OS-provided PowerShell host", safe_retry=True) from exc
+        # A pipe error can occur after PowerShell has already issued the action.
+        raise DesktopOperationError("UIA_UNAVAILABLE", "Windows UI Automation transport failed", side_effect_started=True, safe_retry=False) from exc
     if len(completed.stdout) > _MAX_RESPONSE_BYTES or len(completed.stderr) > 64 * 1024:
         raise DesktopOperationError("UIA_RESPONSE_LIMIT", "Windows UI Automation gateway returned oversized output", side_effect_started=True, safe_retry=False)
     if completed.returncode != 0:
