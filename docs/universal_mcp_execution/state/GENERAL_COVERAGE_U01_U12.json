@@ -18972,8 +18972,8 @@
     "handler": "op_study_sweep_manage",
     "handler_binding": {
      "decorators": [],
-     "end_line": 738,
-     "line": 709,
+     "end_line": 800,
+     "line": 771,
      "module": "_w21_execution",
      "path": "comsol_mcp/_w21_execution.py",
      "symbol": "op_study_sweep_manage"
@@ -19048,8 +19048,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 483,
-     "def_line": 450,
+     "def_end_line": 489,
+     "def_line": 456,
      "test_file": "tests/test_t24_cache_unknown_repair.py",
      "test_function": "test_sweep_uses_existing_managed_dispatcher_classification_without_detail_leak"
     }
@@ -20426,8 +20426,8 @@
     "handler": "op_solver_solution_transfer",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1196,
-     "line": 1019,
+     "end_line": 1258,
+     "line": 1081,
      "module": "_w21_execution",
      "path": "comsol_mcp/_w21_execution.py",
      "symbol": "op_solver_solution_transfer"
@@ -23411,7 +23411,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "result.sample_path",
-   "regression_test_count": 5,
+   "regression_test_count": 6,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -23441,6 +23441,13 @@
      "def_line": 1052,
      "test_file": "tests/test_g3_results.py",
      "test_function": "test_aggregator_dispatch_reaches_the_adapter"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 5385,
+     "def_line": 5320,
+     "test_file": "tests/test_g3_results.py",
+     "test_function": "test_managed_sample_path_dimension_witness"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -27630,8 +27637,8 @@
     "handler": "op_experiment_design",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1609,
-     "line": 1574,
+     "end_line": 1671,
+     "line": 1636,
      "module": "_w21_execution",
      "path": "comsol_mcp/_w21_execution.py",
      "symbol": "op_experiment_design"
@@ -27754,8 +27761,8 @@
     "handler": "op_experiment_run",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1789,
-     "line": 1664,
+     "end_line": 1851,
+     "line": 1726,
      "module": "_w21_execution",
      "path": "comsol_mcp/_w21_execution.py",
      "symbol": "op_experiment_run"
@@ -28434,8 +28441,8 @@
     "handler": "op_experiment_state_map",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1571,
-     "line": 1463,
+     "end_line": 1633,
+     "line": 1525,
      "module": "_w21_execution",
      "path": "comsol_mcp/_w21_execution.py",
      "symbol": "op_experiment_state_map"
@@ -44373,11 +44380,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "53ec1d51118414423f4a272570e9202123c90341",
+   "candidate_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "07d78850288a464ee130d19d09ba7d16f327a8974400bbfc35d60ff969cb6fe1"
+   "sha256": "0d2483454d21cd9236b85a367555de1aadd34e737ad107363a87f22d863d390b"
   },
   "registration_test_sha256": "97cbfa4a4ba1ea1881ef2e1332129e02d7658de57941e9b4ccd640826deb9f34",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44387,10 +44394,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "f3b97dd93ade310f829043b7331d6d2d8ffc0952432689a2fbaf590214145e1d"
+   "sha256": "2928214b6bb72d002151d63b0d3e8aba4d757ad1f7376e6df5b75325b3ec13f3"
   },
-  "source_candidate_commit": "53ec1d51118414423f4a272570e9202123c90341",
-  "source_candidate_tree": "ab407ddff094f0364aff09fc60fc86c6f9144c50",
+  "source_candidate_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+  "source_candidate_tree": "7ede5c6dc45bfa3cb5a8b476a8a03a35065357a4",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
