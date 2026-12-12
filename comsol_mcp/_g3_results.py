@@ -1408,7 +1408,7 @@ def _check_point_dimension(request: Mapping[str, Any], context: Mapping[str, Any
     if space_dimension is None:
         return
     if len(request["start"]) != space_dimension:
-        raise ExecutionContractError(
+        raise PreWriteRefusal(
             "INVALID_REQUEST",
             f"path_definition.start has {len(request['start'])} coordinates but the dataset's geometry "
             f"({context.get('component')}/{context.get('geometry')}) is {space_dimension}D; the Interp coord "

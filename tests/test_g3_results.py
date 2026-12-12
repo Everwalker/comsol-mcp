@@ -5312,3 +5312,74 @@ def test_fix1410c_message_bearing_diagnostics_release_each_wrapped_call(
         assert root._handle in transport.live
     assert retained == [1, 1, 1, 1, 1]
     lease6f._assert_correlated(transport)
+
+
+@pytest.mark.parametrize("sdim,width,state", [
+    (1, 2, "clean"), (3, 2, "clean"), (2, 3, "clean"), (3, 2, "mutated"), (3, 2, "pending"), (3, 2, "unknown"),
+])
+def test_managed_sample_path_dimension_witness(tmp_path, sdim, width, state):
+    """Only a settled, read-only dimension check can produce a validation refusal."""
+    from comsol_mcp._managed_backend import ManagedBackend
+    from tests.test_stage_definition import _persistent_worker_with_stub, _worker_reply
+
+    tree = build_tree(sdim=sdim)
+    handles = {}
+    calls = []
+
+    def transport(body, **_kwargs):
+        if body["type"] == "model":
+            value = tree.model
+        else:
+            assert body["type"] == "call"
+            method = body["method"]
+            calls.append(method)
+            if method == "isAxisymmetric" and state == "unknown":
+                return {"request_id": body["request_id"], "type": "call", "ok": False,
+                        "status": "FAILED", "execution_state_unknown": True,
+                        "failure": {"code": "ENGINE_CALL_FAILED", "execution_state_unknown": True,
+                                    "message": "unresolved geometry read"}}
+            value = getattr(handles[body["handle"]], method)(*body.get("args", []))
+            if method == "isAxisymmetric" and state == "pending":
+                worker._track_active_request("outstanding", active=True)
+        if isinstance(value, Entity):
+            key = str(len(handles))
+            handles[key] = value
+            value = {"$worker_handle": key, "generation": 71, "java_type": "Feature"}
+        return _worker_reply(body, result=value)
+
+    worker = _persistent_worker_with_stub(tmp_path, transport)
+    body = arguments(start=(0.1, 0.2, 0.3)[:width], end=(0.4, 0.5, 0.6)[:width], samples=3)
+
+    def sample():
+        if state == "mutated":
+            worker.client().model("Model").result().dataset().get("dset1").set("descr", "changed")
+        return results.sample_path(worker, "Model", body)
+
+    def run():
+        return ManagedBackend._dispatch_with_witness("result.sample_path", sample, effect="evaluate")
+
+    if state == "clean":
+        envelope = run()
+        error, data = envelope["error"], envelope["data"]
+        assert envelope["success"] is False and envelope["domain_state"] == "failed"
+        assert envelope["execution_state_unknown"] is False and envelope["partial_change"] is False
+        assert error["code"] == "INVALID_REQUEST" and error["stage"] == "validation"
+        assert f"has {width} coordinates" in error["message"] and f"is {sdim}D" in error["message"]
+        assert data["status"] == "REFUSED" and data["refusal"] == error and "samples" not in data
+        witness = data["witness"]
+        assert witness["mutation_issued"] is False and "getSDim" in witness["methods"]
+        assert not witness.get("active_worker_requests") and not witness.get("unknown_worker_replies")
+    else:
+        with pytest.raises(ExecutionContractError) as raised:
+            run()
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN" and raised.value.safe_retry is False
+        witness = raised.value.details["witness"]
+        if state == "mutated":
+            assert tree.datasets.items["dset1"].props["descr"] == "changed"
+            assert witness["mutation_issued"] is True and witness["mutation_method"] == "set"
+        elif state == "pending":
+            assert witness["active_worker_requests"] == ["outstanding"]
+        else:
+            assert witness["unknown_worker_replies"] == 1
+    assert calls[-1] == "isAxisymmetric" and "numerical" not in calls
+    assert not tree.numerical.calls and tree.interp() is None
