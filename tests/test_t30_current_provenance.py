@@ -1,11 +1,12 @@
 """Registered observation controls for exact project, model, and solution binding."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from comsol_mcp import _observation_store
+from comsol_mcp import _observation_store, _tools_w20
 from comsol_mcp._g3_ops import dispatch
 from comsol_mcp._observation_store import observation_context, register_observation
 from comsol_mcp._operation_store import OperationStore
@@ -77,6 +78,66 @@ class SyntheticWorker:
         return Model()
 
 
+def test_unknown_physical_rules_survive_solution_and_report_dispatch(tmp_path):
+    worker = SyntheticWorker(tmp_path)
+    rules = ["custom.flux_balance", "custom.material_limit"]
+    expected = [{"rule": name, "status": "NOT_COVERED"} for name in rules]
+    criteria = {"values": [300.0, 301.0], "range": [0.0, 400.0]}
+
+    def evaluate(options):
+        request = _tools_w20.validate_solution(solution={"dataset": "dataset-a"}, criteria=options)
+        return dispatch("validate.solution", worker, "model-a", request)
+
+    baseline = evaluate(criteria)
+    checked = evaluate({**criteria, "physical_rules": rules})
+    assert checked == {**baseline, "physical_rule_coverage": expected}
+    assert checked["execution_status"] == checked["external_numerical_verification_status"] == "PASS"
+    assert checked["numerical_verification_status"] == checked["physical_validation_status"] == "UNVERIFIED"
+    assert checked["scope"] == "EXTERNAL_DATA_ONLY" and checked["model_validated"] is False
+
+    for data in ({"solution_check": checked}, {"profile": {"physical_rules": rules}}):
+        report = dispatch("validate.report", worker, "model-a", _tools_w20.validate_report(data=data))
+        assert report["status"] == "INCOMPLETE" and report["execution_status"] == "PASS"
+        assert report["numerical_verification_status"] == report["physical_validation_status"] == "UNVERIFIED"
+        assert report["model_validated"] is False
+        assert report["physical_rule_coverage"] == expected
+        assert json.loads(report["report_json"])["physical_rule_coverage"] == expected
+        section = report["report_markdown"].split("## Physical Rule Coverage\n", 1)[1]
+        assert json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0]) == expected
+
+
+def test_report_recomputes_coverage_without_accepting_caller_verdicts():
+    report = dispatch("validate.report", None, "model-a", {"data": {
+        "status": "FAIL", "physical_validation_status": "PASS",
+        "physical_rule_coverage": [{"rule": "custom.unknown", "status": "PASS"}],
+    }})
+    assert report["status"] == report["numerical_verification_status"] == "FAIL"
+    assert report["physical_validation_status"] == "UNVERIFIED"
+    assert report["model_validated"] is False
+    payload = json.loads(report["report_json"])
+    assert payload["physical_rule_coverage"] == [{"rule": "custom.unknown", "status": "NOT_COVERED"}]
+    assert payload["caller_status_claims"]["$.physical_rule_coverage[0].status"] == "PASS"
+
+
+def test_boundary_rule_coverage_keeps_known_results_and_unknowns_separate():
+    rules = ["bc.temperature", "custom.unknown"]
+    unavailable = dispatch("validate.boundary_conditions", None, "model-a", {"rules": rules})
+    assert [row["status"] for row in unavailable["findings"]] == ["UNVERIFIED", "NOT_COVERED"]
+    for entities, known, overall in [([2], "PASS", "UNVERIFIED"), ([1], "FAIL", "FAIL")]:
+        result = dispatch("validate.boundary_conditions", None, "model-a", {
+            "rules": rules, "boundary_data": {"boundaries": [
+                {"tag": "a", "entities": [1]}, {"tag": "b", "entities": entities},
+            ]},
+        })
+        assert [(row["rule"], row["status"]) for row in result["findings"]] == [
+            ("bc.temperature", known), ("custom.unknown", "NOT_COVERED")]
+        assert result["status"] == overall
+        assert result["physical_validation_status"] == "UNVERIFIED"
+        assert result["rules_evaluated"] == ["bc.temperature"]
+        report = dispatch("validate.report", None, "model-a", {"data": {"boundary": result}})
+        assert report["physical_rule_coverage"] == [{"rule": "custom.unknown", "status": "NOT_COVERED"}]
+
+
 def test_registered_observation_requires_matching_project_model_and_solution(tmp_path, monkeypatch):
     project_root = tmp_path / "project-a"
     project_root.mkdir()
@@ -140,6 +201,10 @@ def test_registered_observation_requires_matching_project_model_and_solution(tmp
         assert accepted["observation_origin"] == "REGISTERED_W17"
         assert accepted["model_validated"] is True
         assert accepted["checks"]["dataset_binding"] is True
+
+        profiled = validate(criteria={"range": [0.0, 400.0], "physical_rules": ["custom.flux"]})
+        assert profiled == {**accepted, "physical_rule_coverage": [
+            {"rule": "custom.flux", "status": "NOT_COVERED"}]}
 
         # The old solution still exists and its identity is unchanged, but the
         # dataset now points at another solution. Its tag alone proves nothing.

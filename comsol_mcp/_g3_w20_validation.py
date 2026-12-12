@@ -28,6 +28,7 @@ from ._g2_engine import _actual_tags, _call, _worker_failure_unknown
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 STATUS_UNVERIFIED = "UNVERIFIED"
+STATUS_NOT_COVERED = "NOT_COVERED"
 STATUS_INCOMPLETE = "INCOMPLETE"
 STATUS_NOT_APPLICABLE = "NOT_APPLICABLE"
 STATUS_BLOCKED = "BLOCKED"
@@ -438,6 +439,7 @@ class ValidationReport:
     evidence_hash: str
     input_assumption_sensitivity: Any = None
     caller_status_claims: Dict[str, Any] = field(default_factory=dict)
+    physical_rule_coverage: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def input_assumption_sensitivity_status(self) -> str:
@@ -463,6 +465,8 @@ class ValidationReport:
 
     def to_json(self) -> str:
         payload = dict(self.__dict__)
+        if not self.physical_rule_coverage:
+            payload.pop("physical_rule_coverage")
         payload.update(self._presentation_fields())
         return json.dumps(payload, default=str)
 
@@ -489,6 +493,9 @@ class ValidationReport:
                "calibration labels are preserved as supplied, not authenticated; omitted labels are not inferred.\n\n")
         md += "**Calibration boundary:** Calibration fitting is not independent physical validation.\n"
         md += "**Physical validation status:** `UNVERIFIED`.\n\n"
+        if self.physical_rule_coverage:
+            md += "## Physical Rule Coverage\n"
+            md += self._markdown_json_block(self.physical_rule_coverage)
         md += "## Input Assumption Sensitivity\n"
         if self.input_assumption_sensitivity_status == "NOT_RUN":
             md += "**Status:** `NOT_RUN` (no sensitivity evidence/reference was supplied).\n\n"
@@ -835,6 +842,20 @@ def validate_expressions(worker: Any, model_tag: str, arguments: Mapping[str, An
     }
 
 
+_BOUNDARY_RULES = frozenset({
+    "conflicting_temperature_boundaries", "bc.temperature_inflow", "bc.thermal_insulation", "bc.temperature",
+})
+
+
+def _physical_rule_coverage(rules: Any) -> list[dict[str, str]]:
+    """A requested name alone cannot establish that a supported check ran."""
+    if not isinstance(rules, (list, tuple)) or any(not isinstance(r, str) or not r.strip() for r in rules):
+        raise ExecutionContractError("INVALID_REQUEST", "physical rules must be a list of nonempty names",
+                                     stage="validation")
+    return [{"rule": name, "status": STATUS_UNVERIFIED if name in _BOUNDARY_RULES else STATUS_NOT_COVERED}
+            for name in rules]
+
+
 def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """validate.boundary_conditions: diagnose missing, conflicting, or unassigned boundary conditions."""
     arguments = _unpack_wrapped_arguments(arguments)
@@ -851,7 +872,7 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
             "message": "No boundary condition rules requested",
         }
 
-    findings: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = _physical_rule_coverage(rules)
     boundary_data = arguments.get("boundary_data") or arguments.get("model_data")
 
     # Priority 1: inspect live model if worker is provided
@@ -918,13 +939,13 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
                         pass
                 features_by_phys[ptag] = feat_list
 
-            for r in rules:
-                r_str = str(r)
-                if r_str in ("conflicting_temperature_boundaries", "bc.temperature_inflow", "bc.thermal_insulation", "bc.temperature"):
+            for finding in findings:
+                r_str = finding["rule"]
+                if r_str in _BOUNDARY_RULES:
                     all_ht_feats = [f for feats in features_by_phys.values() for f in feats if "temp" in f["tag"].lower() or "temp" in str(f["type"]).lower()]
                     unreadable = [f["tag"] for f in all_ht_feats if f.get("read_error") is not None and not f["entities"]]
                     if unreadable:
-                        findings.append({"rule": r_str, "status": STATUS_UNVERIFIED, "message": f"Selection getter unavailable for features: {unreadable}"})
+                        finding["message"] = f"Selection getter unavailable for features: {unreadable}"
                         continue
                     entity_map = {}
                     for f in all_ht_feats:
@@ -932,14 +953,15 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
                             entity_map.setdefault(ent, []).append(f["tag"])
                     conflicts = {ent: tags for ent, tags in entity_map.items() if len(tags) > 1}
                     if conflicts:
-                        findings.append({"rule": r_str, "status": STATUS_FAIL, "message": f"Conflicting boundary conditions on entities: {conflicts}"})
+                        finding.update(status=STATUS_FAIL, message=f"Conflicting boundary conditions on entities: {conflicts}")
                     else:
-                        findings.append({"rule": r_str, "status": STATUS_PASS, "features_checked": [f["tag"] for f in all_ht_feats]})
+                        finding.update(status=STATUS_PASS, features_checked=[f["tag"] for f in all_ht_feats])
                 else:
-                    findings.append({"rule": r_str, "status": STATUS_UNVERIFIED, "message": f"Rule '{r_str}' not implemented in boundary inspector"})
+                    finding["message"] = f"Rule '{r_str}' not implemented in boundary inspector"
         except Exception as exc:
-            for r in rules:
-                findings.append({"rule": str(r), "status": STATUS_UNVERIFIED, "message": f"Engine inspection error: {exc}"})
+            for finding in findings:
+                if finding["status"] == STATUS_UNVERIFIED:
+                    finding["message"] = f"Engine inspection error: {exc}"
     elif boundary_data and isinstance(boundary_data, dict):
         bc_list = boundary_data.get("boundaries", [])
         entity_map: dict[Any, list[str]] = {}
@@ -948,26 +970,28 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
             for ent in b.get("entities", []):
                 entity_map.setdefault(ent, []).append(tag)
         conflicts = {ent: tags for ent, tags in entity_map.items() if len(tags) > 1}
-        for r in rules:
-            r_str = str(r)
-            if r_str in ("conflicting_temperature_boundaries", "bc.temperature_inflow", "bc.thermal_insulation", "bc.temperature"):
+        for finding in findings:
+            r_str = finding["rule"]
+            if r_str in _BOUNDARY_RULES:
                 if conflicts and "conflict" in r_str.lower():
-                    findings.append({"rule": r_str, "status": STATUS_FAIL, "conflicts": conflicts})
+                    finding.update(status=STATUS_FAIL, conflicts=conflicts)
                 elif conflicts:
-                    findings.append({"rule": r_str, "status": STATUS_FAIL, "message": f"Conflicting boundary conditions: {conflicts}"})
+                    finding.update(status=STATUS_FAIL, message=f"Conflicting boundary conditions: {conflicts}")
                 else:
-                    findings.append({"rule": r_str, "status": STATUS_PASS, "boundaries": bc_list})
+                    finding.update(status=STATUS_PASS, boundaries=bc_list)
             else:
-                findings.append({"rule": r_str, "status": STATUS_UNVERIFIED, "message": f"Rule '{r_str}' not implemented in offline boundary inspector"})
+                finding["message"] = f"Rule '{r_str}' not implemented in offline boundary inspector"
     else:
-        for r in rules:
-            findings.append({"rule": str(r), "status": STATUS_UNVERIFIED, "reason": "No engine or boundary data available for inspection"})
+        for finding in findings:
+            if finding["status"] == STATUS_UNVERIFIED:
+                finding["reason"] = "No engine or boundary data available for inspection"
 
     has_fail = any(f.get("status") == STATUS_FAIL for f in findings)
-    has_unverified = any(f.get("status") == STATUS_UNVERIFIED for f in findings)
+    uncovered = [f for f in findings if f["status"] == STATUS_NOT_COVERED]
+    has_unverified = any(f["status"] == STATUS_UNVERIFIED for f in findings)
     if has_fail:
         status = STATUS_FAIL
-    elif has_unverified or not findings:
+    elif uncovered or has_unverified or not findings:
         status = STATUS_UNVERIFIED
     else:
         status = STATUS_PASS
@@ -977,14 +1001,20 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
         "execution_status": STATUS_PASS,
         "numerical_verification_status": STATUS_NOT_APPLICABLE,
         "physical_validation_status": STATUS_UNVERIFIED,
-        "rules_evaluated": rules,
+        "rules_evaluated": [f["rule"] for f in findings if f["status"] != STATUS_NOT_COVERED],
         "findings": findings,
+        **({"physical_rule_coverage": uncovered} if uncovered else {}),
     }
 
 
 def validate_solution(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep external mathematical checks separate from model verification."""
+    """Report criteria.physical_rules independently of the numerical checks."""
+    arguments = _unpack_wrapped_arguments(arguments)
+    criteria = arguments.get("criteria")
+    coverage = _physical_rule_coverage(criteria.get("physical_rules", [])) if isinstance(criteria, Mapping) else []
     result = _validate_solution_impl(worker, model_tag, arguments)
+    if coverage:
+        result["physical_rule_coverage"] = coverage
     if result.get("scope") == "EXTERNAL_DATA_ONLY":
         return {**result,
                 "external_numerical_verification_status": result["numerical_verification_status"],
@@ -994,7 +1024,6 @@ def validate_solution(worker: Any, model_tag: str, arguments: Mapping[str, Any])
 
 def _validate_solution_impl(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """validate.solution: verify solution existence, finite check, range, benchmark error."""
-    arguments = _unpack_wrapped_arguments(arguments)
 
     solution = dict(arguments.get("solution") or {})
     if not solution and ("dataset" in arguments or "tag" in arguments):
@@ -1457,9 +1486,19 @@ def validate_report(worker: Any, model_tag: str, arguments: Mapping[str, Any], *
     evidence_hash = hashlib.sha256(evidence_content.encode("utf-8")).hexdigest()
 
     caller_status_claims: dict[str, Any] = {}
+    profile = data.get("profile")
+    coverage = _physical_rule_coverage(profile.get("physical_rules", [])) if isinstance(profile, Mapping) else []
+    requested = dict.fromkeys(row["rule"] for row in coverage)
 
     def collect_status_claims(value: Any, path: str = "$") -> None:
         if isinstance(value, Mapping):
+            # Child validation results are caller data here. Reuse names only.
+            rows = value.get("physical_rule_coverage")
+            if isinstance(rows, list):
+                for row in rows:
+                    name = row.get("rule") if isinstance(row, Mapping) else None
+                    if isinstance(name, str) and name.strip():
+                        requested[name] = None
             for key in ("status", "numerical_verification_status", "physical_validation_status"):
                 if key in value:
                     caller_status_claims[f"{path}.{key}"] = value[key]
@@ -1542,6 +1581,7 @@ def validate_report(worker: Any, model_tag: str, arguments: Mapping[str, Any], *
         evidence_hash=evidence_hash,
         input_assumption_sensitivity=data.get("input_assumption_sensitivity"),
         caller_status_claims=caller_status_claims,
+        physical_rule_coverage=_physical_rule_coverage(list(requested)),
     )
 
     report_json = report.to_json()
@@ -1567,6 +1607,8 @@ def validate_report(worker: Any, model_tag: str, arguments: Mapping[str, Any], *
         "report_markdown": report_md,
         "report_json": report_json,
     }
+    if report.physical_rule_coverage:
+        res["physical_rule_coverage"] = report.physical_rule_coverage
     if publication is not None:
         res["publication"] = publication
     return res
