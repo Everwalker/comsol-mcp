@@ -1,4 +1,5 @@
 """Software fixtures only. Exercise the real W17 Interp and W21 observation path."""
+import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -150,6 +151,53 @@ def test_tool_preserves_explicit_mapping(stage):
     body = stage_state_transfer(**stage.args)
     assert body["coordinate_mapping"] == stage.args["coordinate_mapping"]
     assert body["target_initial"] == stage.args["target_initial"]
+
+
+def _gateway_body(request):
+    from mcp.server.fastmcp import FastMCP
+    from comsol_mcp import _tools_w21
+    from comsol_mcp._managed_backend import ManagedBackend
+    from comsol_mcp._mcp_gateway import GatewayRegistry
+
+    server = FastMCP("stage-transfer")
+    calls = []
+
+    def dispatch(operation, body, execution):
+        calls.append((operation, body, execution))
+        return {"success": True, "data": {}}
+
+    _tools_w21.register(GatewayRegistry(server, dispatcher=dispatch))
+    revision = {"expected_revision": 3}
+    asyncio.run(server.call_tool("stage.state_transfer", dict(request, execution=revision)))
+    (operation, args, execution), = calls
+    assert operation == "stage.state_transfer" and execution == revision
+    return ManagedBackend._g2_body(args, operation)
+
+
+@pytest.mark.parametrize("wrapper", [{}, {"arguments": {}}])
+def test_gateway_distinguishes_legacy_and_mapped_transfers(stage, wrapper):
+    legacy = dict(stage.args, variable_mapping={"salt": "salt"}, **wrapper)
+    del legacy["coordinate_mapping"], legacy["target_initial"]
+    stage.args, mapped = _gateway_body(legacy), stage.args
+    assert not {"coordinate_mapping", "target_initial", "arguments"}.intersection(stage.args)
+    # The legacy handler must check same-point sampling before dispatch.
+    with pytest.raises(PreWriteRefusal, match="Target verification must use source spatial points"):
+        stage.transfer()
+    assert not stage.runs
+    stage.args = _gateway_body(dict(mapped, **wrapper))
+    assert "arguments" not in stage.args
+    assert stage.transfer()["variable_mapping_applied"] is True
+    assert stage.runs == 1
+
+
+def test_gateway_does_not_hide_partial_mapping_or_conflicting_history(stage):
+    with pytest.raises(ExecutionContractError, match="Conflicting values"):
+        _gateway_body(dict(stage.args, arguments={"reset_history": True}))
+    del stage.args["target_initial"]
+    stage.args = _gateway_body(stage.args)
+    with pytest.raises(PreWriteRefusal, match="One explicit target initial value"):
+        stage.transfer()
+    assert not stage.runs and not stage.reads
 
 
 def test_mapping_tool_default_cannot_erase_nested_history_reset(stage):

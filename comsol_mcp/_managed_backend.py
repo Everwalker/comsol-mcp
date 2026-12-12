@@ -2577,6 +2577,12 @@ class ManagedBackend:
     @staticmethod
     def _g2_body(arguments: dict[str, Any], operation: str | None = None) -> dict[str, Any]:
         body = {key: value for key, value in arguments.items() if key not in {"project_id", "session_id", "model_ref", "expected_revision", "idempotency_key", "request_id"}}
+        if operation == "stage.state_transfer":
+            # FastMCP materializes omitted optionals. Keep real mapping values
+            # for conflict detection and let the handler reject a partial pair.
+            for key in ("arguments", "coordinate_mapping", "target_initial"):
+                if body.get(key) is None:
+                    body.pop(key, None)
         is_w20 = operation is not None and (operation.startswith("validate.") or operation.startswith("validate_")
                     or operation in {"parameter.case_manage", "study.sweep_manage", "experiment.design",
                                      "experiment.run", "optimization.bounded_run", "solver.solution_transfer",
