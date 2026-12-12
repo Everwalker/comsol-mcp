@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "ce2691694769687654a172ad0874ed6786d52d94",
-    "tree": "2187435464e5a2a65bccc4214d270b31347f04f2",
+    "commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+    "tree": "112fe51b8cc1e081b41ea4b1b10ae48604aeea2c",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -581,10 +581,10 @@
     },
     {
       "path": "comsol_mcp/_desktop_service.py",
-      "candidate_sha256": "a62e081a6133967d8f6a6bc5f9eb7cbfbcebd33ebdf5899363959b613cd1136b",
-      "candidate_bytes": 122678,
-      "worktree_sha256": "a62e081a6133967d8f6a6bc5f9eb7cbfbcebd33ebdf5899363959b613cd1136b",
-      "worktree_bytes": 122678,
+      "candidate_sha256": "2889f3845b5a726ec8eaeb2a85a0f640b12868d753bc415a72c7745cb2743b92",
+      "candidate_bytes": 122717,
+      "worktree_sha256": "2889f3845b5a726ec8eaeb2a85a0f640b12868d753bc415a72c7745cb2743b92",
+      "worktree_bytes": 122717,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "00691307ad6b2c780f7086b4a306b4adbb5360e986754c3e9e97e2a4ea38dcf1",
       "changed_since_historical_baseline": true
@@ -901,10 +901,10 @@
     },
     {
       "path": "comsol_mcp/_g3_managed_models.py",
-      "candidate_sha256": "9b22447cec6cd958bd11155c50324349404e8dac54f6a8dc3b2f1312de80416e",
-      "candidate_bytes": 143397,
-      "worktree_sha256": "9b22447cec6cd958bd11155c50324349404e8dac54f6a8dc3b2f1312de80416e",
-      "worktree_bytes": 143397,
+      "candidate_sha256": "0a23cb0a87b8ec6fe18552bd60ffa843b33217f1085dd4332c65886a42b11974",
+      "candidate_bytes": 143991,
+      "worktree_sha256": "0a23cb0a87b8ec6fe18552bd60ffa843b33217f1085dd4332c65886a42b11974",
+      "worktree_bytes": 143991,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "ed9ef412f42a050f70fb492ad835bdf8244b76d8738a11b7331393dae95a31a9",
       "changed_since_historical_baseline": true
@@ -2803,7 +2803,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "327955cb02adf19253b9b501e76a16e17a0663035115945f473d15bb8fbf8185",
+      "candidate_sha256": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
       "candidate_bytes": 1733991,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -4263,10 +4263,10 @@
     },
     {
       "path": "tests/test_g3_managed_models.py",
-      "candidate_sha256": "d6c2948b810a35eaf377b318574be30b8e7ea2681c8c319bb3e41a1f28d30a1c",
-      "candidate_bytes": 87045,
-      "worktree_sha256": "d6c2948b810a35eaf377b318574be30b8e7ea2681c8c319bb3e41a1f28d30a1c",
-      "worktree_bytes": 87045,
+      "candidate_sha256": "b8e7032560ae6bb7ca51e2ca6fba396f2a07025d1d17bda8faa745bf36a9ca8c",
+      "candidate_bytes": 93694,
+      "worktree_sha256": "b8e7032560ae6bb7ca51e2ca6fba396f2a07025d1d17bda8faa745bf36a9ca8c",
+      "worktree_bytes": 93694,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -5053,10 +5053,10 @@
     },
     {
       "path": "tests/test_platform_private_mkdtemp.py",
-      "candidate_sha256": "2f02c7fc53114d0eb7f4754c4bb174db80848166fdbcb4be0ba5c71ffe39e081",
-      "candidate_bytes": 1844,
-      "worktree_sha256": "2f02c7fc53114d0eb7f4754c4bb174db80848166fdbcb4be0ba5c71ffe39e081",
-      "worktree_bytes": 1844,
+      "candidate_sha256": "52c9300a53ab402d88934470a63feca26d2947da07b3887541fdfe87cbad5b98",
+      "candidate_bytes": 3366,
+      "worktree_sha256": "52c9300a53ab402d88934470a63feca26d2947da07b3887541fdfe87cbad5b98",
+      "worktree_bytes": 3366,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12555,9 +12555,10 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "tests/test_java_worker.py"
+      "comsol_mcp/_g3_managed_models.py",
+      "tests/test_g3_managed_models.py"
     ],
-    "candidate_commit_changed_path_count": 1,
+    "candidate_commit_changed_path_count": 2,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1080,
@@ -15188,8 +15189,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1750,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.list"
@@ -15200,8 +15201,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1751,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.create"
@@ -15212,8 +15213,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1752,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.load"
@@ -15224,8 +15225,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1753,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.tree"
@@ -15236,8 +15237,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1754,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.save"
@@ -15248,8 +15249,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1755,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.clone"
@@ -15260,8 +15261,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1756,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "model.close"
@@ -15272,8 +15273,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1757,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.recipe_register"
@@ -15284,8 +15285,8 @@
         "symbol": "_g3_managed_models.OPERATIONS",
         "historical_line": 1758,
         "historical_end_line": null,
-        "current_line": 2194,
-        "current_end_line": 2204,
+        "current_line": 2219,
+        "current_end_line": 2229,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "code.recipe_run"
