@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_53EC1D51_CORE_SCOPED_DESKTOP_BLOCKED_U11_FAILED_T49_ACTIVE",
+  "candidate_status": "DEVELOPMENT_44C49E32_INSTALLED_DESKTOP_BLOCKED_T49_VARIANTS_PENDING",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "完成 T49 通用修复并重冻。原 T48 实际失败保持未验收。单列 Desktop、服务及独立批准。",
+  "next_action": "按重冻选题逐项核验两族四格。保留旧资格和实机范围限制，分别判断未决项、Desktop 和独立发布批准。",
   "independent_review": {
     "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -307,10 +307,11 @@
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T24",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
       ],
-      "evidence_scope": "Two-case public orchestration and pre-write budget stop on Mac ARM. Integrated Parametric route failed before solve in this build.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "On Mac ARM 6.4 the installed parameter sweep ran two fresh cases, bypassed uncertain cache dependencies and stopped the third at the budget. General optimization coverage remains open.",
+      "source_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c"
     },
     "T25": {
       "status": "RUNNING",
@@ -628,10 +629,12 @@
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "evidence_scope": "General coordinate validation fix. New candidate, variants and actual negative controls pending.",
-      "source_commit": "bd197a657a587818d739905abe00facabf3fa2c6"
+      "evidence_scope": "T49 variants selected independently after re-freeze. Original T48 remains blocked. Real controls and independent evaluation required.",
+      "source_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c"
     },
     "T50": {
       "status": "TODO",
@@ -1191,48 +1194,43 @@
   "held_out_matrix": {
     "reviewer_family_A/windows-x64-6.3": {
       "status": "NOT_RUN",
-      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
-      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+      "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+      "note": "T49 equivalent variant. Prior attempts preserved separately."
     },
     "reviewer_family_A/windows-x64-6.4": {
       "status": "NOT_RUN",
-      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
-      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+      "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+      "note": "T49 equivalent variant. Prior attempts preserved separately."
     },
     "reviewer_family_B/windows-x64-6.3": {
       "status": "NOT_RUN",
-      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
-      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+      "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+      "note": "T49 equivalent variant. Prior attempts preserved separately."
     },
     "reviewer_family_B/windows-x64-6.4": {
-      "status": "FAIL",
-      "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
-      "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+      "status": "NOT_RUN",
+      "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "Actual project client failure before solve. Terminal jobs verified. Task retained. Original skipped record in ee955209.",
-      "execution": "FAIL",
-      "numerical": "UNVERIFIED",
-      "physical": "UNVERIFIED",
-      "negative_control": "NOT_RUN",
-      "solve_dispatches": 0
+      "note": "T49 equivalent variant. Prior attempts preserved separately."
     }
   },
   "notes": [
@@ -2721,6 +2719,65 @@
       "evidence": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+      ],
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "T49_transfer_variants",
+      "candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
+      "t48_matrix": {
+        "reviewer_family_A/windows-x64-6.3": {
+          "status": "NOT_RUN",
+          "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+          "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+          "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+          "evidence_refs": [
+            "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+          ],
+          "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+        },
+        "reviewer_family_A/windows-x64-6.4": {
+          "status": "NOT_RUN",
+          "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+          "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+          "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+          "evidence_refs": [
+            "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+          ],
+          "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+        },
+        "reviewer_family_B/windows-x64-6.3": {
+          "status": "NOT_RUN",
+          "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+          "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+          "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+          "evidence_refs": [
+            "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+          ],
+          "note": "New independent selection. Original skipped record preserved in ee955209 at the same key."
+        },
+        "reviewer_family_B/windows-x64-6.4": {
+          "status": "FAIL",
+          "actual_candidate": "53ec1d51118414423f4a272570e9202123c90341",
+          "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677",
+          "selection_sha256": "dc45aec07b84db436584728e5d42863efd944a8d14bc640ac89330c3345fa87b",
+          "evidence_refs": [
+            "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
+          ],
+          "note": "Actual project client failure before solve. Terminal jobs verified. Task retained. Original skipped record in ee955209.",
+          "execution": "FAIL",
+          "numerical": "UNVERIFIED",
+          "physical": "UNVERIFIED",
+          "negative_control": "NOT_RUN",
+          "solve_dispatches": 0
+        }
+      },
+      "date_local": "2026-12-12",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
       "product_dod": "NOT_CLOSED"
     }
