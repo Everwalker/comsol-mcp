@@ -1973,11 +1973,11 @@ EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
     "plotGroup": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
     "field": {"_g3_w15.py:2578"},
     "prop": {"_g3_w15.py:2578"},
-    "errors": {"_g3_w16.py:803"},
-    "isBuilt": {"_g3_w16.py:803"},
-    "message": {"_g3_w16.py:803"},
-    "status": {"_g3_w16.py:803"},
-    "warnings": {"_g3_w16.py:803"},
+    "errors": {"_g3_w16.py:808"},
+    "isBuilt": {"_g3_w16.py:808"},
+    "message": {"_g3_w16.py:808"},
+    "status": {"_g3_w16.py:808"},
+    "warnings": {"_g3_w16.py:808"},
     "getFrequencies": {"_probe_manage.py:154"},
     "getFrequency": {"_probe_manage.py:154"},
     "getFrequencyValues": {"_probe_manage.py:154"},
@@ -1988,7 +1988,7 @@ EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
 # Unlike the probes above this is a mutating solver operation.  It can only
 # reach a local receiver: the production path explicitly refuses RemoteJava
 # before the call because the current Worker does not expose runFromTo.
-EXACT_LOCAL_ONLY_OPERATION_SITES = {"runFromTo": {"_g3_w16.py:3477"}}
+EXACT_LOCAL_ONLY_OPERATION_SITES = {"runFromTo": {"_g3_w16.py:3482"}}
 
 
 def _allowlist_block(name: str) -> set[str]:
@@ -2024,7 +2024,7 @@ _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_g3_w13.py": (2365, 312, 316, 2581, 2291, 3075),
     "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
     "_g3_w15.py": (2578, 749),
-    "_g3_w16.py": (250, 3477, 803, 1451),
+    "_g3_w16.py": (250, 3482, 808, 1456),
     "_java_worker.py": (3573,),
     "_model_ops.py": (1392, 286, 1405),
     "_probe_manage.py": (154,),
@@ -4509,7 +4509,7 @@ class _DispatchBindingScanner:
             if sorted(call_proofs) == [2198, 2246] and copied_metrics:
                 return metric_values
 
-        if path == "_g3_w16.py" and line == 1451:
+        if path == "_g3_w16.py" and line == 1456:
             getters = self._closed_engine_value_getters()
             if (function is None or function["name"] != "_probe_property_table"
                     or site["expression"] != "str(spec['getter'])"
@@ -7211,10 +7211,10 @@ class TestWorkerAllowlist:
                            and ast.unparse(child.exc.func) == "PreWriteRefusal"
                            for child in ast.walk(node))
                    for node in ast.walk(local_only_guard))
-        assert local_only_guard.end_lineno < 3477
+        assert local_only_guard.end_lineno < 3482
         assert not any(isinstance(node, ast.Name) and node.id in {"method", "node"}
                        and isinstance(node.ctx, (ast.Store, ast.Del))
-                       and local_only_guard.end_lineno < node.lineno < 3477
+                       and local_only_guard.end_lineno < node.lineno < 3482
                        for node in ast.walk(solver))
         assert 'if ("index".equals(method)) return readModelEntityListIndex(target, args);' in worker_source
         assert 'ModelEntityList.class.getMethod("index", String.class)' in worker_source

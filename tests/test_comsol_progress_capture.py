@@ -216,6 +216,45 @@ def test_progress_capture_stop_uncertainty_retains_scratch_and_marks_unknown(tmp
     store.close()
 
 
+@pytest.mark.parametrize("step", ["readback", "persist_chunk"])
+def test_capture_failure_records_phase_and_numeric_error_only(tmp_path, monkeypatch, step):
+    (tmp_path / "project").mkdir()
+    store = OperationStore(tmp_path / "operations.sqlite")
+    record, _, capture = _capture(store, tmp_path, _Client())
+    add = store.add_event
+
+    def conflict(*_):
+        error = PermissionError(13, "private diagnostic text", str(tmp_path))
+        error.winerror = 32
+        raise error
+
+    def write(job_id, event, metadata):
+        if event == "COMSOLProgressChunk":
+            conflict()
+        return add(job_id, event, metadata)
+
+    if step == "readback":
+        monkeypatch.setattr(capture, "_read_chunks", conflict)
+    else:
+        monkeypatch.setattr(store, "add_event", write)
+    try:
+        with pytest.raises(ExecutionContractError) as failure:
+            with capture:
+                pass
+        assert failure.value.code == "EXECUTION_STATE_UNKNOWN"
+        events = store.events(record["job_id"])
+        event, = [item["metadata"] for item in events if item["event"] == "COMSOLProgressCaptureFailed"]
+        for data in (event, failure.value.details):
+            assert data["failure_step"] == step
+            assert data["winerror"] == 32 and data["errno"] == 13
+            assert data["safe_retry"] is False and data["cleanup_verified"] is False
+            assert "private diagnostic text" not in str(data) and str(tmp_path) not in str(data)
+        assert event["worker_sink_state"] == "DISABLED"
+        assert not any(item["event"] == "COMSOLProgressCaptureCompleted" for item in events)
+    finally:
+        store.close()
+
+
 def test_progress_cleanup_failure_preserves_prior_operation_failure(tmp_path, monkeypatch):
     (tmp_path / "project").mkdir()
     store = OperationStore(tmp_path / "operations.sqlite")

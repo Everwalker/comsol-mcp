@@ -785,6 +785,11 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
                     "allowlist_entry_required": None,
                 },
             }
+        elif method == "getDefaultSolnum" and values.get("isEmpty") is True:
+            # There is no default solution to number before the first solve.
+            errors[method] = {"code": "NO_STORED_SOLUTION", "dispatched": False,
+                              "execution_state_unknown": False}
+            continue
         elif method in _ZERO_ARG_UNSUPPORTED_MESH_READS:
             probe = {
                 "ok": False,

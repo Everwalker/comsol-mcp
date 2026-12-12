@@ -1898,6 +1898,36 @@ def test_solver_feature_remove_reads_back() -> None:
     assert result["tag_readback_after"] == []
 
 
+def test_empty_solver_has_no_default_solution_number_before_first_run() -> None:
+    model = build_model()
+    solver = new_solver("sol1", study="std1")
+    model.collections["sol"].items["sol1"] = solver
+
+    def no_default():
+        raise _structured_unknown()
+
+    solver.state["getDefaultSolnum"] = no_default
+    result = call("solver.run", model, {"path": SOLVER_PATH})
+    assert result["state_before"]["isEmpty"] is True
+    assert "getDefaultSolnum" not in result["state_before"]
+    assert result["state_after"]["getDefaultSolnum"] == 1
+    assert result["execution_state_unknown"] is False
+    assert solver.calls.count(("runAll", ())) == 1
+
+
+@pytest.mark.parametrize("empty", [False, None])
+def test_default_solution_unknown_still_blocks_run_without_proven_empty_state(empty) -> None:
+    model = build_model()
+    solver = model.collections["sol"].items["sol1"]
+
+    def unresolved():
+        raise _structured_unknown()
+
+    solver.state.update(isEmpty=empty, getDefaultSolnum=unresolved)
+    expect_error("EXECUTION_STATE_UNKNOWN", call, "solver.run", model, {"path": SOLVER_PATH})
+    assert ("runAll", ()) not in solver.calls
+
+
 def test_solver_run_supports_all_and_feature_ranges() -> None:
     model = build_model()
     sol = model.collections["sol"].items["sol1"]

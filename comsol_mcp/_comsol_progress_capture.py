@@ -691,14 +691,18 @@ class ComsolProgressCapture:
             return False
         cleanup_attempted = False
         cleanup_verified = False
+        failure_step = "disable"
         try:
             stopped = self.client.set_progress_log(None)
             if not isinstance(stopped, Mapping) or stopped.get("active") is not False or stopped.get("disabled") is not True:
                 raise RuntimeError("Worker did not confirm progress redirection and disable")
             self.active = False
+            failure_step = "readback"
             summary, chunks = self._read_chunks()
+            failure_step = "persist_chunk"
             for chunk in chunks:
                 self.store.add_event(self.binding["job_id"], chunk["event"], chunk["metadata"])
+            failure_step = "cleanup"
             cleanup_attempted = True
             cleaned = self._cleanup_scratch()
             cleanup_verified = cleaned
@@ -707,12 +711,22 @@ class ComsolProgressCapture:
                             "scratch_id": self.scratch.name if self.scratch else None,
                             **self._windows_metadata(),
                             "api_evidence": API_EVIDENCE})
+            failure_step = "persist_summary"
             self._event("COMSOLProgressCaptureCompleted", summary)
             if not cleaned:
+                failure_step = "cleanup"
                 raise OSError("private progress scratch cleanup could not be verified")
         except Exception as failure:
+            # OS exception text can include the private project path.
+            diagnostic: dict[str, Any] = {"failure_step": failure_step}
+            if isinstance(failure, OSError):
+                for key in ("errno", "winerror"):
+                    number = getattr(failure, key, None)
+                    if type(number) is int:
+                        diagnostic[key] = number
             try:
                 self._event("COMSOLProgressCaptureFailed", {
+                    **diagnostic,
                     "capture_state": "UNKNOWN", "cause_type": type(failure).__name__,
                     "scratch_id": self.scratch.name if self.scratch else None,
                     "worker_sink_state": "UNKNOWN" if self.active else "DISABLED",
@@ -726,6 +740,7 @@ class ComsolProgressCapture:
                 pass
             self._close_pinned_handles()
             details: dict[str, Any] = {
+                **diagnostic,
                 "job_id": self.binding["job_id"], "capture_id": self.binding["capture_id"],
                 "cause_type": type(failure).__name__, "partial_change": True,
                 "native_operation_dispatched": True, "cleanup_attempted": cleanup_attempted,
