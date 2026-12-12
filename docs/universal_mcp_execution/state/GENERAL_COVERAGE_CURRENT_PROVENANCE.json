@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
-    "tree": "7ede5c6dc45bfa3cb5a8b476a8a03a35065357a4",
+    "commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+    "tree": "d07b8308ea97cd28cc82ed81e6cca2d4139cadb0",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -421,10 +421,10 @@
     },
     {
       "path": "comsol_mcp/_artifact_store.py",
-      "candidate_sha256": "b8c2afefeb23b0e819ecc129ee1c0e12d3e17f5068e16ae608fd8b5f3be6e6f9",
-      "candidate_bytes": 145090,
-      "worktree_sha256": "b8c2afefeb23b0e819ecc129ee1c0e12d3e17f5068e16ae608fd8b5f3be6e6f9",
-      "worktree_bytes": 145090,
+      "candidate_sha256": "c8de2a17486e4b7c7d15553200e205c4dfca8ea925fa0a4fb1077b278fc2d91b",
+      "candidate_bytes": 157271,
+      "worktree_sha256": "c8de2a17486e4b7c7d15553200e205c4dfca8ea925fa0a4fb1077b278fc2d91b",
+      "worktree_bytes": 157271,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "c7ee8c61036176dad499769fa3274f610d956e34d53d8a6bffd61e3afff253bd",
       "changed_since_historical_baseline": true
@@ -2813,8 +2813,8 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "69759ac8a019fd28360bbb75ab46c151e7fcecfc2dabd01142a4bb8f145f8073",
-      "candidate_bytes": 1736243,
+      "candidate_sha256": "fccf8919d850f9049fd53d9b294a5f65fe03528b0c36f56489b8c734241fe342",
+      "candidate_bytes": 1736480,
       "worktree_sha256": null,
       "worktree_bytes": null,
       "worktree_status": "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY",
@@ -8083,10 +8083,10 @@
     },
     {
       "path": "tests/test_t37_scoped_migration.py",
-      "candidate_sha256": "25ca475a4cd0c0dde00fd5533d39aa9d3fc3996d5158788bd5b2e60157355e39",
-      "candidate_bytes": 21793,
-      "worktree_sha256": "25ca475a4cd0c0dde00fd5533d39aa9d3fc3996d5158788bd5b2e60157355e39",
-      "worktree_bytes": 21793,
+      "candidate_sha256": "f9e3f61e4b643d8e6ea6f5251587028274fb25ee2c1384a1ebfdb5dcd0aeaa05",
+      "candidate_bytes": 35929,
+      "worktree_sha256": "f9e3f61e4b643d8e6ea6f5251587028274fb25ee2c1384a1ebfdb5dcd0aeaa05",
+      "worktree_bytes": 35929,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12610,11 +12610,10 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_observation_store.py",
-      "comsol_mcp/_w21_execution.py",
-      "tests/test_t24_cache_unknown_repair.py"
+      "comsol_mcp/_artifact_store.py",
+      "tests/test_t37_scoped_migration.py"
     ],
-    "candidate_commit_changed_path_count": 3,
+    "candidate_commit_changed_path_count": 2,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1085,
@@ -12636,8 +12635,8 @@
         "symbol": "_artifact_store.OPERATIONS",
         "historical_line": 2097,
         "historical_end_line": null,
-        "current_line": 2987,
-        "current_end_line": 2989,
+        "current_line": 3189,
+        "current_end_line": 3191,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.read"
