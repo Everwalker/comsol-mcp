@@ -189,6 +189,94 @@ def test_export_report_uses_bound_tree_durable_registry_and_no_clobber(env):
     assert conflict.value.code == "DESTINATION_EXISTS"
 
 
+@pytest.mark.parametrize("source,role,media", [
+    ("inputs/data.bin", "Runtime-Library", "application/octet-stream"),
+    ("inputs/data.bin", "runtimeLibrary", "application/octet-stream"),
+    ("inputs/data.bin", "commercial_binary", "application/octet-stream"),
+    ("inputs/data.bin", "license_file", "application/octet-stream"),
+    ("inputs/data.bin", "client_secret", "application/octet-stream"),
+    ("inputs/data.bin", "rawdata", "application/java-archive"),
+    ("inputs/data.bin", "rawdata", "application/vnd.comsol.library"),
+    ("inputs/demo.JAR", "rawdata", "application/octet-stream"),
+    ("inputs/demo.DLL", "rawdata", "application/octet-stream"),
+    ("inputs/libdemo.so.2", "rawdata", "application/octet-stream"),
+    ("inputs/libdemo.dylib", "rawdata", "application/octet-stream"),
+    ("inputs/demo.lic", "rawdata", "text/plain"),
+    ("inputs/LiCeNsE.dat", "rawdata", "text/plain"),
+    ("inputs/usedlicenses.txt", "rawdata", "text/plain"),
+    ("inputs/access-token.json", "rawdata", "application/json"),
+    ("inputs/api_key/values.csv", "rawdata", "text/csv"),
+    ("inputs/config.env", "rawdata", "text/plain"),
+    ("private/values.csv", "rawdata", "text/csv"),
+    ("private_state/input.json", "rawdata", "application/json"),
+])
+def test_bundle_refuses_restricted_registered_input_before_save(env, source, role, media):
+    root, store, worker, _service, _ref, context = env
+    restricted = _register(env, source, b"inert fixture", role, artifact_type=media)
+    selected = [_register(env, "recipe.json", b"{}", "code_recipe"),
+                _register(env, "plot.png", b"image fixture", "plot_export"),
+                _register(env, "raw.csv", b"x\n1\n", "rawdata"), restricted]
+    _seed_model_job(store, context)
+    with pytest.raises(exports.PreWriteRefusal) as refused:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": selected}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert refused.value.code == "ACCESS_VIOLATION"
+    assert refused.value.stage == "validation"
+    assert source not in json.dumps(refused.value.as_dict())
+    assert worker.models["m"].calls == []
+    assert not list((root / "bundles").iterdir())
+    assert not list(root.glob("evidence-bundle-*"))
+    assert len(store.list_metadata("artifacts")) == len(selected)
+
+
+def test_bundle_refuses_unattributed_registration_before_file_resolution(env, monkeypatch):
+    _root, store, worker, _service, _ref, context = env
+    artifact_id = _register(env, "inputs/data.csv", b"x\n1\n", "rawdata")
+    get_metadata = store.get_metadata
+
+    def missing_origin(table, key):
+        row = get_metadata(table, key)
+        if table == "artifacts" and key == artifact_id:
+            row["provenance"].pop("source_project_relative_path")
+        return row
+
+    monkeypatch.setattr(store, "get_metadata", missing_origin)
+    monkeypatch.setattr("comsol_mcp._artifact_store.resolve_registered_artifact",
+                        lambda *a, **kw: pytest.fail("read an unattributed input"))
+    with pytest.raises(exports.PreWriteRefusal) as refused:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": [artifact_id]}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert refused.value.code == "ARTIFACT_IDENTITY_MISMATCH"
+    assert worker.models["m"].calls == []
+
+
+def test_bundle_refuses_restricted_automatic_observation(env, monkeypatch):
+    root, store, worker, _service, ref, context = env
+    producer, _ = _seed_model_job(store, context)
+    data = b"inert observation"
+    (root / "license.dat").write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    store.persist_artifact("obs_fixture", {
+        "kind": "w17_observation", "observation_id": "obs_fixture", "producer": producer,
+        "model_ref": ref.as_dict(), "project_id": context["project_id"], "sha256": digest,
+        "artifact": {"file_path": "license.dat", "byte_size": len(data), "sha256": digest},
+    })
+    # Check admission before any observation bytes or producer lookup.
+    monkeypatch.setattr("comsol_mcp._artifact_store._hash_regular_artifact",
+                        lambda *a, **kw: pytest.fail("read a restricted observation"))
+    with pytest.raises(exports.PreWriteRefusal) as refused:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {}, "destination": "bundles/refused.zip", "_managed_context": context,
+        })
+    assert refused.value.code == "ACCESS_VIOLATION"
+    assert worker.models["m"].calls == []
+    assert not list((root / "bundles").iterdir())
+
+
 def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
     root, store, worker, _service, ref, context = env
     recipe_id = _register(env, "recipes/code.json", b'{"recipe":"tested"}\n', "code_recipe",
@@ -197,9 +285,13 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
                        artifact_type="text/csv")
     plot_id = _register(env, "plots/temperature.png", b"synthetic-plot-payload", "plot_export",
                         artifact_type="image/png")
+    java_id = _register(env, "src/Example.java", b"class Example {}", "project_java_source",
+                        artifact_type="text/x-java-source")
+    (root / "src/Example.java").unlink()  # Only the pinned registered copy is an input.
+    unselected = _register(env, "inputs/unused.lic", b"inert unrelated fixture", "license_file")
     _seed_model_job(store, context)
     result = exports.export_evidence_bundle(worker, "m", {
-        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id], "include_solution": True},
+        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id, java_id], "include_solution": True},
         "destination": "bundles/evidence.zip", "_managed_context": context,
     })
     _assert_data_schema("export.evidence_bundle", result)
@@ -214,6 +306,14 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["absolute_paths_in_manifest"] is False
         assert manifest["bundle_status"] == "COMPLETE"
+        assert manifest["portability_status"] == "UNVERIFIED"
+        assert manifest["external_code_and_runtime_libraries"] == "UNVERIFIED"
+        assert archive.read(f"evidence/other/{java_id}.java") == b"class Example {}"
+        report = archive.read("report.json")
+        assert unselected not in report.decode()
+        inventory = json.loads(report)["checks"]["registered_artifacts"]
+        assert inventory["complete"] is False and inventory["reason"] == "bundle_members_only"
+        assert not any(unselected in name for name in names)
         for member in manifest["members"]:
             content = archive.read(member["path"])
             assert hashlib.sha256(content).hexdigest() == member["sha256"]

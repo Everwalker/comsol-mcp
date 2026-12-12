@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import stat
@@ -409,7 +409,8 @@ def _event_projection(value: Any, *, _depth: int = 0) -> Any:
     return "[UNSUPPORTED_VALUE]"
 
 
-def _registered_rows(context: Mapping[str, Any], *, max_rows: int = MAX_ARTIFACT_ROWS) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _registered_rows(context: Mapping[str, Any], *, max_rows: int = MAX_ARTIFACT_ROWS,
+                     bundle_ids: set[str] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from ._artifact_store import local_artifact_host_identity, local_engine_host_identity
     from ._g3_managed_models import _resolve_registered
 
@@ -425,7 +426,12 @@ def _registered_rows(context: Mapping[str, Any], *, max_rows: int = MAX_ARTIFACT
                     and row.get("schema_version") == 2
                     and row.get("project_id") == context["project_id"]]
     total = len(project_rows)
-    if total > max_rows:
+    if bundle_ids is not None:
+        project_rows = [row for row in project_rows if isinstance(row.get("artifact_id"), str)
+                        and row["artifact_id"] in bundle_ids]
+    reason = "bundle_members_only" if len(project_rows) < total else None
+    if len(project_rows) > max_rows:
+        reason = "artifact_inventory_limit_reached"
         project_rows = project_rows[:max_rows]
     resolved_rows: list[dict[str, Any]] = []
     for row in project_rows:
@@ -452,14 +458,16 @@ def _registered_rows(context: Mapping[str, Any], *, max_rows: int = MAX_ARTIFACT
             resolved_rows.append({"artifact_id": artifact_id, "sha256": row.get("sha256"),
                                   "size_bytes": row.get("size"), "role": row.get("role"),
                                   "status": "UNVERIFIED", "reason": getattr(exc, "code", type(exc).__name__)})
-    coverage = {"status": "PASS" if total <= max_rows else "UNVERIFIED",
-                "complete": total <= max_rows, "project_registered_artifact_count": total,
+    complete = reason is None
+    coverage = {"status": "PASS" if complete else "UNVERIFIED",
+                "complete": complete, "project_registered_artifact_count": total,
                 "verified_count": sum(row.get("status") == "PASS" for row in resolved_rows),
-                "reason": None if total <= max_rows else "artifact_inventory_limit_reached"}
+                "reason": reason}
     return resolved_rows, coverage
 
 
-def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any], *,
+                      bundle_ids: set[str] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from ._artifact_store import ArtifactStore, _assert_no_symlink_components, _hash_regular_artifact
     root, artifact_store = _project_context(context)
     try:
@@ -469,8 +477,15 @@ def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any]) 
                     "reason": "observation_metadata_unavailable:" + type(exc).__name__}
     observations = [row for row in rows if isinstance(row, Mapping) and row.get("kind") == "w17_observation"
                     and row.get("project_id") == context["project_id"]]
+    total = len(observations)
+    if bundle_ids is not None:
+        observations = [row for row in observations if isinstance(row.get("observation_id"), str)
+                        and row["observation_id"] in bundle_ids]
+    inventory_reason = "bundle_members_only" if len(observations) < total else None
+    if len(observations) > MAX_ARTIFACT_ROWS:
+        inventory_reason = "observation_inventory_limit_reached"
     output = []
-    complete = len(observations) <= MAX_ARTIFACT_ROWS
+    complete = inventory_reason is None
     for record in observations[:MAX_ARTIFACT_ROWS]:
         identity_status = record.get("model_ref") == dict(model_ref)
         artifact = record.get("artifact")
@@ -507,13 +522,14 @@ def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any]) 
                        "status": status, "reason": reason,
                        "acceptance_scope": "registered_observation_bytes_and_producer_only_not_numerical_or_physical_acceptance"})
     coverage = {"status": "PASS" if complete else "UNVERIFIED", "complete": complete,
-                "project_observation_count": len(observations),
+                "project_observation_count": total,
                 "current_model_count": sum(row.get("status") == "PASS" for row in output),
-                "reason": None if complete else "observation_inventory_limit_reached"}
+                "reason": inventory_reason}
     return output, coverage
 
 
-def _current_model_evidence(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any]) -> dict[str, Any]:
+def _current_model_evidence(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any],
+                            *, bundle_ids: set[str] | None = None) -> dict[str, Any]:
     from ._g3_managed_models import tree as model_tree
 
     _service, ref, state = _bound_model_state(context, model_tag)
@@ -551,8 +567,9 @@ def _current_model_evidence(worker: Any, model_tag: str, context: Mapping[str, A
         except Exception as exc:
             tree_error = getattr(exc, "code", type(exc).__name__)
     ref_map = ref.as_dict()
-    artifacts, artifact_coverage = _registered_rows(context)
-    observations, observation_coverage = _observation_rows(context, ref_map)
+    # An embedded report must not open or describe unrelated project inputs.
+    artifacts, artifact_coverage = _registered_rows(context, bundle_ids=bundle_ids)
+    observations, observation_coverage = _observation_rows(context, ref_map, bundle_ids=bundle_ids)
     jobs, job_coverage = _safe_job_projection(context, ref_map)
     checks = {
         "managed_model_ref": {"status": "PASS", "model_ref": ref_map,
@@ -610,7 +627,8 @@ def _runtime_identity(worker: Any, context: Mapping[str, Any]) -> dict[str, Any]
     return dict(identity) if isinstance(identity, Mapping) else {"status": "UNVERIFIED"}
 
 
-def _report_document(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any]) -> dict[str, Any]:
+def _report_document(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any],
+                     *, bundle_ids: set[str] | None = None) -> dict[str, Any]:
     allowed = {"title", "include_tree", "tree_depth", "tree_limit", "artifact_ids"}
     unknown = set(definition) - allowed
     if unknown:
@@ -630,7 +648,7 @@ def _report_document(worker: Any, model_tag: str, context: Mapping[str, Any], de
             or len(set(artifact_ids)) != len(artifact_ids)):
         raise PreWriteRefusal("INVALID_REQUEST", "definition.artifact_ids must be up to 128 unique lowercase SHA-256 identifiers")
     evidence = _current_model_evidence(worker, model_tag, context,
-                                       {**definition, "tree_depth": depth, "tree_limit": limit})
+                                       {**definition, "tree_depth": depth, "tree_limit": limit}, bundle_ids=bundle_ids)
     if artifact_ids:
         selected = set(artifact_ids)
         actual = {row.get("artifact_id") for row in evidence["registered_artifacts"]}
@@ -700,7 +718,48 @@ def export_report(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
         raise
 
 
-def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str) -> dict[str, Any]:
+_BUNDLE_RESTRICTED_SUFFIX = re.compile(
+    r"\.(?:jar|class|dll|so|dylib|jnilib|lib|pyd|exe|chm|lic|license|licence|"
+    r"env|pem|key|crt|pfx|p12|jks|keystore|ppk|keytab|kdbx)(?:\.|$)", re.IGNORECASE)
+_BUNDLE_PRIVATE_COMPONENTS = frozenset({
+    "_state", "private", "private_state", "comsol_help", "vendor_docs", "commercial_docs",
+})
+_BUNDLE_RESTRICTED_NAMES = frozenset({
+    "lic", "license", "licence", "licenses", "licences", "licensefile", "licensemanager",
+    "usedlicenses", "flexnet", "secrets", "tokens", "keystore", "idrsa", "ided25519",
+    "iddsa", "idecdsa", "loginproperties", "commercialbinary", "comsolbinary", "nativebinary",
+    "runtimebinary", "comsolruntime", "runtimelibrary", "commerciallibrary", "comsollibrary",
+})
+
+
+def _restricted_bundle_label(value: str) -> bool:
+    from ._project_authority import _sensitive_key
+
+    # Apply project policy to components and split names such as api_key.json.
+    words = re.findall(r"[a-z0-9]+", value.casefold())
+    names = words + [a + b for a, b in zip(words, words[1:])]
+    return any(name in _BUNDLE_RESTRICTED_NAMES or _sensitive_key(name) for name in names)
+
+
+def _check_bundle_input(paths: Sequence[str], *descriptors: Mapping[str, Any]) -> None:
+    """Screen metadata before reading bytes. Never reopen a provenance path."""
+    for path in paths:
+        for part in PureWindowsPath(path).parts:
+            if (part.startswith(".") or part.casefold() in _BUNDLE_PRIVATE_COMPONENTS
+                    or _BUNDLE_RESTRICTED_SUFFIX.search(part) or _restricted_bundle_label(part)):
+                raise PreWriteRefusal("ACCESS_VIOLATION", "restricted source cannot enter an evidence bundle")
+    for row in descriptors:
+        role = str(row.get("role") or "").casefold()
+        media = str(row.get("artifact_type") or "").partition(";")[0].strip().casefold()
+        if (_restricted_bundle_label(role) or _restricted_bundle_label(media)
+                or re.search(r"(?<![a-z0-9])(?:lib|library|libraries|jar|dll|dylib|so)(?![a-z0-9])", role + " " + media)
+                or media in {"application/java-archive", "application/x-java-archive", "application/java-vm",
+                             "application/x-sharedlib", "application/x-msdownload", "application/x-dosexec",
+                             "application/x-pem-file", "application/x-pkcs12"}):
+            raise PreWriteRefusal("ACCESS_VIOLATION", "restricted artifact cannot enter an evidence bundle")
+
+
+def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str, *, for_bundle: bool = False) -> dict[str, Any]:
     from ._artifact_store import resolve_registered_artifact
     root, _store = _project_context(context)
     _require_context(context, "host_identity", "engine_host_identity")
@@ -711,6 +770,16 @@ def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str) -> dict[s
             or record.get("artifact_id") != artifact_id or record.get("sha256") != artifact_id
             or not isinstance(record.get("role"), str)):
         raise PreWriteRefusal("ARTIFACT_SCOPE_MISMATCH", "bundle source must be an exact schema-v2 project-local registered artifact")
+    if for_bundle:
+        # The registered filename is a digest. Only registration retains the
+        # original project-relative name, including protected parent names.
+        provenance = record.get("provenance")
+        source = provenance.get("source_project_relative_path") if isinstance(provenance, Mapping) else None
+        if (not isinstance(source, str) or not source.strip() or PureWindowsPath(source).anchor
+                or ".." in PureWindowsPath(source).parts or provenance.get("source_sha256") != artifact_id
+                or not isinstance(record.get("path"), str)):
+            raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "bundle input lacks a bound registration source")
+        _check_bundle_input((source, record["path"]), record)
     try:
         resolved = resolve_registered_artifact(
             root, context["operation_store"], artifact_id,
@@ -724,6 +793,8 @@ def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str) -> dict[s
         )
     except ExecutionContractError as exc:
         raise PreWriteRefusal(exc.code, str(exc), details=exc.details) from exc
+    if for_bundle and context["operation_store"].get_metadata("artifacts", artifact_id) != record:
+        raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "bundle input changed during resolution")
     return {"artifact_id": artifact_id, "path": Path(resolved["path"]),
             "project_relative_path": str(resolved["relative_path"]), "sha256": resolved["sha256"],
             "size_bytes": int(resolved["size"]), "role": record["role"],
@@ -748,6 +819,7 @@ def _resolve_observation(context: Mapping[str, Any], record: Mapping[str, Any], 
     if isinstance(expected_size, bool) or not isinstance(expected_size, int) or not 0 <= expected_size <= MAX_ARTIFACT_BYTES:
         raise PreWriteRefusal("ARTIFACT_SIZE_LIMIT", "observation file exceeds the bundle size limit")
     path = store.resolve_safe_path(relative, allow_overwrite=True)
+    _check_bundle_input((path.relative_to(root).as_posix(),), record, descriptor)
     _assert_no_symlink_components(path, field="bundle observation source")
     digest, identity = _hash_regular_artifact(path)
     if digest != expected_sha or identity["size"] != expected_size or descriptor.get("sha256") != expected_sha:
@@ -832,7 +904,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
         raise PreWriteRefusal("INVALID_REQUEST", "definition.artifact_ids must be up to 128 unique lowercase SHA-256 identifiers")
     destination = _destination(context, body.get("destination"), ".zip")
     _service, ref, state = _bound_model_state(context, model_tag)
-    selected = [_resolve_v2_artifact(context, artifact_id) for artifact_id in artifact_ids]
+    selected = [_resolve_v2_artifact(context, artifact_id, for_bundle=True) for artifact_id in artifact_ids]
     rows_by_id = {row["artifact_id"]: row for row in selected}
     observations: list[dict[str, Any]] = []
     for record in context["operation_store"].list_metadata("artifacts"):
@@ -921,7 +993,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
             categories["logs"] = [log_member] if logs_present else []
             report = _report_document(worker, model_tag, context,
                                       {"title": "Evidence bundle source report", "include_tree": True,
-                                       "tree_depth": 12, "tree_limit": 500})
+                                       "tree_depth": 12, "tree_limit": 500}, bundle_ids=set(rows_by_id))
             report_bytes = _json_bytes(report) + b"\n"
             archive.writestr("report.json", report_bytes)
             report_member = {"path": "report.json", "sha256": hashlib.sha256(report_bytes).hexdigest(),
