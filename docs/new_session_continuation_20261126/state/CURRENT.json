@@ -5,30 +5,50 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_44C49E32_INSTALLED_DESKTOP_BLOCKED_T49_VARIANTS_PENDING",
+  "candidate_status": "DEVELOPMENT_FEBCDEC7_VERIFIED_INSTALL_U11_44C49E32_PASS_SCOPED_PRODUCT_NOT_APPROVED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "按重冻选题逐项核验两族四格。保留旧资格和实机范围限制，分别判断未决项、Desktop 和独立发布批准。",
+  "next_action": "补齐三个 Desktop 目标的窗口归属、绑定或保存迁移、显示与读取、权限负控。补核长作业控制、项目授权和恢复边界。T49 的四次求解预算已用完，原失败和未决记录保留。",
   "independent_review": {
-    "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+    "status": "SCOPED_ONLY_NOT_APPROVED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+    "reviewer_tool": "Requested gpt-6.3-astra max for continuation reviews. Actual serving model and effort UNKNOWN.",
     "review_date_local": "2026-12-12",
-    "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
-    "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+    "evaluated_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+    "ledger_head_commit": "037c6769d226e4b5a4b3ae64b21610d3ab019f25",
     "actual_candidate": null,
     "reports": [
-      "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+      "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+      "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md",
+      "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
     ],
     "verdicts": [
-      "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
-      "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+      "Development fixes accepted in scope. Field export change reviewed separately from the engine trials.",
+      "U11 transfer accepted on 44c49e32 only. No second four-cell run.",
+      "T45 incomplete on three targets. T50 and T51 not qualified."
     ],
-    "ledgers_verified_by_review": {
-      "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
-      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
-      "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
-      "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+    "ledgers_verified_by_review": false,
+    "previous_scope": {
+      "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+      "verdict": "OVERALL_DOD_NOT_CLOSED",
+      "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+      "review_date_local": "2026-12-12",
+      "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
+      "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+      "actual_candidate": null,
+      "reports": [
+        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+      ],
+      "verdicts": [
+        "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
+        "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+      ],
+      "ledgers_verified_by_review": {
+        "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
+        "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
+        "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
+        "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+      }
     }
   },
   "baseline_parent_counts": {
@@ -480,10 +500,11 @@
         "tests/test_java_worker.py",
         "tests/test_atomic_save.py",
         "tests/test_g3_artifact_hardening.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Verified file publication and concurrent overwrite controls with temporary JSON and CSV on Mac ARM64 and Windows x64. Broader crash and multi-operation guarantees not certified.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Synthetic save/export race narrowing and ambiguous link/replace failure reporting tested; final overwrite race, recovery, Windows and native acceptance remain open."
     },
     "T38": {
@@ -505,15 +526,17 @@
       }
     },
     "T39": {
-      "status": "TODO",
+      "status": "RUNNING",
       "implementation_done": true,
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T39",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Scoped same-version stored-solution reopen passed in a separate Worker and project on each active native target. Full external dependency recovery unverified.",
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T40": {
       "status": "RUNNING",
@@ -561,10 +584,11 @@
         "references/CURRENT_20261123.json#/tasks/T43",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Verified installed members, tool inventory or offline lifecycle on the applicable 53ec1d51 targets. No service qualification.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "Isolated offline installations and limited standard entry discovery. Not a Windows service qualification.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T44": {
       "status": "DONE",
@@ -574,10 +598,11 @@
         "references/CURRENT_20261123.json#/tasks/T44",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Verified installed members, tool inventory or offline lifecycle on the applicable 53ec1d51 targets. No service qualification.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "Isolated upgrade, rollback, re-upgrade and uninstall with the v1 store. No schema version change was exercised.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T45": {
       "status": "RUNNING",
@@ -622,39 +647,44 @@
         "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md"
       ],
       "evidence_scope": "One recorded failure before solver dispatch. No passed cells. Frozen run stopped and preserved for T49.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "blocker": "Original B64 client failed before solving. Superseded only for the independently scoped T49 experiment. Original failure preserved."
     },
     "T49": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-53ec1d51.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md",
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "evidence_scope": "T49 variants selected independently after re-freeze. Original T48 remains blocked. Real controls and independent evaluation required.",
+      "evidence_scope": "Independent T49 verdict PASS_SCOPED on 44c49e32. Final A2 and B across two Windows versions passed with 4 solver runs and 4 explicit negative controls. No product or external physics acceptance.",
       "source_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c"
     },
     "T50": {
-      "status": "TODO",
+      "status": "BLOCKED",
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T50"
+        "references/CURRENT_20261123.json#/tasks/T50",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "T45 on three targets is incomplete. Scoped review exists. The final product gate has not run.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "blocker": "Final gate requires T50.a and all three T45 target checks."
     },
     "T51": {
-      "status": "TODO",
+      "status": "BLOCKED",
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T51"
+        "references/CURRENT_20261123.json#/tasks/T51",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "The T50 product gate and independent release approval remain open.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "blocker": "T50 is incomplete. No independent approval for release."
     },
     "T52": {
       "status": "TODO",
@@ -829,40 +859,43 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T19.a": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T19.a"
+        "references/CURRENT_20261123.json#/tasks/T19.a",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Project authorization, repeated setters and file, scope and budget refusals in software.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T20.a": {
-      "status": "RUNNING",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T20.a"
+        "references/CURRENT_20261123.json#/tasks/T20.a",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+      "evidence_scope": "Project root, file descriptor ownership, cleanup and relative path regression in software.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Qwen reports the 15 previously observed T20 fixture/contract failures addressed with preserved safety controls; targeted descriptor walk also passed on Python 3.10. Broader suite and native acceptance remain open."
     },
     "T21.a": {
-      "status": "TODO",
-      "implementation_done": false,
-      "execution_complete": false,
+      "status": "DONE",
+      "implementation_done": true,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T21.a"
+        "references/CURRENT_20261123.json#/tasks/T21.a",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Production dispatcher and managed backend with test endpoints only. Native Pair behavior remains unverified.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T31.a": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T31.a",
         "comsol_mcp/_control_daemon.py",
@@ -870,16 +903,17 @@
         "tests/test_control_daemon.py",
         "tests/test_t35_bounded_status_wait_20261123.py",
         "tests/test_t31a_persistent_dispatch.py::test_queued_dispatch_reopens_reconciling_without_resubmission",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Persistent SQLite dispatch, duplicate key and reopen controls. Real engine interruption not exercised.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Synthetic file-backed completed, UNKNOWN and queued/reopen cases avoid repeat dispatch; real crash, separate RPC, Worker and native behavior remain open."
     },
     "T35.a": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T35.a",
         "comsol_mcp/_operation_store.py",
@@ -889,16 +923,17 @@
         "docs/new_session_continuation_20261126/state/CURRENT.json#/session_changes/14",
         "comsol_mcp/_operation_store.py",
         "tests/test_t35_solver_snapshot_blob_edges_20261113.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Paged event, result and compatibility controls. No full process RSS claim.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Incremental event/result and solver projection measured locally; Python 3.10 fallback RSS and target acceptance remain open."
     },
     "T35.b": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T35.b",
         "tests/test_mcp_gateway.py::test_stdio_job_readers_use_file_store_and_project_scope",
@@ -910,10 +945,11 @@
         "comsol_mcp/_control_daemon.py",
         "tests/test_control_daemon.py",
         "tests/test_t35_bounded_status_wait_20261123.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "Stdio project-scoped file store, status, logs and fault classification. Separate listener coverage not established.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Synthetic project-scoped reconciliation detects appended and in-place event changes. The 9 reported cancellation/log failures and 4 drift cases were traced to stale fixtures and reported passing after updates; unrun tests, SQLite/RSS, real RPC/native and full acceptance remain open."
     },
     "T42.a": {
@@ -993,21 +1029,24 @@
       "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
     },
     "T50.a": {
-      "status": "TODO",
+      "status": "BLOCKED",
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T50.a"
+        "references/CURRENT_20261123.json#/tasks/T50.a",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "T45 on three targets is incomplete. Scoped review exists. The final product gate has not run.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "blocker": "Desktop binding or verified migration, display and permission evidence absent on three targets."
     }
   },
   "target_checks": {
     "T43/windows-x64-6.3": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
       "blocker": null,
       "status_scope": "Installed package parity, 116 tools, limited runtime discovery. No engine qualification.",
@@ -1019,13 +1058,14 @@
       ],
       "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.3. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification.",
       "observed_result": "PASS_SCOPED",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f"
     },
     "T43/windows-x64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
       "blocker": null,
       "status_scope": "Installed package parity, 116 tools, limited runtime discovery. No engine qualification.",
@@ -1037,13 +1077,14 @@
       ],
       "partial_scope": "w24_win_final_verify verified hash-locked 35-wheel offline install (pip check=0), 216/216 Git parity at 496c9cfc, Limited Session-1 stdio 114 unique tools, and metadata-only runtime.discover on COMSOL 6.4. Remaining Windows verification on w28_final skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, wheel 69ceabe4. Windows x64 CPython 3.12 offline installation and stdio names verified at platform scope only. No per-engine or service qualification.",
       "observed_result": "PASS_SCOPED",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f"
     },
     "T44/windows-x64-6.3": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
       "blocker": null,
       "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
@@ -1055,13 +1096,14 @@
       ],
       "partial_scope": "w24_win_final_verify verified 0.1.9 -> 0.1.16 (w24_final 3c29f8a0...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with pip check=0 at each step and unchanged DB/.mph SHA-256 on 6.3; w28_final rerun skipped per 2026-12-09T11:04:01+08:00 user decision.",
       "observed_result": "PASS_SCOPED",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f"
     },
     "T44/windows-x64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
       "blocker": null,
       "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
@@ -1073,13 +1115,14 @@
       ],
       "partial_scope": "w24_win_final_verify verified 0.1.9 -> 0.1.16 (w24_final 3c29f8a0...) -> 0.1.9 -> 0.1.16 -> uninstall lifecycle with pip check=0 at each step and unchanged DB/.mph SHA-256 on 6.4; w28_final rerun skipped per 2026-12-09T11:04:01+08:00 user decision.",
       "observed_result": "PASS_SCOPED",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f"
     },
     "T44/macos-arm64-6.4": {
       "status": "DONE",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
       "blocker": null,
       "status_scope": "Isolated install, upgrade, rollback, reinstall and uninstall. Stored data checks passed.",
@@ -1090,16 +1133,17 @@
       ],
       "partial_scope": "PASS_SCOPED on w28_final (0cbe05a4...) after preliminary driver assertion failures: isolated 0.1.9 -> 0.1.16 -> 0.1.9 -> 0.1.16 -> uninstall lifecycle, 5x pip check == 0, identical pre/post DB (99bcb132aaae2e0e25ba943180db62c4964e18952880c3948d36462f070fc254) and W20B-seeded model (82b1a7e9a2ea1a58017eced5390f5f24d65892a65a344fa274444d6755d78192) hashes, 11/11 protected PIDs alive.",
       "observed_result": "PASS_SCOPED",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "wheel_sha256": "152cfa3943a173143709ef29764c8edb366b9bfe26725271a0c2472e145e3677"
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f"
     },
     "T45/windows-x64-6.3": {
       "status": "BLOCKED",
       "evidence_refs": [],
-      "blocker": "Session-1 private-desktop production capture passed via -disablehwacceleration (11 bins, span 255.0) in w26 task9; model binding/show_model/select_node and w28_final rerun remain NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL.",
-      "status_scope": "PARTIAL on w24/w26 diagnostics: WPF UIA status/Save As neg checks + -disablehwacceleration private-desktop production capture PASS; end-to-end managed-model bind & w28_final deferred per user.",
+      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
       "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls; w26 task9 passed Session-1 private-desktop COMSOL 6.3.0.290 capture_windows_window with -disablehwacceleration (11 bins, luminance span 255.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/evidence/task9_capture_summary.json",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
@@ -1109,10 +1153,11 @@
     "T45/windows-x64-6.4": {
       "status": "BLOCKED",
       "evidence_refs": [],
-      "blocker": "Session-1 private-desktop production capture passed via -disablehwacceleration (11 bins, span 251.0) in w26; model binding/show_model/select_node and w28_final rerun remain NOT_RUN / USER_SKIPPED_FOR_THIS_GOAL.",
-      "status_scope": "PARTIAL on w24/w26 diagnostics: WPF UIA status/Save As neg checks + -disablehwacceleration private-desktop production capture PASS; end-to-end managed-model bind & w28_final deferred per user.",
+      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
       "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls (and left unresolved server_start op 1c2c53ce-41b3-471d-8877-d5c0daf6a8ca / job e2697e4e-0917-44e0-b8e2-a3c2e58ee7f7 UNKNOWN, safe_retry=false, without supported terminal reconciliation before disposable task DB/root deletion); w26 passed Session-1 private-desktop COMSOL 6.4.0.293 capture_windows_window with -disablehwacceleration (11 bins, luminance span 251.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w24_win_final_verify/report.md"
       ],
@@ -1121,10 +1166,11 @@
     "T45/macos-arm64-6.4": {
       "status": "BLOCKED",
       "evidence_refs": [],
-      "blocker": "Exact model and server controls unavailable. No positive show, select, capture or migration claim.",
-      "status_scope": "Earlier dedicated 6.4 client had two windows and 128 inspected accessibility nodes. The current package rejects a fake window. No positive binding or selector profile.",
+      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
       "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION.",
       "partial_evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w28_mac_final_verify/report.md",
@@ -1193,44 +1239,88 @@
   },
   "held_out_matrix": {
     "reviewer_family_A/windows-x64-6.3": {
-      "status": "NOT_RUN",
+      "status": "PASS",
       "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
       "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
-      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
+      "selection_sha256": "97f40a1128fd609079d5d671a689bf647ed874824ead1c8963b2bd193f9abae4",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "T49 equivalent variant. Prior attempts preserved separately."
+      "note": "Independent T49 verification on the recorded wheel. Prior failures retained. No replay.",
+      "variant": "A2",
+      "execution": "PASS",
+      "numerical": "PASS",
+      "physical": "PASS",
+      "physical_scope": "Equation and specified boundary conditions in this transfer experiment only.",
+      "external_validation": "UNVERIFIED",
+      "negative_control": "PASS",
+      "refusal": "INVALID_REQUEST",
+      "repeat_max_abs": 0,
+      "solve_dispatches": 1,
+      "worker_requests": 266
     },
     "reviewer_family_A/windows-x64-6.4": {
-      "status": "NOT_RUN",
+      "status": "PASS",
       "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
       "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
-      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
+      "selection_sha256": "97f40a1128fd609079d5d671a689bf647ed874824ead1c8963b2bd193f9abae4",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "T49 equivalent variant. Prior attempts preserved separately."
+      "note": "Independent T49 verification on the recorded wheel. Prior failures retained. No replay.",
+      "variant": "A2",
+      "execution": "PASS",
+      "numerical": "PASS",
+      "physical": "PASS",
+      "physical_scope": "Equation and specified boundary conditions in this transfer experiment only.",
+      "external_validation": "UNVERIFIED",
+      "negative_control": "PASS",
+      "refusal": "INVALID_REQUEST",
+      "repeat_max_abs": 0,
+      "solve_dispatches": 1,
+      "worker_requests": 266
     },
     "reviewer_family_B/windows-x64-6.3": {
-      "status": "NOT_RUN",
+      "status": "PASS",
       "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
       "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
       "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "T49 equivalent variant. Prior attempts preserved separately."
+      "note": "Independent T49 verification on the recorded wheel. Prior failures retained. No replay.",
+      "variant": "B",
+      "execution": "PASS",
+      "numerical": "PASS",
+      "physical": "PASS",
+      "physical_scope": "Equation and specified boundary conditions in this transfer experiment only.",
+      "external_validation": "UNVERIFIED",
+      "negative_control": "PASS",
+      "refusal": "NODE_NOT_FOUND",
+      "repeat_max_abs": 0,
+      "solve_dispatches": 1,
+      "worker_requests": 328
     },
     "reviewer_family_B/windows-x64-6.4": {
-      "status": "NOT_RUN",
+      "status": "PASS",
       "actual_candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
       "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
       "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
-      "note": "T49 equivalent variant. Prior attempts preserved separately."
+      "note": "Independent T49 verification on the recorded wheel. Prior failures retained. No replay.",
+      "variant": "B",
+      "execution": "PASS",
+      "numerical": "PASS",
+      "physical": "PASS",
+      "physical_scope": "Equation and specified boundary conditions in this transfer experiment only.",
+      "external_validation": "UNVERIFIED",
+      "negative_control": "PASS",
+      "refusal": "NODE_NOT_FOUND",
+      "repeat_max_abs": 0,
+      "solve_dispatches": 1,
+      "worker_requests": 328
     }
   },
   "notes": [
@@ -2780,6 +2870,72 @@
         "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
       ],
       "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "T49_first_A64_attempt",
+      "date_local": "2026-12-12",
+      "candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "selection_sha256": "e7b20943d2b4342b2579e6d74bb532b55b68235965e5d5de8a9c1e1a4451aaa5",
+      "prior_A64": "FAIL_BEFORE_SOLVE",
+      "prior_A63": "NOT_RUN_RETIRED",
+      "solve_dispatches": 0,
+      "reason": "Client assumed the variable list would remain empty after sequence generation. Failed task definition retained.",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
+      ]
+    },
+    {
+      "kind": "T49_independent_final",
+      "date_local": "2026-12-12",
+      "candidate": "44c49e32be86232ff5d78e88a88d2f38f603f78c",
+      "wheel_sha256": "9eb442d04eed866176f1c37dd925cb6722b574832a708b579498736f57dd576b",
+      "review_sha256": "86abd616353b7b40d8a35d0966e2108853ae1a9d8a805028716ad48cff3db0b2",
+      "observed": "PASS_SCOPED",
+      "passed": 4,
+      "solve_dispatches": 4,
+      "remaining_dispatches": 0,
+      "negative_controls": 4,
+      "replay": false,
+      "prior_attempts_imported": 0,
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md"
+      ]
+    },
+    {
+      "kind": "field_export_repair",
+      "date_local": "2026-12-12",
+      "candidate": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "wheel_sha256": "91e2976a1c5bbcf04372776cceea17179b0b0b26c954a17cb57222af0017ff2f",
+      "observed": "PASS_SCOPED",
+      "installation_targets": [
+        "macos-arm64",
+        "windows-x64"
+      ],
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
+      ],
+      "transfer_rerun": false,
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "scoped_software_acceptance",
+      "candidate": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "date_local": "2026-12-12",
+      "review_sha256": "d1303bb86cde1ac31b8b84f477dd1438b98268bc24401d56f6ff85b32323e972",
+      "tasks": [
+        "T19.a",
+        "T20.a",
+        "T21.a",
+        "T31.a",
+        "T35.a",
+        "T35.b"
+      ],
+      "parent_status_advanced": false,
+      "product_dod": "NOT_CLOSED",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
+      ]
     }
   ]
 }
