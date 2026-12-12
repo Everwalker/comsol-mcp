@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "e9157f7652540ccdfe4abec9259c2f6869bb95ac",
-    "tree": "9194515f42ce1ef482d0be44cfb48fdcab17af08",
+    "commit": "d3929a11403a53ef0757be014e62819e48ffabba",
+    "tree": "88c87c5507faf6827f05bcbd875d53d9774cd06b",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -891,10 +891,10 @@
     },
     {
       "path": "comsol_mcp/_g3_exports.py",
-      "candidate_sha256": "0c9e55bfe13a4fb69b512eae2b7f07a58120f65f9aa9f5199864b11dc6a6e0dc",
-      "candidate_bytes": 81698,
-      "worktree_sha256": "0c9e55bfe13a4fb69b512eae2b7f07a58120f65f9aa9f5199864b11dc6a6e0dc",
-      "worktree_bytes": 81698,
+      "candidate_sha256": "172dfc439c83ff40b819db8b57ce50897da632c5635122731396827b6ffb5f17",
+      "candidate_bytes": 82867,
+      "worktree_sha256": "172dfc439c83ff40b819db8b57ce50897da632c5635122731396827b6ffb5f17",
+      "worktree_bytes": 82867,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "519625eb060ab847fc76ec2b44c51679dfcdfe697a30bb82faba61bd3841cd7c",
       "changed_since_historical_baseline": true
@@ -2813,8 +2813,8 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "0c2cdd3a0563c5bf34846b67fb5056a1487754092f3215af6bb3d8c641d00a51",
-      "candidate_bytes": 1734504,
+      "candidate_sha256": "2fed7981f0044ae0055e1028d48f84c2a5449751c30279bd6fb987ed53230d46",
+      "candidate_bytes": 1736233,
       "worktree_sha256": null,
       "worktree_bytes": null,
       "worktree_status": "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY",
@@ -4233,10 +4233,10 @@
     },
     {
       "path": "tests/test_g3_exports.py",
-      "candidate_sha256": "f07f430e77b9ea49db47464ac77249bcc3ddaa0322a94e6dabea6d6f0c226584",
-      "candidate_bytes": 49693,
-      "worktree_sha256": "f07f430e77b9ea49db47464ac77249bcc3ddaa0322a94e6dabea6d6f0c226584",
-      "worktree_bytes": 49693,
+      "candidate_sha256": "e24e77ac994afa68ca2f368dd8c02a7fadacb22945f92d05424c2535b9f3d206",
+      "candidate_bytes": 50825,
+      "worktree_sha256": "e24e77ac994afa68ca2f368dd8c02a7fadacb22945f92d05424c2535b9f3d206",
+      "worktree_bytes": 50825,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12610,14 +12610,10 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_control_client.py",
-      "comsol_mcp/_control_daemon.py",
-      "comsol_mcp/_control_privacy.py",
-      "tests/test_control_listener_error_logging.py",
-      "tests/test_control_privacy.py",
-      "tests/test_t35_control_log_rotation.py"
+      "comsol_mcp/_g3_exports.py",
+      "tests/test_g3_exports.py"
     ],
-    "candidate_commit_changed_path_count": 6,
+    "candidate_commit_changed_path_count": 2,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1085,
@@ -15212,8 +15208,8 @@
         "symbol": "_g3_exports.OPERATIONS",
         "historical_line": 1123,
         "historical_end_line": null,
-        "current_line": 1345,
-        "current_end_line": 1349,
+        "current_line": 1371,
+        "current_end_line": 1375,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "export.report"
@@ -15224,8 +15220,8 @@
         "symbol": "_g3_exports.OPERATIONS",
         "historical_line": 1124,
         "historical_end_line": null,
-        "current_line": 1345,
-        "current_end_line": 1349,
+        "current_line": 1371,
+        "current_end_line": 1375,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "export.evidence_bundle"
@@ -15236,8 +15232,8 @@
         "symbol": "_g3_exports.OPERATIONS",
         "historical_line": 1125,
         "historical_end_line": null,
-        "current_line": 1345,
-        "current_end_line": 1349,
+        "current_line": 1371,
+        "current_end_line": 1375,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "artifact.publish"
