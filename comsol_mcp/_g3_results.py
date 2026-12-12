@@ -3160,7 +3160,9 @@ def dataset_solution_indices(worker: Any, model_tag: str, arguments: Mapping[str
             and 1 <= numeric_count_observation["numeric_solution_count"] <= 4096
             and numeric_count_observation.get("solution_axes_pair_mapping_complete") is False
         )
-        return stationary_count_witness_verified or stationary_empty_outer_skip
+        return (stationary_count_witness_verified or stationary_empty_outer_skip
+                or (_time_only_empty_outer_observed(solver_sequence_observation, dataset_binding)
+                    and _time_only_empty_outer_observed(count_observation, dataset_binding)))
 
     if typed_mapping_available:
         # SolutionInfo.getMaxInner is not a mapping: different outer levels can
@@ -5888,6 +5890,27 @@ def _stationary_solution_type_directly_observed(observation: Any) -> bool:
     return isinstance(observation, Mapping) and observation.get("solution_type") == "Stationary"
 
 
+def _time_only_empty_outer_observed(observation: Any, binding: Any) -> bool:
+    """Skip the rejected getSolnums([]) probe only. This proves no count or tuple."""
+    if not isinstance(observation, Mapping) or not isinstance(binding, Mapping):
+        return False
+    scope = observation.get("solution_info_count_scope")
+    count = observation.get("solution_number_count")
+    return (
+        binding.get("binding_complete") is True and binding.get("dataset_type") == "Solution"
+        and observation.get("solution_tag") == binding.get("solution")
+        and observation.get("solution_identity_matches_dataset_study") is True
+        and observation.get("solution_type") == "Time"
+        and observation.get("sequence_type") == "SolverSequence" and observation.get("attached") is True
+        and observation.get("status") == "OBSERVED_TYPED_COMPLEX_PARAMETER_VALUES"
+        and observation.get("read_errors") == [] and observation.get("pnames") == ["t"]
+        and type(count) is int and count > 0 and observation.get("get_size_multi") == [1, count]
+        and isinstance(scope, Mapping) and scope.get("read_errors") == []
+        and type(scope.get("getLevels")) is int and scope["getLevels"] == 1
+        and scope.get("getLevelNames") == ["t"] and scope.get("getOuterSolnum") == []
+    )
+
+
 def _stationary_empty_outer_has_no_proven_parameters(observation: Any) -> bool:
     """Classify a directly read Stationary sequence with no proven parameters."""
     if not isinstance(observation, Mapping) or observation.get("solution_type") != "Stationary":
@@ -7513,8 +7536,8 @@ def _result_evaluate_body(
     # outer axis is observed. A directly observed Stationary type also skips
     # it regardless of parameter names or count completeness. This safety skip
     # does not prove a tuple mapping or count; later gates still require the
-    # corresponding stronger evidence. Non-Stationary parameterized mapping
-    # retains the getSolnums([]) path.
+    # corresponding stronger evidence. The observed time-only empty axis also
+    # rejects this probe. Keep the fallback for other parameterized mappings.
     singleton_count_witness: dict[str, Any] | None = None
 
     def _empty_outer_singleton_witness(
@@ -7545,7 +7568,8 @@ def _result_evaluate_body(
             and witness.get("solution_axes_pair_mapping_complete") is False
         )
         stationary_type_observed = _stationary_solution_type_directly_observed(witness.get("observation"))
-        return count_witness_verified or stationary_type_observed
+        return (count_witness_verified or stationary_type_observed
+                or _time_only_empty_outer_observed(witness.get("observation"), dataset_binding))
 
     explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
     solution_binding = _result_solution_binding(
@@ -11876,7 +11900,10 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         )
         stationary_type_observed = _stationary_solution_type_directly_observed(
             single_solution_count_observation.get("observation"))
-        skip_empty_tuple_diagnostic = count_witness_verified or stationary_type_observed
+        skip_empty_tuple_diagnostic = (
+            count_witness_verified or stationary_type_observed
+            or _time_only_empty_outer_observed(single_solution_count_observation.get("observation"), dataset_binding)
+        )
     explicit_axes = solution_spec.get("outer") is not None or solution_spec.get("inner") is not None
 
     def _empty_outer_count_witness(
@@ -11906,7 +11933,8 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
         )
         stationary_type_observed = _stationary_solution_type_directly_observed(
             observation.get("observation"))
-        return count_witness_verified or stationary_type_observed
+        return (count_witness_verified or stationary_type_observed
+                or _time_only_empty_outer_observed(observation.get("observation"), dataset_binding))
 
     # For a user-owned model, first observe whether the outer axis is empty
     # without issuing the optional tuple diagnostic. The count/identity reads
@@ -11969,10 +11997,8 @@ def result_at_points(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                 or (single_solution_count_observation.get("status")
                     == "VERIFIED_SINGLE_ATTACHED_STATIONARY_NUMERIC_COUNT")):
             point_scope.invalid = True
-        elif stationary_type_observed:
-            # The pre-write check above already rejected the no-map/no-count
-            # case. Keep the existing bounded count-only path without retrying
-            # the optional empty-axis tuple diagnostic.
+        elif stationary_type_observed or _time_only_empty_outer_observed(stationary_observation, dataset_binding):
+            # Keep the existing count gate below. Time alone cannot pass it.
             pass
         else:
             # Preserve the original tuple diagnostic for every other case.

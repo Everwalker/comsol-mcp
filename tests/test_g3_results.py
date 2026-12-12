@@ -3148,6 +3148,109 @@ class _UnknownSolutionFlError(RuntimeError):
         self.reply = {"ok": False, "status": "FAILED", "type": "call", "failure": self.failure}
 
 
+def _time_only_empty_outer_tree(**overrides):
+    times = [0.0, 0.125]
+    settings = dict(
+        sdim=2, study_steps=(("time", "Transient"),), times=times, solver_values=times,
+        solver_type="Time", solver_parameter_names=("t",), solver_parameter_units={"t": "s"},
+        solver_parameter_rows={1: ((0.0,), (0.0,)), 2: ((0.125,), (0.0,))},
+        solver_size=(6171, 2), solver_size_multi=(1, 2),
+        solver_level_names=("t",), solver_levels=1, solver_outer_solnums=(),
+    )
+    tree = build_tree(**{**settings, **overrides})
+    info = tree.solver.solution_info
+    info.getSolnum = lambda outer, strict: info._guard("getSolnum", (outer, strict)) or [1, 2]
+    info.getSolnums = lambda names: info._guard("getSolnums", (names,)) or [[7, 1], [7, 2]]
+    info.raises["getSolnums"] = _UnknownSolutionFlError()
+    return tree
+
+
+@pytest.mark.parametrize("route", ["sweep", "evaluate", "indices", "mcp_owned", "user_owned"])
+def test_time_only_empty_outer_skips_diagnostic_without_certifying_axes(monkeypatch, route):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from comsol_mcp import _w21_execution
+
+    tree = _time_only_empty_outer_tree()
+    if route in ("mcp_owned", "user_owned"):
+        scope = SimpleNamespace(
+            entered=True, invalid=False, binding=SimpleNamespace(intact=lambda: True),
+            service=SimpleNamespace(ledger=SimpleNamespace(model_ownership={"Model": route})),
+            enter_builtin=lambda *_: None, supplemental_solution_info=lambda _: nullcontext([]),
+        )
+        monkeypatch.setattr("comsol_mcp._ephemeral_result_ticket.current_scope", lambda: scope)
+    if route == "indices":
+        data = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})
+        assert data["time_values"] == [0.0, 0.125]
+        assert data["outer_indices"] == data["inner_indices"] == data["solnum_pairs"] == []
+        assert data["binding_complete"] is data["pair_mapping_complete"] is data["parameters_complete"] is False
+        assert data["solution_count"] is None and data["numeric_count_observation"]["status"] == "UNVERIFIED"
+        assert any(e["code"] == "SOLUTION_AXIS_METADATA_UNAVAILABLE" for e in data["read_errors"])
+    else:
+        spec = {"expressions": ["u"], "solution": {"dataset": "dset1", "solution": "sol1"},
+                "complex_mode": "real"}
+        with pytest.raises(PreWriteRefusal) as raised:
+            if route == "evaluate":
+                results.result_evaluate(tree.worker, "Model", {"spec": {**spec, "aggregate": "none"}})
+            else:
+                # W21 calls the point adapter directly, without an ephemeral point ticket.
+                _w21_execution.result_at_points(tree.worker, "Model", {
+                    "spec": spec, "points": [{"x": 0.225, "y": 0.2}, {"x": 0.45, "y": 0.2}],
+                    "coordinate_unit": "m", "frame": "spatial",
+                })
+        assert raised.value.code == "SOLUTION_AXES_UNVERIFIED"
+        assert raised.value.details["count_observation_status"] == "UNVERIFIED"
+        assert raised.value.details["numeric_solution_count"] is None
+        if route == "user_owned":
+            assert scope.invalid is True
+    assert "getOuterSolnum" in tree.engine_methods()
+    assert not {"getSolnums", "getSolnum", "create", "getData"} & tree.engine_methods()
+
+
+@pytest.mark.parametrize("extra", [
+    {"solver_level_names": ("p", "t"), "solver_levels": 2},
+    {"solver_parameter_names": ("p", "t"), "solver_parameter_units": {"p": "1", "t": "s"},
+     "solver_parameter_rows": {1: ((1.0, 0.0), (0.0, 0.0)), 2: ((1.0, 0.125), (0.0, 0.0))}},
+    {"solver_type": "Parametric"}, {"solver_attached": False},
+    {"solver_levels": True}, {"solver_parameter_units": {"t": ""}},
+])
+def test_time_only_empty_outer_keeps_other_tuple_fallbacks(extra):
+    tree = _time_only_empty_outer_tree(**extra)
+    info = tree.solver.solution_info
+    del info.raises["getSolnums"]
+    data = results.dataset_solution_indices(tree.worker, "Model", {"path": "dset1"})
+    assert ("getSolnums", ([],)) in info.calls and ("getSolnum", (7, True)) in info.calls
+    assert data["outer_indices"] == [7] and data["inner_indices"] == [1, 2]
+
+
+def test_time_only_empty_outer_does_not_swallow_unknown_observation():
+    tree = _time_only_empty_outer_tree()
+    info = tree.solver.solution_info
+    info.raises["getUnit"] = _UnknownSolutionFlError()
+    with pytest.raises(_UnknownSolutionFlError) as raised:
+        results.result_at_points(tree.worker, "Model", {
+            "spec": {"expressions": ["u"], "solution": {"dataset": "dset1"}}, "points": [[0.45, 0.2]],
+        })
+    assert raised.value is info.raises["getUnit"] and info.calls[-1] == ("getUnit", ("t",))
+    assert "create" not in tree.numerical.methods()
+
+
+def test_time_only_empty_outer_ticket_without_prior_observation_keeps_diagnostic(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    tree = _time_only_empty_outer_tree()
+    scope = SimpleNamespace(entered=True, binding=SimpleNamespace(intact=lambda: False),
+                            enter_builtin=lambda *_: None, supplemental_solution_info=lambda _: nullcontext([]))
+    monkeypatch.setattr("comsol_mcp._ephemeral_result_ticket.current_scope", lambda: scope)
+    with pytest.raises(_UnknownSolutionFlError) as raised:
+        results.result_at_points(tree.worker, "Model", {
+            "spec": {"expressions": ["u"], "solution": {"dataset": "dset1"}}, "points": [[0.45, 0.2]],
+        })
+    assert raised.value is tree.solver.solution_info.raises["getSolnums"]
+    assert "getPNames" not in tree.solver.methods() and "create" not in tree.numerical.methods()
+
+
 @pytest.mark.parametrize("target", ["tlist", "solver_values"])
 @pytest.mark.parametrize("mode", ["explicit_unknown", "ambiguous", "timeout"])
 def test_dataset_solution_indices_stops_at_first_unresolved_worker_probe(target, mode):
