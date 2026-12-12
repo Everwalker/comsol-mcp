@@ -23,7 +23,7 @@ from comsol_mcp._artifact_store import (
     register_project_artifact,
 )
 from comsol_mcp._control_daemon import ControlDaemon
-from comsol_mcp._execution_contract import ExecutionContractError, SessionLedger
+from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal, SessionLedger
 from comsol_mcp._execution_service import ExecutionService
 from comsol_mcp._host_scoped_provider import CONFIG_SCHEMA, scope_sha256
 from comsol_mcp._managed_backend import ManagedBackend
@@ -606,6 +606,81 @@ def test_tree_uses_existing_cursor_bound_to_revision_and_depth(monkeypatch, env)
     assert observed["model_revision"] == 0
     assert observed["limit"] == 10
     assert observed["query"]["_managed_tree_depth"] == 1
+
+
+@pytest.mark.parametrize("operation,handler,arguments", [
+    ("model.save", models.save_model, {"destination": "out.mph", "overwrite": False}),
+    ("model.clone", models.clone_model, {"label": "Clone"}),
+])
+@pytest.mark.parametrize("after_save", [False, True])
+def test_private_staging_acl_refusal_depends_on_save_dispatch(
+        env, monkeypatch, operation, handler, arguments, after_save):
+    from comsol_mcp import _host_scoped_provider as provider
+
+    verify = provider.verify_private_path_security
+
+    def check_directory(path, *, directory, **kwargs):
+        if directory and (kwargs.get("expected_identity") is not None) == after_save:
+            provider._validate_windows_acl_policy(
+                owner_trusted=True, owner_is_daemon=True, require_daemon_owner=True,
+                dacl_present=True, ace_rows=[{"type": 0, "flags": 0, "sid_trusted": False}])
+        return verify(path, directory=directory, **kwargs)
+
+    monkeypatch.setattr(provider, "verify_private_path_security", check_directory)
+    worker = env["worker"]
+
+    def run_model():
+        return handler(worker, "m", _args(env["context"], **arguments))
+
+    if after_save:
+        with pytest.raises(ExecutionContractError) as raised:
+            run_model()
+        assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+        assert raised.value.stage == "post_dispatch"
+        assert raised.value.details["cause_code"] == "HOST_PROVIDER_CONFIG_INVALID"
+        assert raised.value.details["safe_retry"] is False
+        assert Path(raised.value.details["failure_receipt"]).is_file()
+    else:
+        result = ManagedBackend._dispatch_with_witness(operation, run_model, effect="project_write")
+        assert result["data"]["status"] == "REFUSED"
+        assert result["dispatch_stage"] == "validation"
+        assert result["data"]["witness"]["mutation_issued"] is False
+        assert result["execution_state_unknown"] is False
+        assert result["error"]["code"] == "HOST_PROVIDER_CONFIG_INVALID"
+        assert result["error"]["message"] == "Windows DACL grants access to an untrusted SID"
+        assert result["error"]["safe_retry"] is False
+        assert worker.models["m"].calls == []
+    assert [name for name, _ in worker.models["m"].calls].count("saveModelPackage") == int(after_save)
+    assert not (env["root"] / "out.mph").exists()
+    assert set(worker.models) == {"m", "foreign"}
+
+
+def test_save_staging_creation_denied_before_worker(env, monkeypatch):
+    def deny_creation(**kwargs):
+        raise PermissionError("injected private directory refusal")
+
+    monkeypatch.setattr(models, "private_mkdtemp", deny_creation)
+    with pytest.raises(PreWriteRefusal) as raised:
+        models.save_model(env["worker"], "m", _args(env["context"], destination="out.mph", overwrite=False))
+    assert raised.value.code == "SAVE_COPY_STAGE_UNAVAILABLE"
+    assert raised.value.stage == "validation"
+    assert isinstance(raised.value.__cause__, PermissionError)
+    assert env["worker"].models["m"].calls == []
+
+
+def test_save_interrupted_in_worker_remains_unknown(env, monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise PermissionError("injected during saveModelPackage")
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", interrupt)
+    with pytest.raises(ExecutionContractError) as raised:
+        models.save_model(env["worker"], "m", _args(env["context"], destination="out.mph", overwrite=False))
+    assert raised.value.code == "EXECUTION_STATE_UNKNOWN"
+    assert raised.value.stage == "post_dispatch"
+    assert raised.value.details["safe_retry"] is False
+    receipt = json.loads(Path(raised.value.details["failure_receipt"]).read_text())
+    assert receipt["dispatched"] is True and receipt["stage"] == "save_copy"
+    assert receipt["cause_type"] == "PermissionError"
 
 
 def test_save_uses_savecopy_no_clobber_register_and_preserves_live_path(env):

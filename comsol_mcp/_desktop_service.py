@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from ._execution_contract import ModelRef, canonical_request_hash, model_ref_from_mapping
 from ._operation_store import IdempotencyConflict, OperationStore, TERMINAL
-
+from ._platform_win_fs import private_mkdtemp
 
 AVAILABLE = "AVAILABLE"
 BLOCKED_PERMISSION = "BLOCKED_PERMISSION"
@@ -273,7 +273,7 @@ def _create_private_save_copy_stage(context: DesktopDispatchContext) -> tuple[Pa
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             raise OSError("temporary root is not a real directory")
         operation_suffix = sha256(context.operation_id.encode("utf-8")).hexdigest()[:16]
-        stage = Path(tempfile.mkdtemp(prefix=f"comsol-mcp-save-{operation_suffix}-", dir=str(parent)))
+        stage = Path(private_mkdtemp(prefix=f"comsol-mcp-save-{operation_suffix}-", dir=parent))
         if os.name != "nt":
             os.chmod(stage, 0o700)
         identity = _verify_private_save_copy_directory(stage)

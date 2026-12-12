@@ -22,7 +22,7 @@ import tempfile
 from typing import Any, Mapping
 
 from ._execution_contract import ExecutionContractError, PreWriteRefusal
-from ._platform_win_fs import private_mkdir
+from ._platform_win_fs import private_mkdir, private_mkdtemp
 
 MODEL_SAVE_FORMAT = "application/vnd.comsol.mph"
 MODEL_SAVE_ROLE = "saved_model"
@@ -126,11 +126,21 @@ def _private_model_staging(context: Mapping[str, Any], prefix: str) -> tuple[Pat
         _bound_project_root_identity(context, binding)
         _check_bound_project_root(binding)
     root = Path(context["project_root"]).resolve(strict=True)
-    parent = Path(tempfile.gettempdir()).resolve(strict=True)
-    if parent == root or root in parent.parents:
-        raise PreWriteRefusal("ACCESS_VIOLATION", "model staging must be outside the project workspace")
-    scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
-    evidence = verify_private_path_security(scratch, directory=True)
+    # Both callers run this before touching the Worker. The same ACL check in
+    # _private_saved_file runs after saveModelPackage and must stay fail-closed.
+    try:
+        parent = Path(tempfile.gettempdir()).resolve(strict=True)
+        if parent == root or root in parent.parents:
+            raise PreWriteRefusal("ACCESS_VIOLATION", "model staging must be outside the project workspace")
+        scratch = Path(private_mkdtemp(prefix=prefix, dir=parent))
+        evidence = verify_private_path_security(scratch, directory=True)
+    except ExecutionContractError as exc:
+        if exc.stage is not None or exc.code not in {"HOST_PROVIDER_CONFIG_INVALID", "HOST_PROVIDER_UNSUPPORTED"}:
+            raise
+        raise PreWriteRefusal(exc.code, str(exc), details=exc.details) from exc
+    except OSError as exc:
+        raise PreWriteRefusal("SAVE_COPY_STAGE_UNAVAILABLE", "cannot create or verify private model staging",
+                              details={"cause_type": type(exc).__name__}) from exc
     return scratch, dict(evidence["identity"])
 
 
@@ -1293,15 +1303,6 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     include_solution = body.get("include_solution", True)
     if not isinstance(label, str) or not label.strip() or len(label) > 256 or type(include_solution) is not bool:
         raise PreWriteRefusal("INVALID_REQUEST", "clone requires a bounded label and boolean include_solution")
-    client = worker.client()
-    before_tags = {str(item) for item in client.tags()}
-    source = client.model(model_tag).java
-    try:
-        before_snapshot = worker.backend_snapshot(model_tag)
-        before_path = str(source._call("getFilePath") or "")
-    except Exception as exc:
-        raise PreWriteRefusal("MODEL_IDENTITY_MISMATCH", "clone source snapshot is unavailable before saveCopy",
-                              details={"cause_type": type(exc).__name__}) from exc
     scratch, scratch_identity = _private_model_staging(context, "model-clone-")
     mph_path = scratch / "clone.mph"
     binding = context.get("project_root_binding")
@@ -1310,6 +1311,15 @@ def clone_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> di
     staged_project_source = None
     staged_project_identity = None
     try:
+        client = worker.client()
+        before_tags = {str(item) for item in client.tags()}
+        source = client.model(model_tag).java
+        try:
+            before_snapshot = worker.backend_snapshot(model_tag)
+            before_path = str(source._call("getFilePath") or "")
+        except Exception as exc:
+            raise PreWriteRefusal("MODEL_IDENTITY_MISMATCH", "clone source snapshot is unavailable before saveCopy",
+                                  details={"cause_type": type(exc).__name__}) from exc
         if binding is not None:
             _check_bound_project_root(binding)
         dispatched = True
