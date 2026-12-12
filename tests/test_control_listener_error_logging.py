@@ -74,6 +74,10 @@ def _post(endpoint, body: bytes, *, token: str = TOKEN):
 
 
 def test_real_loopback_dispatch_exception_logs_trace_without_request_secrets(tmp_path, monkeypatch):
+    from comsol_mcp._control_privacy import _LOG_BYTES
+    errors = tmp_path / "control-errors.log"
+    errors.write_bytes(b"e" * _LOG_BYTES)
+    errors.chmod(0o600)
     raw_body_canary = "PRIVATE-REQUEST-BODY-CANARY"
     token_canary = "PRIVATE-AUTH-TOKEN-CANARY"
     calls = []
@@ -88,7 +92,9 @@ def test_real_loopback_dispatch_exception_logs_trace_without_request_secrets(tmp
         assert status == 500
         assert b"internal control error" in response
         assert len(calls) == 1 and calls[0]["private"] == raw_body_canary
-        log = (tmp_path / "control-errors.log").read_text(encoding="utf-8")
+        log = errors.read_text(encoding="utf-8")
+        assert log.startswith("Traceback (most recent call last):")
+        assert (tmp_path / "control-errors.log.1").read_bytes().endswith(b"e" * _LOG_BYTES)
         assert "RuntimeError: synthetic dispatch trace marker" in log
         assert raw_body_canary not in log and token_canary not in log
 

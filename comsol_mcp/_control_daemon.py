@@ -17616,8 +17616,9 @@ class ControlDaemon:
         return cls._error("IDEMPOTENCY_CONFLICT", str(exc))
 
     def _log_exception(self):
-        with (self.home / "control-errors.log").open("a") as stream:
-            traceback.print_exc(file=stream)
+        from ._control_privacy import write_error_log
+        original = traceback.TracebackException(*sys.exc_info(), compact=True)
+        write_error_log(self.home, original.format())
 
     def _retire_owned_session_workers_for_close(self) -> None:
         """Run the public exact Worker retirement path before daemon teardown.

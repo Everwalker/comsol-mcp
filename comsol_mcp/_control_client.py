@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, HTTPRedirectHandler, build_opener
 from uuid import uuid4
@@ -193,6 +193,29 @@ def _alive(pid: int, expected_start_epoch_ms: int | None = None) -> bool:
     return identity["alive"]
 
 
+class _DaemonLogPipe:
+    """Start the reader only when Popen takes ownership of the output stream."""
+
+    def __init__(self, home, log):
+        self.home = home
+        self.log = log
+        self.reader = None
+
+    def fileno(self):
+        if self.reader is None:
+            # Only the reader inherits the verified log descriptor. The daemon
+            # holds a pipe which remains usable after the MCP client exits.
+            self.reader = _spawn_detached(
+                self.home, [sys.executable, "-B", "-m", "comsol_mcp._control_privacy", str(self.home)],
+                stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.DEVNULL)
+        return self.reader.stdin.fileno()
+
+    def close(self):
+        if self.reader is not None:
+            # Drop the client's copy even on a failed daemon constructor.
+            self.reader.stdin.close()
+
+
 def _spawn_control_daemon(home: Path, stream):
     """Start exactly one detached control daemon with platform-safe ownership.
 
@@ -200,13 +223,15 @@ def _spawn_control_daemon(home: Path, stream):
     ``CREATE_BREAKAWAY_FROM_JOB`` would recreate the SDK Job Object failure
     that kills the daemon when the MCP stdio transport closes.
     """
-    command = [sys.executable, "-m", "comsol_mcp._control_daemon", "--home", str(home)]
-    kwargs = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": stream,
-        "stderr": stream,
-        "cwd": str(Path(__file__).resolve().parents[1]),
-    }
+    command = [sys.executable, "-m", "comsol_mcp._control_daemon", "--home", os.fspath(home)]
+    with closing(_DaemonLogPipe(home, stream)) as pipe:
+        return _spawn_detached(home, command, stdin=subprocess.DEVNULL,
+                               stdout=pipe, stderr=subprocess.STDOUT)
+
+
+def _spawn_detached(home, command, **kwargs):
+    """The log reader must also outlive the originating MCP transport."""
+    kwargs["cwd"] = str(Path(__file__).resolve().parents[1])
     if _is_windows():
         flags = (
             _WINDOWS_CREATE_BREAKAWAY_FROM_JOB
@@ -220,7 +245,8 @@ def _spawn_control_daemon(home: Path, stream):
             detail = f"{type(exc).__name__}: {exc}"
             if winerror is not None:
                 detail += f" (WinError {winerror})"
-            command_line = subprocess.list2cmdline(command)
+            command_line = subprocess.list2cmdline(
+                [sys.executable, "-m", "comsol_mcp._control_daemon", "--home", str(home)])
             action = (
                 "Start the existing control daemon from a user-controlled process outside the MCP SDK Job, "
                 f"using: {command_line}"
@@ -305,13 +331,8 @@ def _ensure_control() -> dict:
             raise RuntimeError("Existing control process is unresponsive; no replacement started")
     # The daemon acquires the singleton lock before publishing its endpoint.
     # Concurrent transport processes may launch contenders; only one may run.
-    log = home / "control.log"
-    if _is_windows():
-        from ._control_privacy import with_log
-        with_log(home, lambda stream: _spawn_control_daemon(home, stream))
-    else:
-        with log.open("ab") as stream:
-            _spawn_control_daemon(home, stream)
+    from ._control_privacy import with_log
+    with_log(home, lambda stream: _spawn_control_daemon(home, stream))
     deadline = time.monotonic() + 15.0  # Control startup only, never an engine deadline.
     while time.monotonic() < deadline:
         endpoint = _read_endpoint(home)

@@ -1,20 +1,28 @@
 """Private control files: read-only Windows ACL admission and original fd use.
 
 No ACL setter, service action or credential enters this module's public errors.
-Windows paths use the existing provider verifier; POSIX callers keep their
-existing policy at the control entrypoints.
+The log reader uses the original descriptor and the platform's private-file
+verifier for both live and archived diagnostics.
 """
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
+import sys
+import threading
+import time
 from ._platform_win_fs import private_mkdir
 
 _LIMIT = 64 * 1024
+_LOG_BYTES = 4 * 1024 * 1024
+_LOG_BLOCK = 64 * 1024
+_ERROR_LOG_LOCK = threading.Lock()
 _SEAL = object()
 _RETAINED = []
 _FENCED = set()
@@ -236,24 +244,52 @@ def request_if_current(endpoint, submit):
     return submit(admitted)
 
 
+def _in_log_home(home, use):
+    if _is_windows():
+        return _within_home(home, use)
+    info = home.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise ControlPrivacyError()
+    return use(None)
+
+
+def _log_flags(path):
+    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0)
+    try:
+        _named_file(path)
+    except FileNotFoundError:
+        flags |= os.O_CREAT | os.O_EXCL
+    return flags
+
+
 def with_log(home, launch):
+    # Non-filesystem storage adapters supply their own stream. Never turn
+    # such an object into a local name or grant it a writable host descriptor.
+    if not _is_windows() and not isinstance(home, (str, os.PathLike)):
+        with (home / "control.log").open("rb") as stream:
+            return launch(stream)
     home = _absolute(home)
     def open_log(_meta):
         path = home / "control.log"
         file = _OriginalFile(path)
         try:
-            try:
-                _named_file(path)
-                flags = os.O_RDWR | os.O_APPEND
-            except FileNotFoundError:
-                flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL
-            file.open(flags)
-            _verify_fd(file)  # Must precede the child inheriting this descriptor.
+            file.open(_log_flags(path))
+            _verify_fd(file)
             return file
         except BaseException as error:
+            if not _is_windows():
+                if file.state == "OPEN":
+                    file.close()
+                raise ControlPrivacyError() from None
             file.error = error
             _hold(error, file)
-    file = _within_home(home, open_log)
+    file = _in_log_home(home, open_log)
+    if not _is_windows():
+        try:
+            return launch(file)
+        finally:
+            file.close()
     try:
         result = launch(file)
     except BaseException as error:
@@ -268,6 +304,195 @@ def with_log(home, launch):
         _FENCED.add(os.fspath(home).casefold())
         _hold(error, file)
     return result
+
+
+@contextmanager
+def _log_file(path, flags):
+    file = _OriginalFile(path)
+    file.open(flags | getattr(os, "O_NONBLOCK", 0))
+    try:
+        yield file
+    except BaseException as error:
+        if _is_windows():
+            _hold(error, file)
+        file.close()
+        raise
+    file.close()
+
+
+def _archive_identity(path, header, expected_bytes):
+    """Never replace an unrelated file, including a different log's archive."""
+    try:
+        _named_file(path)
+    except FileNotFoundError:
+        return None
+    with _log_file(path, os.O_RDONLY) as previous:
+        identity = _verify_fd(previous)["identity"]
+        size = os.fstat(previous.fd).st_size - len(header)
+        if (not 0 < size <= _LOG_BYTES
+                or (expected_bytes is not None and size != expected_bytes)
+                or os.read(previous.fd, len(header)) != header):
+            raise ControlPrivacyError()
+        return identity, size
+
+
+def _rotate_log(file, identity):
+    # Preserve the live inode, including the Windows no-delete share. Stage
+    # only the newest window even if an old installation left a huge log.
+    before = _fingerprint(file)
+    name = file.path.name
+    header = f"# comsol-mcp {name} v1 {before[0]}:{before[1]}\n".encode("ascii")
+    archive = file.path.with_name(name + ".1")
+    # Tracebacks can roll early to keep the next record together.
+    prior_size = None if name == "control-errors.log" else _LOG_BYTES
+    old = _archive_identity(archive, header, prior_size)
+    length = min(before[2], _LOG_BYTES)
+    temporary = file.path.with_name(name + ".1.tmp")
+    with _log_file(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL) as stage:
+        staged = _verify_fd(stage)["identity"]
+        if os.write(stage.fd, header) != len(header):
+            raise ControlPrivacyError()
+        os.lseek(file.fd, before[2] - length, os.SEEK_SET)
+        remaining = length
+        while remaining:
+            block = os.read(file.fd, min(_LOG_BLOCK, remaining))
+            if not block or os.write(stage.fd, block) != len(block):
+                raise ControlPrivacyError()
+            remaining -= len(block)
+        os.fsync(stage.fd)
+        _verify_fd(stage, expected_identity=staged)
+    # An older daemon might still append without our lock. Check before
+    # replacing the previous generation, then again before truncating.
+    _verify_fd(file, expected_identity=identity)
+    if (_fingerprint(file) != before or _archive_identity(temporary, header, length) != (staged, length)
+            or _archive_identity(archive, header, prior_size) != old):
+        raise ControlPrivacyError()
+    os.replace(temporary, archive)
+    if not _is_windows():
+        directory = os.open(archive.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    if _archive_identity(archive, header, length) != (staged, length):
+        raise ControlPrivacyError()
+    _verify_fd(file, expected_identity=identity)
+    if _fingerprint(file) != before:
+        raise ControlPrivacyError()
+    os.ftruncate(file.fd, 0)
+
+
+@contextmanager
+def _locked_log(file):
+    # Concurrent starters share this same, never-renamed file. Serialize the
+    # size decision, archive publication and append across processes.
+    if _is_windows():
+        import msvcrt
+        os.lseek(file.fd, 0, os.SEEK_SET)
+        lock = lambda: msvcrt.locking(file.fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        lock = lambda: fcntl.flock(file.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # Allow a short-lived contender to finish. Never wait indefinitely on
+    # another process or repeat any part of an entered write.
+    for attempt in range(11):
+        try:
+            lock()
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN) or attempt == 10:
+                raise
+            time.sleep(0.01)
+    if _is_windows():
+        yield
+        # As in the other Windows control operations, never issue further
+        # native calls on an uncertain owner. The reader then only drains.
+        os.lseek(file.fd, 0, os.SEEK_SET)
+        msvcrt.locking(file.fd, msvcrt.LK_UNLCK, 1)
+    else:
+        try:
+            yield
+        finally:
+            fcntl.flock(file.fd, fcntl.LOCK_UN)
+
+
+def _append_log(file, block):
+    with _locked_log(file):
+        _write_locked_log(file, block)
+
+
+def _write_locked_log(file, block):
+    identity = _verify_fd(file)["identity"]
+    available = _LOG_BYTES - os.fstat(file.fd).st_size
+    if available < 0 or (file.path.name == "control-errors.log" and available < len(block)):
+        _rotate_log(file, identity)
+        available = _LOG_BYTES
+    while block:
+        if not available:
+            _rotate_log(file, identity)
+            available = _LOG_BYTES
+        count = min(len(block), available)
+        os.lseek(file.fd, 0, os.SEEK_END)
+        if os.write(file.fd, block[:count]) != count:
+            raise ControlPrivacyError()
+        block = block[count:]
+        available -= count
+
+
+def _trace_blocks(lines):
+    # Never join an entire traceback or encode a giant exception message in
+    # one allocation. Keep UTF-8 characters intact at rotation boundaries.
+    limit = min(_LOG_BLOCK, _LOG_BYTES)
+    step = max(1, limit // 6)  # A lone surrogate needs six ASCII bytes when escaped.
+    block = bytearray()
+    for line in lines:
+        for start in range(0, len(line), step):
+            part = line[start:start + step].encode("utf-8", "backslashreplace")
+            if block and len(block) + len(part) > limit:
+                yield block
+                block = bytearray()
+            block.extend(part)
+    if block:
+        yield block
+
+
+def write_error_log(home, lines):
+    """Serialize one original exception chain. Let its caller classify any I/O fault."""
+    home = _absolute(home)
+    path = home / "control-errors.log"
+
+    def append(_meta):
+        with _log_file(path, _log_flags(path)) as file:
+            _verify_fd(file)
+            with _locked_log(file):
+                for block in _trace_blocks(lines):
+                    _write_locked_log(file, block)
+
+    # Listener threads may race on first creation as well as on later writes.
+    with _ERROR_LOG_LOCK:
+        _in_log_home(home, append)
+
+
+def _drain_log(home):
+    """A failed sink must still drain stdout/stderr, without replay or fallback."""
+    if _is_windows():
+        import msvcrt
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
+    file = _OriginalFile(home / "control.log")
+    file.fd, file.state = 1, "OPEN"
+    failed = False
+    block = b""  # Bound a pre-existing oversize log even for a quiet daemon.
+    while True:
+        if not failed:
+            try:
+                if block or os.fstat(file.fd).st_size > _LOG_BYTES:
+                    _in_log_home(home, lambda _: _append_log(file, block))
+            except Exception:
+                failed = True
+        block = os.read(0, _LOG_BLOCK)
+        if not block:
+            return int(failed)
 
 
 def publish_endpoint(home, endpoint):
@@ -323,3 +548,7 @@ def publish_endpoint(home, endpoint):
             file.error = error
             _hold(error, file)
     return _within_home(home, publish)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_drain_log(_absolute(sys.argv[1])))

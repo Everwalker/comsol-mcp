@@ -253,6 +253,57 @@ def test_verified_log_inherits_original_fd_and_retains_it_on_constructor_error(m
     assert held[0] is cause and held[2][0].state == 'OPEN'
 
 
+def test_windows_detaches_log_reader_and_passes_only_pipe_to_daemon(monkeypatch, win):
+    calls = []
+    pipe = SimpleNamespace(fileno=lambda: 50001, close=lambda: calls.append("pipe closed"))
+
+    def spawn(command, **kwargs):
+        assert kwargs["creationflags"] == (
+            client._WINDOWS_CREATE_BREAKAWAY_FROM_JOB | client._WINDOWS_DETACHED_PROCESS
+            | client._WINDOWS_CREATE_NEW_PROCESS_GROUP)
+        if "comsol_mcp._control_privacy" in command:
+            admitted = kwargs["stdout"]
+            assert admitted.path == win.home / "control.log"
+            assert ("file_acl", admitted.path, 0) in win.calls
+            assert os.fstat(admitted.fileno()).st_ino == admitted.path.stat().st_ino
+            assert kwargs["stdin"] == client.subprocess.PIPE
+            calls.append("reader")
+            return SimpleNamespace(stdin=pipe)
+        assert "comsol_mcp._control_daemon" in command
+        assert kwargs["stdout"].fileno() == 50001
+        assert kwargs["stderr"] == client.subprocess.STDOUT
+        calls.append("daemon")
+
+    monkeypatch.setattr(client.subprocess, "Popen", spawn)
+    privacy.with_log(win.home, lambda stream: client._spawn_control_daemon(win.home, stream))
+    assert calls == ["reader", "daemon", "pipe closed"]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_windows_archive_acl_before_copy_and_after_publication(monkeypatch, win, denied):
+    live = win.home / "control.log"
+    stage = win.home / "control.log.1.tmp"
+    archive = win.home / "control.log.1"
+    live.write_bytes(b"old")
+    monkeypatch.setattr(privacy, "_LOG_BYTES", 3)
+    if denied:
+        win.denied[str(stage)] = "untrusted inherited DACL"
+
+    def rotate(file):
+        return privacy._in_log_home(win.home, lambda _: privacy._write_locked_log(file, b"x"))
+
+    if denied:
+        with pytest.raises(privacy.ControlPrivacyError):
+            privacy.with_log(win.home, rotate)
+        assert stage.stat().st_size == 0 and not archive.exists()
+        assert live.read_bytes() == b"old"
+    else:
+        privacy.with_log(win.home, rotate)
+        assert ("file_acl", stage, 0) in win.calls
+        assert ("file_acl", archive, archive.stat().st_size) in win.calls
+        assert archive.read_bytes().endswith(b"old") and live.read_bytes() == b"x"
+
+
 def test_scm_serve_retains_its_original_profile_path_and_publisher(monkeypatch, tmp_path):
     from comsol_mcp import _windows_scm_publisher as scm
     from comsol_mcp import _state_backup
