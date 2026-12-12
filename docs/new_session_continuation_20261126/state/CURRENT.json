@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_ONLY_C41EB2DA_WHEEL_22C3AAF6_MAC_ARM64_AND_WINDOWS_64_API_SCOPED_WINDOWS_63_UNKNOWN_T45_BLOCKED_U11_NOT_RUN_DOD_NOT_CLOSED",
+  "candidate_status": "DEVELOPMENT_ONLY_ED97F6D0_WHEEL_1403AA36_SOFTWARE_AND_OFFLINE_SCOPED_NATIVE_NOT_RUN_PRIOR_C41EB2DA_WINDOWS_63_UNKNOWN_T45_BLOCKED_U11_NOT_RUN_DOD_NOT_CLOSED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "保留 Windows 原机所有未决进程、登记和原始记录。6.3 原 study.run 的进度文件存在共享冲突，另一个独立 solver.run 在读取空序列时仍有 Worker 请求未确认终态。核实原身份及产品协调证据后再考虑实机复验。继续补证 Desktop 正向绑定、服务资格和 T47 实施条件。",
+  "next_action": "保留三个 Windows 未决现场及历史 UNKNOWN。先按原身份核实最后一条 Worker 请求的终态和隔离条件。6.3 进度文件共享冲突尚未解决，空序列修正仅通过软件验证。新候选仍需顺序完成适用实机目标、Desktop 可信绑定、Windows 服务资格及 T47 前置项。",
   "independent_review": {
     "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
     "verdict": "OVERALL_DOD_NOT_CLOSED",
@@ -352,10 +352,15 @@
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T30"
+        "references/CURRENT_20261123.json#/tasks/T30",
+        "docs/new_session_continuation_20261126/evidence/20261212/development.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Inherited task status at source_commit. The later software check is scoped separately in supplemental_software_evidence. Parent execution remains open.",
+      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
+      "supplemental_software_evidence": {
+        "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
+        "scope": "Unknown physical rules are explicit. Caller claims cannot certify physical validation."
+      }
     },
     "T31": {
       "status": "RUNNING",
@@ -459,11 +464,16 @@
       "implementation_done": false,
       "execution_complete": false,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T38"
+        "references/CURRENT_20261123.json#/tasks/T38",
+        "docs/new_session_continuation_20261126/evidence/20261212/development.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
+      "evidence_scope": "Inherited task status at source_commit. The later software check is scoped separately in supplemental_software_evidence. Parent execution remains open.",
       "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
-      "session_scope_note": "A synthetic same-dispatch root replacement is now rejected at final publication when the managed binding is present; earlier/later stages and missing-binding behavior remain open."
+      "session_scope_note": "A synthetic same-dispatch root replacement is now rejected at final publication when the managed binding is present; earlier/later stages and missing-binding behavior remain open.",
+      "supplemental_software_evidence": {
+        "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
+        "scope": "Metadata and registered-source screening applies to explicit and automatic inputs. Content and portability remain unverified."
+      }
     },
     "T39": {
       "status": "TODO",
@@ -2555,6 +2565,37 @@
       "scope": "PASS_SCOPED",
       "product_dod": "NOT_CLOSED",
       "retained": "Prior UNKNOWN records unchanged. No publication of live records. Evidence limited to the specified Windows x64 and Apple Silicon targets."
+    },
+    {
+      "date_local": "2026-12-12",
+      "kind": "SOLVER_PROGRESS_VALIDATION_AND_EXPORTS",
+      "commits": [
+        "1770bc7b078e108e05a86497c952dd2a6ac5645a",
+        "93f6afef57d3f89ecc47211bd66dca85563fc30a",
+        "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
+        "9794d4cd86865fd56e8da2c7a0bf086e979c6527"
+      ],
+      "wheel_sha256": "1403aa363fb4517620487ae063dc97f1fe59cffa4789c8f36ec82ddcb7b7d486",
+      "evidence": "docs/new_session_continuation_20261126/evidence/20261212/development.md",
+      "regression": {
+        "targeted_passes": 457,
+        "consistency_checks": 21298,
+        "checkout": "9794d4cd86865fd56e8da2c7a0bf086e979c6527",
+        "verified_code": "ed97f6d0028f61d0ec2777237e4db0287070a3b8"
+      },
+      "offline_install": {
+        "targets": [
+          "macos_arm64",
+          "win_amd64"
+        ],
+        "installed_files_each": 233,
+        "tool_names_each": 116
+      },
+      "scope": "PASS_SCOPED",
+      "independent_review_scope": "Nine code and test files. Development branch sync only.",
+      "native_execution": "NOT_RUN",
+      "product_dod": "NOT_CLOSED",
+      "retained": "Earlier native results stay bound to their original wheels. All prior UNKNOWN records retained."
     }
   ]
 }
