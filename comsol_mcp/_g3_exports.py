@@ -750,6 +750,32 @@ def _check_bundle_input(paths: Sequence[str], *descriptors: Mapping[str, Any]) -
             raise PreWriteRefusal("ACCESS_VIOLATION", "restricted artifact cannot enter an evidence bundle")
 
 
+def _check_mph_members(mph: zipfile.ZipFile) -> None:
+    """Saved models can include a root list of product names, never license data."""
+    from ._g3_runtime import LICENSE_FEATURE_STRINGS
+
+    names = mph.namelist()
+    marker = "usedlicenses.txt"
+    if marker in names:
+        denied = PreWriteRefusal("ACCESS_VIOLATION", "unrecognized model product metadata")
+        if names.count(marker) != 1 or not {"fileversion", "model.xml"}.issubset(names):
+            raise denied
+        info = mph.getinfo(marker)
+        if not 0 < info.file_size <= 4096 or info.flag_bits & 1:
+            raise denied
+        try:
+            raw = mph.read(info)
+        except (RuntimeError, NotImplementedError, OSError):
+            raise denied from None
+        products = raw.replace(b"\r\n", b"\n").removesuffix(b"\n").split(b"\n")
+        allowed = {feature.encode("ascii") for group in LICENSE_FEATURE_STRINGS.values() for feature in group}
+        allowed.add(b"COMSOL")
+        if len(raw) != info.file_size or len(set(products)) != len(products) or not allowed.issuperset(products):
+            raise denied
+        names.remove(marker)
+    _check_bundle_input(names)
+
+
 def _check_bundle_content(row: Mapping[str, Any]) -> None:
     """Bind the format screen to the same digest required at final ZIP copy."""
     from ._artifact_store import _assert_pinned_artifact_stable, _open_pinned_artifact
@@ -775,7 +801,7 @@ def _check_bundle_content(row: Mapping[str, Any]) -> None:
                     if not any(name.startswith("model/") or name in {"model.xml", "dmodel.xml"}
                                or name.endswith(".mphbin") for name in names):
                         raise denied
-                    _check_bundle_input(names)
+                    _check_mph_members(mph)
                     if any(name.casefold() == "meta-inf/manifest.mf" for name in names):
                         raise denied
             except zipfile.BadZipFile:

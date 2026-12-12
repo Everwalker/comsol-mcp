@@ -325,6 +325,26 @@ def test_bundle_does_not_trust_registered_model_role_for_jar(env):
     assert worker.models["m"].calls == []
 
 
+@pytest.mark.parametrize("name,contents", [
+    ("usedlicenses.txt", b"COMSOL\nFEATURE TEST LMCOMSOL\n"),
+    ("usedlicenses.txt", b"COMSOL\nUNREVIEWED\n"),
+    ("usedlicenses.txt", b"COMSOL\n" * 1024),
+    ("data/usedlicenses.txt", b"COMSOL\n"),
+    ("usedlicenses.txt", b"COMSOL\nCOMSOL\n"),
+])
+def test_registered_mph_blocks_unrecognized_product_lists(env, name, contents):
+    _root, _store, worker, _service, _ref, context = env
+    data = _archive_bytes(**{"fileversion": b"6.4", "model.xml": b"<model/>", name: contents})
+    model_id = _register(env, "models/saved.mph", data, "saved_model",
+                         artifact_type="application/vnd.comsol.mph", format_version="comsol-mph-savecopy/1")
+    with pytest.raises(exports.PreWriteRefusal) as error:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": [model_id]}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert error.value.code == "ACCESS_VIOLATION" and worker.models["m"].calls == []
+
+
 def test_bundle_rechecks_member_at_copy_even_after_screening(env, monkeypatch):
     root, store, worker, _service, _ref, context = env
     artifact_id = _register(env, "raw.csv", b"x\n1\n", "rawdata")
@@ -482,7 +502,8 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
     png = _encode_rgba_png(1, 1, bytes([63, 80, 120, 255]))
     plot_id = _register(env, "plots/temperature.png", png, "plot_export",
                         artifact_type="image/png")
-    saved = _archive_bytes(**{"model/fixture.txt": b"synthetic registered model"})
+    saved = _archive_bytes(**{"fileversion": b"6.4", "model.xml": b"<model/>",
+                              "usedlicenses.txt": b"COMSOL\r\nHEATTRANSFER\r\n"})
     saved_id = _register(env, "models/saved.mph", saved, "saved_model",
                          artifact_type="application/vnd.comsol.mph", format_version="comsol-mph-savecopy/1")
     java = b"package demo; import com.comsol.model.*; class Example {}"
