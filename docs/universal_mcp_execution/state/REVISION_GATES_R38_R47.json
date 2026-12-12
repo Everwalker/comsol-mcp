@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "ae7e21ef6568824eed4a3b034c20b2e66c5c1792",
-  "candidate_tree": "ecea5b62d7832158d1f8435bcaaf465277082430",
+  "candidate_commit": "d1a90a2b41360a458058de06bcac3dbd3a487bd2",
+  "candidate_tree": "9b11d36e3bdb2fd53daca3a426d9239e5b5d5e41",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1318,
+    "files_scanned": 1322,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -278,15 +278,15 @@
         {
           "path": "tests/test_fix14_evalpoint.py",
           "test": "test_fix145c_same_tag_dataset_or_solution_replacement_withholds_payload",
-          "def_line": 3857,
-          "end_line": 3885,
+          "def_line": 3863,
+          "end_line": 3891,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_fix14_evalpoint.py",
           "test": "test_fix145c_no_dataset_same_tag_numerical_replacement_blocks_imaginary_read",
-          "def_line": 4882,
-          "end_line": 4958,
+          "def_line": 4888,
+          "end_line": 4964,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -442,12 +442,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1882,
+              "line": 1933,
               "excerpt": "from ._model_ops import _worker_failure_is_unknown"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1886,
+              "line": 1937,
               "excerpt": "if _worker_failure_is_unknown(exc):"
             },
             {
@@ -1425,7 +1425,7 @@
         {
           "token": "solution_binding",
           "definition_sites": [],
-          "reference_count": 199,
+          "reference_count": 201,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
@@ -1439,12 +1439,12 @@
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4040,
+              "line": 4048,
               "excerpt": "def _raise_solution_binding_unknown(solution_binding: Any) -> None:"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4042,
+              "line": 4050,
               "excerpt": "if not isinstance(solution_binding, Mapping):"
             }
           ]
@@ -1804,22 +1804,22 @@
         {
           "path": "tests/test_control_client.py",
           "test": "test_transport_lost_response_never_resubmits_and_retains_identity",
-          "def_line": 73,
-          "end_line": 85,
+          "def_line": 110,
+          "end_line": 122,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_client.py",
           "test": "test_operation_rpc_failures_after_successful_health_remain_unknown_once",
-          "def_line": 394,
-          "end_line": 424,
+          "def_line": 431,
+          "end_line": 461,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_control_client.py",
           "test": "test_local_endpoint_file_rejects_invalid_shape_without_replacement",
-          "def_line": 485,
-          "end_line": 503,
+          "def_line": 522,
+          "end_line": 540,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 526,
+      "test_binding_total": 527,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -2758,8 +2758,8 @@
               "path": "comsol_mcp/_g3_results.py",
               "module": "_g3_results",
               "symbol": "_result_evaluate_body",
-              "line": 7199,
-              "end_line": 11507,
+              "line": 7249,
+              "end_line": 11560,
               "decorators": []
             }
           ],
@@ -2767,17 +2767,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 7199,
+              "line": 7249,
               "excerpt": "def _result_evaluate_body("
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11524,
+              "line": 11577,
               "excerpt": "@wraps(_result_evaluate_body)"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11538,
+              "line": 11591,
               "excerpt": "return _result_evaluate_body("
             }
           ]
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 858,
+          "reference_count": 859,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3676,7 +3676,7 @@
             },
             {
               "path": "comsol_mcp/_control_client.py",
-              "line": 366,
+              "line": 368,
               "excerpt": "\"execution_state_unknown\": False,"
             },
             {
@@ -3769,8 +3769,8 @@
         {
           "path": "tests/test_control_client.py",
           "test": "test_public_mcp_adapter_preserves_pre_dispatch_envelope",
-          "def_line": 427,
-          "end_line": 475,
+          "def_line": 464,
+          "end_line": 512,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -4128,17 +4128,17 @@
         "test_files": [
           {
             "path": "tests/test_g3_results.py",
-            "line": 4660,
+            "line": 4785,
             "excerpt": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 4734,
+            "line": 4861,
             "excerpt": "\"\"\"R42-5: five successful fallback calls each release their handles."
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 5058,
+            "line": 5185,
             "excerpt": "\"\"\"The R42-5 diagnostic shape itself must not strand Worker handles.\"\"\""
           }
         ],
@@ -4233,23 +4233,23 @@
         {
           "path": "tests/test_g3_results.py",
           "test": "<module-level>",
-          "def_line": 4660,
-          "end_line": 4660,
+          "def_line": 4785,
+          "end_line": 4785,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4731,
-          "end_line": 4793,
+          "def_line": 4858,
+          "end_line": 4920,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_message_bearing_diagnostics_release_each_wrapped_call",
-          "def_line": 5055,
-          "end_line": 5084,
+          "def_line": 5182,
+          "end_line": 5211,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
@@ -4427,8 +4427,8 @@
         {
           "path": "tests/test_fix14_evalpoint.py",
           "test": "test_legacy_eval_getdata_route_remains_available_without_getreal",
-          "def_line": 2218,
-          "end_line": 2249,
+          "def_line": 2224,
+          "end_line": 2255,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -4441,64 +4441,64 @@
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_stationary_count_only_uses_real_eval_budget_path",
-          "def_line": 2950,
-          "end_line": 3000,
+          "def_line": 3075,
+          "end_line": 3125,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_complete_pair_mapping_never_runs_singleton_witness",
-          "def_line": 3776,
-          "end_line": 3815,
+          "def_line": 3901,
+          "end_line": 3940,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_only_keeps_native_default_unit_unverified",
-          "def_line": 3896,
-          "end_line": 3921,
+          "def_line": 4021,
+          "end_line": 4046,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_strict_readback_still_requires_complete_solution_axes",
-          "def_line": 3925,
-          "end_line": 3945,
+          "def_line": 4050,
+          "end_line": 4070,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_rejects_untrusted_count_before_getdata",
-          "def_line": 3953,
-          "end_line": 4020,
+          "def_line": 4078,
+          "end_line": 4145,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_drift_after_getdata_does_not_publish",
-          "def_line": 4023,
-          "end_line": 4073,
+          "def_line": 4148,
+          "end_line": 4198,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4731,
-          "end_line": 4793,
+          "def_line": 4858,
+          "end_line": 4920,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_failed_fallback_row_quarantines_the_lease_and_releases_nothing",
-          "def_line": 4796,
-          "end_line": 4816,
+          "def_line": 4923,
+          "end_line": 4943,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_scripted_fallback_payloads_do_not_require_quarantine",
-          "def_line": 4819,
-          "end_line": 4870,
+          "def_line": 4946,
+          "end_line": 4997,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -4898,8 +4898,8 @@
               "path": "comsol_mcp/_desktop_service.py",
               "module": "_desktop_service",
               "symbol": "_determinate_pre_dispatch_refusal_code",
-              "line": 1952,
-              "end_line": 1957,
+              "line": 2003,
+              "end_line": 2008,
               "decorators": []
             }
           ],
@@ -4907,12 +4907,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1544,
+              "line": 1595,
               "excerpt": "_determinate_pre_dispatch_refusal_code(exc),"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1952,
+              "line": 2003,
               "excerpt": "def _determinate_pre_dispatch_refusal_code(exc: BaseException) -> str:"
             }
           ]
@@ -5521,8 +5521,8 @@
               "path": "comsol_mcp/_desktop_service.py",
               "module": "_desktop_service",
               "symbol": "_determinate_pre_dispatch_refusal_code",
-              "line": 1952,
-              "end_line": 1957,
+              "line": 2003,
+              "end_line": 2008,
               "decorators": []
             }
           ],
@@ -5530,12 +5530,12 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1544,
+              "line": 1595,
               "excerpt": "_determinate_pre_dispatch_refusal_code(exc),"
             },
             {
               "path": "comsol_mcp/_desktop_service.py",
-              "line": 1952,
+              "line": 2003,
               "excerpt": "def _determinate_pre_dispatch_refusal_code(exc: BaseException) -> str:"
             }
           ]

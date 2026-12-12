@@ -986,9 +986,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "registry.list",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U01",
@@ -1075,9 +1083,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "registry.describe",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U01",
@@ -1150,9 +1166,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "registry.search",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U01",
@@ -1327,9 +1351,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "registry.manifest",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U01",
@@ -1419,8 +1451,12 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 6,
+    "implementation_site_count": 7,
     "implementation_sites": [
+     {
+      "line": 390,
+      "path": "comsol_mcp/_control_client.py"
+     },
      {
       "line": 15090,
       "path": "comsol_mcp/_control_daemon.py"
@@ -1432,10 +1468,6 @@
      {
       "line": 3130,
       "path": "comsol_mcp/_control_daemon.py"
-     },
-     {
-      "line": 89,
-      "path": "comsol_mcp/_g2_registry.py"
      }
     ],
     "operations_entry_line": null,
@@ -1459,7 +1491,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "project.create",
-   "regression_test_count": 71,
+   "regression_test_count": 72,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -1475,6 +1507,13 @@
      "def_line": 445,
      "test_file": "tests/test_artifact_verify.py",
      "test_function": "test_artifact_verify_foreign_and_forged_hashes_are_non_disclosing"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 20,
+     "def_line": 12,
+     "test_file": "tests/test_control_client.py",
+     "test_function": "test_project_idempotency_fallback_preserves_explicit_conflicts"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -1524,13 +1563,6 @@
      "def_line": 527,
      "test_file": "tests/test_desktop_w15e_authorization.py",
      "test_function": "test_wrong_project_session_refuses_with_no_effects"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 621,
-     "def_line": 610,
-     "test_file": "tests/test_desktop_w15e_authorization.py",
-     "test_function": "test_startup_grant_ceiling_freeze_blocks_policy_escalation"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -1614,8 +1646,8 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 70,
-     "def_line": 59,
+     "def_end_line": 107,
+     "def_line": 96,
      "test_file": "tests/test_control_client.py",
      "test_function": "test_explicit_scm_locator_non_windows_is_attach_only_before_home"
     },
@@ -1715,8 +1747,12 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 6,
+    "implementation_site_count": 7,
     "implementation_sites": [
+     {
+      "line": 390,
+      "path": "comsol_mcp/_control_client.py"
+     },
      {
       "line": 15090,
       "path": "comsol_mcp/_control_daemon.py"
@@ -1728,10 +1764,6 @@
      {
       "line": 3131,
       "path": "comsol_mcp/_control_daemon.py"
-     },
-     {
-      "line": 89,
-      "path": "comsol_mcp/_g2_registry.py"
      }
     ],
     "operations_entry_line": null,
@@ -1821,8 +1853,12 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 7,
+    "implementation_site_count": 8,
     "implementation_sites": [
+     {
+      "line": 390,
+      "path": "comsol_mcp/_control_client.py"
+     },
      {
       "line": 15092,
       "path": "comsol_mcp/_control_daemon.py"
@@ -1833,10 +1869,6 @@
      },
      {
       "line": 15105,
-      "path": "comsol_mcp/_control_daemon.py"
-     },
-     {
-      "line": 3131,
       "path": "comsol_mcp/_control_daemon.py"
      }
     ],
@@ -3615,8 +3647,8 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 475,
-     "def_line": 427,
+     "def_end_line": 512,
+     "def_line": 464,
      "test_file": "tests/test_control_client.py",
      "test_function": "test_public_mcp_adapter_preserves_pre_dispatch_envelope"
     },
@@ -4564,15 +4596,15 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 1549,
+      "line": 1560,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1014,
+      "line": 1025,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 321,
+      "line": 332,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -4719,15 +4751,15 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 1017,
+      "line": 1028,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1572,
+      "line": 1583,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 321,
+      "line": 332,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -4874,15 +4906,15 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 1019,
+      "line": 1030,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 321,
+      "line": 332,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1010,
+      "line": 1021,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -5115,11 +5147,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2110,
+      "line": 2121,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2147,
+      "line": 2158,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -5203,8 +5235,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 361,
-     "def_line": 352,
+     "def_end_line": 374,
+     "def_line": 365,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_preview_and_partial_transaction_keep_not_executed_rows"
     },
@@ -5267,15 +5299,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2110,
+      "line": 2121,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 956,
+      "line": 967,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1068,
+      "line": 1079,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -5416,15 +5448,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1077,
+      "line": 1088,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1068,
+      "line": 1079,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2207,
+      "line": 2218,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -6291,7 +6323,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2110,
+      "line": 2121,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -6434,11 +6466,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2110,
+      "line": 2121,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2155,
+      "line": 2166,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -6480,8 +6512,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 248,
-     "def_line": 223,
+     "def_end_line": 260,
+     "def_line": 235,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_registry_profiles_and_compile_missing_reply_are_truthful"
     },
@@ -6594,11 +6626,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2111,
+      "line": 2122,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2159,
+      "line": 2170,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -6643,8 +6675,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 361,
-     "def_line": 352,
+     "def_end_line": 374,
+     "def_line": 365,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_preview_and_partial_transaction_keep_not_executed_rows"
     },
@@ -6740,11 +6772,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2111,
+      "line": 2122,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2161,
+      "line": 2172,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -6885,11 +6917,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2111,
+      "line": 2122,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2168,
+      "line": 2179,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -7275,7 +7307,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 832,
+      "line": 843,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -7717,8 +7749,8 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 248,
-     "def_line": 223,
+     "def_end_line": 260,
+     "def_line": 235,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_registry_profiles_and_compile_missing_reply_are_truthful"
     },
@@ -7877,22 +7909,22 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 248,
-     "def_line": 223,
+     "def_end_line": 260,
+     "def_line": 235,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_registry_profiles_and_compile_missing_reply_are_truthful"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 572,
-     "def_line": 535,
+     "def_end_line": 585,
+     "def_line": 548,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_managed_execute_mismatch_is_unknown_without_post_action_worker_reads"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 635,
-     "def_line": 576,
+     "def_end_line": 648,
+     "def_line": 589,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_managed_execute_classifies_worker_failures_without_after_snapshot"
     },
@@ -8967,19 +8999,19 @@
     "implementation_site_count": 10,
     "implementation_sites": [
      {
-      "line": 1366,
+      "line": 1377,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 302,
+      "line": 313,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 307,
+      "line": 318,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 310,
+      "line": 321,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -9092,7 +9124,7 @@
     "implementation_site_count": 6,
     "implementation_sites": [
      {
-      "line": 302,
+      "line": 313,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -13750,11 +13782,11 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 1136,
+      "line": 1147,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2180,
+      "line": 2191,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -17689,9 +17721,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "mesh.import",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U05"
@@ -17956,7 +17996,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "mesh.convergence_study",
-   "regression_test_count": 1,
+   "regression_test_count": 2,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -17965,6 +18005,13 @@
      "def_line": 166,
      "test_file": "tests/test_comsol_progress_capture.py",
      "test_function": "test_progress_capture_prewrite_binding_refusal_never_calls_worker"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 56,
+     "def_line": 45,
+     "test_file": "tests/test_windows_progress_native.py",
+     "test_function": "test_sink_close_read_and_remove"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -18937,8 +18984,8 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 188,
-      "path": "comsol_mcp/_g3_ops.py"
+      "line": 136,
+      "path": "comsol_mcp/_g2_registry.py"
      },
      {
       "line": 685,
@@ -18975,9 +19022,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "study.sweep_manage",
-   "regression_test_count": 3,
+   "regression_test_count": 4,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 682,
@@ -19237,7 +19291,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "study.run",
-   "regression_test_count": 91,
+   "regression_test_count": 93,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -20868,9 +20922,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "job.status",
-   "regression_test_count": 26,
+   "regression_test_count": 27,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 58,
@@ -20933,13 +20994,6 @@
      "def_line": 2971,
      "test_file": "tests/test_run_w21_stage_native.py",
      "test_function": "test_initial_stage_rpc_loss_uses_one_project_scoped_unique_job_list_query"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 3052,
-     "def_line": 3018,
-     "test_file": "tests/test_run_w21_stage_native.py",
-     "test_function": "test_initial_stage_rpc_loss_fails_closed_on_ambiguous_or_incomplete_job_list"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -21014,9 +21068,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "job.log",
-   "regression_test_count": 22,
+   "regression_test_count": 23,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 139,
@@ -21079,13 +21140,6 @@
      "def_line": 436,
      "test_file": "tests/test_t35_job_log_project_bytes_edges_20261113.py",
      "test_function": "test_t35jlp_b1_scoped_branch_unbound_conflict_malformed_shapes"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 608,
-     "def_line": 549,
-     "test_file": "tests/test_t35_job_log_project_bytes_edges_20261113.py",
-     "test_function": "test_t35jlp_c1_escape_roundtrip_and_wire_encoding_expansion"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -21327,15 +21381,15 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 77,
-     "def_line": 64,
+     "def_end_line": 78,
+     "def_line": 65,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_small_job_result_keeps_object_and_solver_success_semantics"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 97,
-     "def_line": 81,
+     "def_end_line": 98,
+     "def_line": 82,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_empty_or_nonterminal_result_keeps_legacy_read_and_has_no_pages"
     }
@@ -21417,9 +21471,16 @@
    },
    "mapping_basis": "frozen requirement groups inherited from the longest-prefix catalog sibling in the prior map; route/handler/stdio bindings are current-candidate resolved",
    "operation_id": "job.result.read",
-   "regression_test_count": 14,
+   "regression_test_count": 16,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 69,
@@ -21457,38 +21518,31 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 61,
-     "def_line": 29,
+     "def_end_line": 62,
+     "def_line": 30,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_result_pages_remain_correct_without_blobopen"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 97,
-     "def_line": 81,
+     "def_end_line": 98,
+     "def_line": 82,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_empty_or_nonterminal_result_keeps_legacy_read_and_has_no_pages"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 131,
-     "def_line": 100,
+     "def_end_line": 132,
+     "def_line": 101,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_nonterminal_large_result_is_not_readable_until_terminal"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 209,
-     "def_line": 134,
+     "def_end_line": 210,
+     "def_line": 135,
      "test_file": "tests/test_t35_result_chunk_read_20261123.py",
      "test_function": "test_failed_large_utf8_result_reassembles_across_split_codepoint"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 240,
-     "def_line": 212,
-     "test_file": "tests/test_t35_result_chunk_read_20261123.py",
-     "test_function": "test_continuation_refuses_changed_result_version"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_LONGEST_PREFIX_SIBLING:job.result",
@@ -21565,7 +21619,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "job.cancel",
-   "regression_test_count": 32,
+   "regression_test_count": 33,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -21595,6 +21649,13 @@
      "def_line": 71,
      "test_file": "tests/test_control_daemon_t36b_disconnect_20261209.py",
      "test_function": "test_post_force_stop_disconnect_terminates_failed_not_unknown"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -21630,13 +21691,6 @@
      "def_line": 532,
      "test_file": "tests/test_g3_6_defects_d01_d06.py",
      "test_function": "test_force_stop_does_not_overwrite_concurrent_terminal_result"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 610,
-     "def_line": 565,
-     "test_file": "tests/test_g3_6_defects_d01_d06.py",
-     "test_function": "test_force_stop_claim_finalizes_background_error_race"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -21909,8 +21963,12 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 6,
+    "implementation_site_count": 7,
     "implementation_sites": [
+     {
+      "line": 404,
+      "path": "comsol_mcp/_control_client.py"
+     },
      {
       "line": 162,
       "path": "comsol_mcp/_control_daemon.py"
@@ -21921,10 +21979,6 @@
      },
      {
       "line": 171,
-      "path": "comsol_mcp/_control_daemon.py"
-     },
-     {
-      "line": 15045,
       "path": "comsol_mcp/_control_daemon.py"
      }
     ],
@@ -21949,9 +22003,23 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "job.wait",
-   "regression_test_count": 12,
+   "regression_test_count": 14,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 45,
+     "def_line": 27,
+     "test_file": "tests/test_control_client.py",
+     "test_function": "test_wait_fits_transport_without_replaying"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 322,
@@ -22007,20 +22075,6 @@
      "def_line": 894,
      "test_file": "tests/test_t35_job_read_project_scope_20261112.py",
      "test_function": "test_t35jread_job_wait_zero_timeout_B_authorized_cannot_disclose_A_bound_result"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1016,
-     "def_line": 997,
-     "test_file": "tests/test_t35_job_read_project_scope_20261112.py",
-     "test_function": "test_t35jread_job_wait_A_authorized_returns_A_bound_result"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 224,
-     "def_line": 97,
-     "test_file": "tests/test_t35_job_scope_integration_edges_20261112.py",
-     "test_function": "test_t35ji_job_wait_does_not_hold_store_lock_while_asleep_with_completion_witness"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -22071,7 +22125,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 574,
+      "line": 585,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -22185,23 +22239,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15629,
+      "line": 15699,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15646,
+      "line": 15716,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15662,
+      "line": 15732,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15629,
+    "operations_entry_line": 15699,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22317,23 +22371,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15630,
+      "line": 15700,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15647,
+      "line": 15717,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15663,
+      "line": 15733,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15630,
+    "operations_entry_line": 15700,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22437,23 +22491,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15631,
+      "line": 15701,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15648,
+      "line": 15718,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15664,
+      "line": 15734,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15631,
+    "operations_entry_line": 15701,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22541,23 +22595,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15632,
+      "line": 15702,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15649,
+      "line": 15719,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15665,
+      "line": 15735,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15632,
+    "operations_entry_line": 15702,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22638,23 +22692,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15633,
+      "line": 15703,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15650,
+      "line": 15720,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15666,
+      "line": 15736,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15633,
+    "operations_entry_line": 15703,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22727,7 +22781,7 @@
     "handler": "dataset_solution_indices",
     "handler_binding": {
      "decorators": [],
-     "end_line": 3346,
+     "end_line": 3354,
      "line": 2893,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
@@ -22743,23 +22797,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15634,
+      "line": 15704,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15651,
+      "line": 15721,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15667,
+      "line": 15737,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15634,
+    "operations_entry_line": 15704,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -22824,8 +22878,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 3070,
-     "def_line": 3028,
+     "def_end_line": 3195,
+     "def_line": 3153,
      "test_file": "tests/test_g3_results.py",
      "test_function": "test_dataset_solution_indices_stops_at_first_unresolved_worker_probe"
     },
@@ -22901,8 +22955,8 @@
      "decorators": [
       "wraps(_result_evaluate_body)"
      ],
-     "end_line": 11549,
-     "line": 11525,
+     "end_line": 11602,
+     "line": 11578,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_evaluate"
@@ -22917,23 +22971,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 250,
+      "line": 245,
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15635,
+      "line": 15705,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15652,
+      "line": 15722,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15635,
+    "operations_entry_line": 15705,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23067,16 +23121,16 @@
     "handler": "result_at_points",
     "handler_binding": {
      "decorators": [],
-     "end_line": 12457,
-     "line": 12448,
+     "end_line": 12527,
+     "line": 12518,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_at_points"
     },
     "handler_definition_count": 2,
     "handler_duplicate_lines": [
-     11679,
-     12448
+     11732,
+     12518
     ],
     "handler_resolution": "PACKAGE_DEF",
     "implementation_site_count": 17,
@@ -23090,7 +23144,7 @@
       "path": "comsol_mcp/_ephemeral_result_ticket.py"
      },
      {
-      "line": 2130,
+      "line": 2141,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -23098,11 +23152,11 @@
       "path": "comsol_mcp/_g3_ops.py"
      }
     ],
-    "operations_entry_line": 15636,
+    "operations_entry_line": 15706,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23327,19 +23381,19 @@
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15637,
+      "line": 15707,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15654,
+      "line": 15724,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15637,
+    "operations_entry_line": 15707,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23427,8 +23481,8 @@
     "handler": "result_numerical_manage",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15191,
-     "line": 14361,
+     "end_line": 15261,
+     "line": 14431,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_numerical_manage"
@@ -23455,11 +23509,11 @@
       "path": "comsol_mcp/_g3_ops.py"
      }
     ],
-    "operations_entry_line": 15638,
+    "operations_entry_line": 15708,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23562,8 +23616,8 @@
     "handler": "result_table_manage",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15399,
-     "line": 15194,
+     "end_line": 15469,
+     "line": 15264,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_table_manage"
@@ -23586,15 +23640,15 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15639,
+      "line": 15709,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15639,
+    "operations_entry_line": 15709,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23687,8 +23741,8 @@
     "handler": "result_field_export",
     "handler_binding": {
      "decorators": [],
-     "end_line": 15437,
-     "line": 15406,
+     "end_line": 15507,
+     "line": 15476,
      "module": "_g3_results",
      "path": "comsol_mcp/_g3_results.py",
      "symbol": "result_field_export"
@@ -23703,23 +23757,23 @@
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
-      "line": 15640,
+      "line": 15710,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15657,
+      "line": 15727,
       "path": "comsol_mcp/_g3_results.py"
      },
      {
-      "line": 15673,
+      "line": 15743,
       "path": "comsol_mcp/_g3_results.py"
      }
     ],
-    "operations_entry_line": 15640,
+    "operations_entry_line": 15710,
     "publishing_module": "comsol_mcp/_g3_results.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 15641,
-    "table_line": 15628,
+    "table_end_line": 15711,
+    "table_line": 15698,
     "table_symbol": "_g3_results.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -23855,15 +23909,15 @@
     "implementation_site_count": 9,
     "implementation_sites": [
      {
-      "line": 632,
+      "line": 643,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1048,
+      "line": 1059,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2124,
+      "line": 2135,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -23981,15 +24035,15 @@
     "implementation_site_count": 5,
     "implementation_sites": [
      {
-      "line": 648,
+      "line": 659,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1057,
+      "line": 1068,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2127,
+      "line": 2138,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -24586,11 +24640,11 @@
     "implementation_site_count": 4,
     "implementation_sites": [
      {
-      "line": 993,
+      "line": 1004,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1926,
+      "line": 1937,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -24711,11 +24765,11 @@
     "implementation_site_count": 4,
     "implementation_sites": [
      {
-      "line": 993,
+      "line": 1004,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1926,
+      "line": 1937,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -24835,7 +24889,7 @@
     "implementation_site_count": 3,
     "implementation_sites": [
      {
-      "line": 1004,
+      "line": 1015,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -25024,7 +25078,7 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 2056,
+      "line": 2067,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -25199,9 +25253,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "plot.geometry_render",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 99,
+     "def_line": 90,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_geometry_render_refuses_existing_destination_before_model_access"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U06"
@@ -25989,11 +26051,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 935,
+      "line": 946,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2104,
+      "line": 2115,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -26141,11 +26203,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 935,
+      "line": 946,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2104,
+      "line": 2115,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -26238,11 +26300,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 935,
+      "line": 946,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2104,
+      "line": 2115,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -26390,11 +26452,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 935,
+      "line": 946,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2104,
+      "line": 2115,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -26486,11 +26548,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 935,
+      "line": 946,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2104,
+      "line": 2115,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -27016,11 +27078,11 @@
     "implementation_site_count": 4,
     "implementation_sites": [
      {
-      "line": 132,
-      "path": "comsol_mcp/_g3_ops.py"
+      "line": 137,
+      "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 192,
+      "line": 132,
       "path": "comsol_mcp/_g3_ops.py"
      },
      {
@@ -27054,9 +27116,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "validate.solution",
-   "regression_test_count": 7,
+   "regression_test_count": 8,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 32,
+     "def_line": 23,
+     "test_file": "tests/test_g2_w08_w12.py",
+     "test_function": "test_describe_reports_job_scope_and_distinct_domain_effects"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 312,
@@ -27783,11 +27852,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 470,
+      "line": 481,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 481,
+      "line": 492,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -28314,7 +28383,7 @@
     "implementation_site_count": 4,
     "implementation_sites": [
      {
-      "line": 2099,
+      "line": 2110,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -28540,9 +28609,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "checkpoint.list",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 43,
+     "def_line": 18,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_checkpoint_queries_read_metadata_and_recheck_the_file"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U07",
@@ -28612,9 +28689,17 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "checkpoint.inspect",
-   "regression_test_count": 0,
+   "regression_test_count": 1,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 43,
+     "def_line": 18,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_checkpoint_queries_read_metadata_and_recheck_the_file"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U07",
@@ -29044,11 +29129,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1063,
+      "line": 1074,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2173,
+      "line": 2184,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -29082,8 +29167,8 @@
    "regression_tests": [
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 361,
-     "def_line": 352,
+     "def_end_line": 374,
+     "def_line": 365,
      "test_file": "tests/test_g2_w08_w12.py",
      "test_function": "test_preview_and_partial_transaction_keep_not_executed_rows"
     },
@@ -29134,7 +29219,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2173,
+      "line": 2184,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -29282,7 +29367,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2173,
+      "line": 2184,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -29546,9 +29631,24 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "transaction.recover",
-   "regression_test_count": 0,
+   "regression_test_count": 2,
    "regression_test_truncated_at": 10,
-   "regression_tests": [],
+   "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 68,
+     "def_line": 50,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_recover_refuses_absent_or_changed_checkpoint"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 87,
+     "def_line": 71,
+     "test_file": "tests/test_registry_discussion_routes.py",
+     "test_function": "test_registry_fallback_discovers_recovery_and_respects_domain_and_profile"
+    }
+   ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
    "requirement_groups_candidate": [
     "U08",
@@ -29868,7 +29968,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1208,
+      "line": 1219,
       "path": "comsol_mcp/_g2_registry.py"
      }
     ],
@@ -30621,7 +30721,7 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 13,
+    "implementation_site_count": 14,
     "implementation_sites": [
      {
       "line": 196,
@@ -30666,7 +30766,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.bind",
-   "regression_test_count": 24,
+   "regression_test_count": 28,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -30774,7 +30874,7 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 14,
+    "implementation_site_count": 15,
     "implementation_sites": [
      {
       "line": 196,
@@ -30819,7 +30919,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.show_model",
-   "regression_test_count": 7,
+   "regression_test_count": 9,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -30870,6 +30970,20 @@
      "def_line": 625,
      "test_file": "tests/test_desktop_service.py",
      "test_function": "test_all_catalog_handlers_are_durable_and_success_requires_verified_adapter_evidence"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 31,
+     "def_line": 14,
+     "test_file": "tests/test_desktop_service_public.py",
+     "test_function": "test_public_status_distinguishes_missing_profile_and_macos_permissions"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 56,
+     "def_line": 35,
+     "test_file": "tests/test_desktop_service_public.py",
+     "test_function": "test_public_window_ref_does_not_certify_controls_or_mask_capture_denial"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -30906,7 +31020,7 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 13,
+    "implementation_site_count": 14,
     "implementation_sites": [
      {
       "line": 196,
@@ -30951,7 +31065,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.select_node",
-   "regression_test_count": 7,
+   "regression_test_count": 9,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -31002,6 +31116,20 @@
      "def_line": 713,
      "test_file": "tests/test_desktop_service.py",
      "test_function": "test_select_node_accepts_only_the_catalog_typed_nodepath_before_claim"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 31,
+     "def_line": 14,
+     "test_file": "tests/test_desktop_service_public.py",
+     "test_function": "test_public_status_distinguishes_missing_profile_and_macos_permissions"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 56,
+     "def_line": 35,
+     "test_file": "tests/test_desktop_service_public.py",
+     "test_function": "test_public_window_ref_does_not_certify_controls_or_mask_capture_denial"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -31039,7 +31167,7 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 14,
+    "implementation_site_count": 16,
     "implementation_sites": [
      {
       "line": 197,
@@ -31084,7 +31212,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.capture",
-   "regression_test_count": 14,
+   "regression_test_count": 16,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -31237,7 +31365,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.action",
-   "regression_test_count": 11,
+   "regression_test_count": 12,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -31640,11 +31768,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 1024,
+      "line": 1035,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2176,
+      "line": 2187,
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
@@ -44182,11 +44310,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "ae7e21ef6568824eed4a3b034c20b2e66c5c1792",
+   "candidate_commit": "d1a90a2b41360a458058de06bcac3dbd3a487bd2",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "99c236632cc4700e5533e728595d937f59565617340d694901cd6822fe02519b"
+   "sha256": "79c0390dc3323020c360a8ebb3adcfb9dd50bc15f9c4ad6546c1e25b1d54b33b"
   },
   "registration_test_sha256": "97cbfa4a4ba1ea1881ef2e1332129e02d7658de57941e9b4ccd640826deb9f34",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44196,10 +44324,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "097ad4d55cfd73afba911116fab1c07fb3c54793c4f9c9bd50628f24e8d93731"
+   "sha256": "04ea1b4a861ec4be79cc12bc91a466e278231b402a6528ab7f2ef153a5e8052e"
   },
-  "source_candidate_commit": "ae7e21ef6568824eed4a3b034c20b2e66c5c1792",
-  "source_candidate_tree": "ecea5b62d7832158d1f8435bcaaf465277082430",
+  "source_candidate_commit": "d1a90a2b41360a458058de06bcac3dbd3a487bd2",
+  "source_candidate_tree": "9b11d36e3bdb2fd53daca3a426d9239e5b5d5e41",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
@@ -44227,7 +44355,7 @@
   "catalog_operations": 275,
   "frozen_assertions": 427,
   "operations_bound_to_a_route_table": 275,
-  "operations_with_regression_tests": 261,
+  "operations_with_regression_tests": 270,
   "operations_with_resolved_handler": 185,
   "original_tests": 60,
   "route_table_counts": {
@@ -50575,20 +50703,17 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "REFUSAL_CODE_DECLARATION",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 3438,
+    "raise_code_line": 3446,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
-    "audit_quoted_range": [
-     3689,
-     3699
-    ],
-    "audit_range_contains_anchor": true,
+    "audit_quoted_range": null,
+    "audit_range_contains_anchor": false,
     "containing_symbol": "_feature_components",
     "containing_symbol_span": [
      [
-      3658,
-      3853
+      3666,
+      3861
      ]
     ],
     "cross_read_path": "multi_expression_evalpoint",
@@ -50596,20 +50721,17 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 3699,
+    "raise_code_line": 3707,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
-    "audit_quoted_range": [
-     3717,
-     3732
-    ],
-    "audit_range_contains_anchor": true,
+    "audit_quoted_range": null,
+    "audit_range_contains_anchor": false,
     "containing_symbol": "_feature_components",
     "containing_symbol_span": [
      [
-      3658,
-      3853
+      3666,
+      3861
      ]
     ],
     "cross_read_path": "complex_real_imag",
@@ -50617,7 +50739,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 3732,
+    "raise_code_line": 3740,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
@@ -50626,8 +50748,8 @@
     "containing_symbol": "_read_evalpoint_expressions_independently",
     "containing_symbol_span": [
      [
-      3856,
-      3878
+      3864,
+      3886
      ]
     ],
     "cross_read_path": "multi_expression_evalpoint",
@@ -50635,49 +50757,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 3870,
-    "verified_by": "candidate blob line scan + AST containing-symbol span"
-   },
-   {
-    "audit_quoted_range": [
-     6562,
-     6573
-    ],
-    "audit_range_contains_anchor": true,
-    "containing_symbol": "_run_bound_feature",
-    "containing_symbol_span": [
-     [
-      6543,
-      6718
-     ]
-    ],
-    "cross_read_path": "multi_expression_evalpoint",
-    "guard_code": "POINT_IDENTITY_UNVERIFIED",
-    "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
-    "guard_site_role": "RAISE_SITE",
-    "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 6573,
-    "verified_by": "candidate blob line scan + AST containing-symbol span"
-   },
-   {
-    "audit_quoted_range": [
-     6579,
-     6601
-    ],
-    "audit_range_contains_anchor": true,
-    "containing_symbol": "_run_bound_feature",
-    "containing_symbol_span": [
-     [
-      6543,
-      6718
-     ]
-    ],
-    "cross_read_path": "multiple_outer_evalpoint_reads",
-    "guard_code": "POINT_IDENTITY_UNVERIFIED",
-    "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
-    "guard_site_role": "RAISE_SITE",
-    "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 6601,
+    "raise_code_line": 3878,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
@@ -50686,8 +50766,44 @@
     "containing_symbol": "_run_bound_feature",
     "containing_symbol_span": [
      [
-      6543,
-      6718
+      6593,
+      6768
+     ]
+    ],
+    "cross_read_path": "multi_expression_evalpoint",
+    "guard_code": "POINT_IDENTITY_UNVERIFIED",
+    "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
+    "guard_site_role": "RAISE_SITE",
+    "path": "comsol_mcp/_g3_results.py",
+    "raise_code_line": 6623,
+    "verified_by": "candidate blob line scan + AST containing-symbol span"
+   },
+   {
+    "audit_quoted_range": null,
+    "audit_range_contains_anchor": false,
+    "containing_symbol": "_run_bound_feature",
+    "containing_symbol_span": [
+     [
+      6593,
+      6768
+     ]
+    ],
+    "cross_read_path": "multiple_outer_evalpoint_reads",
+    "guard_code": "POINT_IDENTITY_UNVERIFIED",
+    "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
+    "guard_site_role": "RAISE_SITE",
+    "path": "comsol_mcp/_g3_results.py",
+    "raise_code_line": 6651,
+    "verified_by": "candidate blob line scan + AST containing-symbol span"
+   },
+   {
+    "audit_quoted_range": null,
+    "audit_range_contains_anchor": false,
+    "containing_symbol": "_run_bound_feature",
+    "containing_symbol_span": [
+     [
+      6593,
+      6768
      ]
     ],
     "cross_read_path": "complex_real_imag",
@@ -50695,7 +50811,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 6678,
+    "raise_code_line": 6728,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
@@ -50704,8 +50820,8 @@
     "containing_symbol": "_result_evaluate_body",
     "containing_symbol_span": [
      [
-      7199,
-      11507
+      7249,
+      11560
      ]
     ],
     "cross_read_path": "rms_square_integral",
@@ -50713,7 +50829,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 7698,
+    "raise_code_line": 7748,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    },
    {
@@ -50722,12 +50838,12 @@
     "containing_symbol": "result_numerical_manage",
     "containing_symbol_span": [
      [
-      14361,
-      15191
+      14431,
+      15261
      ],
      [
-      15624,
-      15624
+      15694,
+      15694
      ]
     ],
     "cross_read_path": "multi_expression_evalpoint",
@@ -50735,7 +50851,7 @@
     "guard_disposition": "FAIL_CLOSED_REFUSAL_VERIFIED_IN_SOURCE",
     "guard_site_role": "RAISE_SITE",
     "path": "comsol_mcp/_g3_results.py",
-    "raise_code_line": 14906,
+    "raise_code_line": 14976,
     "verified_by": "candidate blob line scan + AST containing-symbol span"
    }
   ],
@@ -50757,7 +50873,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.at_points",
-    "operations_table_entry_line": 15636,
+    "operations_table_entry_line": 15706,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Explicit spatial coordinates through an Interp numerical feature.",
     "verified_anchors": [
@@ -50766,8 +50882,8 @@
       "needle": "def result_at_points",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11679,
-       12448
+       11732,
+       12518
       ],
       "verified_count": 2
      },
@@ -50776,7 +50892,7 @@
       "needle": "result_at_points = _lease_public_result(result_at_points)",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15622
+       15692
       ],
       "verified_count": 1
      },
@@ -50785,8 +50901,8 @@
       "needle": "feature_kind=\"Interp\"",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       12065,
-       12117
+       12120,
+       12172
       ],
       "verified_count": 2
      },
@@ -50795,7 +50911,7 @@
       "needle": "matching is unavailable for result.at_points",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11730
+       11783
       ],
       "verified_count": 1
      }
@@ -50812,7 +50928,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.evaluate",
-    "operations_table_entry_line": 15635,
+    "operations_table_entry_line": 15705,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Expression arrays, complex transforms and aggregate modes; native Int*/Av* measures for positive-dimensional regions.",
     "verified_anchors": [
@@ -50821,7 +50937,7 @@
       "needle": "def _result_evaluate_body",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       7199
+       7249
       ],
       "verified_count": 1
      },
@@ -50830,7 +50946,7 @@
       "needle": "def result_evaluate",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11525
+       11578
       ],
       "verified_count": 1
      },
@@ -50839,7 +50955,7 @@
       "needle": "result_evaluate = _lease_public_result(result_evaluate)",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15621
+       15691
       ],
       "verified_count": 1
      },
@@ -50848,7 +50964,7 @@
       "needle": "matching is unavailable for this operation",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       7289
+       7339
       ],
       "verified_count": 1
      }
@@ -50861,7 +50977,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.numerical_manage",
-    "operations_table_entry_line": 15638,
+    "operations_table_entry_line": 15708,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "User-visible numerical feature evaluation.",
     "verified_anchors": [
@@ -50870,7 +50986,7 @@
       "needle": "def result_numerical_manage",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       14361
+       14431
       ],
       "verified_count": 1
      },
@@ -50879,14 +50995,14 @@
       "needle": "POINT_IDENTITY_UNVERIFIED",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       3438,
-       3699,
-       3732,
-       3870,
-       6573,
-       6601,
-       6678,
-       7698
+       3446,
+       3707,
+       3740,
+       3878,
+       6623,
+       6651,
+       6728,
+       7748
       ],
       "verified_count": 9
      }
@@ -50902,7 +51018,7 @@
     ],
     "evidence_status": "SOURCE_ROUTE_VERIFIED_EXECUTION_UNVERIFIED",
     "operation_id": "result.field_export",
-    "operations_table_entry_line": 15640,
+    "operations_table_entry_line": 15710,
     "operations_table_symbol": "_g3_results.OPERATIONS",
     "route_role": "Export path that delegates to result_evaluate.",
     "verified_anchors": [
@@ -50911,7 +51027,7 @@
       "needle": "def result_field_export",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       15406
+       15476
       ],
       "verified_count": 1
      },
@@ -50920,8 +51036,8 @@
       "needle": "result_evaluate(",
       "path": "comsol_mcp/_g3_results.py",
       "verified_candidate_lines": [
-       11525,
-       15433
+       11578,
+       15503
       ],
       "verified_count": 2
      }
@@ -51077,7 +51193,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51242,10 +51358,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51330,8 +51446,8 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601",
-     "_g3_results.py:7698"
+     "_g3_results.py:6651",
+     "_g3_results.py:7748"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51364,7 +51480,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51423,7 +51539,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51454,7 +51570,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51485,7 +51601,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51515,7 +51631,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51547,12 +51663,12 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3732",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:6678",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3740",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:6728",
+     "_g3_results.py:14976"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51583,10 +51699,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51615,8 +51731,8 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51647,8 +51763,8 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51678,8 +51794,8 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51709,7 +51825,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51741,11 +51857,11 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:7698",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:7748",
+     "_g3_results.py:14976"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -51803,7 +51919,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -51918,7 +52034,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -51959,8 +52075,8 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52037,8 +52153,8 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52079,9 +52195,9 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678",
-     "_g3_results.py:7698"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728",
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52198,10 +52314,10 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52269,11 +52385,11 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:6601",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:6651",
+     "_g3_results.py:14976"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52303,7 +52419,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52333,7 +52449,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52363,7 +52479,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52393,7 +52509,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52424,7 +52540,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52456,7 +52572,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52488,7 +52604,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52549,7 +52665,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52608,10 +52724,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -52672,7 +52788,7 @@
      "T019"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52710,7 +52826,7 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52812,7 +52928,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52849,7 +52965,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -52917,8 +53033,8 @@
      "T016"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -52953,7 +53069,7 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53068,7 +53184,7 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53157,8 +53273,8 @@
      "T019"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53195,8 +53311,8 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53234,12 +53350,12 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3732",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:6678",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3740",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:6728",
+     "_g3_results.py:14976"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53275,7 +53391,7 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53311,9 +53427,9 @@
      "T049"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678",
-     "_g3_results.py:7698"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728",
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53348,8 +53464,8 @@
      "T040"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53383,7 +53499,7 @@
      "T059"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53452,8 +53568,8 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6728"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53525,9 +53641,9 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:3732",
-     "_g3_results.py:6601",
-     "_g3_results.py:6678"
+     "_g3_results.py:3740",
+     "_g3_results.py:6651",
+     "_g3_results.py:6728"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53597,7 +53713,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53633,7 +53749,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53669,7 +53785,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53706,7 +53822,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -53740,7 +53856,7 @@
      "T021"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53777,7 +53893,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53815,8 +53931,8 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601",
-     "_g3_results.py:7698"
+     "_g3_results.py:6651",
+     "_g3_results.py:7748"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53851,7 +53967,7 @@
      "T059"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -53891,7 +54007,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:6601"
+     "_g3_results.py:6651"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53931,7 +54047,7 @@
      "T060"
     ],
     "guard_refs": [
-     "_g3_results.py:7698"
+     "_g3_results.py:7748"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -53999,12 +54115,12 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3732",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:6678",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3740",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:6728",
+     "_g3_results.py:14976"
     ],
     "kind": "EXECUTION",
     "original_spec_ref": {
@@ -54063,10 +54179,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -54096,10 +54212,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "PASS",
     "original_spec_ref": {
@@ -54156,10 +54272,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
@@ -54189,10 +54305,10 @@
     "evidence_status": "NOT_RUN",
     "existing_core_test_refs": [],
     "guard_refs": [
-     "_g3_results.py:3699",
-     "_g3_results.py:3870",
-     "_g3_results.py:6573",
-     "_g3_results.py:14906"
+     "_g3_results.py:3707",
+     "_g3_results.py:3878",
+     "_g3_results.py:6623",
+     "_g3_results.py:14976"
     ],
     "kind": "EVIDENCE",
     "original_spec_ref": {
