@@ -1271,6 +1271,12 @@ def test_native_factory_is_not_a_fixture_and_keeps_control_capability_unsupporte
     from types import SimpleNamespace
     monkeypatch.setitem(sys.modules, "ApplicationServices", SimpleNamespace(AXIsProcessTrusted=lambda: False))
     adapter = create_native_metadata_adapter()
+    if sys.platform == "darwin":
+        # The capture preflight has a separate Screen Recording permission.
+        # Never probe the caller's real grant or pass a fixture window to it.
+        monkeypatch.setattr(adapter.gateway, "permissions", lambda: {
+            "accessibility_trusted": False, "screen_capture_allowed": False,
+        })
     assert not isinstance(adapter, FixtureDesktopAdapter)
     assert isinstance(adapter, MetadataOnlyDesktopAdapter)
     status = adapter.status()

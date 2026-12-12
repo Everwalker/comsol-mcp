@@ -23,6 +23,12 @@ python tools/verify_wheel_install.py identity \
 
 退出码 0 表示包代码身份和工具名匹配，1 表示冲突，2 表示证据不足。版本号、工具数量和离线匹配都无法证明引擎在线或模型正确。保留原始回执在本机，勿公开项目路径、端点或授权信息。
 
+### 区分默认连接和项目会话
+
+直连 `session_health` 报告控制服务代码身份和默认后端的缓存。默认后端的 `worker_connected` 为 false 时，独立项目会话仍可能处于 CONNECTED。通过 `operation_call` 分别调用 `session.health` 和 `session.inspect`，在 body 和外层传入同一项目与会话。核对 `live_context`、`runtime_live` 以及 `worker_binding.worker_instance_id` 与连接回执的一致性。缓存健康检查不主动探测 Worker，实际引擎版本以对应会话的 `session.connect` 和原生操作证据为准。
+
+调用直连 `desktop_status` 时传入 `project_id`。系统权限可用仍需核对 `selector_profile`、`control_status` 和项目模型绑定。仅凭工具出现或窗口可见无法证明能选节点和截图。
+
 ## 最小调用顺序
 
 下例给出传给 `operation_call` 的参数。尖括号标识须替换。每个操作生成新的请求 ID 和幂等键。描述中要求的 body 字段若同时放入外层 `execution`，两处值必须相同。项目创建、契约和策略更新可以只在 body 提供幂等键。冲突键会被拒绝。
