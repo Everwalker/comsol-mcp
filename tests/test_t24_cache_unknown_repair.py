@@ -315,7 +315,7 @@ class CacheUnknownRepairTests(unittest.TestCase):
         compile_nodes(W21_SOURCE, {
             "_exception_chain", "_exception_is_unknown", "digest", "require",
             "exported_input_identity", "model_identity", "execute_case",
-            "op_study_sweep_manage", "op_optimization_bounded_run",
+            "_case_retry_limit", "_dispatch_case", "op_study_sweep_manage", "op_optimization_bounded_run",
         }, namespace)
         namespace["validate_parameters"] = lambda *args, **kwargs: None
         namespace["validate_definition"] = lambda *args, **kwargs: None

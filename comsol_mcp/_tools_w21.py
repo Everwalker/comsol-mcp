@@ -113,15 +113,30 @@ def stage_state_transfer(
     target_step: str = "time",
     initial_tolerance: float | None = None,
     arguments: dict[str, Any] | None = None,
+    coordinate_mapping: dict[str, Any] | None = None,
+    target_initial: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Transfer state from source checkpoint to target initial conditions preserving lineage."""
+    """Transfer a checkpoint, optionally mapping one scalar on the same component.
+
+    Use variable_mapping={source: target}, target_initial with component, physics,
+    feature and property, and coordinate_mapping with type=diagonal_affine,
+    direction=target_to_source, frame=spatial, coordinate_unit, scale and offset.
+    Each source coordinate equals scale[i]*target[i]+offset[i]. Specify the
+    target dataset, empty attached solution, expressions, units, frame and points.
+    """
     merged = dict(arguments or {})
     merged["action"] = "transfer"
     merged["checkpoint_id"] = checkpoint_id
     merged["target_stage_id"] = target_stage_id
     merged["variable_mapping"] = variable_mapping
-    merged["reset_history"] = reset_history
     merged.update(target_sample=target_sample, target_step=target_step, initial_tolerance=initial_tolerance)
+    if coordinate_mapping is not None:
+        merged["coordinate_mapping"] = coordinate_mapping
+    if target_initial is not None:
+        merged["target_initial"] = target_initial
+    if reset_history is False and ("coordinate_mapping" in merged or "target_initial" in merged):
+        reset_history = merged.get("reset_history", False)
+    merged["reset_history"] = reset_history
     return merged
 
 

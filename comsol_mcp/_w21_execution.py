@@ -475,13 +475,9 @@ def _save_experiment_case_model_copy(
 
 def execute_case(worker, tag, study, definition, values, budget, case_id, *,
                  metric_definitions=None, experiment_binding=None):
-    from ._g3_w21 import ResultCache
-    from ._g3_w20_validation import validate_solution
     ctx = current_context()
     metric_definitions = [] if metric_definitions is None else metric_definitions
-    metric_association_requested = bool(metric_definitions)
-    experiment_case_requested = experiment_binding is not None or metric_association_requested
-    if experiment_case_requested:
+    if experiment_binding is not None or metric_definitions:
         if (not isinstance(experiment_binding, dict)
                 or not isinstance(experiment_binding.get('attempt_id'), str)
                 or not experiment_binding.get('attempt_id')
@@ -492,9 +488,40 @@ def execute_case(worker, tag, study, definition, values, budget, case_id, *,
                 or experiment_binding.get('session_id') != ctx.get('model_ref', {}).get('session_id')):
             raise PreWriteRefusal('INVALID_METRIC_CASE_BINDING',
                                   'metric evaluation requires the exact server-created experiment attempt binding')
-        _verify_experiment_case_attempt(
-            ctx, case_id, study, values, definition['units'], metric_definitions, experiment_binding,
-        )
+
+    def verify_attempt():
+        if experiment_binding is not None:
+            _verify_experiment_case_attempt(
+                ctx, case_id, study, values, definition['units'], metric_definitions, experiment_binding,
+            )
+
+    retry_limit = _case_retry_limit(definition)
+    if retry_limit is None:
+        verify_attempt()
+    else:
+        history, stop = _admit_case(ctx, budget, retry_limit, verify_attempt)
+        if stop:
+            stop.update(case_id=case_id, parameters=values, cache_hit=False, attempt_history=history)
+            if experiment_binding is not None:
+                stop['case_attempt_id'] = experiment_binding['attempt_id']
+            return stop
+
+    result = _dispatch_case(worker, tag, study, definition, values, budget, case_id,
+                            metric_definitions=metric_definitions, experiment_binding=experiment_binding)
+    if retry_limit is not None:
+        # Keep request-specific attempts outside the stored, reusable cache result.
+        history.append({'attempt': len(history) + 1, 'status': result['status']})
+        result = dict(result, attempt_history=history)
+    return result
+
+
+def _dispatch_case(worker, tag, study, definition, values, budget, case_id, *,
+                   metric_definitions, experiment_binding):
+    from ._g3_w21 import ResultCache
+    from ._g3_w20_validation import validate_solution
+    ctx = current_context()
+    metric_association_requested = bool(metric_definitions)
+    experiment_case_requested = experiment_binding is not None
     units = definition['units']
     validate_parameters(worker, tag, values, units)
     identity = model_identity(worker, tag, values, definition, study)
@@ -605,10 +632,85 @@ def execute_case(worker, tag, study, definition, values, budget, case_id, *,
     return result
 
 
+def _case_retry_limit(definition, arguments=None):
+    if not isinstance(definition, dict) or 'retry_policy' not in definition:
+        return None
+    policy = definition['retry_policy']
+    require(isinstance(policy, dict) and set(policy) == {'max_retries'}
+            and type(policy['max_retries']) is int and policy['max_retries'] >= 0,
+            'definition.retry_policy requires only a nonnegative integer max_retries')
+    if arguments is not None:
+        cases, wall = arguments.get('max_cases', 0), arguments.get('max_wall_time_s', 0)
+        finite_wall = type(wall) is int or (type(wall) is float and math.isfinite(wall))
+        require(type(cases) is int and cases >= 0 and finite_wall and wall >= 0,
+                'Retry budget requires nonnegative integer max_cases and finite nonnegative max_wall_time_s')
+    return policy['max_retries']
+
+
+def _case_job_stop(ctx):
+    from ._job_project_scope import consistent_project_id
+    job = ctx['store'].operation_job(ctx['producer'])
+    operation = job.get('operation') if job else None
+    require(isinstance(operation, dict) and ctx.get('project_id')
+            and job.get('operation_id') == operation.get('operation_id') == ctx['producer']
+            and consistent_project_id(job.get('metadata'), operation.get('metadata')) == ctx['project_id'],
+            'Case admission requires a project-bound managed job and operation')
+    if (job.get('status') != operation.get('status')
+            or job.get('result') is not None
+            or any(row['metadata'].get(flag) for row in (job, operation)
+                   for flag in ('execution_state_unknown', 'engine_state_unknown', 'execution_deadline_exceeded'))):
+        return 'EXECUTION_STATE_UNKNOWN'
+    if job.get('status') == 'CANCELLED' or job['metadata'].get('cancel_requested'):
+        return 'CANCEL_REQUESTED'
+    if job.get('status') != 'RUNNING':
+        return 'EXECUTION_STATE_UNKNOWN'
+    return None
+
+
+def _admit_case(ctx, budget, retry_limit, verify_attempt):
+    """Retry only the read-only job/attempt checks, never claims or Worker calls."""
+    import sqlite3
+    from ._domain_outcome import witness_scope, _trusted_witness_has_evidence
+
+    history = []
+    while budget.can_evaluate():
+        with witness_scope() as witness:
+            try:
+                reason = _case_job_stop(ctx)
+                if reason is None:
+                    verify_attempt()
+            except sqlite3.OperationalError as exc:
+                if _exception_is_unknown(exc):
+                    reason = 'EXECUTION_STATE_UNKNOWN'
+                elif (type(exc) is sqlite3.OperationalError and exc.__cause__ is None
+                      and hasattr(exc, 'sqlite_errorcode')
+                      and exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                    reason = 'SQLITE_BUSY' if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY else 'SQLITE_LOCKED'
+                else:
+                    raise
+        if _trusted_witness_has_evidence(witness):
+            reason = 'EXECUTION_STATE_UNKNOWN'
+        if reason is None:
+            if budget.can_evaluate():
+                return history, None
+            break
+        status = 'UNKNOWN' if reason == 'EXECUTION_STATE_UNKNOWN' else 'FAILED'
+        row = {'attempt': len(history) + 1, 'stage': 'case_admission', 'status': status, 'error_code': reason}
+        history.append(row)
+        if reason in {'SQLITE_BUSY', 'SQLITE_LOCKED'}:
+            row.update(engine_dispatched=False, side_effect_started=False)
+            budget.record_case(False)
+            if len(history) <= retry_limit and budget.can_evaluate():
+                continue
+        return history, dict(status=status, reason=reason, execution_state_unknown=status == 'UNKNOWN')
+    return history, dict(status='NOT_RUN', reason='BUDGET_EXHAUSTED')
+
+
 def op_study_sweep_manage(worker, model_tag, arguments):
     from ._g3_w21 import ComputationBudget
     require(arguments.get('action', 'run') == 'run', 'Only run is supported')
     definition, study = arguments.get('definition'), arguments.get('study')
+    _case_retry_limit(definition, arguments)
     validate_definition(worker, model_tag, study, definition)
     parameters = definition.get('parameters')
     require(isinstance(parameters, dict) and parameters, 'Explicit parameter grid required')
@@ -639,6 +741,7 @@ def op_study_sweep_manage(worker, model_tag, arguments):
 def op_optimization_bounded_run(worker, model_tag, arguments):
     from ._g3_w21 import BoundedOptimizer, ComputationBudget
     definition, study = arguments.get('definition'), arguments.get('study')
+    retry_limit = _case_retry_limit(definition, arguments)
     validate_definition(worker, model_tag, study, definition)
     require(arguments.get('parameter_bounds') and arguments.get('objective_name') and arguments.get('constraints'),
             'Bounds, objective and constraints required')
@@ -647,6 +750,8 @@ def op_optimization_bounded_run(worker, model_tag, arguments):
     # Optimizer owns candidate budget, executor owns compute count. Cache hits
     # do not consume the compute budget; both figures are returned.
     compute_budget = ComputationBudget(max_cases=budget.max_cases, max_wall_time_s=budget.max_wall_time_s)
+    if retry_limit is not None:
+        compute_budget.start_time_s = budget.start_time_s
     stopped_case = {'result': None}
     def evaluate(params):
         case_id = 'opt-' + str(len(optimizer.history)+1)
@@ -718,11 +823,11 @@ def op_optimization_bounded_run(worker, model_tag, arguments):
 def _strict_grid_design(worker, model_tag, definition):
     """Validate the intentionally narrow, predeclared W21 experiment profile."""
     require(isinstance(definition, dict), 'definition must be an object')
-    allowed = {'study', 'sample', 'metrics', 'times', 'validation', 'parameters', 'units', 'sampling', 'budget',
-               'metric_evaluations', 'objective', 'constraints'}
-    required_fields = allowed - {'metric_evaluations', 'objective', 'constraints'}
+    required_fields = {'study', 'sample', 'metrics', 'times', 'validation', 'parameters', 'units', 'sampling', 'budget'}
+    allowed = required_fields | {'metric_evaluations', 'objective', 'constraints', 'retry_policy'}
     require(required_fields.issubset(definition) and set(definition).issubset(allowed),
             'Supported experiment definition fields are: ' + ', '.join(sorted(allowed)))
+    _case_retry_limit(definition)
     require(definition.get('sampling') == {'kind': 'cartesian_grid'},
             'Only an explicitly declared cartesian_grid sampling profile is supported')
     validate_definition(worker, model_tag, definition['study'], definition)
@@ -1561,6 +1666,7 @@ def op_experiment_run(worker, model_tag, arguments):
     ctx = current_context()
     experiment = _resolved_experiment(ctx, arguments.get('experiment_id'))
     effective_budget = _experiment_resources(experiment, arguments)
+    _case_retry_limit(experiment['definition'])
     run_key = 'w21experimentrun:' + experiment['experiment_id']
     run_id = 'run_' + uuid.uuid4().hex
     run_record = {
@@ -1663,6 +1769,9 @@ def op_experiment_run(worker, model_tag, arguments):
         if result.get('status') == 'FAILED':
             terminal = 'CASE_FAILED'
             break
+        if result.get('status') == 'NOT_RUN' and result.get('reason') == 'BUDGET_EXHAUSTED':
+            terminal = 'BUDGET_EXHAUSTED'
+            break
     if terminal is None:
         terminal = 'ALL_CASES_COMPLETED'
     if terminal == 'EXECUTION_STATE_UNKNOWN':
@@ -1709,6 +1818,9 @@ def op_stage_state_transfer(worker, model_tag, arguments):
     require(digest({k:v for k,v in checkpoint.items() if k != 'sha256'}) == recorded_hash, 'Checkpoint metadata hash mismatch')
     record, source = resolve_observation(worker, model_tag, checkpoint['observation_ref'])
     require(not arguments.get('reset_history'), 'History resets are prohibited')
+    if 'coordinate_mapping' in arguments or 'target_initial' in arguments:
+        from ._w21_state_transfer import mapped_transfer
+        return mapped_transfer(worker, model_tag, arguments, checkpoint, record, source)
     mapping = arguments.get('variable_mapping')
     expressions = source['expressions']
     require(mapping == {name:name for name in expressions}, 'Only identical dependent-variable mapping on the same mesh is supported')

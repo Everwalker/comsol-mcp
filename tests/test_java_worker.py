@@ -5520,8 +5520,9 @@ def _protected_excluded_package_sources() -> dict[str, str]:
             pattern in part.lower() for pattern in ("licenseinfo", ".lic", ".key", ".p12", ".pfx", "credential")
         ) for part in path.relative_to(package).parts)
     }
-    assert len(sources) == 209, (
-        f"expected all 209 eligible comsol_mcp Python files, found {len(sources)}"
+    assert "_w21_state_transfer.py" in sources
+    assert len(sources) == 210, (
+        f"expected all 210 eligible comsol_mcp Python files, found {len(sources)}"
     )
     return sources
 
