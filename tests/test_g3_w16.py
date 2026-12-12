@@ -1928,6 +1928,55 @@ def test_default_solution_unknown_still_blocks_run_without_proven_empty_state(em
     assert ("runAll", ()) not in solver.calls
 
 
+def test_empty_solver_size_is_unavailable_without_dispatch() -> None:
+    snapshot = w16._probe_snapshot(new_solver(), w16._SOLVER_READBACK)
+    assert "getSize" not in snapshot["values"]
+    assert snapshot["errors"]["getSize"] == {
+        "code": "NO_STORED_SOLUTION", "dispatched": False, "execution_state_unknown": False,
+    }
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_solver_run_size_readback_before_and_after_run(empty) -> None:
+    model = build_model()
+    solver = new_solver("sol1", study="std1") if empty else build_solver()
+    model.collections["sol"].items["sol1"] = solver
+    reads = []
+
+    def size():
+        reads.append(solver.state["isEmpty"])
+        if solver.state["isEmpty"]:
+            raise FakeEngineError("empty solution", execution_state_unknown=True)
+        return [17, 1]
+
+    solver.state["getSize"] = size
+    result = call("solver.run", model, {"path": SOLVER_PATH})
+    assert solver.calls.count(("runAll", ())) == 1
+    assert result["state_after"]["getSize"] == [17, 1]
+    if empty:
+        assert reads == [False]
+        assert "getSize" not in result["state_before"]
+        assert result["status"] == "APPLIED" and result["execution_state_unknown"] is False
+    else:
+        assert reads == [False, False]
+        assert result["state_before"]["getSize"] == [17, 1]
+        assert result["status"] == "DISPATCHED_UNVERIFIED" and result["execution_state_unknown"] is True
+
+
+@pytest.mark.parametrize("empty", [False, None, 1])
+def test_solver_size_unknown_blocks_run_without_proven_empty_state(empty) -> None:
+    model = build_model()
+    solver = model.collections["sol"].items["sol1"]
+
+    def unresolved():
+        raise _structured_unknown()
+
+    solver.state.update(isEmpty=empty, getSize=unresolved)
+    error = expect_error("EXECUTION_STATE_UNKNOWN", call, "solver.run", model, {"path": SOLVER_PATH})
+    assert error.details["probe"] == "getSize" and error.safe_retry is False
+    assert ("runAll", ()) not in solver.calls
+
+
 def test_solver_run_supports_all_and_feature_ranges() -> None:
     model = build_model()
     sol = model.collections["sol"].items["sol1"]

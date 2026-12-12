@@ -785,8 +785,8 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
                     "allowlist_entry_required": None,
                 },
             }
-        elif method == "getDefaultSolnum" and values.get("isEmpty") is True:
-            # There is no default solution to number before the first solve.
+        elif method in ("getDefaultSolnum", "getSize") and values.get("isEmpty") is True:
+            # An empty sequence has no stored solution to number or size.
             errors[method] = {"code": "NO_STORED_SOLUTION", "dispatched": False,
                               "execution_state_unknown": False}
             continue
