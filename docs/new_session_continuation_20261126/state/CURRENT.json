@@ -31,103 +31,103 @@
     ],
     "ledgers_verified_by_review": false,
     "previous_scope": {
-    "status": "SCOPED_ONLY_NOT_APPROVED",
-    "verdict": "NEEDS_FIX_OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "Continuation reviews on 2026-12-12 requested gpt-6.3-astra max; the earlier P0-P2 review requested gpt-6.3-astra low and that record is preserved unchanged. Latest user directive: development and testing use the loaded local model Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max reasoning, and final acceptance uses gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt exists for any stage, so every actual model and effort stays UNKNOWN. Final acceptance has not been run.",
-    "review_date_local": "2026-12-12",
-    "evaluated_commit": "67a08814370fdc635402ea8ece31db0f5b51ecfe",
-    "ledger_head_commit": "507737383e879cd7a8052d2f5b83c0665ac2e1de",
-    "actual_candidate": null,
-    "reports": [
-      "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
-    ],
-    "verdicts": [
-      "Incremental final review of 67a08814: NEEDS_FIX, cannot approve overall. U01-U06 and U09 limited pass; U07 UNVERIFIED; U08 partial; U10 BLOCKED on three Desktop targets; U11 stays PASS_SCOPED on 44c49e32 only; U12 unaccepted with 275 actions UNVERIFIED, 60 cases and 427 assertions NOT_RUN.",
-      "T17, T31 and T32 close on their original criteria with retained scope; T33 and T34 remain open. T34 has only the original queued-cancel plus the new in-run plain-cancel intent receipt; the separately authorized T34 trial has another executor.",
-      "The Windows UIA transport repair and dual-platform artifact parity are accepted in scope (677 desktop and system-tool items, zero failures; two installed-gateway WPF positive controls). The public API label write stays EXECUTION_STATE_UNKNOWN with no strong entity-equivalence path. Ledger totals were re-added (21,344 checks, 0 failures) as consistency only."
-    ],
-    "ledgers_verified_by_review": false,
-    "previous_scope": {
       "status": "SCOPED_ONLY_NOT_APPROVED",
-      "verdict": "OVERALL_DOD_NOT_CLOSED",
-      "reviewer_tool": "Requested gpt-6.3-astra max for continuation reviews. Actual serving model and effort UNKNOWN.",
+      "verdict": "NEEDS_FIX_OVERALL_DOD_NOT_CLOSED",
+      "reviewer_tool": "Continuation reviews on 2026-12-12 requested gpt-6.3-astra max; the earlier P0-P2 review requested gpt-6.3-astra low and that record is preserved unchanged. Latest user directive: development and testing use the loaded local model Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max reasoning, and final acceptance uses gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt exists for any stage, so every actual model and effort stays UNKNOWN. Final acceptance has not been run.",
       "review_date_local": "2026-12-12",
-      "evaluated_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
-      "ledger_head_commit": "037c6769d226e4b5a4b3ae64b21610d3ab019f25",
+      "evaluated_commit": "67a08814370fdc635402ea8ece31db0f5b51ecfe",
+      "ledger_head_commit": "507737383e879cd7a8052d2f5b83c0665ac2e1de",
       "actual_candidate": null,
       "reports": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
       "verdicts": [
-        "Development fixes accepted in scope. Field export change reviewed separately from the engine trials.",
-        "U11 transfer accepted on 44c49e32 only. No second four-cell run.",
-        "T45 incomplete on three targets. T50 and T51 not qualified."
+        "Incremental final review of 67a08814: NEEDS_FIX, cannot approve overall. U01-U06 and U09 limited pass; U07 UNVERIFIED; U08 partial; U10 BLOCKED on three Desktop targets; U11 stays PASS_SCOPED on 44c49e32 only; U12 unaccepted with 275 actions UNVERIFIED, 60 cases and 427 assertions NOT_RUN.",
+        "T17, T31 and T32 close on their original criteria with retained scope; T33 and T34 remain open. T34 has only the original queued-cancel plus the new in-run plain-cancel intent receipt; the separately authorized T34 trial has another executor.",
+        "The Windows UIA transport repair and dual-platform artifact parity are accepted in scope (677 desktop and system-tool items, zero failures; two installed-gateway WPF positive controls). The public API label write stays EXECUTION_STATE_UNKNOWN with no strong entity-equivalence path. Ledger totals were re-added (21,344 checks, 0 failures) as consistency only."
       ],
       "ledgers_verified_by_review": false,
       "previous_scope": {
-        "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+        "status": "SCOPED_ONLY_NOT_APPROVED",
         "verdict": "OVERALL_DOD_NOT_CLOSED",
-        "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+        "reviewer_tool": "Requested gpt-6.3-astra max for continuation reviews. Actual serving model and effort UNKNOWN.",
         "review_date_local": "2026-12-12",
-        "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
-        "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+        "evaluated_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+        "ledger_head_commit": "037c6769d226e4b5a4b3ae64b21610d3ab019f25",
         "actual_candidate": null,
         "reports": [
-          "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
         ],
         "verdicts": [
-          "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
-          "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+          "Development fixes accepted in scope. Field export change reviewed separately from the engine trials.",
+          "U11 transfer accepted on 44c49e32 only. No second four-cell run.",
+          "T45 incomplete on three targets. T50 and T51 not qualified."
         ],
-        "ledgers_verified_by_review": {
-          "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
-          "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
-          "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
-          "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+        "ledgers_verified_by_review": false,
+        "previous_scope": {
+          "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+          "verdict": "OVERALL_DOD_NOT_CLOSED",
+          "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+          "review_date_local": "2026-12-12",
+          "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
+          "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+          "actual_candidate": null,
+          "reports": [
+            "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+          ],
+          "verdicts": [
+            "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
+            "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+          ],
+          "ledgers_verified_by_review": {
+            "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
+            "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
+            "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
+            "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+          }
         }
+      },
+      "documentation_review_phase1": {
+        "status": "NEEDS_FIX_BEFORE_PUBLICATION",
+        "date_local": "2026-12-12",
+        "reviewer_tool": "Phase-1 documentation review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+        "scope": "Offline review of the two uncommitted continuation evidence documents and this state file against the 50773738 ledgers, the 67a08814 and febcdec7 artifacts, the 702-entry software index of the febcdec7 A batch, and sampled delivery receipts. The coverage-febcdec7.md index is owned by another contributor; only its scope and links were reviewed.",
+        "findings": [
+          "Reviewed scoped facts may be published individually; the documents need fixes before publication as complete evidence: split the 237-entry source manifest (234 comsol_mcp files plus pyproject.toml, README.md and LICENSE) from the 234 installed-file comparison, keep the Windows conditional unversioned launch denial as a precondition-only refusal, and label the index regeneration commands as a private write-intending process.",
+          "Published material can locate source only; historical execution receipts are reviewable only within authorized scope. The review connected to no remote, so public link accessibility is UNKNOWN.",
+          "T17, T31 and T32 are supported as scoped DONE on their original criteria; U07 stays UNVERIFIED. T34 stays unaccepted and the review infers nothing about the separately authorized force-stop trial. T45 stays BLOCKED on the three declared targets; there is no Intel Mac live acceptance."
+        ],
+        "replaces_final_acceptance": false,
+        "authorizes_raw_record_push": false
+      },
+      "concurrency_fix_review": {
+        "status": "PASS_SCOPED_NOT_SIGNED_OFF",
+        "date_local": "2026-12-12",
+        "reviewer_tool": "Concurrency-fix and three-action review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+        "scope": "Offline review of the _write_status concurrency fix at the 50773738 baseline (content identified by byte digests; fix landed in d0850a36), the status-fix red/green logs, the combined 41-item software regression, and the three adjacent checkpoint and transaction action receipts.",
+        "verdicts": [
+          "_write_status fix accepted PASS_SCOPED with no must-fix production issues found; it does not sign off T34, native devices or the full U12.",
+          "checkpoint.list, checkpoint.inspect and transaction.recover accepted only in the scoped software range with real temporary SQLite stores and recorded Worker stand-ins; two evidence-text corrections (an unlinked older-batch receipt and a digest-check phrasing) are owned by the evidence index maintainer.",
+          "The adjacent workflow-state writer keeps a potential same-path race but is not on the confirmed frontend startup path; widening the change is not a prerequisite for this fix, and neither its failure nor its repair is claimed."
+        ],
+        "replaces_final_acceptance": false
+      },
+      "t34_and_package_native_review": {
+        "status": "PACKAGE_SCOPED_T34_NOT_DONE",
+        "date_local": "2026-12-13",
+        "reviewer_tool": "T34 and fix-package native review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+        "verdicts": [
+          "The fix package's install files and software startup receipts are accepted in scope; this is not T34 native acceptance. U07 and the overall product are not signed off; Intel Mac artifacts and live targets are out of scope.",
+          "T34 must not be recorded DONE. Two formal force-stop requests are on record: one TERMINAL_NOOP on an already-terminal job, and one SCOPED_PROCESS_TERMINATION with CANCELLED and engine_stopped=true whose process-side and product-ledger-side chains agree. The original call's receipt is EXECUTION_STATE_UNKNOWN and post-stop job, lifecycle and independent checks are unclosed.",
+          "Recorded counts diverge from the one-request allocation: 3 additional wait-only jobs and 2 force-stop sends. The user has confirmed similar operations need no repeat approval; the authorization timeline is reconciled by the mainline against executor records, and this review does not classify each request.",
+          "Concurrency results prove the recorded three-frontend startup regressions with explicit concurrent scheduling on Mac; overlap of real file-write windows is not measured. Deterministic interleaving is proven only by the dedicated regression test.",
+          "The coverage index still needs small disambiguation of first-edition scoping; original counts and ledger statuses stay unchanged, and the correction is owned by the index maintainer."
+        ],
+        "replaces_final_acceptance": false,
+        "followups_after_receipt": "The reviewer's minimal coordination item was carried out on 2026-12-13 by an authorized executor: an identity-bound read-only reconciliation of the original job, result and session lifecycle, plus one manual SIGTERM termination of the idle trial owner control process after three-way identity binding and an idle recheck. Terminal ledger values and unchanged database digests are recorded; the original client receipt chain and the session UNKNOWNs remain open, and this follow-up is not a sign-off."
       }
-    },
-    "documentation_review_phase1": {
-      "status": "NEEDS_FIX_BEFORE_PUBLICATION",
-      "date_local": "2026-12-12",
-      "reviewer_tool": "Phase-1 documentation review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
-      "scope": "Offline review of the two uncommitted continuation evidence documents and this state file against the 50773738 ledgers, the 67a08814 and febcdec7 artifacts, the 702-entry software index of the febcdec7 A batch, and sampled delivery receipts. The coverage-febcdec7.md index is owned by another contributor; only its scope and links were reviewed.",
-      "findings": [
-        "Reviewed scoped facts may be published individually; the documents need fixes before publication as complete evidence: split the 237-entry source manifest (234 comsol_mcp files plus pyproject.toml, README.md and LICENSE) from the 234 installed-file comparison, keep the Windows conditional unversioned launch denial as a precondition-only refusal, and label the index regeneration commands as a private write-intending process.",
-        "Published material can locate source only; historical execution receipts are reviewable only within authorized scope. The review connected to no remote, so public link accessibility is UNKNOWN.",
-        "T17, T31 and T32 are supported as scoped DONE on their original criteria; U07 stays UNVERIFIED. T34 stays unaccepted and the review infers nothing about the separately authorized force-stop trial. T45 stays BLOCKED on the three declared targets; there is no Intel Mac live acceptance."
-      ],
-      "replaces_final_acceptance": false,
-      "authorizes_raw_record_push": false
-    },
-    "concurrency_fix_review": {
-      "status": "PASS_SCOPED_NOT_SIGNED_OFF",
-      "date_local": "2026-12-12",
-      "reviewer_tool": "Concurrency-fix and three-action review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
-      "scope": "Offline review of the _write_status concurrency fix at the 50773738 baseline (content identified by byte digests; fix landed in d0850a36), the status-fix red/green logs, the combined 41-item software regression, and the three adjacent checkpoint and transaction action receipts.",
-      "verdicts": [
-        "_write_status fix accepted PASS_SCOPED with no must-fix production issues found; it does not sign off T34, native devices or the full U12.",
-        "checkpoint.list, checkpoint.inspect and transaction.recover accepted only in the scoped software range with real temporary SQLite stores and recorded Worker stand-ins; two evidence-text corrections (an unlinked older-batch receipt and a digest-check phrasing) are owned by the evidence index maintainer.",
-        "The adjacent workflow-state writer keeps a potential same-path race but is not on the confirmed frontend startup path; widening the change is not a prerequisite for this fix, and neither its failure nor its repair is claimed."
-      ],
-      "replaces_final_acceptance": false
-    },
-    "t34_and_package_native_review": {
-      "status": "PACKAGE_SCOPED_T34_NOT_DONE",
-      "date_local": "2026-12-13",
-      "reviewer_tool": "T34 and fix-package native review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
-      "verdicts": [
-        "The fix package's install files and software startup receipts are accepted in scope; this is not T34 native acceptance. U07 and the overall product are not signed off; Intel Mac artifacts and live targets are out of scope.",
-        "T34 must not be recorded DONE. Two formal force-stop requests are on record: one TERMINAL_NOOP on an already-terminal job, and one SCOPED_PROCESS_TERMINATION with CANCELLED and engine_stopped=true whose process-side and product-ledger-side chains agree. The original call's receipt is EXECUTION_STATE_UNKNOWN and post-stop job, lifecycle and independent checks are unclosed.",
-        "Recorded counts diverge from the one-request allocation: 3 additional wait-only jobs and 2 force-stop sends. The user has confirmed similar operations need no repeat approval; the authorization timeline is reconciled by the mainline against executor records, and this review does not classify each request.",
-        "Concurrency results prove the recorded three-frontend startup regressions with explicit concurrent scheduling on Mac; overlap of real file-write windows is not measured. Deterministic interleaving is proven only by the dedicated regression test.",
-        "The coverage index still needs small disambiguation of first-edition scoping; original counts and ledger statuses stay unchanged, and the correction is owned by the index maintainer."
-      ],
-      "replaces_final_acceptance": false,
-      "followups_after_receipt": "The reviewer's minimal coordination item was carried out on 2026-12-13 by an authorized executor: an identity-bound read-only reconciliation of the original job, result and session lifecycle, plus one manual SIGTERM termination of the idle trial owner control process after three-way identity binding and an idle recheck. Terminal ledger values and unchanged database digests are recorded; the original client receipt chain and the session UNKNOWNs remain open, and this follow-up is not a sign-off."
-    }
     }
   },
   "baseline_parent_counts": {
@@ -199,14 +199,16 @@
       "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
     },
     "T07": {
-      "status": "IMPLEMENTED",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T07"
+        "references/CURRENT_20261123.json#/tasks/T07",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review on branch head 137f1bce; receipts stay on their own builds. Real numeric values, units and a same-solution PNG on the d3929a11 and 53ec1d51 recorded samples were read through the MCP/resource path, with the PNG on the d3929a11 recorded sample reassembled from five text-only reads; that five-read reassembly belongs to the d3929a11 record and is not claimed for both builds. Not extended to all result types, all physics or full Host coverage; no rerun claimed on d0850a36.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9"
     },
     "T08": {
       "status": "DONE",
@@ -352,10 +354,12 @@
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T19",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "session_scope_note": "2026-12-13 parent review minimal pending: domain batch parameter writes, Java writes with readback and authorization refusals are accepted (T19.a software-scoped DONE), but the real api.invoke runs observed so far only read label() and the public setter UNKNOWN stays unresolved. Minimal pending: associated or newly obtained compliant-isolation evidence of a general-API write with project authorization, target identity and result/readback; the old UNKNOWN is neither replayed nor rewritten."
     },
     "T20": {
       "status": "RUNNING",
@@ -363,10 +367,12 @@
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T20",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "session_scope_note": "2026-12-13 parent review minimal pending: project2 shows two global parameters and two component-node readbacks, with variable/interpolation/path evidence only in software stand-ins. Minimal pending: link existing native receipts for parameter, variable and function operations, readbacks and evaluation scoped under different components with reasonable names, or add one applicable sample; exhaustive function coverage is not required."
     },
     "T21": {
       "status": "RUNNING",
@@ -402,40 +408,43 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T24": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T24",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "On Mac ARM 6.4 the installed parameter sweep ran two fresh cases, bypassed uncertain cache dependencies and stopped the third at the budget. General optimization coverage remains open.",
-      "source_commit": "44c49e32be86232ff5d78e88a88d2f38f603f78c"
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review; receipts stay on their own builds. Public study.sweep_manage on 44c49e32 ran two real solves with parameter readback and stopped the third case at the agreed budget, which the acceptance allows as an external rule; the 53ec1d51 external-project route adds one real run. The native sweep bypassed the cache, so native cache-hit and native optimization licensing stay unproven, and cache/retry evidence is software stand-in only. General optimization coverage remains open.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9"
     },
     "T25": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T25",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "Project Java mapped handoff at three points on Mac ARM. Native stage.state_transfer end-to-end not established.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review; receipt on 53ec1d51. The contract-allowed project Java route transferred two stages on one ModelRef: source last frame and target first frame both read 0.5 s, and variables with a non-identity coordinate mapping were read back with three-point errors and a control. Scope is one real scalar in the same component; the dedicated stage.state_transfer entry stays NOT_RUN and the pure time-axis limit and earlier UNKNOWN are retained, not claimed as passed.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9"
     },
     "T26": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T26",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review; mixed build receipts. Relevant catalogue actions have executable paths and evaluation does not remove the original numerical/table: a febcdec7-era JUnit shard shows cut-point evaluation kept the original node identities and table values with the dataset chain still pointing at the original solution, and list/Join/cut-plane negative controls are stand-in software evidence; real storage reads follow the recorded native sample. CutLine (cut-line datasets; see the supported type list at comsol_mcp/_g3_results.py:317), CutPlane and Join are not all natively created and evaluated, and not every catalogue assertion has passed.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9"
     },
     "T27": {
       "status": "RUNNING",
@@ -443,10 +452,12 @@
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T27",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "session_scope_note": "2026-12-13 parent review minimal pending: the five-point complex field has a nonzero imaginary part but axes.outer_inner is UNVERIFIED, and another real sample has one outer value and two inner times. Minimal pending: link a real receipt with distinct outer values and their inner solution numbers, actual parameters/times and results, showing first-item defaults are not assumed; complex expressions and multi-axis evidence may come from separate samples and no new native complex solve is required."
     },
     "T28": {
       "status": "RUNNING",
@@ -460,29 +471,31 @@
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T29": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T29",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "Camera readback and same-solution rendered data observed. Full visualization scope unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review; receipts on 53ec1d51 and d3929a11. Real rendered data matched revision/solution/parameters on one solution, a real 3D camera change from 42 degrees to 37 degrees was read back independently, and text-only Host reads reassembled a PNG. The camera-change and 2D solve images are different samples; the post-camera image was not natively rendered from that camera state, and other visualization families stay open.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9"
     },
     "T30": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T30",
         "docs/new_session_continuation_20261126/evidence/20261212/development.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
-      "evidence_scope": "Mac registered numerical observation passed. External data and incomplete project report evaluated separately. No general physical approval.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "evidence_scope": "Scoped parent DONE recorded 2026-12-13 by independent parent review; receipts on 53ec1d51 with software negatives on stand-ins and temporary storage. Caller-supplied numbers cannot certify the current model, forged or wrong bindings do not certify it, external data is used only for external math, unknown physical rules classify as NOT_COVERED, and raw evaluation stays usable. Actual sample physics remains UNVERIFIED and report dependency INCOMPLETE; no general physical approval.",
+      "source_commit": "137f1bcebb34a188e0e2a406331fac705d5eb8d9",
       "supplemental_software_evidence": {
         "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
         "scope": "Unknown physical rules are explicit. Caller claims cannot certify physical validation."
@@ -519,10 +532,12 @@
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T33",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "session_scope_note": "2026-12-13 software-scoped supplement on branch head 137f1bce (see docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md): six deterministic integration cases plus 399 inherited related cases passed in isolated software environments with real SQLite control homes; the original job/operation stays queryable, the same idempotency key causes no second dispatch, UNKNOWN is never rewritten, and independent owned resources continue once proven. The official recovery interface reason DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE on the public-API UNKNOWN was diagnosed as intended protection: the callback-declared UNKNOWN escalation intentionally erases the fingerprint baseline, so the durable/live/engine three-way quiescence precondition is unreachable under current criteria and that historical job stays unresolved without replay or rewrite. Real engine, JVM Worker, Server re-attach, cross-host and two-platform conditions stay UNVERIFIED, and the sandbox-limited Worker suite receipts stay on the original environment for a separate authorized rerun. T33 stays RUNNING pending independent final approval. 2026-12-13 addendum after independent final review of this supplement: the review holds that T33 does not meet DONE, so the task stays RUNNING. The merged recovery reason alone cannot uniquely prove each durable scene field or exclude other safe paths, and this addendum supersedes the earlier pending-rerun, pending-approval and unqualified quiescence wording in this note and in the previous session_changes entry; those records stay unchanged as history. The sandbox-limited Java Worker file was rerun later with local loopback permission in a dedicated private environment: 49 listener-scoped cases passed (rc=0) and the whole file gave 368 passed with 1 skipped and rc=0, both runs reporting branch head 137f1bce; the original 19 failures and 3 errors are all inside the 49 passing nodes and the original sandbox receipt (87 passed, 19 failed, 3 errors, 260 deselected, loopback listen refused by PermissionError/BindException after the JVM Worker attempted to start, no engine or Server started) stays unchanged; the single skip is not counted as a pass. That rerun did start a real JVM Worker, which does not prove a real COMSOL Server identity witness, a real re-attach after a control restart, or real model recovery. A second private batch added one same-ledger chain case and two boundary cases on a fixed copy of 137f1bce with a runtime-recorded loaded code identity: the registered-session UNKNOWN stays queryable and unreplayed across a real control close and rebuild over the same SQLite ledger, each refusal carries a named gate, one provably independent owned Server continues while a same-physical-identity alias is refused, and all of it holds only under test stand-ins. In that chain the session was re-established by direct test registration of a synthetic context, which is not the product recovery or reconnect entry. A probe using only published session routes, with no context injection and no pending jobs in its session, showed that after a control restart the durable session lifecycle row survives while the runtime registry and the Worker, Server and runtime handle maps start empty: a valid session.recover with all published required fields returns NO_UNRESOLVED_WORK without reaching the engine-job branch, session.reconnect is refused with WORKER_BINDING_UNKNOWN because it needs the exact retained Worker, and a connect for the same session id is refused with SERVER_OWNERSHIP_MISMATCH before any Worker birth. Separately, boundary cases that directly registered a synthetic new-Worker-born context on the same ledger showed the durable job binding resolving only against a live context carrying the same Worker instance and epoch (otherwise WORKER_BINDING_MISMATCH), after which the admission gate fails closed and an independent owned Server is refused before the engine boundary with zero dispatch; those observations come from the injected-context cases, not from the public probe. So this round did not achieve the product-path goal of letting a provably independent resource continue after a control restart; the records are stand-in-sample observations of the sampled published routes under the 137f1bce criteria, not a claim that every restart route fails, and that is recorded as the precise blocking reason rather than as a required fix. Attribution correction: an earlier INVALID_REQUEST from session.recover was request-schema validation for the missing required idempotency_key (comsol_mcp/data/g2/02_ACTION_CATALOG.json:1227 and _control_daemon.py:14605), not a lifecycle refusal; a follow-up request with all published required fields returns SESSION_NOT_FOUND for a test-registered session that has no durable lifecycle row. All UNKNOWN rows and PARTIAL_UNRESOLVED stay as recorded."
     },
     "T34": {
       "status": "RUNNING",
@@ -548,10 +563,12 @@
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T35",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Separate bounded control output and error rotation. Native long-duration memory behavior unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+      "session_scope_note": "2026-12-13 parent review minimal pending: pagination, rotation, terminal states and failure classification are accepted (T35.a/.b DONE), but memory boundedness is not proven. The historical 411dc69a receipt on Python 3.10.20 (supported since >=3.10) showed RSS deltas of 4,423,680 and 9,060,352 bytes for 4 MiB and 8 MiB field reads and 4,505,600 and 8,683,520 bytes for result reads; it neither proves the same defect on d0850a36 nor bounds the current fallback path. Minimal pending: evidence that processing stays memory-bounded on the current candidate applicable 3.10 no-blobopen pagination/read path, fixing first if needed inside an isolated software environment; no real long solve or whole-system RSS constancy is required. 2026-12-13 second note: a private isolated measurement on a real CPython 3.10.20 without blobopen shows the no-blobopen pagination and read path still grows close to linearly with the synthetic value size for both event fields and result values, so no memory-boundedness evidence exists for that branch on the current candidate. The private red run was 18 cases with 4 failures and 2 errors, one error being a bare low-level exception on an invalid UTF-8 result in the current code; a repair draft stayed non-deterministically unbounded and was withdrawn, leaving production code at HEAD with the draft kept only in the private area. These are private measurements, not publicly recomputable artifacts, and they do not generalize to every size or SQLite combination."
     },
     "T36": {
       "status": "RUNNING",
@@ -563,11 +580,12 @@
         "comsol_mcp/_operation_store.py",
         "tests/test_g3_6_defects_d01_d06.py",
         "tests/test_control_daemon_sessions.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open."
+      "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open. 2026-12-13 parent review minimal pending: project2 refusals and JUnit-shard controls support dependency and code paths, private directories and links, authorization revocation, report-root boundaries and managed save/clone root-replacement refusals with stand-ins. Minimal pending: complete the read-only mapping of the four real public entry points to the audited unified check chain, and settle whether the no-binding compatibility call site shown by tests/test_t37_remaining_call_sites_batch2.py:425 is reachable from project-managed entry points and what its authorization boundary is; only paths proven reachable and uncovered need isolated verification. Proven project paths stay valid. Trusted Java still carries the running account host rights; no OS sandbox is claimed."
     },
     "T37": {
       "status": "RUNNING",
@@ -585,11 +603,12 @@
         "tests/test_atomic_save.py",
         "tests/test_g3_artifact_hardening.py",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
       ],
       "evidence_scope": "Verified file publication and concurrent overwrite controls with temporary JSON and CSV on Mac ARM64 and Windows x64. Broader crash and multi-operation guarantees not certified.",
       "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
-      "session_scope_note": "Synthetic save/export race narrowing and ambiguous link/replace failure reporting tested; final overwrite race, recovery, Windows and native acceptance remain open."
+      "session_scope_note": "Synthetic save/export race narrowing and ambiguous link/replace failure reporting tested; final overwrite race, recovery, Windows and native acceptance remain open. 2026-12-13 parent review minimal pending: budget pre-refusal, managed MPH overwrite/rollback stand-ins and two-platform synthetic overwrite are accepted, plus a shard test where a part-written temporary file kept the old MPH readable. One applicability boundary stays UNKNOWN: _atomic_save.py uses os.replace after the last identity check (a window the source acknowledges), RemoteModel.save in _java_worker.py can call it, and the managed model.save target instead goes through the _g3_managed_models.py exchange/logging path; whether that reaches the existing formal target under the project overwrite policy from a real managed entry point is UNKNOWN; deterministic interleaving on synthetic samples in temporary directories reproduced a racing overwrite in which the later writer's bytes or filename were replaced under a success receipt, while no real user data or independent-process field incident was demonstrated. Minimal pending: a read-only call-chain clarification; only if it is a real entry point, link existing competition protections or add a fix/verification in fresh isolated temporary files. No new real disk-full, all-fault-combination or native overwrite trials are required. 2026-12-13 second note: an independent review found that three legacy save entries (default-name save, workflow-configured main path, and commit-current-main-model) can still replace existing targets and that the working-tree patch additionally marks default naming as authorized, so that patch, a then-working-tree patch since withdrawn and kept only in the private area, is judged not safely mergeable and must not be published as fix source; its unmerged state and failure receipts stay as recorded. A follow-up private regression batch classified all 157 broad-batch failures as isolation-environment misconfiguration (path budget and loopback listen permission) and obtained runnable receipts in matching environments for all 156 plus 1 cases; those are software receipts, not native Windows acceptance. In that batch the first short-root rerun showed 39 non-budget failures that no later rerun could reproduce, the attribution to transient shared temporary-root state from an interrupted batch is a conjecture only and the cause stays UNKNOWN, and its original junit record was overwritten by later reruns, so only a written description remains."
     },
     "T38": {
       "status": "RUNNING",
@@ -3174,6 +3193,41 @@
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
       ],
       "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "parent_registration_and_t33_software_supplement_20261213",
+      "date_local": "2026-12-13",
+      "commits": {
+        "branch_head": "137f1bcebb34a188e0e2a406331fac705d5eb8d9",
+        "product": "d0850a363489701be0ef1e394a7a7bb7d4bdab17",
+        "ledgers": "27a6bdbc7afd44674c9801c20592d8a89a98e770"
+      },
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+      ],
+      "scope": "Registers an independent parent-level review as scoped task states and records a T33 software-scoped supplement. No new engine, JVM Worker or Server run; no signal or force stop; no git write or remote access; no user data, credentials, original runtime libraries or reserved exam material read.",
+      "parents_done": "T07, T24, T25, T26, T29 and T30 registered DONE at scoped evidence; each receipt keeps its own build binding and each parent entry states its scope and gaps. Not product or U-group approval.",
+      "parents_open": "T19, T20, T27, T35, T36 and T37 stay RUNNING with one minimal pending item recorded in each session_scope_note; no status change.",
+      "t33": "Still RUNNING. Six deterministic integration cases and 399 inherited cases green in isolated software environments. The session.recover reason DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE on the public-API UNKNOWN is intended protection: the callback-declared UNKNOWN escalation erases the fingerprint baseline by design, so the quiescence proof precondition is unreachable under current criteria; two named regression tests in tests/test_control_daemon_sessions.py pin this behavior for public recomputation. Real conditions and the earlier sandbox-limited Worker suite stay open for separate reruns. No independent final approval yet, so T33 is not closed.",
+      "preserved": "U07 and T34 stay unaccepted, T45 stays BLOCKED on three targets, all UNKNOWN/NOT_RUN and old failures stay as recorded, and the d0850a36 final independent verdict NEEDS_FIX / NOT_APPROVED with actual_qualified_candidate=null is unchanged.",
+      "model_receipts": "Supplement and diagnosis batches requested omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max; the parent review requested gpt-6.1-terra with max; no independent serving-model or effort receipts exist; actual serving models and efforts are UNKNOWN."
+    },
+    {
+      "kind": "t33_recovery_route_boundaries_and_public_document_correction_20261213",
+      "date_local": "2026-12-13",
+      "commits": {
+        "branch_head": "137f1bcebb34a188e0e2a406331fac705d5eb8d9",
+        "product": "d0850a363489701be0ef1e394a7a7bb7d4bdab17",
+        "ledgers": "27a6bdbc7afd44674c9801c20592d8a89a98e770"
+      },
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+      ],
+      "scope": "Incremental correction of the two publishable development-progress documents plus one extra private software round on a fixed copy of the branch head. No real engine, JVM Worker or Server run; no signal or force stop; no git write or remote access; no user data, credentials, original runtime libraries or reserved exam material; no real permission changes.",
+      "document_corrections": "The six scoped parent DONE entries stay, with two wording fixes: T26 names CutLine datasets instead of a tangent, and T07 binds the five text-chunk reads to the d3929a11 record only. The T33 section now separates the original sandbox-limited Worker batch from the later loopback-permission rerun, replaces over-claims about the recovery-interface reason with a source-bounded explanation, and stops presenting private records as publicly recomputable. This entry supersedes the public-recomputation wording of the previous entry; that entry is kept unchanged as history. The publication errata required by the public review are now applied in both documents: the public-route probe (its session had no pending jobs, so session.recover returned NO_UNRESOLVED_WORK) is recorded separately from the boundary cases S3/S4 that directly registered synthetic new Worker/Server context to observe WORKER_BINDING_MISMATCH and zero dispatch; the original sandbox Worker receipt is recorded as 87 passed, 19 failed, 3 errors and 260 deselected with the JVM loopback listen failure; and the T37 text records the reproduced synthetic racing overwrite, keeps the 39-case anomaly cause UNKNOWN instead of the interrupted-batch conjecture, and marks the withdrawn T35 and T37 drafts as private-area-only.",
+      "t33_software": "One same-ledger chain case and two boundary cases pass on a fixed 137f1bce copy with a runtime-recorded loaded code identity. In the probe using only published session routes, with no pending jobs in its session, a valid session.recover returned NO_UNRESOLVED_WORK and the sampled published routes did not re-establish the registered session after a control restart: reconnect needs the exact retained Worker handle and a same-session connect is refused before Worker birth. The durable job binding resolving only against a live context with the same Worker instance and epoch (otherwise WORKER_BINDING_MISMATCH) and the fail-closed refusal of an independent owned Server came from separate boundary cases that directly registered synthetic new Worker/Server context on the same ledger, not from the public probe. The requested product-path outcome was not achieved and is recorded as stand-in-sample evidence under the 137f1bce criteria with named gates and source locations, not as a claim about every restart route; direct test registration of a synthetic context is labelled test-only. T33 stays RUNNING and no status count changed.",
+      "preserved": "U07, T34 and T45 stay unaccepted, T35 and T37 stay RUNNING with the new pending notes, every UNKNOWN, NOT_RUN and earlier failure stays as recorded, and the 2026-12-13 independent verdict NEEDS_FIX / NOT_APPROVED with actual_qualified_candidate=null is unchanged.",
+      "model_receipts": "This round requested omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with reasoning max and the review round requested gpt-6.1-terra with max; no independent serving-model or effort receipt exists for either, so both are recorded UNKNOWN."
     }
   ]
 }
