@@ -7,6 +7,7 @@ make an external host connection, or imply numerical/physical acceptance.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from contextlib import nullcontext
@@ -122,7 +123,8 @@ def env(tmp_path, monkeypatch):
     return root, store, worker, service, ref, context
 
 
-def _register(env, relative: str, payload: bytes, role: str, *, artifact_type="application/octet-stream"):
+def _register(env, relative: str, payload: bytes, role: str, *, artifact_type="application/octet-stream",
+              format_version="test-artifact/1"):
     root, store, _worker, _service, _ref, context = env
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,7 +134,7 @@ def _register(env, relative: str, payload: bytes, role: str, *, artifact_type="a
         classification="project_local", host_identity=context["host_identity"],
         engine_host_identity=context["engine_host_identity"], request_id="source-register",
         registering_operation_id="artifact.register", artifact_type=artifact_type,
-        format_version="test-artifact/1",
+        format_version=format_version,
     )
     return record["artifact_id"]
 
@@ -277,21 +279,220 @@ def test_bundle_refuses_restricted_automatic_observation(env, monkeypatch):
     assert not list((root / "bundles").iterdir())
 
 
+def _archive_bytes(**members):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, data in members.items():
+            archive.writestr(path, data)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("payload", [
+    b"\x7fELF" + bytes(40), b"MZinert", b"\xcf\xfa\xed\xfeinert", b"\xca\xfe\xba\xbeinert",
+    _archive_bytes(**{"META-INF/MANIFEST.MF": b"inert", "demo/Example.class": b"inert"}),
+    b"unclassified\x00binary", b"-----BEGIN PRIVATE KEY-----\ninert\n",
+    b'{"api_key": "inert"}', b"SERVER example.invalid ANY 0000\nUSE_SERVER\n",
+    b"  vendor LMCOMSOL\n", b"INCREMENT TEST LMCOMSOL 0.0 inert\n", b"FEATURE TEST LMCOMSOL\n",
+    b"x\n" + b"0\n" * 524285 + b"FEATURE TEST LMCOMSOL 0.0 inert\n",
+], ids=["elf", "pe", "mach-o", "class", "jar", "opaque", "pem", "json", "server", "vendor",
+        "increment", "feature", "split-license"])
+def test_bundle_refuses_renamed_content_before_save(env, payload):
+    root, store, worker, _service, _ref, context = env
+    artifact_id = _register(env, "inputs/sample.csv", payload, "result_data", artifact_type="text/csv")
+    with pytest.raises(exports.PreWriteRefusal) as refused:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": [artifact_id]}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert refused.value.code == "ACCESS_VIOLATION"
+    assert "inert" not in json.dumps(refused.value.as_dict())
+    assert worker.models["m"].calls == []
+    assert not list((root / "bundles").iterdir()) and not list(root.glob("evidence-bundle-*"))
+    assert len(store.list_metadata("artifacts")) == 1
+
+
+def test_bundle_does_not_trust_registered_model_role_for_jar(env):
+    _root, _store, worker, _service, _ref, context = env
+    payload = _archive_bytes(**{"META-INF/MANIFEST.MF": b"inert", "demo/Example.class": b"inert"})
+    artifact_id = _register(env, "inputs/demo.mph", payload, "model_mph_copy",
+                            artifact_type="application/vnd.comsol.mph", format_version="comsol-mph/1")
+    with pytest.raises(exports.PreWriteRefusal) as refused:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": [artifact_id]}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert refused.value.code == "ACCESS_VIOLATION"
+    assert worker.models["m"].calls == []
+
+
+def test_bundle_rechecks_member_at_copy_even_after_screening(env, monkeypatch):
+    root, store, worker, _service, _ref, context = env
+    artifact_id = _register(env, "raw.csv", b"x\n1\n", "rawdata")
+    registered = root / store.get_metadata("artifacts", artifact_id)["path"]
+    copy = exports._zip_pinned_file
+
+    def change_after_admission(archive, name, row):
+        if row["artifact_id"] == artifact_id:
+            registered.write_bytes(b"x\n2\n")
+        return copy(archive, name, row)
+
+    monkeypatch.setattr(exports, "_zip_pinned_file", change_after_admission)
+    with pytest.raises(ExecutionContractError) as changed:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {"artifact_ids": [artifact_id]}, "destination": "bundles/refused.zip",
+            "_managed_context": context,
+        })
+    assert changed.value.code == "ARTIFACT_HASH_MISMATCH"
+    assert changed.value.details["execution_state_unknown"] and not changed.value.safe_retry
+    assert not list((root / "bundles").iterdir())
+
+
+@pytest.fixture
+def w17(env, monkeypatch):
+    from comsol_mcp import _observation_store as observations
+
+    root, store, worker, service, ref, context = env
+    worker.project_root = root
+    service.ledger._state_for(ref).revision = context["source_revision"] = 2
+    identities, bindings = {}, {}
+    monkeypatch.setattr(observations, "solution_identity",
+                        lambda _worker, _tag, solution: dict(identities[solution]))
+    monkeypatch.setattr("comsol_mcp._g3_results._resolve_dataset_binding",
+                        lambda _model, dataset, **kwargs: {"binding_complete": True, "solution": bindings[dataset]})
+
+    def register(solution, *, revision=2, project_id="project-alpha", extra=None):
+        dataset = "data-" + solution
+        bindings[dataset] = solution
+        identities[solution] = {"solution": solution, "study": "study1", "computation_date": "synthetic-1",
+                                "computation_version": "synthetic-build", "times": [0.0]}
+        operation, replayed = store.begin(
+            request_id=solution, idempotency_key=solution, request_hash=solution, operation="result.evaluate",
+            metadata={"execution": {"project_id": project_id, "model_ref": ref.as_dict()}},
+        )
+        assert not replayed
+        store.finish(operation["operation_id"], status="SUCCEEDED", result={
+            "success": True, "execution": {"model_ref": ref.as_dict(), "revision": revision}})
+        with observations.observation_context(store, ref.as_dict(), revision - 1, operation["operation_id"],
+                                              project_id=context["project_id"]):
+            reference = observations.register_observation(worker, "m", {
+                "status": {"ok": True}, "solution": solution, "dataset": dataset,
+                "field_array": {"axes": ["expression", "point"]}, "values": [0.5], **(extra or {}),
+            })
+        key = reference["observation_id"]
+        record = store.get_metadata("artifacts", key)
+        # ManagedBackend binds the sample to the producer's terminal revision.
+        record["sample_revision"], record["revision"] = record["revision"], revision
+        store.persist_artifact(key, record)
+        return record
+
+    return register, identities, bindings
+
+
+def test_bundle_w17_preserves_separate_sources_and_history(env, w17):
+    root, store, worker, _service, ref, context = env
+    register, identities, bindings = w17
+    rows = [register("s1"), register("s2"), register("old", revision=1),
+            register("replaced"), register("rebound"), register("inconsistent")]
+    identities["replaced"]["computation_date"] = "synthetic-2"
+    bindings["data-rebound"] = "s2"
+    rows[-1]["artifact"]["evaluation_summary"]["solution"] = "s2"
+    store.persist_artifact(rows[-1]["observation_id"], rows[-1])
+    result = exports.export_evidence_bundle(worker, "m", {
+        "definition": {}, "destination": "bundles/history.zip", "_managed_context": context,
+    })
+    with zipfile.ZipFile(root / result["destination"]) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        provenance = json.loads(archive.read("provenance.json"))
+        report = json.loads(archive.read("report.json"))
+        members = {m["artifact_id"]: m for m in manifest["members"] if m["role"] == "rawdata_observation"}
+        assert set(members) == set(provenance["included_observation_ids"]) == {r["observation_id"] for r in rows}
+        for record in rows:
+            member = members[record["observation_id"]]
+            assert hashlib.sha256(archive.read(member["path"])).hexdigest() == record["sha256"] == member["sha256"]
+            source = member["provenance"]
+            assert source["source_model_ref"] == ref.as_dict()
+            assert source["source_revision"] == record["revision"]
+            assert source["sample_revision"] == record["sample_revision"]
+            assert source["producer_operation_id"] == record["producer"]
+            assert source["dataset"] == record["dataset"] and source["solution"] == record["solution"]
+            assert source["source_identity_sha256"] == hashlib.sha256(exports._json_bytes(record["source_identity"])).hexdigest()
+        assert str(root) not in json.dumps([manifest, report, provenance])
+        coverage = report["checks"]["registered_observations"]
+        assert coverage["current_model_count"] == 2
+        assert coverage["same_solution_status"] == coverage["status"] == report["status"] == "UNVERIFIED"
+        assert manifest["observation_scope"]["same_solution_status"] == "UNVERIFIED"
+        by_solution = {r["solution"]: r for r in report["registered_observations"]}
+        assert {tag for tag, r in by_solution.items() if r["status"] == "PASS"} == {"s1", "s2"}
+        assert by_solution["old"]["reason"] == "STALE_OBSERVATION"
+        assert by_solution["replaced"]["reason"] == "STALE_SOLUTION"
+        assert by_solution["rebound"]["reason"] == "DATASET_BINDING_UNVERIFIED"
+        assert by_solution["inconsistent"]["reason"] == "SOLUTION_IDENTITY_UNVERIFIED"
+
+
+@pytest.mark.parametrize("solutions,expected", [(1, "PASS"), (2, "UNVERIFIED")])
+def test_report_w17_checks_same_solution_separately_from_current_revision(env, w17, solutions, expected):
+    _root, _store, worker, _service, _ref, context = env
+    register, _, _ = w17
+    for n in range(solutions):
+        register(f"sol{n}")
+    report = exports.export_report(worker, "m", {
+        "definition": {}, "destination": "reports/current.json", "_managed_context": context,
+    })["report"]
+    coverage = report["checks"]["registered_observations"]
+    assert coverage["current_model_count"] == solutions
+    assert coverage["same_solution_status"] == coverage["status"] == expected
+    assert report["scientific_acceptance"] == "UNVERIFIED"
+
+
+@pytest.mark.parametrize("mode,code", [("project", "UNVERIFIED_OBSERVATION"), ("job", "UNVERIFIED_OBSERVATION"),
+                                       ("failed_result", "UNVERIFIED_OBSERVATION"),
+                                       ("content", "ACCESS_VIOLATION"), ("unknown", "EXECUTION_STATE_UNKNOWN")])
+def test_bundle_w17_rejects_invalid_sources_and_preserves_unknown(env, w17, monkeypatch, mode, code):
+    root, store, worker, _service, _ref, context = env
+    register, _, _ = w17
+    register("s1", project_id="other" if mode == "project" else context["project_id"],
+             extra={"api_key": "inert"} if mode == "content" else None)
+    if mode == "job":
+        get_job = store.operation_job
+        monkeypatch.setattr(store, "operation_job", lambda key: {**get_job(key), "metadata": {"project_id": "other"}})
+    if mode == "failed_result":
+        get_operation = store.get_operation
+        monkeypatch.setattr(store, "get_operation",
+                            lambda key: {**get_operation(key), "result": {"success": False}})
+    if mode == "unknown":
+        def unknown(*args):
+            raise ExecutionContractError("ENGINE_UNRESPONSIVE", "synthetic unknown", safe_retry=False)
+        monkeypatch.setattr("comsol_mcp._observation_store.solution_identity", unknown)
+    with pytest.raises(ExecutionContractError) as exc:
+        exports.export_evidence_bundle(worker, "m", {
+            "definition": {}, "destination": "bundles/refused.zip", "_managed_context": context,
+        })
+    assert exc.value.code == code and not exc.value.safe_retry
+    assert not list((root / "bundles").iterdir()) and worker.models["m"].calls == []
+
+
 def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
+    from comsol_mcp._g2_artifact_preview import _encode_rgba_png
+
     root, store, worker, _service, ref, context = env
     recipe_id = _register(env, "recipes/code.json", b'{"recipe":"tested"}\n', "code_recipe",
                           artifact_type="application/json")
     raw_id = _register(env, "observations/raw.csv", b"t,value\n0,300\n", "rawdata_observation",
                        artifact_type="text/csv")
-    plot_id = _register(env, "plots/temperature.png", b"synthetic-plot-payload", "plot_export",
+    png = _encode_rgba_png(1, 1, bytes([63, 80, 120, 255]))
+    plot_id = _register(env, "plots/temperature.png", png, "plot_export",
                         artifact_type="image/png")
-    java_id = _register(env, "src/Example.java", b"class Example {}", "project_java_source",
+    saved = _archive_bytes(**{"model/fixture.txt": b"synthetic registered model"})
+    saved_id = _register(env, "models/saved.mph", saved, "saved_model",
+                         artifact_type="application/vnd.comsol.mph", format_version="comsol-mph-savecopy/1")
+    java = b"package demo; import com.comsol.model.*; class Example {}"
+    java_id = _register(env, "src/Example.java", java, "project_java_source",
                         artifact_type="text/x-java-source")
     (root / "src/Example.java").unlink()  # Only the pinned registered copy is an input.
     unselected = _register(env, "inputs/unused.lic", b"inert unrelated fixture", "license_file")
     _seed_model_job(store, context)
     result = exports.export_evidence_bundle(worker, "m", {
-        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id, java_id], "include_solution": True},
+        "definition": {"artifact_ids": [recipe_id, raw_id, plot_id, java_id, saved_id], "include_solution": True},
         "destination": "bundles/evidence.zip", "_managed_context": context,
     })
     _assert_data_schema("export.evidence_bundle", result)
@@ -308,7 +509,10 @@ def test_bundle_contains_hash_bound_members_and_explicit_complete_scope(env):
         assert manifest["bundle_status"] == "COMPLETE"
         assert manifest["portability_status"] == "UNVERIFIED"
         assert manifest["external_code_and_runtime_libraries"] == "UNVERIFIED"
-        assert archive.read(f"evidence/other/{java_id}.java") == b"class Example {}"
+        assert archive.read(f"evidence/other/{java_id}.java") == java
+        assert archive.read(f"evidence/plots/{plot_id}.png") == png
+        assert archive.read(f"evidence/other/{saved_id}.mph") == saved
+        assert manifest["redistribution_status"] == "UNVERIFIED"
         report = archive.read("report.json")
         assert unselected not in report.decode()
         inventory = json.loads(report)["checks"]["registered_artifacts"]
@@ -656,12 +860,18 @@ def test_report_and_bundle_use_control_daemon_bound_model_context(tmp_path, monk
     ref = bound["execution"]["model_ref"]
     daemon.backend._bind_model_project(ref, project_id)
     daemon.backend.persist()
-    artifact_context = {"project_id": project_id,
-                        "host_identity": local_artifact_host_identity(),
-                        "engine_host_identity": local_engine_host_identity(endpoint)}
-    artifact_id = _register((project_root, daemon.store, worker, service,
-                             model_ref_from_mapping(ref), artifact_context),
-                            "results/curve.csv", b"x,y\n0,1\n", "result_data", artifact_type="text/csv")
+
+    def register_csv(filename, payload):
+        (project_root / filename).write_bytes(payload)
+        key = "register-" + filename
+        result = daemon.dispatch({
+            "operation": "artifact.register",
+            "arguments": {"path": filename, "role": "result_data", "classification": "project_local",
+                          "project_id": project_id, "request_id": key, "idempotency_key": key},
+            "execution": {"project_id": project_id, "request_id": key, "idempotency_key": key},
+        })
+        assert result["success"] is True, result
+        return result["data"]["artifact_id"]
 
     observed_contexts = []
 
@@ -679,6 +889,18 @@ def test_report_and_bundle_use_control_daemon_bound_model_context(tmp_path, monk
 
     monkeypatch.setattr("comsol_mcp._g3_managed_models.tree", bound_tree)
     try:
+        artifact_id = register_csv("curve.csv", b"x,y\n0,1\n")
+        denied_id = register_csv("table.csv", b"INCREMENT TEST LMCOMSOL 0.0 inert\n")
+        denied = daemon.dispatch({
+            "operation": "export.evidence_bundle",
+            "arguments": {"definition": {"artifact_ids": [denied_id]}, "destination": "bundles/refused.zip"},
+            "execution": {"project_id": project_id, "session_id": service.ledger.session_id,
+                          "model_ref": ref, "expected_revision": 0,
+                          "request_id": "export-route-denied", "idempotency_key": "export-route-denied"},
+        })
+        assert denied["success"] is False and denied["error"]["code"] == "ACCESS_VIOLATION", denied
+        assert not (project_root / "bundles/refused.zip").exists()
+        assert worker.models["m"].calls == []
         report = daemon.dispatch({
             "operation": "export.report",
             "arguments": {"definition": {"title": "Production route fixture",
@@ -699,15 +921,18 @@ def test_report_and_bundle_use_control_daemon_bound_model_context(tmp_path, monk
         assert report["data"]["report"]["model"]["model_ref"] == ref
         assert report["execution"]["model_ref"] == ref
 
-        bundle = daemon.dispatch({
+        bundle_request = {
             "operation": "export.evidence_bundle",
             "arguments": {"definition": {"artifact_ids": [artifact_id], "include_solution": True},
                           "destination": "bundles/production.zip"},
             "execution": {"project_id": project_id, "session_id": service.ledger.session_id,
                           "model_ref": ref, "expected_revision": report["execution"]["revision"],
                           "request_id": "export-route-bundle", "idempotency_key": "export-route-bundle"},
-        })
+        }
+        bundle = daemon.dispatch(bundle_request)
         assert bundle["success"] is True, bundle
+        assert daemon.dispatch(bundle_request) == bundle
+        assert sum(method == "saveModelPackage" for method, _ in worker.models["m"].calls) == 1
         assert wrapper_fields.issubset(bundle["data"])
         assert bundle["data"]["domain_state"] == "succeeded"
         _assert_data_schema("export.evidence_bundle", {key: value for key, value in bundle["data"].items()

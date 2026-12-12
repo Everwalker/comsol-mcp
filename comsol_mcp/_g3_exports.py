@@ -12,6 +12,7 @@ provider.  They are not COMSOL-native or external-host publication evidence.
 """
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -466,10 +467,10 @@ def _registered_rows(context: Mapping[str, Any], *, max_rows: int = MAX_ARTIFACT
     return resolved_rows, coverage
 
 
-def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any], *,
-                      bundle_ids: set[str] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    from ._artifact_store import ArtifactStore, _assert_no_symlink_components, _hash_regular_artifact
-    root, artifact_store = _project_context(context)
+def _observation_rows(worker: Any, context: Mapping[str, Any], model_ref: Mapping[str, Any], *,
+                      bundle_rows: Mapping[str, dict] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from ._g3_w20_validation import _raise_worker_unknown
+
     try:
         rows = context["operation_store"].list_metadata("artifacts")
     except Exception as exc:
@@ -478,58 +479,42 @@ def _observation_rows(context: Mapping[str, Any], model_ref: Mapping[str, Any], 
     observations = [row for row in rows if isinstance(row, Mapping) and row.get("kind") == "w17_observation"
                     and row.get("project_id") == context["project_id"]]
     total = len(observations)
-    if bundle_ids is not None:
-        observations = [row for row in observations if isinstance(row.get("observation_id"), str)
-                        and row["observation_id"] in bundle_ids]
+    if bundle_rows is not None:
+        # Reuse the exact pre-save observations whose digests were checked
+        # during ZIP copy, never a later registry row for the same ID.
+        observations = [row["observation"] for row in bundle_rows.values() if "observation" in row]
     inventory_reason = "bundle_members_only" if len(observations) < total else None
     if len(observations) > MAX_ARTIFACT_ROWS:
         inventory_reason = "observation_inventory_limit_reached"
     output = []
     complete = inventory_reason is None
     for record in observations[:MAX_ARTIFACT_ROWS]:
-        identity_status = record.get("model_ref") == dict(model_ref)
-        artifact = record.get("artifact")
-        status, reason = "UNVERIFIED", None
-        size = None
+        if bundle_rows is not None:
+            output.append(record)
+            continue
         try:
-            if not isinstance(artifact, Mapping):
-                raise PreWriteRefusal("INTEGRITY_COMPROMISED", "observation file descriptor is missing")
-            relative = artifact.get("file_path")
-            expected_sha = record.get("sha256")
-            expected_size = artifact.get("byte_size")
-            if not isinstance(relative, str) or not _SHA256.fullmatch(str(expected_sha)):
-                raise PreWriteRefusal("INTEGRITY_COMPROMISED", "observation descriptor is malformed")
-            if isinstance(expected_size, bool) or not isinstance(expected_size, int) or not 0 <= expected_size <= MAX_ARTIFACT_BYTES:
-                raise PreWriteRefusal("ARTIFACT_SIZE_LIMIT", "observation exceeds the local evidence limit")
-            path = artifact_store.resolve_safe_path(relative, allow_overwrite=True)
-            _assert_no_symlink_components(path, field="observation artifact")
-            digest, info = _hash_regular_artifact(path)
-            size = info["size"]
-            if digest != expected_sha or size != expected_size or artifact.get("sha256") != expected_sha:
-                raise PreWriteRefusal("INTEGRITY_COMPROMISED", "observation bytes differ from their durable digest")
-            producer = context["operation_store"].get_operation(str(record.get("producer")))
-            if (not isinstance(producer, Mapping) or producer.get("status") != "SUCCEEDED"
-                    or producer.get("project_id") != context["project_id"]):
-                raise PreWriteRefusal("UNVERIFIED_OBSERVATION", "observation producer is not a successful project operation")
-            status = "PASS" if identity_status else "UNVERIFIED"
-            if not identity_status:
-                reason = "observation_belongs_to_historical_or_other_model_ref"
+            row = _resolve_observation(context, record, model_ref, for_bundle=False)
+            output.append(_observation_summary(worker, context, row))
         except Exception as exc:
-            reason = getattr(exc, "code", type(exc).__name__)
-        output.append({"observation_id": record.get("observation_id"), "sha256": record.get("sha256"),
-                       "size_bytes": size, "producer_operation_id": record.get("producer"),
-                       "model_ref": record.get("model_ref"), "revision": record.get("revision"),
-                       "status": status, "reason": reason,
-                       "acceptance_scope": "registered_observation_bytes_and_producer_only_not_numerical_or_physical_acceptance"})
-    coverage = {"status": "PASS" if complete else "UNVERIFIED", "complete": complete,
+            _raise_worker_unknown(exc)
+            output.append({"observation_id": record.get("observation_id"), "sha256": record.get("sha256"),
+                           "size_bytes": None, "producer_operation_id": record.get("producer"),
+                           "model_ref": record.get("model_ref"), "revision": record.get("revision"),
+                           "status": "UNVERIFIED", "reason": getattr(exc, "code", type(exc).__name__)})
+    current = [row for row in output if row["status"] == "PASS"]
+    same_solution = (len(current) == len(output) and len({row["source_identity_sha256"] for row in current}) == 1
+                     and len(output) == len(observations))
+    coverage = {"status": "PASS" if complete and (not output or same_solution) else "UNVERIFIED",
+                "complete": complete, "same_solution_status": "PASS" if same_solution else "UNVERIFIED",
+                "scope": "live model revision and dataset-to-solution binding; no saved solution readback",
                 "project_observation_count": total,
-                "current_model_count": sum(row.get("status") == "PASS" for row in output),
+                "current_model_count": len(current),
                 "reason": inventory_reason}
     return output, coverage
 
 
 def _current_model_evidence(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any],
-                            *, bundle_ids: set[str] | None = None) -> dict[str, Any]:
+                            *, bundle_rows: Mapping[str, dict] | None = None) -> dict[str, Any]:
     from ._g3_managed_models import tree as model_tree
 
     _service, ref, state = _bound_model_state(context, model_tag)
@@ -568,8 +553,8 @@ def _current_model_evidence(worker: Any, model_tag: str, context: Mapping[str, A
             tree_error = getattr(exc, "code", type(exc).__name__)
     ref_map = ref.as_dict()
     # An embedded report must not open or describe unrelated project inputs.
-    artifacts, artifact_coverage = _registered_rows(context, bundle_ids=bundle_ids)
-    observations, observation_coverage = _observation_rows(context, ref_map, bundle_ids=bundle_ids)
+    artifacts, artifact_coverage = _registered_rows(context, bundle_ids=set(bundle_rows) if bundle_rows is not None else None)
+    observations, observation_coverage = _observation_rows(worker, context, ref_map, bundle_rows=bundle_rows)
     jobs, job_coverage = _safe_job_projection(context, ref_map)
     checks = {
         "managed_model_ref": {"status": "PASS", "model_ref": ref_map,
@@ -628,7 +613,7 @@ def _runtime_identity(worker: Any, context: Mapping[str, Any]) -> dict[str, Any]
 
 
 def _report_document(worker: Any, model_tag: str, context: Mapping[str, Any], definition: Mapping[str, Any],
-                     *, bundle_ids: set[str] | None = None) -> dict[str, Any]:
+                     *, bundle_rows: Mapping[str, dict] | None = None) -> dict[str, Any]:
     allowed = {"title", "include_tree", "tree_depth", "tree_limit", "artifact_ids"}
     unknown = set(definition) - allowed
     if unknown:
@@ -648,7 +633,7 @@ def _report_document(worker: Any, model_tag: str, context: Mapping[str, Any], de
             or len(set(artifact_ids)) != len(artifact_ids)):
         raise PreWriteRefusal("INVALID_REQUEST", "definition.artifact_ids must be up to 128 unique lowercase SHA-256 identifiers")
     evidence = _current_model_evidence(worker, model_tag, context,
-                                       {**definition, "tree_depth": depth, "tree_limit": limit}, bundle_ids=bundle_ids)
+                                       {**definition, "tree_depth": depth, "tree_limit": limit}, bundle_rows=bundle_rows)
     if artifact_ids:
         selected = set(artifact_ids)
         actual = {row.get("artifact_id") for row in evidence["registered_artifacts"]}
@@ -729,7 +714,13 @@ _BUNDLE_RESTRICTED_NAMES = frozenset({
     "usedlicenses", "flexnet", "secrets", "tokens", "keystore", "idrsa", "ided25519",
     "iddsa", "idecdsa", "loginproperties", "commercialbinary", "comsolbinary", "nativebinary",
     "runtimebinary", "comsolruntime", "runtimelibrary", "commerciallibrary", "comsollibrary",
+    "secretkey", "lmlicensefile", "lmcomsollicensefile",
 })
+_BUNDLE_RESTRICTED_TEXT = re.compile(
+    r"[\x00-\x08\x0b\x0e-\x1f\x7f]|-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----|"
+    r"(?:^|[\r\n])[ \t]*(?:USE_SERVER\b|SERVER[ \t]+\S+[ \t]+\S+|(?:VENDOR|DAEMON)[ \t]+\S+|"
+    r"(?:FEATURE|INCREMENT|PACKAGE|UPGRADE)[ \t]+[^\s;]+[ \t]+(?:LMCOMSOL\b|[\w.-]+[ \t]+\d))", re.IGNORECASE)
+_BUNDLE_ASSIGNMENT = re.compile(r"""(?<!\w)([a-zA-Z][a-zA-Z0-9_.-]{0,95})["']?[ \t]*[:=]""")
 
 
 def _restricted_bundle_label(value: str) -> bool:
@@ -757,6 +748,71 @@ def _check_bundle_input(paths: Sequence[str], *descriptors: Mapping[str, Any]) -
                              "application/x-sharedlib", "application/x-msdownload", "application/x-dosexec",
                              "application/x-pem-file", "application/x-pkcs12"}):
             raise PreWriteRefusal("ACCESS_VIOLATION", "restricted artifact cannot enter an evidence bundle")
+
+
+def _check_bundle_content(row: Mapping[str, Any]) -> None:
+    """Bind the format screen to the same digest required at final ZIP copy."""
+    from ._artifact_store import _assert_pinned_artifact_stable, _open_pinned_artifact
+    from ._g2_artifact_preview import PNG_SIGNATURE, _png_dimensions
+
+    path = Path(row["path"])
+    source, before = _open_pinned_artifact(path)
+    denied = PreWriteRefusal("ACCESS_VIOLATION", "restricted or unrecognized evidence content")
+    with source:
+        if before.st_size != row["size_bytes"]:
+            raise PreWriteRefusal("ARTIFACT_CHANGED", "evidence size changed before screening")
+        header = source.read(33)
+        source.seek(0)
+        text = True
+        if row.get("registered_mph"):
+            # Already checked by the model loader. A ZIP signature, user role
+            # or MIME type alone is never a trusted model exemption.
+            if not header.startswith(b"PK\x03\x04"):
+                raise denied
+            try:
+                with zipfile.ZipFile(source) as mph:
+                    names = mph.namelist()
+                    if not any(name.startswith("model/") or name in {"model.xml", "dmodel.xml"}
+                               or name.endswith(".mphbin") for name in names):
+                        raise denied
+                    _check_bundle_input(names)
+                    if any(name.casefold() == "meta-inf/manifest.mf" for name in names):
+                        raise denied
+            except zipfile.BadZipFile:
+                raise denied from None
+            source.seek(0)
+            text = False
+        elif path.suffix.lower() == ".png" or row.get("artifact_type") == "image/png":
+            if not header.startswith(PNG_SIGNATURE + b"\x00\x00\x00\rIHDR") or len(header) < 33:
+                raise denied
+            source.seek(-12, os.SEEK_END)
+            if min(_png_dimensions(header)) < 1 or source.read(12) != b"\0\0\0\0IEND\xaeB\x60\x82":
+                raise denied
+            source.seek(0)
+            text = False
+        elif header.startswith((b"MZ", b"!<arch>\n", b"ITSF", b"\x7fELF")):
+            raise denied
+
+        decoder = codecs.getincrementaldecoder("utf-8-sig")()
+        tail = ""
+        digest = hashlib.sha256()
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            if source.tell() > before.st_size:
+                raise PreWriteRefusal("ARTIFACT_CHANGED", "evidence grew during screening")
+            digest.update(block)
+            if text:
+                try:
+                    window = tail + decoder.decode(block, final=source.tell() == before.st_size)
+                except UnicodeDecodeError:
+                    raise denied from None
+                if (_BUNDLE_RESTRICTED_TEXT.search(window)
+                        or any(_restricted_bundle_label(m[1]) for m in _BUNDLE_ASSIGNMENT.finditer(window))):
+                    raise denied
+                # Keep split declarations and split UTF-8 characters across reads.
+                tail = window[-1024:]
+        _assert_pinned_artifact_stable(path, before, os.fstat(source.fileno()))
+        if digest.hexdigest() != row["sha256"]:
+            raise PreWriteRefusal("ARTIFACT_HASH_MISMATCH", "evidence bytes changed during screening")
 
 
 def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str, *, for_bundle: bool = False) -> dict[str, Any]:
@@ -793,17 +849,27 @@ def _resolve_v2_artifact(context: Mapping[str, Any], artifact_id: str, *, for_bu
         )
     except ExecutionContractError as exc:
         raise PreWriteRefusal(exc.code, str(exc), details=exc.details) from exc
+    registered_mph = for_bundle and Path(resolved["path"]).suffix.lower() == ".mph"
+    if registered_mph:
+        from ._g3_managed_models import _validate_loadable_mph
+        try:
+            _validate_loadable_mph(record, resolved, context)
+        except ExecutionContractError:
+            raise PreWriteRefusal("ACCESS_VIOLATION", "unverified registered model format") from None
     if for_bundle and context["operation_store"].get_metadata("artifacts", artifact_id) != record:
         raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "bundle input changed during resolution")
     return {"artifact_id": artifact_id, "path": Path(resolved["path"]),
             "project_relative_path": str(resolved["relative_path"]), "sha256": resolved["sha256"],
             "size_bytes": int(resolved["size"]), "role": record["role"],
             "artifact_type": record.get("artifact_type"), "format_version": record.get("format_version"),
-            "provenance": record.get("provenance", {})}
+            "provenance": record.get("provenance", {}), "registered_mph": registered_mph}
 
 
-def _resolve_observation(context: Mapping[str, Any], record: Mapping[str, Any], model_ref: Mapping[str, Any]) -> dict[str, Any]:
-    from ._artifact_store import ArtifactStore, _assert_no_symlink_components, _hash_regular_artifact
+def _resolve_observation(context: Mapping[str, Any], record: Mapping[str, Any], model_ref: Mapping[str, Any], *,
+                         for_bundle: bool = True) -> dict[str, Any]:
+    from ._artifact_store import _assert_no_symlink_components, _hash_regular_artifact
+    from ._job_project_scope import consistent_project_id
+
     root, store = _project_context(context)
     if (record.get("kind") != "w17_observation" or record.get("project_id") != context["project_id"]
             or record.get("model_ref") != dict(model_ref)):
@@ -819,21 +885,80 @@ def _resolve_observation(context: Mapping[str, Any], record: Mapping[str, Any], 
     if isinstance(expected_size, bool) or not isinstance(expected_size, int) or not 0 <= expected_size <= MAX_ARTIFACT_BYTES:
         raise PreWriteRefusal("ARTIFACT_SIZE_LIMIT", "observation file exceeds the bundle size limit")
     path = store.resolve_safe_path(relative, allow_overwrite=True)
-    _check_bundle_input((path.relative_to(root).as_posix(),), record, descriptor)
+    if for_bundle:
+        _check_bundle_input((path.relative_to(root).as_posix(),), record, descriptor)
+    key = record.get("observation_id")
+    if (not isinstance(key, str) or not _SAFE_NAME.fullmatch(key) or not key.startswith("obs_")
+            or context["operation_store"].get_metadata("artifacts", key) != record):
+        raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH", "observation registration is not bound to its ID")
+    # OperationStore keeps the project claims on both linked metadata
+    # records, not in a top-level project_id column.
+    producer_id = record.get("producer")
+    job = context["operation_store"].operation_job(producer_id) if isinstance(producer_id, str) else None
+    producer = job.get("operation") if isinstance(job, Mapping) else None
+    if (not isinstance(producer, Mapping) or producer.get("operation_id") != producer_id
+            or job.get("operation_id") != producer_id or job.get("status") != "SUCCEEDED"
+            or producer.get("status") != "SUCCEEDED" or not isinstance(producer.get("result"), Mapping)
+            or producer["result"].get("success") is not True
+            or consistent_project_id(job.get("metadata"), producer.get("metadata")) != context["project_id"]):
+        raise PreWriteRefusal("UNVERIFIED_OBSERVATION", "observation producer is not a successful project operation")
     _assert_no_symlink_components(path, field="bundle observation source")
     digest, identity = _hash_regular_artifact(path)
     if digest != expected_sha or identity["size"] != expected_size or descriptor.get("sha256") != expected_sha:
         raise PreWriteRefusal("INTEGRITY_COMPROMISED", "observation bytes differ from their durable hash")
-    producer = context["operation_store"].get_operation(str(record.get("producer")))
-    if (not isinstance(producer, Mapping) or producer.get("status") != "SUCCEEDED"
-            or producer.get("project_id") != context["project_id"]):
-        raise PreWriteRefusal("UNVERIFIED_OBSERVATION", "observation producer is not a successful project operation")
-    return {"artifact_id": str(record["observation_id"]), "path": path,
-            "project_relative_path": str(relative), "sha256": digest,
+    source = record.get("source_identity")
+    source_sha = hashlib.sha256(_json_bytes(source)).hexdigest() if isinstance(source, Mapping) else None
+    return {"artifact_id": key, "path": path, "record": record,
+            "project_relative_path": path.relative_to(root).as_posix(), "sha256": digest,
             "size_bytes": identity["size"], "role": "rawdata_observation",
             "artifact_type": "application/json", "format_version": "comsol-w17-observation/1",
-            "provenance": {"producer_operation_id": record.get("producer"),
-                           "source_model_ref": dict(model_ref), "source_revision": record.get("revision")}}
+            "provenance": {"producer_operation_id": producer_id, "source_model_ref": dict(model_ref),
+                           "source_revision": record.get("revision"), "sample_revision": record.get("sample_revision"),
+                           "solution": record.get("solution"), "dataset": record.get("dataset"),
+                           "source_identity_sha256": source_sha}}
+
+
+def _observation_summary(worker: Any, context: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+    """Historical bytes are admissible, but do not witness a current stored solution."""
+    from ._g3_common import bound_model
+    from ._g3_results import _resolve_dataset_binding
+    from ._g3_w20_validation import _raise_worker_unknown
+    from ._observation_store import solution_identity
+
+    record = row["record"]
+    source = record.get("source_identity")
+    summary = record["artifact"].get("evaluation_summary")
+    solution, dataset = record.get("solution"), record.get("dataset")
+    model_tag = context["model_ref"]["model_tag"]
+    reason = None
+    if type(record.get("revision")) is not int or record["revision"] != context["source_revision"]:
+        reason = "STALE_OBSERVATION"
+    elif (record.get("model_tag") != model_tag or not isinstance(source, Mapping)
+          or not isinstance(solution, str) or not solution or source.get("solution") != solution
+          or not isinstance(dataset, str) or not dataset or not isinstance(summary, Mapping)
+          or summary.get("dataset") != dataset or summary.get("solution") != solution
+          or not all(source.get(name) for name in ("study", "computation_date", "computation_version"))
+          or not isinstance(source.get("times"), list)):
+        reason = "SOLUTION_IDENTITY_UNVERIFIED"
+    else:
+        try:
+            live = solution_identity(worker, model_tag, solution)
+            if hashlib.sha256(_json_bytes(live)).hexdigest() != row["provenance"]["source_identity_sha256"]:
+                reason = "STALE_SOLUTION"
+            else:
+                binding = _resolve_dataset_binding(bound_model(worker, model_tag), dataset, requested_solution=solution)
+                if (not isinstance(binding, Mapping) or binding.get("binding_complete") is not True
+                        or binding.get("solution") != solution):
+                    reason = "DATASET_BINDING_UNVERIFIED"
+        except Exception as exc:
+            _raise_worker_unknown(exc)
+            reason = "SOLUTION_IDENTITY_UNVERIFIED"
+    return {"observation_id": row["artifact_id"], "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+            "model_ref": record["model_ref"], "revision": record.get("revision"),
+            **{k: row["provenance"][k] for k in ("producer_operation_id", "sample_revision", "dataset",
+                                                 "solution", "source_identity_sha256")},
+            "status": "PASS" if reason is None else "UNVERIFIED", "reason": reason,
+            "acceptance_scope": "registered bytes, producer and live solution binding only; no scientific acceptance"}
 
 
 def _artifact_category(row: Mapping[str, Any]) -> str:
@@ -864,6 +989,9 @@ def _zip_pinned_file(archive: zipfile.ZipFile, member_name: str, row: Mapping[st
                                              stage="post_dispatch")
             for block in iter(lambda: source.read(1024 * 1024), b""):
                 copied += len(block)
+                if copied > row["size_bytes"]:
+                    raise ExecutionContractError("ARTIFACT_CHANGED", "source grew during bundle streaming",
+                                                 stage="post_dispatch")
                 digest.update(block)
                 output.write(block)
             _assert_pinned_artifact_stable(path, before, os.fstat(source.fileno()))
@@ -921,6 +1049,10 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
     byte_total = sum(int(row["size_bytes"]) for row in selected_rows)
     if byte_total > total_limit:
         raise PreWriteRefusal("ARTIFACT_SIZE_LIMIT", "selected evidence exceeds max_total_bytes")
+    for row in selected_rows:
+        _check_bundle_content(row)
+    for row in observations:
+        row["observation"] = _observation_summary(worker, context, row)
     _require_context(context, "operation_id", "request_id")
     scratch = Path(tempfile.mkdtemp(prefix="evidence-bundle-", dir=root))
     mph_path = scratch / "model.mph"
@@ -972,7 +1104,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6,
                              allowZip64=True) as archive:
             for row in all_rows:
-                category = "mph" if row["role"] == "model_mph_copy" else _artifact_category(row)
+                category = "mph" if row is model_row else _artifact_category(row)
                 suffix = Path(str(row.get("project_relative_path") or "model.mph")).suffix.lower()
                 if not suffix or not re.fullmatch(r"\.[a-z0-9]{1,16}", suffix):
                     suffix = ".bin"
@@ -981,6 +1113,9 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
                 descriptor = {"artifact_id": row.get("artifact_id"), "role": row["role"],
                               "artifact_type": row.get("artifact_type"), "format_version": row.get("format_version"),
                               **member, "source_scope": "bound_model_savecopy" if category == "mph" else "registered_project_artifact"}
+                if "observation" in row:
+                    descriptor.update(source_scope="registered_w17_observation", provenance=row["provenance"],
+                                      current_status=row["observation"]["status"], reason=row["observation"]["reason"])
                 member_rows.append(descriptor)
                 categories.setdefault(category, []).append(descriptor)
             jobs, log_rows, logs_present = _bundle_jobs(context, ref.as_dict())
@@ -993,7 +1128,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
             categories["logs"] = [log_member] if logs_present else []
             report = _report_document(worker, model_tag, context,
                                       {"title": "Evidence bundle source report", "include_tree": True,
-                                       "tree_depth": 12, "tree_limit": 500}, bundle_ids=set(rows_by_id))
+                                       "tree_depth": 12, "tree_limit": 500}, bundle_rows=rows_by_id)
             report_bytes = _json_bytes(report) + b"\n"
             archive.writestr("report.json", report_bytes)
             report_member = {"path": "report.json", "sha256": hashlib.sha256(report_bytes).hexdigest(),
@@ -1014,6 +1149,7 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
                 "runtime_identity": _runtime_identity(worker, context), "comsol_version": _runtime_version(worker),
                 "selected_registered_artifact_ids": list(artifact_ids),
                 "included_observation_ids": [row["artifact_id"] for row in observations],
+                "observation_scope": report["checks"]["registered_observations"],
                 "save_copy": {"include_solution": include_solution, "live_filepath_unchanged": True,
                               "fingerprint_unchanged": (source_snapshot_before.get("fingerprint") == source_snapshot_after.get("fingerprint")
                                                          if isinstance(source_snapshot_before, Mapping) and isinstance(source_snapshot_after, Mapping)
@@ -1028,13 +1164,17 @@ def export_evidence_bundle(worker: Any, model_tag: str, arguments: Mapping[str, 
                                  "size_bytes": len(provenance_bytes)}
             member_rows.append({"role": "provenance", **provenance_member})
             manifest = {"schema": BUNDLE_SCHEMA, "version": 1, "format_version": BUNDLE_FORMAT,
+                        "bundle_status_scope": "required member categories only",
                         "bundle_status": bundle_status, "model": {"model_ref": ref.as_dict(),
                                                                      "source_revision": state.revision,
                                                                      "include_solution": include_solution,
                                                                      "mph_sha256": mph_sha, "mph_size_bytes": mph_size},
                         "members": member_rows, "required_categories": required,
+                        "observation_scope": provenance["observation_scope"],
                         "missing_required_categories": missing,
                         "portability_status": "UNVERIFIED",
+                        "redistribution_status": "UNVERIFIED",
+                        "redistribution_scope": "format and restricted marker checks only; text and embedded model content are not certified",
                         "external_code_and_runtime_libraries": "UNVERIFIED",
                         "absolute_paths_in_manifest": False}
             archive.writestr("manifest.json", _json_bytes(manifest) + b"\n")
