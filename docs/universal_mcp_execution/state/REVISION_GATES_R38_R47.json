@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "4f20d13930bbb64337a0ee0de744108f7ebdaa7e",
-  "candidate_tree": "863e87b7c5f6aec54ca2da860d983864535299fc",
+  "candidate_commit": "53ec1d51118414423f4a272570e9202123c90341",
+  "candidate_tree": "ab407ddff094f0364aff09fc60fc86c6f9144c50",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1434,17 +1434,17 @@
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 3170,
+              "line": 3172,
               "excerpt": "from ._solution_binding import SolutionBinding"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4048,
+              "line": 4050,
               "excerpt": "def _raise_solution_binding_unknown(solution_binding: Any) -> None:"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4050,
+              "line": 4052,
               "excerpt": "if not isinstance(solution_binding, Mapping):"
             }
           ]
@@ -1452,7 +1452,7 @@
         {
           "token": "dataset_binding",
           "definition_sites": [],
-          "reference_count": 232,
+          "reference_count": 238,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 540,
+      "test_binding_total": 541,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -2758,8 +2758,8 @@
               "path": "comsol_mcp/_g3_results.py",
               "module": "_g3_results",
               "symbol": "_result_evaluate_body",
-              "line": 7249,
-              "end_line": 11560,
+              "line": 7272,
+              "end_line": 11584,
               "decorators": []
             }
           ],
@@ -2767,17 +2767,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 7249,
+              "line": 7272,
               "excerpt": "def _result_evaluate_body("
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11577,
+              "line": 11601,
               "excerpt": "@wraps(_result_evaluate_body)"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11591,
+              "line": 11615,
               "excerpt": "return _result_evaluate_body("
             }
           ]
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 564,
+      "test_binding_total": 566,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -4128,17 +4128,17 @@
         "test_files": [
           {
             "path": "tests/test_g3_results.py",
-            "line": 4785,
+            "line": 4888,
             "excerpt": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 4861,
+            "line": 4964,
             "excerpt": "\"\"\"R42-5: five successful fallback calls each release their handles."
           },
           {
             "path": "tests/test_g3_results.py",
-            "line": 5185,
+            "line": 5288,
             "excerpt": "\"\"\"The R42-5 diagnostic shape itself must not strand Worker handles.\"\"\""
           }
         ],
@@ -4233,23 +4233,23 @@
         {
           "path": "tests/test_g3_results.py",
           "test": "<module-level>",
-          "def_line": 4785,
-          "end_line": 4785,
+          "def_line": 4888,
+          "end_line": 4888,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# Fix 14.10C R42-5: successful parameter-fallback diagnostics must not"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4858,
-          "end_line": 4920,
+          "def_line": 4961,
+          "end_line": 5023,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_message_bearing_diagnostics_release_each_wrapped_call",
-          "def_line": 5182,
-          "end_line": 5211,
+          "def_line": 5285,
+          "end_line": 5314,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
@@ -4447,58 +4447,65 @@
         },
         {
           "path": "tests/test_g3_results.py",
+          "test": "test_time_only_empty_outer_skips_diagnostic_without_certifying_axes",
+          "def_line": 3169,
+          "end_line": 3207,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_complete_pair_mapping_never_runs_singleton_witness",
-          "def_line": 3901,
-          "end_line": 3940,
+          "def_line": 4004,
+          "end_line": 4043,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_only_keeps_native_default_unit_unverified",
-          "def_line": 4021,
-          "end_line": 4046,
+          "def_line": 4124,
+          "end_line": 4149,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_result_evaluate_strict_readback_still_requires_complete_solution_axes",
-          "def_line": 4050,
-          "end_line": 4070,
+          "def_line": 4153,
+          "end_line": 4173,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_rejects_untrusted_count_before_getdata",
-          "def_line": 4078,
-          "end_line": 4145,
+          "def_line": 4181,
+          "end_line": 4248,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_public_result_evaluate_count_drift_after_getdata_does_not_publish",
-          "def_line": 4148,
-          "end_line": 4198,
+          "def_line": 4251,
+          "end_line": 4301,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_parameter_fallback_five_calls_retain_only_the_model_root",
-          "def_line": 4858,
-          "end_line": 4920,
+          "def_line": 4961,
+          "end_line": 5023,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_failed_fallback_row_quarantines_the_lease_and_releases_nothing",
-          "def_line": 4923,
-          "end_line": 4943,
+          "def_line": 5026,
+          "end_line": 5046,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g3_results.py",
           "test": "test_fix1410c_scripted_fallback_payloads_do_not_require_quarantine",
-          "def_line": 4946,
-          "end_line": 4997,
+          "def_line": 5049,
+          "end_line": 5100,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -4570,16 +4577,9 @@
           "def_line": 244,
           "end_line": 260,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_registration.py",
-          "test": "test_wave39_post_cleanup_source_readback_failure_preserves_drift_or_unknown",
-          "def_line": 1046,
-          "end_line": 1100,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 42,
+      "test_binding_total": 43,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_SOURCE_ONLY",

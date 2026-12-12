@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "4f20d13930bbb64337a0ee0de744108f7ebdaa7e",
-    "tree": "863e87b7c5f6aec54ca2da860d983864535299fc",
+    "commit": "53ec1d51118414423f4a272570e9202123c90341",
+    "tree": "ab407ddff094f0364aff09fc60fc86c6f9144c50",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -981,10 +981,10 @@
     },
     {
       "path": "comsol_mcp/_g3_results.py",
-      "candidate_sha256": "2a4673264fd5cb2e9535b1a2cd9dce6436a604b218ef74adb9b495204ff53145",
-      "candidate_bytes": 809174,
-      "worktree_sha256": "2a4673264fd5cb2e9535b1a2cd9dce6436a604b218ef74adb9b495204ff53145",
-      "worktree_bytes": 809174,
+      "candidate_sha256": "75cc2986f1a1b66ad097f355bf6ee52670a1d370c7997235c743c24d6301edf7",
+      "candidate_bytes": 810995,
+      "worktree_sha256": "75cc2986f1a1b66ad097f355bf6ee52670a1d370c7997235c743c24d6301edf7",
+      "worktree_bytes": 810995,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "f37353ee6419cffc45bb940cdcc0321a714e05727b4a4dbdd0eff520e707706f",
       "changed_since_historical_baseline": true
@@ -1051,10 +1051,10 @@
     },
     {
       "path": "comsol_mcp/_g3_w16.py",
-      "candidate_sha256": "89ea278af4fbcd13c3f1a107e91f9100bd0a387f707e87ec6bb0ee8ff4bd44b4",
-      "candidate_bytes": 193356,
-      "worktree_sha256": "89ea278af4fbcd13c3f1a107e91f9100bd0a387f707e87ec6bb0ee8ff4bd44b4",
-      "worktree_bytes": 193356,
+      "candidate_sha256": "41b1a3ad7ff6db35c54e130e439ede9bdc14bf490d7d2d21a2c6742a37da9645",
+      "candidate_bytes": 193366,
+      "worktree_sha256": "41b1a3ad7ff6db35c54e130e439ede9bdc14bf490d7d2d21a2c6742a37da9645",
+      "worktree_bytes": 193366,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "1242cd85660cb59baf1d34b7d5bd08a025ef9cbd92f34bf9264c188d6dbc0708",
       "changed_since_historical_baseline": true
@@ -2813,8 +2813,8 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "929124991f48a81ff9f92b08b736e0316daac6a041a6daf12635e5576e68eb22",
-      "candidate_bytes": 1736233,
+      "candidate_sha256": "739be5853600adb3d39089a7b88b30d497d86eedf64e10880e88e8881292b6ff",
+      "candidate_bytes": 1736252,
       "worktree_sha256": null,
       "worktree_bytes": null,
       "worktree_status": "GENERATED_LEDGER_CANDIDATE_BINDING_ONLY",
@@ -4533,10 +4533,10 @@
     },
     {
       "path": "tests/test_g3_results.py",
-      "candidate_sha256": "b7da2d7717a244d44a9f16a84cf81c25e19f9470845d1b67307b95a1c36a3a43",
-      "candidate_bytes": 252882,
-      "worktree_sha256": "b7da2d7717a244d44a9f16a84cf81c25e19f9470845d1b67307b95a1c36a3a43",
-      "worktree_bytes": 252882,
+      "candidate_sha256": "3e009619cb42410fc7df77402c381834035300a22040abed95bc0d66ce40b153",
+      "candidate_bytes": 258584,
+      "worktree_sha256": "3e009619cb42410fc7df77402c381834035300a22040abed95bc0d66ce40b153",
+      "worktree_bytes": 258584,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "a1fe81d10cd583584eef37c15b3bbf6b45621b0327b2e91c29b913048ba2058c",
       "changed_since_historical_baseline": true
@@ -4613,10 +4613,10 @@
     },
     {
       "path": "tests/test_g3_w16.py",
-      "candidate_sha256": "122ffdf85fe58333a75eea67a37d4028c05190cdb924c24d0fb653f845758508",
-      "candidate_bytes": 90663,
-      "worktree_sha256": "122ffdf85fe58333a75eea67a37d4028c05190cdb924c24d0fb653f845758508",
-      "worktree_bytes": 90663,
+      "candidate_sha256": "f3c29a345c72a71d91f70256da743200bd88531316891d43c337c023de2cb163",
+      "candidate_bytes": 92662,
+      "worktree_sha256": "f3c29a345c72a71d91f70256da743200bd88531316891d43c337c023de2cb163",
+      "worktree_bytes": 92662,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12610,12 +12610,10 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_g3_exports.py",
-      "comsol_mcp/_g3_model_delivery.py",
-      "tests/test_g3_exports.py",
-      "tests/test_g3_model_delivery.py"
+      "comsol_mcp/_g3_results.py",
+      "tests/test_g3_results.py"
     ],
-    "candidate_commit_changed_path_count": 4,
+    "candidate_commit_changed_path_count": 2,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1085,
@@ -15581,8 +15579,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8146,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.list"
@@ -15593,8 +15591,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8147,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.create"
@@ -15605,8 +15603,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8148,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.inspect"
@@ -15617,8 +15615,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8149,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.update"
@@ -15629,8 +15627,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8150,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.remove"
@@ -15641,8 +15639,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8151,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "dataset.solution_indices"
@@ -15653,8 +15651,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8152,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.evaluate"
@@ -15665,8 +15663,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8153,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.at_points"
@@ -15677,8 +15675,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8154,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.sample_path"
@@ -15689,8 +15687,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8155,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.numerical_manage"
@@ -15701,8 +15699,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8156,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.table_manage"
@@ -15713,8 +15711,8 @@
         "symbol": "_g3_results.OPERATIONS",
         "historical_line": 8157,
         "historical_end_line": null,
-        "current_line": 15698,
-        "current_end_line": 15711,
+        "current_line": 15724,
+        "current_end_line": 15737,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "result.field_export"
