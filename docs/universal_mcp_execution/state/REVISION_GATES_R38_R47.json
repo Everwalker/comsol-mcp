@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "f2227c7e0005dd00e050c663b2d070e910bf5b95",
-  "candidate_tree": "f88f97056af8585f4b18cbd37ddd80408f72f523",
+  "candidate_commit": "ae7e21ef6568824eed4a3b034c20b2e66c5c1792",
+  "candidate_tree": "ecea5b62d7832158d1f8435bcaaf465277082430",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1762,22 +1762,29 @@
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_capture_stop_uncertainty_retains_scratch_and_marks_unknown",
-          "def_line": 199,
-          "end_line": 213,
+          "def_line": 202,
+          "end_line": 216,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_cleanup_failure_preserves_prior_operation_failure",
-          "def_line": 216,
-          "end_line": 230,
+          "def_line": 219,
+          "end_line": 233,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_foreign_file_swapped_after_check_is_quarantined_and_restored",
-          "def_line": 266,
-          "end_line": 295,
+          "def_line": 269,
+          "end_line": 298,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_comsol_progress_capture.py",
+          "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
+          "def_line": 756,
+          "end_line": 781,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1884,16 +1891,9 @@
           "def_line": 71,
           "end_line": 225,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_control_daemon_windows_admission.py",
-          "test": "test_bind_only_accepts_the_shared_receiver_once",
-          "def_line": 217,
-          "end_line": 226,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 525,
+      "test_binding_total": 526,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3194,8 +3194,15 @@
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_capture_stop_uncertainty_retains_scratch_and_marks_unknown",
-          "def_line": 199,
-          "end_line": 213,
+          "def_line": 202,
+          "end_line": 216,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_comsol_progress_capture.py",
+          "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
+          "def_line": 756,
+          "end_line": 781,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3351,16 +3358,9 @@
           "def_line": 2081,
           "end_line": 2111,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_fix14_6f_handle_lease.py",
-          "test": "test_nested_unknown_admission_refusal_escapes_lease_and_quarantines",
-          "def_line": 2114,
-          "end_line": 2147,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 97,
+      "test_binding_total": 98,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3755,8 +3755,15 @@
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_capture_stop_uncertainty_retains_scratch_and_marks_unknown",
-          "def_line": 199,
-          "end_line": 213,
+          "def_line": 202,
+          "end_line": 216,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_comsol_progress_capture.py",
+          "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
+          "def_line": 756,
+          "end_line": 781,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3849,16 +3856,9 @@
           "def_line": 4976,
           "end_line": 5084,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_control_daemon_sessions.py",
-          "test": "test_session_disconnect_preflight_identity_mismatch_fences_context_and_records_unknown",
-          "def_line": 5408,
-          "end_line": 5436,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 552,
+      "test_binding_total": 553,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
