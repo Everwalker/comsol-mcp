@@ -3,7 +3,7 @@
 Provides:
 - Path containment validation preventing directory traversal and symlink escape.
 - Pre-write outcome verification: refuses to export when evaluation has errors or cleanup failed.
-- Atomic file publishing (temporary file + atomic os.replace).
+- No-clobber field creation and verified overwrite with retained prior bytes.
 - Bounded-memory chunk streaming reader (offset + length) without full-file RAM buffering.
 - Strict format serialization: refuses non-finite JSON and unsupported formats.
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import base64
 import csv
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import ctypes
 import errno
@@ -2491,6 +2491,180 @@ class ArtifactStore:
                 _PROJECT_ARTIFACT_IDENTITIES.pop(key, None)
                 _PROJECT_ARTIFACT_DIGESTS.pop(key, None)
 
+    def _exchange_field_export(
+        self, target: Path, stage: Path, parent_fd: int, binding: tuple[tuple[int, int], ...],
+        initial: os.stat_result, stage_inode: tuple[int, int], byte_size: int, sha256: str,
+    ) -> None:
+        """Keep the displaced file until both names and their contents are accounted for."""
+        from ._g3_managed_models import _exchange_names, _hash_named_in_directory
+
+        relative = target.relative_to(self.project_root)
+        names = (target.name, stage.name)
+
+        def versions():
+            return tuple(_file_identity(os.stat(name, dir_fd=parent_fd, follow_symlinks=False))
+                         for name in names)
+
+        def unchanged(expected):
+            if (not _directory_binding_matches(self.project_root, relative.parts[:-1], binding)
+                    or versions() != expected):
+                raise OSError("field export names changed during verification")
+
+        def read_pair():
+            # The exchange can change ctime. Compare inode, size and SHA across
+            # exchanges, and the full stat versions within each stable interval.
+            before = versions()
+            current, retained = (_hash_named_in_directory(parent_fd, name) for name in names)
+            unchanged(before)
+            return current, retained, before
+
+        try:
+            original, candidate, before = read_pair()
+            if (before[0] != _file_identity(initial) or before[1][:2] != stage_inode
+                    or candidate[0] != sha256 or candidate[1]["size"] != byte_size):
+                raise OSError("field export input changed before publication")
+        except (OSError, ExecutionContractError) as exc:
+            raise _contract_error(
+                "DESTINATION_CHANGED", "field export changed before publication", stage="post_dispatch",
+                details={"destination": relative.as_posix(), "staging_path": relative.with_name(stage.name).as_posix(),
+                         "parent_identity": list(binding[-1]), "final_state": "NOT_PUBLISHED",
+                         "sha256": sha256, "safe_retry": False},
+            ) from exc
+
+        phase = "exchange"
+        try:
+            _exchange_names(parent_fd, stage.name, target.name)
+            os.fsync(parent_fd)
+            phase = "readback"
+            published, displaced, observed = read_pair()
+            if published != candidate:
+                raise OSError("another writer owns the destination")
+            conflict = displaced != original
+            if conflict:
+                # Restore the actual concurrent bytes, even if their inode is
+                # different. A second writer racing rollback must survive too.
+                phase = "rollback"
+                _exchange_names(parent_fd, stage.name, target.name)
+                os.fsync(parent_fd)
+                restored, returned, observed = read_pair()
+                if restored != displaced or returned != candidate:
+                    raise OSError("field export rollback could not be verified")
+            else:
+                phase = "registration"
+                self.register_artifact(target)
+            phase = "cleanup"
+            unchanged(observed)
+            os.unlink(stage.name, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        except Exception as exc:
+            # Either name may now hold user bytes. Never replay an exchange
+            # or unlink an unverified name after a missing acknowledgement.
+            raise _contract_error(
+                "ARTIFACT_PUBLISH_UNKNOWN", "field overwrite could not be confirmed",
+                stage="post_dispatch",
+                details={"destination": relative.as_posix(), "staging_path": relative.with_name(stage.name).as_posix(),
+                         "parent_identity": list(binding[-1]),
+                         "phase": phase, "final_state": "UNKNOWN", "safe_retry": False,
+                         "sha256": sha256, "prior_sha256": original[0]},
+            ) from exc
+        if conflict:
+            raise _contract_error(
+                "DESTINATION_CHANGED", "concurrent field destination restored after exchange",
+                stage="post_dispatch", details={"destination": relative.as_posix(), "final_state": "ROLLED_BACK",
+                                                "restored_sha256": displaced[0], "safe_retry": False},
+            )
+
+    def _overwrite_field_windows(
+        self, target: Path, stage: Path, original: tuple[str, dict[str, int]],
+        stage_inode: tuple[int, int], byte_size: int, sha256: str,
+    ) -> None:
+        """Retain the exact old file, then publish without replacing a gap writer."""
+        from ._windows_model_publish import _open_existing_delete_handle, _verify_named
+        from ._windows_parameter_publish import pinned_parent, publish_chunks
+
+        relative = target.relative_to(self.project_root)
+        backup = ".field-old-" + os.urandom(16).hex() + ".partial"
+        prior_sha, prior = original
+        phase = "preflight"
+        try:
+            with pinned_parent(self.project_root, relative.as_posix()) as (api, parent, parts, binding):
+                root_id = binding[-len(parts)][1]
+                scope = _ARTIFACT_PROJECT_SCOPE.get()
+                if scope is not None and (scope[1]._closed or root_id != tuple(scope[1].identity)):
+                    raise OSError("field overwrite project root changed")
+                if api.exists_child(parent, backup):
+                    raise FileExistsError("recovery name is occupied")
+                with ExitStack() as held:
+                    old = _open_existing_delete_handle(api, parent, target.name)
+                    held.callback(api.close, old)
+                    source = _open_existing_delete_handle(api, parent, stage.name)
+                    held.callback(api.close, source)
+                    # Stat uses the full Windows volume serial and file ID.
+                    # The legacy publisher receipt uses a different representation.
+                    def verify_full_name(leaf, handle, expected):
+                        if (api.full_identity(handle) != expected
+                                or api.relative_full_identity(parent, leaf) != expected):
+                            raise OSError("field name no longer refers to the admitted file")
+
+                    verify_full_name(stage.name, source, stage_inode)
+                    staged = api.source_fingerprint(source)
+                    if staged[1] != byte_size or staged[4] != 1:
+                        raise OSError("field staging size or link count changed")
+                    phase = "verify_target"
+                    old_id = (prior["device"], prior["inode"])
+                    verify_full_name(target.name, old, old_id)
+                    before = _verify_named(api, parent, target.name, old, prior_sha, prior["size"])
+                    if before[4] != 1:
+                        raise OSError("field destination must have one link")
+                    api.verify_named_binding(binding)
+
+                    # Both renames are handle-relative and no-clobber. Keep the
+                    # source separate so even a lost publish ack leaves it intact.
+                    phase = "retain_original"
+                    api.rename(old, parent, backup)
+                    verify_full_name(backup, old, old_id)
+                    _verify_named(api, parent, backup, old, prior_sha, prior["size"])
+                    api.verify_named_binding(binding)
+                    phase = "publish"
+                    receipt = publish_chunks(
+                        self.project_root, relative.as_posix(),
+                        iter(lambda: api.read_chunk(source, 1024 * 1024), b""),
+                        expected_sha256=sha256, expected_size=byte_size,
+                        expected_project_identity=root_id, _api=api,
+                    )
+                    phase = "readback"
+                    if not isinstance(receipt.get("file_identity"), Mapping):
+                        raise OSError("no-clobber publisher did not confirm the file identity")
+                    new = api.open_source_for_snapshot(parent, target.name)
+                    held.callback(api.close, new)
+                    published = _verify_named(api, parent, target.name, new, sha256, byte_size, receipt["file_identity"])
+                    if published[4] != 1:
+                        raise OSError("published field destination must have one link")
+                    verify_full_name(backup, old, old_id)
+                    _verify_named(api, parent, backup, old, prior_sha, prior["size"])
+                    verify_full_name(stage.name, source, stage_inode)
+                    _verify_named(api, parent, stage.name, source, sha256, byte_size)
+                    api.verify_named_binding(binding)
+                    phase = "registration"
+                    self.register_artifact(target)
+                    phase = "cleanup"
+                    api.delete_owned(old)
+                    api.delete_owned(source)
+                if api.exists_child(parent, backup) or api.exists_child(parent, stage.name):
+                    raise OSError("field overwrite cleanup could not be verified")
+        except Exception as exc:
+            attempted = phase not in {"preflight", "verify_target"}
+            code = "DESTINATION_CHANGED" if phase == "verify_target" else "OVERWRITE_UNSAFE"
+            raise _contract_error(
+                "ARTIFACT_PUBLISH_UNKNOWN" if attempted else code, "Windows field overwrite unconfirmed",
+                stage="post_dispatch",
+                details={"destination": relative.as_posix(), "staging_path": relative.with_name(stage.name).as_posix(),
+                         "recovery_path": relative.with_name(backup).as_posix() if attempted else None,
+                         "phase": phase, "final_state": "UNKNOWN" if attempted else "NOT_PUBLISHED",
+                         "safe_retry": False, "sha256": sha256, "prior_sha256": prior_sha,
+                         "visibility_gap_possible": attempted, "atomic_path_replacement": False},
+            ) from exc
+
     def export_field_data(
         self,
         dest: str,
@@ -2500,7 +2674,7 @@ class ArtifactStore:
         chunk_size: int = 1024 * 64,
         allow_overwrite: bool = False,
     ) -> dict[str, Any]:
-        """Atomically export evaluation outcomes to a validated file."""
+        """Export to a validated file, retaining the prior bytes during replacement."""
         if not isinstance(eval_result, Mapping):
             raise _contract_error("EXPORT_FAILED", "evaluation result must be a mapping", stage="post_dispatch")
         if not isinstance(fmt, str):
@@ -2537,12 +2711,43 @@ class ArtifactStore:
 
         values = eval_result["values"]
         tmp_path: Path | None = None
+        directory_fds = []
+        stage_inode = None
         try:
+            if replace_existing and sys.platform == "win32":
+                scope = _ARTIFACT_PROJECT_SCOPE.get()
+                if scope is not None:
+                    if scope[1]._closed or scope[1].path != self.project_root:
+                        raise _contract_error("ACCESS_VIOLATION", "field overwrite project root changed")
+                    _assert_project_root_name_identity(scope[1])
+                try:
+                    windows_original = _hash_regular_artifact(target_path)
+                except OSError as exc:
+                    raise _contract_error("OVERWRITE_UNSAFE", "field destination could not be verified") from exc
+                prior = windows_original[1]
+                if (prior["device"], prior["inode"], prior["size"], prior["mtime_ns"]) != _file_identity(initial_target):
+                    raise _contract_error("DESTINATION_CHANGED", "field destination changed during preflight")
+            elif replace_existing:
+                if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+                    raise _contract_error("OVERWRITE_PLATFORM_UNSUPPORTED",
+                                          "field overwrite requires descriptor-relative atomic exchange")
+                parts = target_path.relative_to(self.project_root).parts
+                try:
+                    directory_fds, binding = _open_directory_binding(self.project_root, parts[:-1])
+                except OSError as exc:
+                    raise _contract_error("ACCESS_VIOLATION", "could not pin field overwrite directory") from exc
+                scope = _ARTIFACT_PROJECT_SCOPE.get()
+                if scope is not None and (scope[1]._closed or binding[-len(parts)] != tuple(scope[1].identity)):
+                    raise _contract_error("ACCESS_VIOLATION", "field overwrite project root changed")
             fd, tmp_name = tempfile.mkstemp(
                 prefix=f".{target_path.name}.tmp.", suffix=".partial", dir=str(target_path.parent)
             )
-            os.close(fd)
             tmp_path = Path(tmp_name)
+            try:
+                if replace_existing:
+                    stage_inode = _file_identity(os.fstat(fd))[:2]
+            finally:
+                os.close(fd)
             _assert_no_symlink_components(target_path.parent, field="destination parent")
             if fmt_lower == "json":
                 payload = _json_payload(eval_result)
@@ -2586,26 +2791,15 @@ class ArtifactStore:
                         "export destination could not be confirmed unchanged before publication",
                         stage="post_dispatch",
                     ) from exc
-                # Explicit overwrite is the only path that may replace an
-                # existing regular file.  The immediate authorization check
-                # above prevents a newly appeared symlink or directory from
-                # being silently accepted.
-                try:
-                    os.replace(tmp_path, authorized_target)
-                except OSError as exc:
-                    # The replace may have completed before the error was
-                    # observed. Preserve any remaining staging name and do not
-                    # claim either rollback or safe retry.
-                    staging_path = tmp_path.relative_to(self.project_root).as_posix()
-                    tmp_path = None
-                    raise _contract_error(
-                        "ARTIFACT_PUBLISH_UNKNOWN",
-                        "overwrite publication could not be confirmed",
-                        stage="post_dispatch",
-                        details={"destination": authorized_target.relative_to(self.project_root).as_posix(),
-                                 "staging_path": staging_path, "final_state": "UNKNOWN",
-                                 "sha256": sha256, "safe_retry": False},
-                    ) from exc
+                # Only the publisher may clean up after this point. On POSIX
+                # the staging name can now refer to a concurrent writer's file.
+                stage, tmp_path = tmp_path, None
+                if sys.platform == "win32":
+                    self._overwrite_field_windows(authorized_target, stage, windows_original,
+                                                  stage_inode, byte_size, sha256)
+                else:
+                    self._exchange_field_export(authorized_target, stage, directory_fds[-1], binding,
+                                                initial_target, stage_inode, byte_size, sha256)
             else:
                 # ``os.link`` is an atomic no-clobber publish when the temp file
                 # lives in the same directory.  It cannot overwrite a target
@@ -2650,16 +2844,24 @@ class ArtifactStore:
         finally:
             if tmp_path is not None:
                 try:
-                    tmp_path.unlink(missing_ok=True)
+                    if directory_fds:
+                        current = os.stat(tmp_path.name, dir_fd=directory_fds[-1], follow_symlinks=False)
+                        if _file_identity(current)[:2] == stage_inode:
+                            os.unlink(tmp_path.name, dir_fd=directory_fds[-1])
+                    elif not replace_existing or _file_identity(tmp_path.lstat())[:2] == stage_inode:
+                        tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            for directory_fd in reversed(directory_fds):
+                os.close(directory_fd)
 
         total_elements = eval_result.get("total_elements", 0)
         if isinstance(total_elements, bool) or not isinstance(total_elements, int) or total_elements < 0:
             total_elements = _count_values(values)
         if total_elements == 0:
             total_elements = _count_values(values)
-        self.register_artifact(authorized_target)
+        if not replace_existing:
+            self.register_artifact(authorized_target)
         return {
             "file_path": str(target_path),
             "sha256": sha256,

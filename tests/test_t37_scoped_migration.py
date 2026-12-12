@@ -16,11 +16,14 @@ import zlib
 from unittest import mock
 
 from comsol_mcp import _artifact_store as artifact_store
+from comsol_mcp import _g3_managed_models as models
+from comsol_mcp import _windows_parameter_publish as win_publish
 from comsol_mcp._artifact_store import ArtifactStore, artifact_read, authorized_artifact_project_scope
 from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._g2_artifact_reads import dispatch as dispatch_artifact_read
 from comsol_mcp._g3_w18 import _stage_and_publish_image
 from comsol_mcp._managed_backend import ManagedBackend
+from tests.test_windows_model_publish import _FilesystemAdapter, _Handle, _pin_parent
 
 
 class FakeWorker:
@@ -329,46 +332,296 @@ class ScopedArtifactMigrationTests(unittest.TestCase):
             self.assertEqual(result["data_bytes"], b"AAAA")
             self.assertEqual(result["whole_file_sha256"], hashlib.sha256(b"AAAA1111").hexdigest())
 
-    def test_current_overwrite_check_to_replace_race_is_reproducible_and_unresolved(self) -> None:
+    @staticmethod
+    @contextmanager
+    def _at_overwrite(action):
+        # Inject at the actual commit boundary on both sides of the regression.
+        replace, exchange = os.replace, models._exchange_names
+        with mock.patch.object(artifact_store.os, "replace", side_effect=lambda *a: action(lambda: replace(*a))), \
+                mock.patch.object(models, "_exchange_names", side_effect=lambda *a: action(lambda: exchange(*a))):
+            yield
+
+    def test_authorized_field_overwrite_publishes_verified_bytes(self) -> None:
         with self._tmpdir() as temp:
             root = Path(temp)
-            target = root / "replace-race.json"
+            for fmt in ("json", "csv"):
+                target = root / ("field." + fmt)
+                target.write_bytes(b"old value")
+                with self._managed_scope(root, "project-A"):
+                    result = ArtifactStore(root).export_field_data(
+                        target.name, {"values": [9], "status": {"ok": True}}, fmt=fmt, allow_overwrite=True)
+                    self.assertEqual(result["file_path"], str(target))
+                    self.assertTrue(ArtifactStore.is_registered_for_current_project(target, worker_root=root))
+                self.assertNotEqual(target.read_bytes(), b"old value")
+                self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), result["sha256"])
+                self.assertEqual(list(root.glob(f".{target.name}.*")), [])
+
+    def test_overwrite_check_to_replace_race_preserves_concurrent_bytes(self) -> None:
+        for change in ("write", "same_size_restored_mtime", "rename"):
+            with self.subTest(change=change), self._tmpdir() as temp:
+                root = Path(temp)
+                target = root / "replace-race.json"
+                target.write_bytes(b"old value")
+                writer = b"new value" if change == "same_size_restored_mtime" else b"concurrent writer"
+                injected = False
+
+                def race_before_commit(commit):
+                    nonlocal injected
+                    if not injected:
+                        injected = True
+                        if change == "rename":
+                            other = root / "other"
+                            other.write_bytes(writer)
+                            os.rename(other, target)
+                        else:
+                            before = target.stat()
+                            target.write_bytes(writer)
+                            if change == "same_size_restored_mtime":
+                                os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    return commit()
+
+                with self._at_overwrite(race_before_commit):
+                    try:
+                        with self.assertRaises(ExecutionContractError) as error:
+                            ArtifactStore(root).export_field_data(
+                                target.name, {"values": [9], "status": {"ok": True}}, allow_overwrite=True)
+                    finally:
+                        self.assertTrue(injected)
+                        self.assertEqual(target.read_bytes(), writer)
+                self.assertEqual(error.exception.code, "DESTINATION_CHANGED")
+                self.assertEqual(error.exception.details["final_state"], "ROLLED_BACK")
+                self.assertFalse(error.exception.safe_retry)
+                self.assertFalse(ArtifactStore.is_registered_artifact(target))
+                self.assertEqual(list(root.glob(f".{target.name}.*")), [])
+
+    def test_overwrite_interrupted_rollback_preserves_both_names(self) -> None:
+        for failure in ("rollback_failure", "later_writer", "during_rollback"):
+            with self.subTest(failure=failure), self._tmpdir() as temp:
+                root = Path(temp)
+                target = root / "race.json"
+                target.write_bytes(b"old value")
+                calls = 0
+
+                def interrupt(commit):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        target.write_bytes(b"first writer")
+                        commit()
+                        if failure == "later_writer":
+                            target.write_bytes(b"later writer")
+                        return
+                    if failure == "rollback_failure":
+                        raise OSError("rollback interrupted")
+                    target.write_bytes(b"later writer")
+                    commit()
+
+                with self._at_overwrite(interrupt), self.assertRaises(ExecutionContractError) as error:
+                    ArtifactStore(root).export_field_data(
+                        target.name, {"values": [9], "status": {"ok": True}}, allow_overwrite=True)
+                self.assertEqual(calls, 1 if failure == "later_writer" else 2)
+                self.assertEqual(error.exception.code, "ARTIFACT_PUBLISH_UNKNOWN")
+                self.assertEqual(error.exception.stage, "post_dispatch")
+                self.assertFalse(error.exception.safe_retry)
+                details = error.exception.details
+                self.assertEqual(details["final_state"], "UNKNOWN")
+                self.assertEqual(details["destination"], target.name)
+                retained = root / details["staging_path"]
+                self.assertFalse(ArtifactStore.is_registered_artifact(target))
+                if failure == "rollback_failure":
+                    self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), details["sha256"])
+                    self.assertEqual(retained.read_bytes(), b"first writer")
+                elif failure == "later_writer":
+                    self.assertEqual(target.read_bytes(), b"later writer")
+                    self.assertEqual(retained.read_bytes(), b"first writer")
+                else:
+                    self.assertEqual(target.read_bytes(), b"first writer")
+                    self.assertEqual(retained.read_bytes(), b"later writer")
+
+    def test_overwrite_parent_swap_keeps_recovery_in_open_directory(self) -> None:
+        with self._tmpdir() as temp:
+            root = Path(temp)
+            parent, moved = root / "out", root / "moved"
+            parent.mkdir()
+            target = parent / "field.json"
+            target.write_bytes(b"original")
+
+            def swap_parent(commit):
+                parent.rename(moved)
+                parent.mkdir()
+                target.write_bytes(b"foreign")
+                return commit()
+
+            with self._at_overwrite(swap_parent), self.assertRaises(ExecutionContractError) as error:
+                ArtifactStore(root).export_field_data(
+                    "out/field.json", {"values": [9], "status": {"ok": True}}, allow_overwrite=True)
+            self.assertEqual(error.exception.code, "ARTIFACT_PUBLISH_UNKNOWN")
+            self.assertFalse(error.exception.safe_retry)
+            details = error.exception.details
+            self.assertEqual(details["parent_identity"], [moved.stat().st_dev, moved.stat().st_ino])
+            self.assertEqual((moved / Path(details["staging_path"]).name).read_bytes(), b"original")
+            self.assertEqual(hashlib.sha256((moved / target.name).read_bytes()).hexdigest(), details["sha256"])
+            self.assertEqual(list(parent.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), b"foreign")
+            self.assertFalse(ArtifactStore.is_registered_artifact(target))
+
+    def test_windows_field_overwrite_with_synthetic_handles(self) -> None:
+        # Run the actual no-clobber stream publisher. Only the Win32 handle
+        # operations and drive path are simulated on private POSIX files.
+        class Adapter(_FilesystemAdapter):
+            # Python stat and FileIdInfo can carry a different volume identity
+            # from the legacy handle API. Never compare across the two.
+            @staticmethod
+            def _legacy(identity):
+                return identity[0] ^ (1 << 40), identity[1]
+
+            def source_fingerprint(self, handle):
+                identity, *rest = super().source_fingerprint(handle)
+                return self._legacy(identity), *rest
+
+            def info(self, handle):
+                identity, size = super().info(handle)
+                return self._legacy(identity), size
+
+            def child_identity(self, parent, leaf):
+                return self._legacy(super().child_identity(parent, leaf))
+
+            def full_identity(self, handle):
+                return super().source_fingerprint(handle)[0]
+
+            def relative_full_identity(self, parent, leaf):
+                return super().child_identity(parent, leaf)
+
+            def create_owned(self, parent, leaf):
+                path = parent / leaf
+                path.touch(exist_ok=False)
+                return _Handle(path)
+
+            def named_identity(self, path, *, directory):
+                st = Path(path).stat()
+                return st.st_dev, st.st_ino
+
+            def read_chunk(self, handle, size):
+                with handle.path.open("rb") as source:
+                    source.seek(getattr(handle, "offset", 0))
+                    block = source.read(size)
+                    handle.offset = source.tell()
+                    return block
+
+            def write(self, handle, block):
+                with handle.path.open("ab") as stream:
+                    stream.write(block)
+
+            def flush(self, handle):
+                with handle.path.open("ab") as stream:
+                    os.fsync(stream.fileno())
+
+            def open_existing_for_delete(self, parent, leaf):
+                if leaf == target.name:
+                    if fault == "unavailable":
+                        raise OSError("no exclusive handle")
+                    if fault == "changed":
+                        stamp = target.stat()
+                        target.write_bytes(b"new value")
+                        os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                return super().open_existing_for_delete(parent, leaf)
+
+            def rename(self, handle, parent, leaf):
+                renames.append(leaf)
+                if leaf == target.name and fault == "collision":
+                    target.write_bytes(b"foreign writer")
+                super().rename(handle, parent, leaf)
+                if leaf != target.name and fault == "lost_ack":
+                    raise OSError("backup rename acknowledgement lost")
+
+            def open_source_for_snapshot(self, parent, leaf):
+                if fault == "after_publish":
+                    target.write_bytes(b"foreign writer")
+                    raise OSError("published file no longer held")
+                return super().open_existing_for_delete(parent, leaf)
+
+        for fault in ("ok", "changed", "unavailable", "lost_ack", "collision", "after_publish"):
+            with self.subTest(fault=fault), self._tmpdir() as temp:
+                root = Path(temp)
+                target = root / "field.json"
+                target.write_bytes(b"old value")
+                renames = []
+                api = Adapter()
+
+                def pin(root, destination, *, add_file=True, _api=None):
+                    return _pin_parent(root, destination, add_file=add_file, _api=api)
+
+                with self._managed_scope(root, "project-A"), \
+                        mock.patch.object(artifact_store.sys, "platform", "win32"), \
+                        mock.patch.object(win_publish, "pinned_parent", side_effect=pin), \
+                        mock.patch.object(win_publish, "validate_paths", return_value=(str(root), (target.name,))), \
+                        mock.patch.object(os, "replace", side_effect=AssertionError("blind overwrite")):
+                    def export():
+                        return ArtifactStore(root).export_field_data(
+                            target.name, {"values": [9], "status": {"ok": True}}, allow_overwrite=True)
+
+                    if fault == "ok":
+                        result = export()
+                        self.assertEqual(renames[1:], [target.name])
+                        self.assertEqual(list(root.iterdir()), [target])
+                        self.assertNotEqual(target.read_bytes(), b"old value")
+                        self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), result["sha256"])
+                        self.assertTrue(ArtifactStore.is_registered_artifact(target))
+                        self.assertTrue(ArtifactStore.is_registered_for_current_project(target, worker_root=root))
+                        continue
+                    with self.assertRaises(ExecutionContractError) as error:
+                        export()
+                self.assertFalse(ArtifactStore.is_registered_artifact(target))
+                self.assertFalse(error.exception.safe_retry)
+                details = error.exception.details
+                stage = root / details["staging_path"]
+                self.assertEqual(hashlib.sha256(stage.read_bytes()).hexdigest(), details["sha256"])
+                if fault in ("unavailable", "changed"):
+                    self.assertEqual(renames, [])
+                    self.assertEqual(details["final_state"], "NOT_PUBLISHED")
+                    self.assertEqual(error.exception.code, "DESTINATION_CHANGED" if fault == "changed" else "OVERWRITE_UNSAFE")
+                    self.assertEqual(target.read_bytes(), b"new value" if fault == "changed" else b"old value")
+                    continue
+                self.assertEqual(error.exception.code, "ARTIFACT_PUBLISH_UNKNOWN")
+                self.assertEqual(error.exception.stage, "post_dispatch")
+                self.assertEqual(details["final_state"], "UNKNOWN")
+                self.assertFalse(details["safe_retry"])
+                self.assertTrue(details["visibility_gap_possible"])
+                self.assertFalse(details["atomic_path_replacement"])
+                self.assertEqual(details["destination"], target.name)
+                self.assertEqual((root / details["recovery_path"]).read_bytes(), b"old value")
+                if fault == "lost_ack":
+                    self.assertEqual(len(renames), 1)
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(renames[1:], [target.name])
+                    self.assertEqual(target.read_bytes(), b"foreign writer")
+
+    def test_unsupported_overwrite_refuses_before_replacement(self) -> None:
+        with self._tmpdir() as temp:
+            root = Path(temp)
+            target = root / "unsupported.json"
             target.write_bytes(b"old value")
-            real_replace = os.replace
-            injected = False
-
-            def race_before_replace(source, destination):
-                nonlocal injected
-                if Path(destination) == target and not injected:
-                    target.write_bytes(b"concurrent writer")
-                    injected = True
-                return real_replace(source, destination)
-
-            with mock.patch.object(artifact_store.os, "replace", side_effect=race_before_replace):
-                result = ArtifactStore(root).export_field_data(
-                    target.name, {"values": [9], "status": {"ok": True}}, allow_overwrite=True,
-                )
-
-            self.assertTrue(injected)
-            self.assertNotEqual(target.read_bytes(), b"concurrent writer")
-            self.assertEqual(result["file_path"], str(target))
-            self.assertEqual(list(root.glob(f".{target.name}.backup.*")), [])
+            with mock.patch.object(artifact_store.sys, "platform", "unsupported"), \
+                    self.assertRaises(ExecutionContractError) as error:
+                ArtifactStore(root).export_field_data(
+                    target.name, {"values": [9], "status": {"ok": True}}, allow_overwrite=True)
+            self.assertEqual(error.exception.code, "OVERWRITE_PLATFORM_UNSUPPORTED")
+            self.assertEqual(target.read_bytes(), b"old value")
+            self.assertEqual(list(root.iterdir()), [target])
 
     def test_overwrite_exception_after_publication_reports_unknown(self) -> None:
         with self._tmpdir() as temp:
             root = Path(temp)
             target = root / "post-publish-failure.json"
             target.write_bytes(b"old value")
-            real_replace = os.replace
 
-            def publish_then_race_and_fail(source, destination):
-                result = real_replace(source, destination)
-                if Path(destination) == target:
-                    target.write_bytes(b"concurrent writer")
-                    raise OSError("synthetic failure after publication")
-                return result
+            def publish_then_race_and_fail(commit):
+                commit()
+                target.write_bytes(b"concurrent writer")
+                raise OSError("synthetic failure after publication")
 
-            with mock.patch.object(artifact_store.os, "replace", side_effect=publish_then_race_and_fail):
+            with self._at_overwrite(publish_then_race_and_fail):
                 with self.assertRaises(ExecutionContractError) as error:
                     ArtifactStore(root).export_field_data(
                         target.name, {"values": [10], "status": {"ok": True}}, allow_overwrite=True,
@@ -379,13 +632,14 @@ class ScopedArtifactMigrationTests(unittest.TestCase):
             self.assertEqual(error.exception.stage, "post_dispatch")
             self.assertEqual(target.read_bytes(), b"concurrent writer")
             self.assertEqual(list(root.glob(f".{target.name}.backup.*")), [])
+            self.assertEqual((root / error.exception.details["staging_path"]).read_bytes(), b"old value")
 
     def test_overwrite_exception_preserves_uncommitted_staging_bytes(self) -> None:
         with self._tmpdir() as temp:
             root = Path(temp)
             target = root / "unconfirmed-overwrite.json"
             target.write_bytes(b"old value")
-            with mock.patch.object(artifact_store.os, "replace", side_effect=OSError("synthetic interruption")):
+            with self._at_overwrite(mock.Mock(side_effect=OSError("synthetic interruption"))):
                 with self.assertRaises(ExecutionContractError) as error:
                     ArtifactStore(root).export_field_data(
                         target.name, {"values": [10], "status": {"ok": True}}, allow_overwrite=True,
@@ -394,6 +648,7 @@ class ScopedArtifactMigrationTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"old value")
             stage = root / error.exception.details["staging_path"]
             self.assertTrue(stage.is_file())
+            self.assertEqual(hashlib.sha256(stage.read_bytes()).hexdigest(), error.exception.details["sha256"])
 
     def test_no_clobber_exception_after_publication_reports_unknown(self) -> None:
         with self._tmpdir() as temp:
