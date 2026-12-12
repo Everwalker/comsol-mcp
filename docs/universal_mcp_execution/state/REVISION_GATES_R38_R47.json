@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-  "candidate_tree": "112fe51b8cc1e081b41ea4b1b10ae48604aeea2c",
+  "candidate_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
+  "candidate_tree": "a17abe243c66e23849f86d54edc489d496cb9a63",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -1768,23 +1768,30 @@
         },
         {
           "path": "tests/test_comsol_progress_capture.py",
+          "test": "test_capture_failure_records_phase_and_numeric_error_only",
+          "def_line": 220,
+          "end_line": 255,
+          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
+        },
+        {
+          "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_cleanup_failure_preserves_prior_operation_failure",
-          "def_line": 219,
-          "end_line": 233,
+          "def_line": 258,
+          "end_line": 272,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_progress_foreign_file_swapped_after_check_is_quarantined_and_restored",
-          "def_line": 269,
-          "end_line": 298,
+          "def_line": 308,
+          "end_line": 337,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
-          "def_line": 756,
-          "end_line": 781,
+          "def_line": 795,
+          "end_line": 820,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1884,16 +1891,9 @@
           "def_line": 5926,
           "end_line": 5968,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
-        },
-        {
-          "path": "tests/test_control_daemon_t36b_disconnect_20261209.py",
-          "test": "test_post_force_stop_disconnect_terminates_failed_not_unknown",
-          "def_line": 71,
-          "end_line": 225,
-          "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 530,
+      "test_binding_total": 531,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3201,8 +3201,8 @@
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
-          "def_line": 756,
-          "end_line": 781,
+          "def_line": 795,
+          "end_line": 820,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 859,
+          "reference_count": 860,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3762,8 +3762,8 @@
         {
           "path": "tests/test_comsol_progress_capture.py",
           "test": "test_windows_progress_unknown_create_keeps_guard_fails_closed",
-          "def_line": 756,
-          "end_line": 781,
+          "def_line": 795,
+          "end_line": 820,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 556,
+      "test_binding_total": 557,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
