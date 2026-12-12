@@ -46,6 +46,8 @@ class PathControls(unittest.TestCase):
         api.create_child_directory(1, 'cwd')
         api.create_child_directory(1, 'parent', add_directory=True)
         api._open_relative(1, 'files', directory=True, create=True, add_file=True)
+        api._open_relative(1, 'progress', directory=True, create=True, add_file=True,
+                           list_directory=True)
         api._open_relative(1, 'delete', directory=True, create=True, delete=True,
                            add_directory=True, add_file=True)
         api.create_owned(1, 'file')
@@ -55,10 +57,31 @@ class PathControls(unittest.TestCase):
             (0x001000A0, 0x3, 2),
             (0x001000A5, 0x3, 2),
             (0x001000A2, 0x3, 2),
+            (0x001000A3, 0x3, 2),
             (0x001100A7, 0x3, 2),
             (0x00110083, 0x1, 2),
             (0x001300A0, 0x3, 1),
         ])
+
+    def test_child_identity_and_existence_support_directory_without_changing_defaults(self):
+        api = module._API.__new__(module._API)
+        calls = []
+        def open_relative(parent, leaf, *, directory=False):
+            calls.append((parent, leaf, directory))
+            if leaf == 'missing':
+                raise FileNotFoundError(leaf)
+            return leaf
+        api._open_relative = open_relative
+        api.info = lambda handle, *, directory=False: ((7, 9 if directory else 8), 0)
+        api.close = lambda handle: calls.append(('closed', handle))
+        self.assertEqual(api.child_identity(1, 'file'), (7, 8))
+        self.assertEqual(api.child_identity(1, 'dir', directory=True), (7, 9))
+        self.assertTrue(api.exists_child(1, 'dir', directory=True))
+        self.assertFalse(api.exists_child(1, 'missing', directory=True))
+        self.assertEqual(calls, [(1, 'file', False), ('closed', 'file'),
+                                 (1, 'dir', True), ('closed', 'dir'),
+                                 (1, 'dir', True), ('closed', 'dir'),
+                                 (1, 'missing', True)])
 
     def test_ordinary_unicode_and_space_path(self):
         self.assertEqual(module.validate_paths('C:\\owned project\\目录', '导出/table name.json')[1], ('导出', 'table name.json'))

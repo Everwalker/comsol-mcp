@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 from typing import Any, Mapping
 
 from ._execution_contract import ExecutionContractError, PreWriteRefusal
@@ -51,7 +52,11 @@ CLEANUP_SAME_UID_LIMITATION = (
 
 
 def _supports_pinned_progress_cleanup() -> bool:
-    return os.name != "nt"
+    return os.name == "posix" or (os.name == "nt" and sys.platform == "win32")
+
+
+def _is_windows() -> bool:
+    return os.name == "nt" and sys.platform == "win32"
 
 
 def _binding_for_job(store: Any, operation_id: str, operation: str,
@@ -165,12 +170,194 @@ class ComsolProgressCapture:
         self._scratch_leaf: str | None = None
         self._file_leaf = _PROGRESS_LEAF
         self._windows_pin: Any = None
+        self._windows_api: Any = None
+        self._windows_root: Any = None
+        self._windows_scratch: Any = None
+        self._windows_binding: Any = None
+        self._windows_creation_unknown = False
+
+    def _windows_metadata(self) -> dict[str, Any]:
+        if _is_windows():
+            return {"path_capability": "WINDOWS_PINNED_HANDLE_CHAIN",
+                    "cleanup_capability": "WINDOWS_QUARANTINE_AND_FILE_DISPOSITION_DELETE",
+                    "same_uid_mutation_limitation": None}
+        return {"path_capability": PATH_CAPABILITY, "cleanup_capability": CLEANUP_CAPABILITY,
+                "same_uid_mutation_limitation": CLEANUP_SAME_UID_LIMITATION}
+
+    def _windows_check_binding(self) -> None:
+        api = self._windows_api
+        if api is None or self._windows_root is None or self._windows_scratch is None:
+            raise OSError("Windows progress handles are not pinned")
+        api.verify_named_binding(self._windows_binding)
+        if (api.full_identity(self._windows_scratch, directory=True) != self._scratch_identity
+                or api.relative_full_identity(self._windows_root, self._scratch_leaf, directory=True)
+                != self._scratch_identity):
+            raise OSError("Windows progress directory binding changed")
+
+    def _enter_windows(self) -> None:
+        from ._windows_parameter_publish import pinned_parent
+        self._scratch_leaf = ".comsol-progress-" + secrets.token_hex(16)
+        self.scratch = self.root / self._scratch_leaf
+        self.log_path = self.scratch / self._file_leaf
+        pin = pinned_parent(self.root, self._scratch_leaf, add_file=False, add_directory=True)
+        api, root, parts, binding = pin.__enter__()
+        self._windows_pin, self._windows_api = pin, api
+        self._windows_root, self._windows_binding = root, binding
+        if parts != (self._scratch_leaf,):
+            raise OSError("Windows progress directory is not a direct child")
+        api.verify_named_binding(binding)
+
+        def note_create_failure(exc: BaseException) -> None:
+            # Creation uncertainty is reserved for a create whose completion
+            # is not terminal (ACQUISITION_STATE_UNKNOWN): the object may
+            # exist with no handle proving it. A clean classified refusal
+            # (name collision, reparse ACCESS_VIOLATION, access denial) is
+            # terminal for FILE_CREATE and proves our object was never
+            # created, so it must not mark creation unknown; the separate
+            # cleanup proof then decides whether entry fails as a clean
+            # pre-write refusal or as a legitimate cleanup UNKNOWN.
+            if getattr(exc, "code", None) == "ACQUISITION_STATE_UNKNOWN":
+                self._windows_creation_unknown = True
+            raise exc
+
+        try:
+            handle = api._open_relative(root, self._scratch_leaf, directory=True, create=True,
+                                        add_file=True, list_directory=True)
+        except BaseException as exc:
+            note_create_failure(exc)
+        # The directory create returned; from here every failure means a
+        # returned handle was not proven by recorded identity and pinned-name
+        # checks, which is exactly when creation uncertainty is legitimate
+        # and half-established scratch cleanup must stay refused (fail closed).
+        self._windows_scratch = handle
+        try:
+            self._scratch_identity = api.full_fingerprint(handle, directory=True)[0]
+            self._windows_check_binding()
+        except BaseException:
+            self._windows_creation_unknown = True
+            raise
+        try:
+            file_handle = api.create_owned(handle, self._file_leaf)
+        except BaseException as exc:
+            note_create_failure(exc)
+        try:
+            fingerprint = api.full_fingerprint(file_handle)
+            self._file_identity = fingerprint[0]
+            if fingerprint[1] != 0 or fingerprint[5] != 1:
+                raise OSError("Windows progress file is not an empty single-link file")
+            if api.relative_full_identity(handle, self._file_leaf) != self._file_identity:
+                raise OSError("Windows progress file binding changed")
+        except BaseException:
+            self._windows_creation_unknown = True
+            raise
+        finally:
+            api.close(file_handle)
+
+    def _read_windows(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        api = self._windows_api
+        self._windows_check_binding()
+        if {row['name'] for row in api.enumerate_directory(self._windows_scratch)} != {self._file_leaf}:
+            raise OSError("Windows progress directory contains unexpected entries")
+        handle = api.open_source_for_snapshot(self._windows_scratch, self._file_leaf)
+        try:
+            before = api.full_fingerprint(handle)
+            if (before[0] != self._file_identity or before[5] != 1
+                    or api.relative_full_identity(self._windows_scratch, self._file_leaf) != self._file_identity):
+                raise OSError("Windows progress file identity changed")
+            limit = min(before[1], MAX_STORED_BYTES)
+            digest = hashlib.sha256()
+            chunks = []
+            captured = 0
+            while captured < limit:
+                raw = api.read_chunk(handle, min(CHUNK_BYTES, limit - captured))
+                if not raw:
+                    raise OSError("Windows progress file shortened during readback")
+                digest.update(raw)
+                chunks.append({"event": "COMSOLProgressChunk", "metadata": {
+                    **self.binding, "chunk_index": len(chunks), "byte_offset": captured,
+                    "byte_length": len(raw), "chunk_sha256": hashlib.sha256(raw).hexdigest(),
+                    "content_base64": base64.b64encode(raw).decode("ascii"), "content_encoding": "base64"}})
+                captured += len(raw)
+            if (api.full_fingerprint(handle) != before
+                    or api.relative_full_identity(self._windows_scratch, self._file_leaf) != self._file_identity):
+                raise OSError("Windows progress file changed during readback")
+            self._windows_check_binding()
+        finally:
+            api.close(handle)
+        truncated = before[1] > MAX_STORED_BYTES
+        return {"capture_state": "CAPTURED_TRUNCATED" if truncated else ("CAPTURED" if captured else "NO_PROGRESS_TEXT"),
+                "complete": not truncated, "truncated": truncated, "file_size_bytes": before[1],
+                "captured_bytes": captured, "chunk_count": len(chunks), "captured_sha256": digest.hexdigest(),
+                "captured_sha256_scope": "prefix" if truncated else "complete_file"}, chunks
+
+    def _cleanup_windows(self) -> bool:
+        api = self._windows_api
+        if self._windows_creation_unknown:
+            return False
+        self._windows_check_binding()
+        scratch, root = self._windows_scratch, self._windows_root
+        if self._file_identity is not None:
+            fh = api.open_child_file_for_delete(scratch, self._file_leaf)
+            quarantine = ".cleanup-file-" + secrets.token_hex(16)
+            try:
+                fingerprint = api.full_fingerprint(fh)
+                if (fingerprint[0] != self._file_identity or fingerprint[5] != 1
+                        or api.relative_full_identity(scratch, self._file_leaf) != self._file_identity):
+                    return False
+                api.rename(fh, scratch, quarantine)
+                if api.relative_full_identity(scratch, quarantine) != self._file_identity:
+                    return False
+                api.delete_owned(fh)
+            finally:
+                api.close(fh)
+            if api.exists_child(scratch, quarantine) or api.exists_child(scratch, self._file_leaf):
+                return False
+        if api.enumerate_directory(scratch):
+            return False
+        self._windows_check_binding()
+        self._windows_scratch = None
+        api.close(scratch)
+        dh = api.cleanup_open(root, self._scratch_leaf, directory=True)
+        quarantine = ".cleanup-dir-" + secrets.token_hex(16)
+        try:
+            if (api.full_identity(dh, directory=True) != self._scratch_identity
+                    or api.relative_full_identity(root, self._scratch_leaf, directory=True) != self._scratch_identity
+                    or api.enumerate_directory(dh)):
+                return False
+            api.verify_named_binding(self._windows_binding)
+            api.rename(dh, root, quarantine)
+            if (api.relative_full_identity(root, quarantine, directory=True) != self._scratch_identity
+                    or api.enumerate_directory(dh)):
+                return False
+            api.delete_owned(dh)
+        finally:
+            api.close(dh)
+        api.verify_named_binding(self._windows_binding)
+        absent = (not api.exists_child(root, self._scratch_leaf, directory=True)
+                  and not api.exists_child(root, quarantine, directory=True))
+        if not absent:
+            return False
+        pin = self._windows_pin
+        self._windows_pin = None
+        pin.__exit__(None, None, None)
+        return True
 
     def _event(self, name: str, metadata: Mapping[str, Any]) -> None:
         self.store.add_event(self.binding["job_id"], name,
                              {**self.binding, **dict(metadata)})
 
     def _cleanup_scratch(self) -> bool:
+        if _is_windows():
+            try:
+                if self._windows_creation_unknown:
+                    return False
+                if self._scratch_identity is None:
+                    return True
+                return self._cleanup_windows()
+            except Exception:
+                return False
+            finally:
+                self._close_pinned_handles()
         if self.scratch is None or self.log_path is None or self._scratch_identity is None:
             self._close_pinned_handles()
             return True
@@ -286,6 +473,12 @@ class ComsolProgressCapture:
             self._close_pinned_handles()
 
     def _close_pinned_handles(self) -> None:
+        if self._windows_scratch is not None:
+            try:
+                self._windows_api.close(self._windows_scratch)
+            except Exception:
+                pass
+            self._windows_scratch = None
         if self._scratch_fd is not None:
             try:
                 os.close(self._scratch_fd)
@@ -324,6 +517,66 @@ class ComsolProgressCapture:
                     details={"native_operation_dispatched": False, "cleanup_verified": True,
                              "residual_status": "ABSENT", "capability_state": "NOT_CONFIGURED"},
                 )
+            if _is_windows():
+                self._enter_windows()
+            else:
+                self._enter_posix()
+            self._event("COMSOLProgressCaptureRequested", {
+                "capture_state": "REQUESTED", "scratch_id": self.scratch.name,
+                "byte_limit": MAX_STORED_BYTES, "chunk_bytes": CHUNK_BYTES,
+                **self._windows_metadata(), "api_evidence": API_EVIDENCE,
+            })
+        except PreWriteRefusal:
+            raise
+        except Exception as exc:
+            cleaned = self._cleanup_scratch()
+            if not cleaned:
+                raise ExecutionContractError(
+                    "EXECUTION_STATE_UNKNOWN",
+                    "progress capture setup failed and its handle-pinned scratch cleanup is unverified",
+                    stage="pre_dispatch",
+                    details={"partial_change": self._scratch_identity is not None or self._windows_creation_unknown,
+                             "publication_committed": False, "native_operation_dispatched": False,
+                             "cleanup_verified": False, "residual_status": "UNKNOWN",
+                             "safe_retry": False, "cause_type": type(exc).__name__},
+                ) from exc
+            raise PreWriteRefusal("COMSOL_PROGRESS_LOG_UNAVAILABLE",
+                                  "a private per-job progress file could not be prepared",
+                                  details={"cause_type": type(exc).__name__,
+                                           "partial_change": False, "cleanup_verified": True,
+                                           "residual_status": "ABSENT"}) from exc
+
+        try:
+            self.client = self.worker.client()
+            result = self.client.set_progress_log(str(self.log_path))
+            if not isinstance(result, Mapping) or result.get("active") is not True:
+                raise RuntimeError("Worker did not confirm the progress-file sink")
+            self.active = True
+            self._event("COMSOLProgressCaptureActivated", {
+                "capture_state": "ACTIVE", "sink_path_persisted": False,
+            })
+            return self
+        except Exception as exc:
+            self.active = True
+            try:
+                self._event("COMSOLProgressCaptureActivationUnknown", {
+                    "capture_state": "UNKNOWN", "cause_type": type(exc).__name__,
+                    "scratch_id": self.scratch.name if self.scratch else None,
+                })
+            except Exception:
+                pass
+            self._close_pinned_handles()
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "COMSOL progress sink activation did not return a verified receipt",
+                stage="post_dispatch", details={"job_id": self.binding["job_id"],
+                                                 "capture_id": self.binding["capture_id"],
+                                                 "cause_type": type(exc).__name__, "partial_change": True,
+                                                 "native_operation_dispatched": True,
+                                                 "cleanup_verified": False, "residual_status": "UNKNOWN",
+                                                 "safe_retry": False},
+            ) from exc
+
+    def _enter_posix(self) -> None:
             from ._artifact_store import _assert_no_symlink_components
             from ._state_backup import (_create_directory_tree, _directory_identity,
                                        _open_posix_directory_chain, _posix_directory_flags,
@@ -363,69 +616,10 @@ class ComsolProgressCapture:
                 self._file_identity = (int(file_info.st_dev), int(file_info.st_ino))
             finally:
                 os.close(fd)
-            self._event("COMSOLProgressCaptureRequested", {
-                "capture_state": "REQUESTED", "scratch_id": self.scratch.name,
-                "byte_limit": MAX_STORED_BYTES, "chunk_bytes": CHUNK_BYTES,
-                "path_capability": PATH_CAPABILITY,
-                "cleanup_capability": CLEANUP_CAPABILITY,
-                "same_uid_mutation_limitation": CLEANUP_SAME_UID_LIMITATION,
-                "api_evidence": API_EVIDENCE,
-            })
-        except PreWriteRefusal:
-            raise
-        except Exception as exc:
-            cleaned = self._cleanup_scratch()
-            if not cleaned:
-                raise ExecutionContractError(
-                    "EXECUTION_STATE_UNKNOWN",
-                    "progress capture setup failed and its handle-pinned scratch cleanup is unverified",
-                    stage="pre_dispatch",
-                    details={"partial_change": self._scratch_identity is not None,
-                             "publication_committed": False, "native_operation_dispatched": False,
-                             "cleanup_verified": False, "residual_status": "UNKNOWN",
-                             "safe_retry": False, "cause_type": type(exc).__name__},
-                ) from exc
-            raise PreWriteRefusal("COMSOL_PROGRESS_LOG_UNAVAILABLE",
-                                  "a private per-job progress file could not be prepared",
-                                  details={"cause_type": type(exc).__name__,
-                                           "partial_change": False, "cleanup_verified": True,
-                                           "residual_status": "ABSENT"}) from exc
-
-        try:
-            self.client = self.worker.client()
-            result = self.client.set_progress_log(str(self.log_path))
-            if not isinstance(result, Mapping) or result.get("active") is not True:
-                raise RuntimeError("Worker did not confirm the progress-file sink")
-            self.active = True
-            self._event("COMSOLProgressCaptureActivated", {
-                "capture_state": "ACTIVE", "sink_path_persisted": False,
-            })
-            return self
-        except Exception as exc:
-            # A missing reply may mean ModelUtil accepted the filename before
-            # the Worker response was lost. Preserve the private file and keep
-            # the operation unresolved instead of allowing another job to
-            # inherit an unknown client-side progress sink.
-            self.active = True
-            try:
-                self._event("COMSOLProgressCaptureActivationUnknown", {
-                    "capture_state": "UNKNOWN", "cause_type": type(exc).__name__,
-                    "scratch_id": self.scratch.name if self.scratch else None,
-                })
-            except Exception:
-                pass
-            self._close_pinned_handles()
-            raise ExecutionContractError(
-                "EXECUTION_STATE_UNKNOWN", "COMSOL progress sink activation did not return a verified receipt",
-                stage="post_dispatch", details={"job_id": self.binding["job_id"],
-                                                 "capture_id": self.binding["capture_id"],
-                                                 "cause_type": type(exc).__name__, "partial_change": True,
-                                                 "native_operation_dispatched": True,
-                                                 "cleanup_verified": False, "residual_status": "UNKNOWN",
-                                                 "safe_retry": False},
-            ) from exc
 
     def _read_chunks(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        if _is_windows():
+            return self._read_windows()
         from ._state_backup import _verify_posix_directory_links
 
         assert self.scratch is not None and self.log_path is not None
@@ -511,9 +705,7 @@ class ComsolProgressCapture:
             summary.update({"cleanup_verified": cleaned,
                             "scratch_retained": not cleaned,
                             "scratch_id": self.scratch.name if self.scratch else None,
-                            "path_capability": PATH_CAPABILITY,
-                            "cleanup_capability": CLEANUP_CAPABILITY,
-                            "same_uid_mutation_limitation": CLEANUP_SAME_UID_LIMITATION,
+                            **self._windows_metadata(),
                             "api_evidence": API_EVIDENCE})
             self._event("COMSOLProgressCaptureCompleted", summary)
             if not cleaned:
@@ -527,9 +719,7 @@ class ComsolProgressCapture:
                     "cleanup_verified": cleanup_verified,
                     "residual_status": "ABSENT" if cleanup_verified else "UNKNOWN",
                     "native_operation_dispatched": True,
-                    "path_capability": PATH_CAPABILITY,
-                    "cleanup_capability": CLEANUP_CAPABILITY,
-                    "same_uid_mutation_limitation": CLEANUP_SAME_UID_LIMITATION,
+                    **self._windows_metadata(),
                     "safe_retry": False,
                 })
             except Exception:

@@ -290,6 +290,7 @@ class _API:
             if read_control:access |= 0x00020000
             if directory and add_directory:access |= 0x25  # traverse/list/add-subdirectory
             if directory and add_file:access |= 0x2
+            if directory and list_directory:access |= 0x1
         if metadata:access = 0x00100080  # SYNCHRONIZE + READ_ATTRIBUTES for synchronous full-ID queries
         share = (0x7 if metadata else 0x1 if deny_write or snapshot_read else
                  0x3 if directory or read_control or delete else (0x1 if create or read_data else 0x7))
@@ -527,16 +528,16 @@ class _API:
             if self.named_identity(path, directory=True) != expected:
                 raise PublishError("ACCESS_VIOLATION", "owned source directory identity changed during streaming")
 
-    def child_identity(self, parent_handle, leaf):
-        handle = self._open_relative(parent_handle, leaf)
+    def child_identity(self, parent_handle, leaf, *, directory=False):
+        handle = self._open_relative(parent_handle, leaf, directory=directory)
         try:
-            return self.info(handle)[0]
+            return self.info(handle, directory=directory)[0]
         finally:
             self.close(handle)
 
-    def exists_child(self, parent_handle, leaf):
+    def exists_child(self, parent_handle, leaf, *, directory=False):
         try:
-            self.child_identity(parent_handle, leaf)
+            self.child_identity(parent_handle, leaf, directory=directory)
             return True
         except FileNotFoundError:
             return False

@@ -3,12 +3,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import stat
 
 import pytest
 
 from comsol_mcp import _g3_solver_ops
 from comsol_mcp import _comsol_progress_capture as progress_capture
 from comsol_mcp._comsol_progress_capture import CHUNK_BYTES, MAX_STORED_BYTES, ComsolProgressCapture
+from comsol_mcp._windows_parameter_publish import PublishError
 from comsol_mcp import _g3_ops
 from comsol_mcp._execution_contract import ExecutionContractError, PreWriteRefusal
 from comsol_mcp._execution_contract import SessionLedger, model_ref_from_mapping
@@ -416,3 +419,518 @@ def test_managed_study_run_uses_the_private_capture_inside_its_real_write_ticket
     assert any(event["event"] == "COMSOLProgressChunk" for event in page["events"])
     backend.close()
     store.close()
+
+
+_DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_FILE_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+class _WindowsProgressFake:
+    """Opaque-handle API seam: identity, sharing, snapshot and disposition
+    state live on fake handle objects; real files only back the payload bytes."""
+
+    class _Node:
+        def __init__(self, path, identity, *, directory):
+            self.path = path
+            self.identity = identity
+            self.directory = directory
+            self.holders = 0
+            self.snapshot_holders = 0
+            self.delete_pending = False
+
+    class _Handle:
+        def __init__(self, node, fd, kind):
+            self.node = node
+            self.fd = fd
+            self.kind = kind
+            self.closed = False
+
+    def __init__(self, root):
+        self.root = root
+        self.nodes = {}
+        self.delete_failure = False
+        self.stuck_delete = False
+        self.file_nlink_override = 0
+        self.fail_dir_create = None
+        self.fail_file_create = None
+        self.plant_foreign_dir_at_leaf = False
+        self.plant_symlink_at_leaf = False
+        self.precreate_raise_dir = None
+        self.precreate_raise_file = None
+        self.plant_foreign_file_child_on_file_create = False
+        self.swap_name_after_dir_create = False
+        self.open_handles = 0
+        self.live_handles = 0
+
+    def _node_for(self, path, *, directory):
+        info = path.lstat()
+        identity = (info.st_dev, info.st_ino)
+        node = self.nodes.get(identity)
+        if node is None:
+            node = self._Node(path, identity, directory=directory)
+            self.nodes[identity] = node
+        return node
+
+    def _handle(self, node, kind):
+        flags = _DIR_OPEN_FLAGS if node.directory else _FILE_OPEN_FLAGS
+        handle = self._Handle(node, os.open(node.path, flags), kind)
+        node.holders += 1
+        self.open_handles += 1
+        self.live_handles += 1
+        return handle
+
+    def open_pinned_root(self):
+        return self._handle(self._node_for(self.root, directory=True), "pin")
+
+    def root_identity(self):
+        info = self.root.stat()
+        return (info.st_dev, info.st_ino)
+
+    def _open_relative(self, parent, leaf, *, directory=False, create=False, add_file=False,
+                       add_directory=False, read_data=False, read_control=False, delete=False,
+                       metadata=False, deny_write=False, list_directory=False, snapshot_read=False):
+        if not leaf or "/" in leaf or "\\" in leaf:
+            raise PublishError("ACCESS_VIOLATION", "relative open requires one bare leaf name")
+        path = parent.node.path / leaf
+        if path.is_symlink():
+            raise PublishError("ACCESS_VIOLATION", "relative open encountered a reparse point")
+        existing = None if not path.exists() else path.lstat()
+        if create:
+            refusal = self.precreate_raise_dir if directory else self.precreate_raise_file
+            if refusal is not None:
+                # The create call itself refuses terminally: no object exists
+                # under the leaf and no handle is returned.
+                raise refusal
+            if not directory and self.plant_foreign_file_child_on_file_create:
+                # A foreign object claims the leaf between our directory
+                # create and the file FILE_CREATE, so the create refuses on
+                # a name collision while the scratch already exists.
+                self.plant_foreign_file_child_on_file_create = False
+                path.touch()
+                existing = path.lstat()
+            if existing is not None:
+                raise FileExistsError(183, "relative entry already exists", leaf)
+            return self._create_child(parent, path, leaf, directory=directory)
+        if existing is None:
+            raise FileNotFoundError(2, "relative entry does not exist", leaf)
+        if stat.S_ISDIR(existing.st_mode) != directory:
+            raise PublishError("ACCESS_VIOLATION", "relative open produced the wrong object type")
+        node = self._node_for(path, directory=directory)
+        if node.delete_pending:
+            raise PublishError("ACCESS_VIOLATION", "relative open encountered a delete-pending object")
+        if delete and node.snapshot_holders:
+            raise PermissionError(32, "sharing violation: a held snapshot denies delete access", leaf)
+        return self._handle(node, "delete" if delete else "open")
+
+    def _create_child(self, parent, path, leaf, *, directory):
+        hook = self.fail_dir_create if directory else self.fail_file_create
+        if directory:
+            path.mkdir()
+        else:
+            path.touch()
+        fd = os.open(path, _DIR_OPEN_FLAGS if directory else _FILE_OPEN_FLAGS)
+        if hook is not None:
+            # A non-terminal create may still have landed the object; only the
+            # completion is unknown, so no handle is returned here.
+            os.close(fd)
+            raise hook
+        node = self._node_for(path, directory=directory)
+        handle = self._Handle(node, fd, "create")
+        node.holders += 1
+        self.open_handles += 1
+        self.live_handles += 1
+        if directory and self.swap_name_after_dir_create:
+            # The create returned its handle, but the pinned name was then
+            # redirected at another object before any caller check could run.
+            self.swap_name_after_dir_create = False
+            path.rename(path.with_name(leaf + "-foreign-swap"))
+            path.mkdir()
+        return handle
+
+    def create_owned(self, parent, leaf):
+        return self._open_relative(parent, leaf, create=True)
+
+    def full_fingerprint(self, handle, *, directory=False):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "full identity on a closed handle")
+        node = handle.node
+        if node.delete_pending:
+            raise PublishError("ACCESS_VIOLATION", "full identity requires an ordinary non-pending object")
+        info = os.fstat(handle.fd)
+        identity = (info.st_dev, info.st_ino)
+        if identity != node.identity:
+            raise PublishError("ACCESS_VIOLATION", "handle object identity changed")
+        if stat.S_ISDIR(info.st_mode) != directory:
+            raise PublishError("ACCESS_VIOLATION", "full identity object type mismatch")
+        links = info.st_nlink
+        if not directory and self.file_nlink_override:
+            links = self.file_nlink_override
+        return (identity, int(info.st_size), int(info.st_ctime_ns), int(info.st_ctime_ns),
+                int(info.st_mtime_ns), int(links))
+
+    def full_identity(self, handle, *, directory=False):
+        return self.full_fingerprint(handle, directory=directory)[0]
+
+    def relative_full_identity(self, parent, leaf, *, directory=False):
+        handle = self._open_relative(parent, leaf, directory=directory, metadata=True)
+        try:
+            return self.full_identity(handle, directory=directory)
+        finally:
+            self.close(handle)
+
+    def verify_named_binding(self, binding):
+        for path, expected in binding:
+            info = os.stat(path)
+            if (info.st_dev, info.st_ino) != expected:
+                raise PublishError("ACCESS_VIOLATION", "pinned ancestor identity changed")
+
+    def enumerate_directory(self, handle, *, max_entries=40000):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "enumeration on a closed handle")
+        if handle.node.delete_pending:
+            raise PublishError("ACCESS_VIOLATION", "enumeration on a delete-pending object")
+        rows = []
+        with os.scandir(handle.fd) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise PublishError("ACCESS_VIOLATION", "enumeration encountered a reparse point")
+                rows.append({"name": entry.name})
+        return rows
+
+    def open_source_for_snapshot(self, parent, leaf):
+        handle = self._open_relative(parent, leaf, read_data=True, snapshot_read=True)
+        handle.kind = "snapshot"
+        handle.node.snapshot_holders += 1
+        return handle
+
+    def read_chunk(self, handle, size):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "read on a closed handle")
+        return os.read(handle.fd, size)
+
+    def open_child_file_for_delete(self, parent, leaf):
+        return self._open_relative(parent, leaf, delete=True, read_control=True)
+
+    def cleanup_open(self, parent, leaf, *, directory=False):
+        return self._open_relative(parent, leaf, directory=directory, delete=True,
+                                   read_control=True, list_directory=directory)
+
+    def rename(self, handle, parent, leaf):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "rename on a closed handle")
+        node = handle.node
+        if node.delete_pending or node.snapshot_holders:
+            raise PermissionError(32, "sharing violation: rename denied while the object is held", leaf)
+        destination = parent.node.path / leaf
+        if destination.is_symlink() or destination.exists():
+            raise FileExistsError(183, "rename target already exists", leaf)
+        os.rename(node.path, destination)
+        node.path = destination
+
+    def delete_owned(self, handle):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "disposition on a closed handle")
+        if self.delete_failure:
+            raise OSError("synthetic disposition failure")
+        handle.node.delete_pending = True
+
+    def exists_child(self, parent, leaf, *, directory=False):
+        try:
+            self.relative_full_identity(parent, leaf, directory=directory)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def close(self, handle):
+        if handle.closed:
+            raise PublishError("ACCESS_VIOLATION", "handle was closed twice")
+        handle.closed = True
+        self.live_handles -= 1
+        node = handle.node
+        node.holders -= 1
+        if handle.kind == "snapshot":
+            node.snapshot_holders -= 1
+        try:
+            os.close(handle.fd)
+        except OSError:
+            pass
+        if node.delete_pending and node.holders <= 0 and not self.stuck_delete:
+            try:
+                (node.path.rmdir() if node.directory else node.path.unlink())
+            except FileNotFoundError:
+                pass
+            self.nodes.pop(node.identity, None)
+
+
+def _fake_windows_progress(monkeypatch, root):
+    from contextlib import contextmanager
+    from pathlib import Path
+    from comsol_mcp import _windows_parameter_publish as wp
+    api = _WindowsProgressFake(root)
+
+    @contextmanager
+    def pin(project_root, leaf, **kwargs):
+        assert Path(project_root) == root
+        if api.plant_foreign_dir_at_leaf:
+            (root / leaf).mkdir()
+        if api.plant_symlink_at_leaf:
+            (root / leaf).symlink_to(root, target_is_directory=True)
+        handle = api.open_pinned_root()
+        try:
+            yield api, handle, (leaf,), [(str(root), api.root_identity())]
+        finally:
+            api.close(handle)
+
+    monkeypatch.setattr(progress_capture, '_is_windows', lambda: True)
+    monkeypatch.setattr(wp, 'pinned_parent', pin)
+    return api
+
+
+@pytest.mark.parametrize('payload', [b'windows progress', b'x' * (MAX_STORED_BYTES + 5)])
+def test_windows_progress_fake_capture_and_truncation(tmp_path, monkeypatch, payload):
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    record, _, capture = _capture(store, tmp_path, _Client(payload))
+    try:
+        with capture:
+            assert capture._windows_creation_unknown is False
+        result = _g3_solver_ops.solver_log_read(store, 'project-1', {'job_id': record['job_id']})
+        assert result['solver_output_log']['byte_length'] == min(len(payload), MAX_STORED_BYTES)
+        assert result['solver_output_log']['cleanup_verified'] is True
+        assert not capture.scratch.exists()
+        assert capture._windows_creation_unknown is False
+        assert api.live_handles == 0
+        assert list(root.iterdir()) == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('kind', ['foreign', 'reparse', 'swap', 'identity_replace',
+                                  'delete_failure', 'delete_pending', 'share_conflict'])
+def test_windows_progress_fake_refuses_unsafe_cleanup(tmp_path, monkeypatch, kind):
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    held = None
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            with capture:
+                if kind == 'foreign':
+                    (capture.scratch / 'foreign').write_bytes(b'foreign')
+                elif kind == 'reparse':
+                    (capture.scratch / 'foreign').symlink_to(root, target_is_directory=True)
+                elif kind == 'swap':
+                    moved = api.open_child_file_for_delete(capture._windows_scratch, 'progress.log')
+                    api.rename(moved, capture._windows_scratch, 'original')
+                    api.close(moved)
+                    (capture.scratch / 'progress.log').write_bytes(b'foreign')
+                elif kind == 'identity_replace':
+                    planted = capture.scratch / 'planted'
+                    planted.write_bytes(b'foreign')
+                    os.replace(planted, capture.scratch / 'progress.log')
+                elif kind == 'delete_failure':
+                    api.delete_failure = True
+                elif kind == 'delete_pending':
+                    api.stuck_delete = True
+                else:
+                    held = api.open_source_for_snapshot(capture._windows_scratch, 'progress.log')
+        assert error.value.code == 'EXECUTION_STATE_UNKNOWN'
+        assert error.value.details['cleanup_verified'] is False
+        assert capture.scratch.exists()
+        # Creation completed and verified for every cleanup-phase fault, so
+        # the creation guard must not be the fail-closed mechanism here.
+        assert capture._windows_creation_unknown is False
+        if kind == 'delete_pending':
+            assert any(p.name.startswith('.cleanup-') for p in capture.scratch.iterdir())
+    finally:
+        if held is not None:
+            api.close(held)
+        store.close()
+
+
+@pytest.mark.parametrize('phase', ['directory', 'file'])
+def test_windows_progress_unknown_create_keeps_guard_fails_closed(tmp_path, monkeypatch, phase):
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    failure = PublishError("ACQUISITION_STATE_UNKNOWN",
+                           "NtCreateFile acquisition or completion is not terminal",
+                           details={"safe_retry": False, "native_output_present": True},
+                           stage="post_dispatch")
+    if phase == 'directory':
+        api.fail_dir_create = failure
+    else:
+        api.fail_file_create = failure
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            capture.__enter__()
+        assert error.value.code == 'EXECUTION_STATE_UNKNOWN'
+        assert error.value.details['partial_change'] is True
+        assert error.value.details['cleanup_verified'] is False
+        assert error.value.details['residual_status'] == 'UNKNOWN'
+        assert capture._windows_creation_unknown is True
+        assert capture.scratch.exists()
+        assert api.live_handles == 0
+    finally:
+        store.close()
+
+
+def test_windows_progress_handle_returned_with_binding_drift_keeps_guard(tmp_path, monkeypatch):
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    api.swap_name_after_dir_create = True
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            capture.__enter__()
+        assert error.value.code == 'EXECUTION_STATE_UNKNOWN'
+        assert error.value.details['partial_change'] is True
+        assert error.value.details['residual_status'] == 'UNKNOWN'
+        # The create returned a handle, but the pinned-name identity check
+        # against it failed: the guard stays raised until safe cleanup.
+        assert capture._windows_creation_unknown is True
+        assert capture.scratch.exists()
+        assert api.live_handles == 0
+    finally:
+        store.close()
+
+
+def test_windows_progress_file_create_record_failure_keeps_guard(tmp_path, monkeypatch):
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    api.file_nlink_override = 2
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            capture.__enter__()
+        assert error.value.code == 'EXECUTION_STATE_UNKNOWN'
+        assert error.value.details['partial_change'] is True
+        # A returned file handle whose identity record fails keeps the
+        # creation guard raised and refuses scratch cleanup.
+        assert capture._windows_creation_unknown is True
+        assert capture.scratch.exists()
+        assert api.live_handles == 0
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('failure,cause_type', [
+    ('collision', 'FileExistsError'),
+    ('reparse', 'PublishError'),
+    ('access_denied', 'PermissionError'),
+])
+def test_windows_progress_clean_directory_create_refusal_is_not_unknown(
+        tmp_path, monkeypatch, failure, cause_type):
+    """A terminal pre-creation refusal at the scratch-directory create is not
+    creation uncertainty: with safe cleanup proven, entry fails closed as a
+    pre-write refusal, never as EXECUTION_STATE_UNKNOWN."""
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    if failure == 'collision':
+        api.plant_foreign_dir_at_leaf = True
+    elif failure == 'reparse':
+        api.plant_symlink_at_leaf = True
+    else:
+        api.precreate_raise_dir = PermissionError(5, "access is denied")
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(PreWriteRefusal) as error:
+            capture.__enter__()
+        assert error.value.code == 'COMSOL_PROGRESS_LOG_UNAVAILABLE'
+        assert error.value.details['cause_type'] == cause_type
+        assert error.value.details['partial_change'] is False
+        assert error.value.details['cleanup_verified'] is True
+        assert error.value.details['residual_status'] == 'ABSENT'
+        # Nothing of ours was created, so the guard must not be the reason
+        # this failed closed; it is a refusal, not an UNKNOWN.
+        assert capture._windows_creation_unknown is False
+        assert api.live_handles == 0
+        if failure == 'collision':
+            # The leaf was claimed by a foreign object before FILE_CREATE:
+            # it is not ours and must never be deleted.
+            assert capture.scratch.is_dir()
+        elif failure == 'reparse':
+            assert os.path.islink(capture.scratch)
+        else:
+            assert not capture.scratch.exists()
+            assert list(root.iterdir()) == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('failure,cause_type', [
+    ('access_denied', 'PermissionError'),
+    ('io_error', 'OSError'),
+])
+def test_windows_progress_clean_file_create_refusal_is_not_unknown(
+        tmp_path, monkeypatch, failure, cause_type):
+    """A terminal pre-creation refusal at the progress-file create leaves an
+    empty owned scratch; verified quarantine-delete cleanup makes the entry a
+    pre-write refusal, not EXECUTION_STATE_UNKNOWN."""
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    api.precreate_raise_file = (PermissionError(5, "access is denied") if failure == 'access_denied'
+                                else OSError(22, "synthetic pre-create I/O refusal"))
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(PreWriteRefusal) as error:
+            capture.__enter__()
+        assert error.value.code == 'COMSOL_PROGRESS_LOG_UNAVAILABLE'
+        assert error.value.details['cause_type'] == cause_type
+        assert error.value.details['partial_change'] is False
+        assert error.value.details['cleanup_verified'] is True
+        assert error.value.details['residual_status'] == 'ABSENT'
+        assert capture._windows_creation_unknown is False
+        # Our empty scratch directory was created and then provably removed.
+        assert not capture.scratch.exists()
+        assert list(root.iterdir()) == []
+        assert api.live_handles == 0
+    finally:
+        store.close()
+
+
+def test_windows_progress_file_create_collision_is_cleanup_failure_not_creation_unknown(
+        tmp_path, monkeypatch):
+    """A name collision at the progress-file create is terminal for the
+    create, so the guard stays clear; UNKNOWN here is legitimate only as the
+    refused cleanup of a foreign child, and the foreign file is retained."""
+    root = tmp_path / 'project'
+    root.mkdir()
+    api = _fake_windows_progress(monkeypatch, root)
+    api.plant_foreign_file_child_on_file_create = True
+    store = OperationStore(tmp_path / 'operations.sqlite')
+    _, _, capture = _capture(store, tmp_path, _Client())
+    try:
+        with pytest.raises(ExecutionContractError) as error:
+            capture.__enter__()
+        assert error.value.code == 'EXECUTION_STATE_UNKNOWN'
+        assert error.value.details['cause_type'] == 'FileExistsError'
+        assert error.value.details['partial_change'] is True
+        assert error.value.details['cleanup_verified'] is False
+        assert error.value.details['residual_status'] == 'UNKNOWN'
+        # The create refusal is terminal and clean: the UNKNOWN comes from
+        # the foreign child precluding safe cleanup, not automatic creation
+        # uncertainty.
+        assert capture._windows_creation_unknown is False
+        assert capture.scratch.is_dir()
+        assert [p.name for p in capture.scratch.iterdir()] == ['progress.log']
+        # The foreign leaf was planted, never written by us, and never deleted.
+        assert (capture.scratch / 'progress.log').read_bytes() == b''
+        assert list(root.iterdir()) == [capture.scratch]
+        assert api.live_handles == 0
+    finally:
+        store.close()
