@@ -1,54 +1,133 @@
 {
   "schema_version": 3,
   "global_status": "ACTIVE_NOT_COMPLETE",
-  "updated_local_date": "2026-12-12",
+  "updated_local_date": "2026-12-13",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_FEBCDEC7_VERIFIED_INSTALL_U11_44C49E32_PASS_SCOPED_PRODUCT_NOT_APPROVED",
+  "candidate_status": "DEVELOPMENT_D0850A36_FINAL_INDEPENDENT_ACCEPTANCE_NEEDS_FIX_NOT_APPROVED_DEV_PROGRESS_ON_DEVELOPMENT_BRANCH",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "补齐三个 Desktop 目标的窗口归属、绑定或保存迁移、显示与读取、权限负控。补核长作业控制、项目授权和恢复边界。T49 的四次求解预算已用完，原失败和未决记录保留。",
+  "next_action": "最终独立验收已于 2026-12-13 完成，绑定开发候选 d0850a36 与账本头 27a6bdbc，产品裁决 NEEDS_FIX / NOT_APPROVED；actual_qualified_candidate 保持 null，全局仍 ACTIVE_NOT_COMPLETE。用户已明确批准仅向既有开发分支 work/new-session-20261126 快进发布经审查的代码与脱敏开发证据：不动 main、不强推、不推标签、不创建 PR、绝不发布原始记录。T34 仍未签收：原调用回执链未闭合，会话与作业 UNKNOWN 保留，数据库日志与共享内存文件及定位文件按原始记录保留未删；T45 三目标与 Windows 服务、Desktop 仍按原条件未验收。后续产品级修复路径另行规划。",
   "independent_review": {
-    "status": "SCOPED_ONLY_NOT_APPROVED",
-    "verdict": "OVERALL_DOD_NOT_CLOSED",
-    "reviewer_tool": "Requested gpt-6.3-astra max for continuation reviews. Actual serving model and effort UNKNOWN.",
-    "review_date_local": "2026-12-12",
-    "evaluated_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
-    "ledger_head_commit": "037c6769d226e4b5a4b3ae64b21610d3ab019f25",
+    "status": "FINAL_INDEPENDENT_ACCEPTANCE_NOT_APPROVED",
+    "verdict": "NEEDS_FIX_PRODUCT_NOT_APPROVED_DEVELOPMENT_PROGRESS_PUBLISHABLE",
+    "reviewer_tool": "Final independent acceptance on 2026-12-13 requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt exists; actual serving model and effort are UNKNOWN.",
+    "review_date_local": "2026-12-13",
+    "evaluated_commit": "d0850a363489701be0ef1e394a7a7bb7d4bdab17",
+    "evaluated_tree": "31fff144fe78a47c2eb697a5528bc8fb2f3b8fe6",
+    "ledger_head_commit": "27a6bdbc7afd44674c9801c20592d8a89a98e770",
     "actual_candidate": null,
     "reports": [
-      "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
-      "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md",
-      "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
+      "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
     ],
     "verdicts": [
-      "Development fixes accepted in scope. Field export change reviewed separately from the engine trials.",
-      "U11 transfer accepted on 44c49e32 only. No second four-cell run.",
-      "T45 incomplete on three targets. T50 and T51 not qualified."
+      "Product verdict NEEDS_FIX / NOT_APPROVED: d0850a36 is not a qualified complete product candidate; actual_qualified_candidate stays null and the global status stays ACTIVE_NOT_COMPLETE. Fix source, artifacts and verified facts may be published as development progress on the existing development branch without product sign-off.",
+      "U01-U06 and U09 PASS_SCOPED on observed samples; U07 UNVERIFIED with session UNKNOWN and model dirty; U08 PARTIAL; U10 BLOCKED on three Desktop targets with the Intel Mac artifact WAITING_EXTERNAL; U11 stays PASS_SCOPED bound to 44c49e32 only and is UNVERIFIED on the current candidate; U12 UNVERIFIED: the 702-entry index and the three-action errata are verified, but the 275-action static ledger stays UNVERIFIED and 60 cases and 427 assertions stay NOT_RUN.",
+      "T17, T31 and T32 keep scoped DONE on their original criteria; T33 stays open; T34 is not DONE: one genuinely effective scoped termination, two real force-stop sends against the one-request allocation, three additional wait-only jobs, the original client receipt UNKNOWN and unclosed, and the manual SIGTERM close recorded separately from formal retirement.",
+      "Artifact and ledger consistency rechecked: 21,350 ledger check items sum consistently with zero failures (static consistency only); the new wheel 234 package files were byte-compared against Git blobs and Mac install content, and the Windows install receipt records the same wheel 234/234 with no deviation; platform code identities recompute per platform sort.",
+      "Snapshot timing: the final review snapshot of the two public documents predated the 2026-12-13 readonly closure sync; the review accepts the factually updated content for the changed range.",
+      "Publication requirements: closure facts synced, this final verdict recorded in CURRENT and the candidate page, sanitization review of new lines performed by the executor, and the target branch head plus the fast-forward relation verified at push time against the recorded remote head 2942ea5f5dff4921397393fc2769e495da723159."
     ],
     "ledgers_verified_by_review": false,
     "previous_scope": {
-      "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+    "status": "SCOPED_ONLY_NOT_APPROVED",
+    "verdict": "NEEDS_FIX_OVERALL_DOD_NOT_CLOSED",
+    "reviewer_tool": "Continuation reviews on 2026-12-12 requested gpt-6.3-astra max; the earlier P0-P2 review requested gpt-6.3-astra low and that record is preserved unchanged. Latest user directive: development and testing use the loaded local model Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max reasoning, and final acceptance uses gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt exists for any stage, so every actual model and effort stays UNKNOWN. Final acceptance has not been run.",
+    "review_date_local": "2026-12-12",
+    "evaluated_commit": "67a08814370fdc635402ea8ece31db0f5b51ecfe",
+    "ledger_head_commit": "507737383e879cd7a8052d2f5b83c0665ac2e1de",
+    "actual_candidate": null,
+    "reports": [
+      "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+    ],
+    "verdicts": [
+      "Incremental final review of 67a08814: NEEDS_FIX, cannot approve overall. U01-U06 and U09 limited pass; U07 UNVERIFIED; U08 partial; U10 BLOCKED on three Desktop targets; U11 stays PASS_SCOPED on 44c49e32 only; U12 unaccepted with 275 actions UNVERIFIED, 60 cases and 427 assertions NOT_RUN.",
+      "T17, T31 and T32 close on their original criteria with retained scope; T33 and T34 remain open. T34 has only the original queued-cancel plus the new in-run plain-cancel intent receipt; the separately authorized T34 trial has another executor.",
+      "The Windows UIA transport repair and dual-platform artifact parity are accepted in scope (677 desktop and system-tool items, zero failures; two installed-gateway WPF positive controls). The public API label write stays EXECUTION_STATE_UNKNOWN with no strong entity-equivalence path. Ledger totals were re-added (21,344 checks, 0 failures) as consistency only."
+    ],
+    "ledgers_verified_by_review": false,
+    "previous_scope": {
+      "status": "SCOPED_ONLY_NOT_APPROVED",
       "verdict": "OVERALL_DOD_NOT_CLOSED",
-      "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+      "reviewer_tool": "Requested gpt-6.3-astra max for continuation reviews. Actual serving model and effort UNKNOWN.",
       "review_date_local": "2026-12-12",
-      "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
-      "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+      "evaluated_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
+      "ledger_head_commit": "037c6769d226e4b5a4b3ae64b21610d3ab019f25",
       "actual_candidate": null,
       "reports": [
-        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/u11-44c49e32.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-44c49e32.md"
       ],
       "verdicts": [
-        "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
-        "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+        "Development fixes accepted in scope. Field export change reviewed separately from the engine trials.",
+        "U11 transfer accepted on 44c49e32 only. No second four-cell run.",
+        "T45 incomplete on three targets. T50 and T51 not qualified."
       ],
-      "ledgers_verified_by_review": {
-        "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
-        "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
-        "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
-        "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+      "ledgers_verified_by_review": false,
+      "previous_scope": {
+        "status": "P0_P2_PASS_SCOPED_UNIVERSAL_NOT_CLOSED",
+        "verdict": "OVERALL_DOD_NOT_CLOSED",
+        "reviewer_tool": "Independent Codex reviewer, requested gpt-6.3-astra low. Served model and effort UNKNOWN.",
+        "review_date_local": "2026-12-12",
+        "evaluated_commit": "ce2691694769687654a172ad0874ed6786d52d94",
+        "ledger_head_commit": "6a63b0a50f78079125fc022ba9df82b752ea2db2",
+        "actual_candidate": null,
+        "reports": [
+          "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md"
+        ],
+        "verdicts": [
+          "Scoped implementation, software and native evidence only. No qualified candidate. See the dated report for target limits.",
+          "Product REVIEW.json remains NOT_RUN. U11 remains unverified, 0/4 executed."
+        ],
+        "ledgers_verified_by_review": {
+          "GENERAL_COVERAGE_U01_U12.json": "a4454bf763bdb9c55b43e8ea9ef45edf62a38a67e1cc064cd64def6e4fcddb16",
+          "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "dc25e38f4c17e709c0cb08c6fad0534764391d4c0f26d252a67188d4a0055f4a",
+          "REVISION_GATES_R38_R47.json": "c67cb2bb5859d52e32330d9dc8e97973c06c618513690c90a01096b7f4dd3a3c",
+          "REVIEW.json": "4a97f4e831332fcb2ba703a19a00d0934c701bd8550cfd8a0c314abf7fcb25ad"
+        }
       }
+    },
+    "documentation_review_phase1": {
+      "status": "NEEDS_FIX_BEFORE_PUBLICATION",
+      "date_local": "2026-12-12",
+      "reviewer_tool": "Phase-1 documentation review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+      "scope": "Offline review of the two uncommitted continuation evidence documents and this state file against the 50773738 ledgers, the 67a08814 and febcdec7 artifacts, the 702-entry software index of the febcdec7 A batch, and sampled delivery receipts. The coverage-febcdec7.md index is owned by another contributor; only its scope and links were reviewed.",
+      "findings": [
+        "Reviewed scoped facts may be published individually; the documents need fixes before publication as complete evidence: split the 237-entry source manifest (234 comsol_mcp files plus pyproject.toml, README.md and LICENSE) from the 234 installed-file comparison, keep the Windows conditional unversioned launch denial as a precondition-only refusal, and label the index regeneration commands as a private write-intending process.",
+        "Published material can locate source only; historical execution receipts are reviewable only within authorized scope. The review connected to no remote, so public link accessibility is UNKNOWN.",
+        "T17, T31 and T32 are supported as scoped DONE on their original criteria; U07 stays UNVERIFIED. T34 stays unaccepted and the review infers nothing about the separately authorized force-stop trial. T45 stays BLOCKED on the three declared targets; there is no Intel Mac live acceptance."
+      ],
+      "replaces_final_acceptance": false,
+      "authorizes_raw_record_push": false
+    },
+    "concurrency_fix_review": {
+      "status": "PASS_SCOPED_NOT_SIGNED_OFF",
+      "date_local": "2026-12-12",
+      "reviewer_tool": "Concurrency-fix and three-action review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+      "scope": "Offline review of the _write_status concurrency fix at the 50773738 baseline (content identified by byte digests; fix landed in d0850a36), the status-fix red/green logs, the combined 41-item software regression, and the three adjacent checkpoint and transaction action receipts.",
+      "verdicts": [
+        "_write_status fix accepted PASS_SCOPED with no must-fix production issues found; it does not sign off T34, native devices or the full U12.",
+        "checkpoint.list, checkpoint.inspect and transaction.recover accepted only in the scoped software range with real temporary SQLite stores and recorded Worker stand-ins; two evidence-text corrections (an unlinked older-batch receipt and a digest-check phrasing) are owned by the evidence index maintainer.",
+        "The adjacent workflow-state writer keeps a potential same-path race but is not on the confirmed frontend startup path; widening the change is not a prerequisite for this fix, and neither its failure nor its repair is claimed."
+      ],
+      "replaces_final_acceptance": false
+    },
+    "t34_and_package_native_review": {
+      "status": "PACKAGE_SCOPED_T34_NOT_DONE",
+      "date_local": "2026-12-13",
+      "reviewer_tool": "T34 and fix-package native review requested gpt-6.1-terra with max reasoning. No independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+      "verdicts": [
+        "The fix package's install files and software startup receipts are accepted in scope; this is not T34 native acceptance. U07 and the overall product are not signed off; Intel Mac artifacts and live targets are out of scope.",
+        "T34 must not be recorded DONE. Two formal force-stop requests are on record: one TERMINAL_NOOP on an already-terminal job, and one SCOPED_PROCESS_TERMINATION with CANCELLED and engine_stopped=true whose process-side and product-ledger-side chains agree. The original call's receipt is EXECUTION_STATE_UNKNOWN and post-stop job, lifecycle and independent checks are unclosed.",
+        "Recorded counts diverge from the one-request allocation: 3 additional wait-only jobs and 2 force-stop sends. The user has confirmed similar operations need no repeat approval; the authorization timeline is reconciled by the mainline against executor records, and this review does not classify each request.",
+        "Concurrency results prove the recorded three-frontend startup regressions with explicit concurrent scheduling on Mac; overlap of real file-write windows is not measured. Deterministic interleaving is proven only by the dedicated regression test.",
+        "The coverage index still needs small disambiguation of first-edition scoping; original counts and ledger statuses stay unchanged, and the correction is owned by the index maintainer."
+      ],
+      "replaces_final_acceptance": false,
+      "followups_after_receipt": "The reviewer's minimal coordination item was carried out on 2026-12-13 by an authorized executor: an identity-bound read-only reconciliation of the original job, result and session lifecycle, plus one manual SIGTERM termination of the idle trial owner control process after three-way identity binding and an idle recheck. Terminal ledger values and unchanged database digests are recorded; the original client receipt chain and the session UNKNOWNs remain open, and this follow-up is not a sign-off."
+    }
     }
   },
   "baseline_parent_counts": {
@@ -246,14 +325,16 @@
       "session_scope_note": "Actual 6.4 Results.html indexed/searched/read in a temporary in-process index with matching source hash; public MCP path, 6.3 and full T16 remain open."
     },
     "T17": {
-      "status": "IMPLEMENTED",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
-        "references/CURRENT_20261123.json#/tasks/T17"
+        "references/CURRENT_20261123.json#/tasks/T17",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS; follow relevant scoped evidence before relying on behavior. Not a new-session observation.",
-      "source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "Project-level Java compiled, executed against the bound model and was read back through the public MCP path with matching source, Worker and model identities and no core allowlist or installer changes; the recorded native runs are on the febcdec7 install, and the 67a08814 review reconfirmed byte-consistent compile, execution and Worker sources. Error, timeout and partial-change branches keep their earlier scoped evidence. Scoped to the recorded attempts; not product acceptance.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T18": {
       "status": "IMPLEMENTED",
@@ -408,26 +489,28 @@
       }
     },
     "T31": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T31",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "Two independent managed Java runs on Mac ARM 6.4: the queued-conflict round on the febcdec7 install (wheel 91e2976a...) and the in-run round on the 67a08814 install (wheel a7618b52...). Terminal same-key resubmits on a new request id returned the original job, operation and request with a single Java dispatch and one revision increment. Scoped single-machine samples; cross-session races, in-run same-key submit, disconnect/restart replay and shared-instance protection remain open.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746"
     },
     "T32": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T32",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+      "evidence_scope": "On one Server with a long managed Java hold, conflicting engine-bound reads queued and were aborted before dispatch, and 14 control-plane calls stayed responsive (median 9.381 ms, max 13.594 ms) on the febcdec7 install; the 67a08814 round adds in-run control responsiveness. The queued items were cancelled rather than executed after dequeue. Scoped single-machine samples; real solves, different-session contention, long logs and failure recovery remain open.",
+      "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "session_scope_note": "Local Qwen source analysis identified environment-dependent default lock roots; changing roots without migration could bypass legacy locks. Different-root task-owned JVM evidence is historical and real native coordination remains open."
     },
     "T33": {
@@ -451,11 +534,12 @@
         "comsol_mcp/_operation_store.py",
         "tests/test_g3_6_defects_d01_d06.py",
         "tests/test_control_daemon_sessions.py",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
       "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open."
+      "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open. 2026-12-12 in-run plain cancel on the 67a08814 install returned cancel_accepted=true with UNSUPPORTED_NATIVE_CANCEL and engine_stopped=false; the original job still ended SUCCEEDED with one write, and no supported stop path halted a running task. Only the original plain-cancel receipt is recorded this phase; the separately authorized T34 trial has its own executor. T34 remains unaccepted. 2026-12-13 update: the follow-up experiment facts are now recorded as-is on the candidate-d0850a36 page and in session_changes (3 additional wait-only jobs, 2 formal force-stop sends, 1 scoped termination genuinely effective; client receipt, job-event and session UNKNOWNs unclosed). T34 remains unaccepted and unsigned. 2026-12-13 closure record: an identity-bound read-only reconciliation of the original session on the installed package recorded job.status CANCELLED, job.result outer success=false with data.status CANCELLED, runtime_live=false and server_state STOPPED while other lifecycle fields stayed UNKNOWN; ledger row counts, terminal states and database, WAL and SHM digests were unchanged with no in-flight job, and the idle trial owner control process was terminated with a single SIGTERM after identity and idle verification, recorded as a manual close because the daemon.close() drain channel was unreachable and never ran. T34 remains unaccepted and unsigned."
     },
     "T35": {
       "status": "RUNNING",
@@ -610,9 +694,10 @@
       "execution_complete": false,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T45",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
       ],
-      "evidence_scope": "See target_checks for current scoped verification and retained blockers. No blanket acceptance.",
+      "evidence_scope": "See target_checks for current scoped verification and retained blockers. No blanket acceptance. All three T45 target rows remain BLOCKED with 2026-12-12 partials on the febcdec7 and 67a08814 installs; see their blocker fields for the targeted next steps.",
       "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
     },
     "T46": {
@@ -1138,10 +1223,12 @@
     },
     "T45/windows-x64-6.3": {
       "status": "BLOCKED",
-      "evidence_refs": [],
-      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+      ],
+      "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
       "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls; w26 task9 passed Session-1 private-desktop COMSOL 6.3.0.290 capture_windows_window with -disablehwacceleration (11 bins, luminance span 255.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision.",
+      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls; w26 task9 passed Session-1 private-desktop COMSOL 6.3.0.290 capture_windows_window with -disablehwacceleration (11 bins, luminance span 255.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
@@ -1152,10 +1239,12 @@
     },
     "T45/windows-x64-6.4": {
       "status": "BLOCKED",
-      "evidence_refs": [],
-      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+      ],
+      "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
       "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls (and left unresolved server_start op 1c2c53ce-41b3-471d-8877-d5c0daf6a8ca / job e2697e4e-0917-44e0-b8e2-a3c2e58ee7f7 UNKNOWN, safe_retry=false, without supported terminal reconciliation before disposable task DB/root deletion); w26 passed Session-1 private-desktop COMSOL 6.4.0.293 capture_windows_window with -disablehwacceleration (11 bins, luminance span 251.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision.",
+      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls (and left unresolved server_start op 1c2c53ce-41b3-471d-8877-d5c0daf6a8ca / job e2697e4e-0917-44e0-b8e2-a3c2e58ee7f7 UNKNOWN, safe_retry=false, without supported terminal reconciliation before disposable task DB/root deletion); w26 passed Session-1 private-desktop COMSOL 6.4.0.293 capture_windows_window with -disablehwacceleration (11 bins, luminance span 251.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "/Volumes/SSD/Comsol-MCP/.v54-audit-20261205/dev_v56/w26_win_loopback_and_capture_fix/report.md",
@@ -1165,10 +1254,12 @@
     },
     "T45/macos-arm64-6.4": {
       "status": "BLOCKED",
-      "evidence_refs": [],
-      "blocker": "No approved, version-matched dedicated model window with verifiable selectors and ownership in this run. Retain prior diagnostic limits and partial observations.",
+      "evidence_refs": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+      ],
+      "blocker": "Needs a supported path to unique non-empty AX identifiers with a completely readable subtree, or the explicit save-migration chain with independent source identity, fingerprint, dirty state, save controls and idle-busy-complete observation. All 130 AXIdentifier probes returned -25212 and 61 AXChildren reads returned no value.",
       "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION.",
+      "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION. 2026-12-12 dedicated replica-window route per the Desktop route review (scoped to the febcdec7-era observation): window identity was bound through matching application PID, birth time and command summary with the copy title appearing exactly once, and authorized closure was recorded with the original unchanged; however all 130 reachable-node AXIdentifier probes returned error -25212, 61 AXChildren reads returned no value, and the traversal ended in DESKTOP_SELECTOR_TREE_INCOMPLETE, so matching correctly rejected the incomplete control tree. A separate static inference notes that default enumeration of the bin-path executable without an .app ancestor yields an UNVERIFIED version and no lease. Neither model path currently reaches its required readback.",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
@@ -2936,6 +3027,153 @@
       "evidence": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ]
+    },
+    {
+      "kind": "uia_transport_fix_and_native_supplements",
+      "date_local": "2026-12-12",
+      "commits": {
+        "product": "67a08814370fdc635402ea8ece31db0f5b51ecfe",
+        "ledgers": "507737383e879cd7a8052d2f5b83c0665ac2e1de"
+      },
+      "wheel_sha256": "a7618b529d49701dc4a4da800871ec1c843d80aff3c43e8414a014508595c974",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+      ],
+      "regression": {
+        "desktop_and_system_tool_items": 677,
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "ledger_consistency_checks": 21344,
+        "ledger_failures": 0
+      },
+      "native_execution": "Two managed Mac ARM 6.4 job and cancel rounds (febcdec7 and 67a08814 installs); one Windows session-1 limited permission probe on the 67a08814 install; no COMSOL Desktop GUI action.",
+      "tasks_closed": [
+        "T17",
+        "T31",
+        "T32"
+      ],
+      "model_receipts": "Continuation reviews requested gpt-6.3-astra max and the earlier gpt-6.3-astra low record is preserved. The latest directive changes development and testing to the loaded local Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max and final acceptance to gpt-6.1-terra with max. No independent serving-model or effort receipt; actual values UNKNOWN. Final acceptance pending.",
+      "delivery_scope": "Authorized publication is limited to reviewed code and sanitized evidence on the development branch; nothing was pushed this round. The local branch keeps 67a08814 and 50773738 above the recorded remote head 2942ea5f5dff4921397393fc2769e495da723159.",
+      "retained": "Prior UNKNOWN entries unchanged, including the public API label write and the w28 session.disconnect job. T33 and T34 remain unaccepted. T45 stays BLOCKED on three targets. U11 PASS_SCOPED stays bound to 44c49e32 only.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "docs_consolidation_per_phase1",
+      "date_local": "2026-12-12",
+      "scope": "Documentation-only consolidation of the candidate report and this state file per the phase-1 documentation review. No source change, test run or native execution. The coverage-febcdec7.md index itself is owned by another contributor and was not modified.",
+      "fixes": [
+        "Split the 237-entry source manifest from the 234 installed-file comparison; the Mac receipt scope is narrowed to counts, wheel and platform identity.",
+        "Windows conditional unversioned PERMISSION_REQUIRED denial is recorded only as a precondition refusal, never as a per-version GUI positive control or a valid per-version permission negative control.",
+        "Linked the coverage-febcdec7.md index with its software-only scope: bound to febcdec7, ledger stays 275 actions UNVERIFIED and 427 assertions NOT_RUN, historical receipts reviewable only in authorized scope, public link accessibility UNKNOWN, regeneration scripts private and write-intending.",
+        "Narrowed the ledger claim to static sum consistency (21,344 checks, 0 failures).",
+        "The phase-1 review supports T17, T31 and T32 as scoped DONE; it is a documentation review and does not substitute for final acceptance.",
+        "New production source is being committed separately by its owner; this round's facts stay attributed to 67a08814 and 50773738, and old A-batch evidence stays bound to febcdec7."
+      ],
+      "model_receipts": "Phase-1 documentation review requested gpt-6.1-terra with max; development/test continuation used the loaded local Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max. No independent serving-model or effort receipt; actual values UNKNOWN. Final acceptance still pending.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "status_write_concurrency_fix_d0850a36",
+      "date_local": "2026-12-12",
+      "commits": {
+        "product": "d0850a363489701be0ef1e394a7a7bb7d4bdab17",
+        "ledgers": "27a6bdbc7afd44674c9801c20592d8a89a98e770"
+      },
+      "wheel_sha256": "fb45a8f1576b1b061bb65ac6667c1759915154111b7b29626db2100edcf63332",
+      "offline_bundles": {
+        "macos_arm64": "e7f5ae9fdbedb80c31abd89c365c7ca6a1ba118c9a72e7ae173f923f1e3f0fe9",
+        "win_amd64": "0d228242cfee729530361379df53a84138e41318a19be1d7d190a912813ea8df"
+      },
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
+      ],
+      "regression": {
+        "original_red_run": "3 failed, 1 passed (baseline red run retained as the original failure)",
+        "green_run_count": 2,
+        "green_runs_each_passed": 4,
+        "adjacent_execution_service_passed": 37,
+        "combined_passed": 41
+      },
+      "concurrency_probe": "3 rounds x 3 stdio frontends with a fresh private server home per round; each round 3/3 initialize and list_tools succeeded, protocol 2025-11-25, 116 tools, observed exit codes all 0, status.json valid with no tmp residue; no COMSOL native startup path entered; no process-table corroboration in that environment.",
+      "mac_install": "Scoped offline install on fresh private directories: 41 locked dependencies plus the new wheel, pip check clean, 234 files, new code identity sha256:320e86e786859f82f06e139c78530f2f0cd65d4bd5e677cf0347c4f062abd518 (distinct from the old 801e7866...).",
+      "windows": "At this entry's time only built and hashed; the software-layer offline install and stdio concurrency probe were completed later on a fresh isolated root (see the d0850a36_windows_offline_install entry).",
+      "t34_attempt": "The single authorized force-stop attempt fenced at MCP frontend initialization (McpError); zero stop requests sent, zero native engine launches, native NOT_RUN; scene retained unmodified, no retry, no signals to any process. The formal force_stop contract remains UNVERIFIED/NOT_RUN. The wording that any re-run needed new authorization applied only to that early attempt and is now historical: the user later confirmed similar operations need no new approval. T34 stays unaccepted.",
+      "ledgers": "Regenerated coverage and revision ledgers at d0850a36 verify 21,350 checks passed, 0 failures, 0 worktree drift; static consistency only.",
+      "three_actions": "Accepted in the scoped software range; two evidence-text corrections are owned by the evidence index maintainer and are not restated here.",
+      "old_package_attribution": "Old A-batch evidence and all prior candidates stay bound to febcdec7, 44c49e32, 67a08814 and 53ec1d51 as before; wheel comparison shows only _state.py and RECORD changed versus the 67a08814 package.",
+      "model_receipts": "Review requested gpt-6.1-terra with max; development/test used the loaded local Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S with max. No independent serving-model or effort receipt; actual values UNKNOWN. Final acceptance still pending.",
+      "delivery_scope": "Local commits only; nothing pushed. Authorized publication remains reviewed source and sanitized evidence on the development branch.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "d0850a36_windows_offline_install_and_t34_progress",
+      "date_local": "2026-12-12",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
+      ],
+      "windows_install": "Fresh isolated root, software-scope offline install passed: preflight six paths ready, 0 services, 0 tasks, 19 protected processes verified; 35 locked wheels plus the new wheel installed offline, pip check clean, CPython 3.12.10; 234 application files compared one by one against the wheel with 0 missing, 0 extra and 0 mismatch.",
+      "windows_concurrency": "3 rounds x 3 stdio frontends, fresh private server home per round, attach-only: each round 3/3 initialize and list_tools succeeded, protocol 2025-11-25, 116 tools, observed exit codes all 0, status.json valid with no tmp residue. No tool was called, so no COMSOL native path was entered; four pre-existing COMSOL engine processes were unchanged and never interacted with before and after the probe. Software-layer stdio concurrency only; no real COMSOL behavior is proven.",
+      "code_identity": "Windows-observed identity sha256:12f07206112a1df1dd793f158f7e11f4c774aa3de6fe525820b343d2a9226182 is stable early-to-late around server start. Recomputing the 234 installed-file digests by the product recipe: POSIX order reproduces the Mac-observed sha256:320e86e7..., Windows case-insensitive sort reproduces the observed Windows identity. Identity differences are platform-sort attributes of the recipe with zero byte deviation; the old package's sha256:dadc3bd1... is likewise old bytes under the Windows sort. Windows and Mac identities are verified per platform separately.",
+      "windows_failure_retained": "The first kit build left the older offline archive pin (85ed401a...) in the install script; preflight failed closed with nothing installed, and the empty attempt root (install inputs only, ACL protected) is retained on the machine as failure evidence.",
+      "isolation": "New private root only; the old install root was untouched (ACL protected, owner unchanged, no processes under it); no task data was read or changed.",
+      "windows_scope": "Software-layer offline install and MCP stdio concurrency only. Windows COMSOL native execution, scheduled tasks, services and Desktop remain unaccepted.",
+      "t34_update": "After the early fenced attempt, its control instance was verified idle and closed normally. The project Java completed one natural 25,005 ms wait on a fresh self-owned empty model on the 67a08814 install with no solve; the driver mis-selected a non-code_execute event as the target, so no stop request was ever sent, and that round proves no in-run stop. The user has confirmed similar operations need no new approval, so earlier re-authorization wording is historical. The corrected-driver follow-up facts received an independent review receipt on 2026-12-13; T34 stays unaccepted and final sign-off awaits Terra review of the updated snapshot.",
+      "model_receipts": "Windows executor and review stages have no independent serving-model or effort receipt; actual model and effort UNKNOWN throughout.",
+      "delivery_scope": "Nothing pushed; public material stays reviewed source plus sanitized summaries on the development branch.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "t34_force_stop_facts_20261213",
+      "date_local": "2026-12-13",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
+      ],
+      "attribution": "The T34 experiments ran on the older 67a08814 install (wheel a7618b52...); they are not re-executed on the d0850a36 fix package. Earlier antecedent records and the later experiments are kept strictly separate.",
+      "facts": "On the same machine and the same dedicated empty model: 3 additional wait-only jobs (synthetic Java sleeps, no solve) and 2 formal force-stop sends. The first arrived after the job completed and returned TERMINAL_NOOP with engine_stopped=false, which is not a real stop and not a positive control. The second arrived while RUNNING and returned CANCELLED with engine_stopped=true in mode SCOPED_PROCESS_TERMINATION; the process-side and product-ledger-side chains agree (Worker closed, Server child reaped, operation cancelled with safe_retry=false). Preflight-type attempts produced no jobs or stops.",
+      "count_deviation": "The mainline allocation was one formal stop; the scene shows 2 sends and 3 additional jobs. The user has confirmed similar operations need no repeat approval; the authorization timeline is reconciled by the mainline against executor records. No re-authorization prerequisite is added and each request's authorization is not classified here.",
+      "client_unclosed": "In the effective-stop round the original code.execute_java receipt is EXECUTION_STATE_UNKNOWN/unconfirmed with the writer pending at fence; no post-stop job status/result, session or independent process recheck was done. The cancel receipt alone cannot prove the original operation succeeded safely. The read-only reconciliation performed later on 2026-12-13 recorded the terminal job and session values, but it did not close the original call's receipt chain.",
+      "ledger_reconciliation": "Independent read-only reconciliation (original database untouched): 32 jobs total, 31 SUCCEEDED and 1 CANCELLED, no running residue, no checkpoints or resume claims; Server, Worker and Server child no longer exist, consistent with the scoped termination and reap records. The session row lifecycle and ownership remain UNKNOWN and one job event UNKNOWN (stop-versus-reply race) is preserved. At that entry's time the owner control instance was still alive and was recorded separately from the job and session UNKNOWNs; that instance was read-only verified and terminated on 2026-12-13, see the t34_readonly_closure_20261213 entry.",
+      "driver_consistency": "Follow-up attempts used a driver that differs from the version named in the handoff and bind different driver digests per attempt; evidence comparability must be checked against the per-attempt journal bindings.",
+      "contract_status": "The T34 force-stop contract as a whole stays UNVERIFIED; only the SCOPED_PROCESS_TERMINATION branch has process and ledger evidence. Scoped native execution did occur in this scene: the project Java runtime started, a self-owned empty model was created, wait-only jobs ran as processes and one scoped process termination was genuinely effective. Numerical solving never ran. NOT_RUN applies only to the first fenced handshake's engine launch and to solve semantics, and must not be used to deny the native actions that did occur. T34 is not signed off pending Terra final review after the snapshot update.",
+      "model_receipts": "Review stages and executors have no independent serving-model or effort receipt; actual model and effort UNKNOWN.",
+      "delivery_scope": "Nothing pushed; only sanitized facts, versions and boundaries are publishable.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "t34_readonly_closure_20261213",
+      "date_local": "2026-12-13",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
+      ],
+      "scope": "Read-only settlement of the original session on the latest official install plus one manual termination of the idle trial owner control process, both inside the already-granted class of operation. No new experiment, no replay, no extra job, no further engine stop, no change to any UNKNOWN state and no product sign-off.",
+      "readonly_settlement": "Through an attach-only stdio frontend from the installed package: job.status returned CANCELLED; job.result returned outer success=false with data.status=CANCELLED and no error object, meaning a cancelled job has no deliverable result and the refusal was not recorded as success; session.inspect reported runtime_live=false and server_state=STOPPED while lifecycle, client, health and ownership fields stayed UNKNOWN. No recover, stop or cancel call was made, no model, session or job was created, and the client exited cleanly.",
+      "ledger_footprint": "Read-only queries left no operation rows. Operations, jobs and job-event counts and terminal states were unchanged with 32 terminal entries, 0 running or queued jobs and 0 active tickets; the database, WAL and SHM digests and modification times were identical before and after, and a copied database passed integrity check. The original database was not modified.",
+      "owner_termination": "After the endpoint locator file, the running process command line and the owning script digest all matched the pinned values recorded for that attempt, and after an idle recheck, exactly one SIGTERM was sent to the trial owner control process, which exited at once. No force kill was used, no other process received a signal, the related listeners went empty, no child process remained and no process still held the locator files.",
+      "manual_close": "Recorded separately as a manual close rather than a formal retirement. The daemon.close() drain never ran. Code-level recheck confirmed the drain channel was unreachable for that process: its stdin peer had already ended with no writer available, the installed control daemon has no signal handler and no retirement route and starts with a null stdin, and the installed tool surface exposes no owner-exit tool. WAL and SHM stay in place and the locator files still point at exited processes, so any later attach must treat them as stale. Original records were not deleted.",
+      "retained_unknown": "Session and model lifecycle stay UNKNOWN, STOPPED and UNKNOWN with the dirty flag set and retirement unset; the force-stop client writer receipt is still unconfirmed because the experiment was not redone for retry purposes; the public API label write, the w28 session.disconnect job and every earlier UNKNOWN and failure remain as recorded.",
+      "contract_status": "The T34 force-stop contract and U07 stay UNVERIFIED and T34 stays unaccepted. NOT_RUN refers only to the first fenced handshake and to solve semantics; the scoped native actions that did occur are recorded as such.",
+      "model_receipts": "No independent serving-model or reasoning-effort receipt for the closure or review stages; actual model and effort UNKNOWN.",
+      "delivery_scope": "Nothing pushed. Only sanitized facts, versions and boundaries are publishable; process identities, ports, tokens, paths and raw receipts stay private.",
+      "product_dod": "NOT_CLOSED"
+    },
+    {
+      "kind": "final_independent_acceptance_d0850a36",
+      "date_local": "2026-12-13",
+      "commits": {
+        "product": "d0850a363489701be0ef1e394a7a7bb7d4bdab17",
+        "ledgers": "27a6bdbc7afd44674c9801c20592d8a89a98e770"
+      },
+      "product_verdict": "NEEDS_FIX / NOT_APPROVED. Development progress publishable on the development branch; no product sign-off; actual_qualified_candidate stays null.",
+      "groups": "U01-U06 and U09 PASS_SCOPED; U07 UNVERIFIED; U08 PARTIAL; U10 BLOCKED on three Desktop targets; U11 PASS_SCOPED bound to 44c49e32 only and UNVERIFIED on the current candidate; U12 UNVERIFIED.",
+      "tasks": "T17, T31 and T32 keep scoped DONE on original criteria; T33 open; T34 not DONE with one effective scoped termination, two sends against the one-request allocation, three wait-only additions, the original client receipt UNKNOWN, session UNKNOWN with model dirty and the manual-close boundary retained; T45 stays BLOCKED on three targets.",
+      "snapshot_note": "The final review snapshot predated the readonly closure sync; the review accepts the factually updated content for the changed range.",
+      "model_receipts": "Final acceptance requested gpt-6.1-terra with max; no independent serving-model or effort receipt; actual model and effort UNKNOWN. Earlier gpt-6.3-astra max and the low record stay preserved unchanged.",
+      "delivery_scope": "User explicitly authorized publishing only reviewed code and sanitized development evidence to the development branch work/new-session-20261126 of the public repository; main untouched, no force push, no tags, no pull request, no raw records. The pre-existing local chain above the recorded remote head 2942ea5f5dff4921397393fc2769e495da723159 plus the four public documents are fast-forward pushed with pre- and post-push remote checks recorded in the private publish log.",
+      "evidence": [
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-d0850a36.md"
+      ],
+      "product_dod": "NOT_CLOSED"
     }
   ]
 }
