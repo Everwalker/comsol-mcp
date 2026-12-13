@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "a8eb8883d7342705998956d3e74dd145b18c42db",
-  "candidate_tree": "ec62bcfdc435de44462f63d420c5ca9bbeb26a89",
+  "candidate_commit": "2955aabb8d6a5340e7f5f6714767297b917babc1",
+  "candidate_tree": "6d114043fed8456375dfea869f116f4bb6fd68a8",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1331,
+    "files_scanned": 1334,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -3164,7 +3164,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 479,
+          "reference_count": 480,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3360,7 +3360,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 104,
+      "test_binding_total": 112,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3635,7 +3635,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 479,
+          "reference_count": 480,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 865,
+          "reference_count": 869,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3675,14 +3675,14 @@
               "excerpt": "for key in (\"execution_state_unknown\", \"engine_state_unknown\", \"cleanup_failed\", \"partial_change\"):"
             },
             {
-              "path": "comsol_mcp/_control_client.py",
-              "line": 389,
-              "excerpt": "\"execution_state_unknown\": False,"
+              "path": "comsol_mcp/_comsol_progress_capture.py",
+              "line": 228,
+              "excerpt": "execution_state_unknown field inside a latched reply is not"
             },
             {
-              "path": "comsol_mcp/_control_daemon.py",
-              "line": 7600,
-              "excerpt": "and reply_data.get(\"execution_state_unknown\") is not True"
+              "path": "comsol_mcp/_comsol_progress_capture.py",
+              "line": 246,
+              "excerpt": "unknown_bits = (top.get(\"execution_state_unknown\"),"
             }
           ]
         }
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 571,
+      "test_binding_total": 582,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
