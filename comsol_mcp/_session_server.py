@@ -936,10 +936,35 @@ def _split_address_port(value: str) -> tuple[str, str]:
     return address, port
 
 
-def _darwin_listener_rows(port: int) -> list[ListenerRow]:
+# Read-only macOS listener inventory ceilings. The retry values below are
+# ceilings only: every retry must also fit inside the ready deadline that
+# start() already reserved, so no constant here extends the startup budget and
+# the existing 5 s and 45 s bounds stay as they are.
+_DARWIN_LISTENER_TIMEOUT_S = 5.0
+_DARWIN_LISTENER_RETRY_PAUSE_S = 0.25
+_DARWIN_LISTENER_RETRY_ATTEMPTS = 2
+_DARWIN_LISTENER_MIN_RETRY_BUDGET_S = 1.0
+_DARWIN_LISTENER_PLATFORM_NAMES = frozenset({"darwin", "mac", "macos"})
+
+# Capability marker of the product's own budgeted reader.  Eligibility is checked by
+# object identity, so an injected callable cannot qualify by setting a flag on itself.
+_LISTENER_READER_CAPABILITY = object()
+
+
+def _darwin_listener_budget(timeout_s: Any) -> float:
+    """Reject an unbounded or enlarged per-call timeout for the lsof inventory."""
+    if (type(timeout_s) not in (int, float) or isinstance(timeout_s, bool)
+            or not 0.0 < float(timeout_s) <= _DARWIN_LISTENER_TIMEOUT_S):
+        raise OwnedServerError("macOS listener inventory timeout budget is invalid")
+    return float(timeout_s)
+
+
+def _darwin_listener_rows(port: int,
+                          *, timeout_s: float = _DARWIN_LISTENER_TIMEOUT_S) -> list[ListenerRow]:
     result = subprocess.run(
         ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn"],
-        capture_output=True, text=True, check=False, timeout=5,
+        capture_output=True, text=True, check=False,
+        timeout=_darwin_listener_budget(timeout_s),
     )
     if result.returncode not in (0, 1):
         raise OwnedServerError("lsof listener inventory failed")
@@ -985,15 +1010,50 @@ def _windows_listener_rows(port: int) -> list[ListenerRow]:
     return rows
 
 
-def listener_rows(port: int, *, platform_name: str | None = None) -> list[ListenerRow]:
+def listener_rows(port: int, *, platform_name: str | None = None,
+                  timeout_s: float | None = None) -> list[ListenerRow]:
     if type(port) is not int or not 1 <= port <= 65535:
         raise OwnedServerError("listener port is invalid")
     selected = platform_name or sys.platform
-    if selected in {"darwin", "mac", "macos"}:
-        return _darwin_listener_rows(port)
+    if selected in _DARWIN_LISTENER_PLATFORM_NAMES:
+        if timeout_s is None:
+            return _darwin_listener_rows(port)
+        return _darwin_listener_rows(port, timeout_s=timeout_s)
+    if timeout_s is not None:
+        raise OwnedServerError(
+            "a listener inventory timeout budget is only accepted for the verified macOS inventory"
+        )
     if selected in {"win32", "nt", "windows"}:
         return _windows_listener_rows(port)
     raise OwnedServerError("listener inventory is not verified for this platform")
+
+
+def budgeted_listener_reader(platform_name: str, *,
+                             inventory: Callable[..., Iterable[ListenerRow]] | None = None
+                             ) -> Callable[..., Iterable[ListenerRow]]:
+    """Issue the only listener reader the launcher is allowed to retry.
+
+    Without an inventory argument this is the product's own read, which bounds the
+    verified macOS lsof inventory with the per-call budget it is handed.  A test that
+    needs a stand-in inventory passes it here: this factory is the documented trusted
+    injection convention, so the capability marker below is issued by the module and
+    retry eligibility cannot be claimed by a callable that sets an attribute on
+    itself.  A reader that only sets accepts_timeout_budget, kept for diagnostics,
+    keeps the baseline single call because the launcher cannot bound the execution
+    time of an unknown callable.
+    """
+
+    def read(port: int, timeout_s: float | None = None) -> Iterable[ListenerRow]:
+        if timeout_s is None:
+            return (listener_rows(port, platform_name=platform_name) if inventory is None
+                    else inventory(port))
+        if inventory is None:
+            return listener_rows(port, platform_name=platform_name, timeout_s=timeout_s)
+        return inventory(port, timeout_s=timeout_s)
+
+    read.accepts_timeout_budget = True  # type: ignore[attr-defined]
+    read.listener_reader_capability = _LISTENER_READER_CAPABILITY  # type: ignore[attr-defined]
+    return read
 
 
 def _birth_identity(pid: int, read_process_identity: ProcessIdentityReader) -> tuple[str, int]:
@@ -1028,11 +1088,126 @@ class OwnedServerLauncher:
         self.process_identity_reader = process_identity_reader
         self.platform_name = platform_name or sys.platform
         self.server_np = _validate_server_np(server_np)
-        self.listener_reader = listener_reader or (
-            lambda port: listener_rows(port, platform_name=self.platform_name)
-        )
+        self.listener_reader = listener_reader or budgeted_listener_reader(self.platform_name)
         self.ready_timeout_s = ready_timeout_s
         self.poll_interval_s = poll_interval_s
+
+    def _listener_inventory_attempts(self) -> int:
+        """Retry ceiling for the startup listener inventory.
+
+        Only the verified macOS path using the product's own budgeted reader may
+        retry; every other platform and every injected reader keeps the baseline
+        single call, including a reader that claims a timeout budget on itself.
+        """
+        if (self.platform_name not in _DARWIN_LISTENER_PLATFORM_NAMES
+                or getattr(self.listener_reader, "listener_reader_capability", None)
+                is not _LISTENER_READER_CAPABILITY):
+            return 1
+        return 1 + _DARWIN_LISTENER_RETRY_ATTEMPTS
+
+    @staticmethod
+    def _published_server_port(port_file: Path) -> int | None:
+        try:
+            value = int(port_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        return value if 1 <= value <= 65535 else None
+
+    def _reconfirm_adoption_window(self, *, port: int, deadline: float, process: Any,
+                                   process_pid: int, birth: str, start_epoch_ms: int,
+                                   port_file: Path, retried: bool) -> None:
+        """Re-read the adoption evidence right before the first outward READY.
+
+        A listener proof can return inside the reserved window and still be stale by
+        the time start() finishes the blocking identity preparation that follows it,
+        because the argv and executable digests are computed after the proof.  During
+        that interval the port file can be rewritten or removed while the same live
+        child keeps listening on the older port, the child can exit, its birth can be
+        recycled, or the ready window can close.  Publishing READY for any of those
+        would bind the session to a socket the Server no longer publishes or hand out
+        a late proof, so the published port, the retained child, its birth identity
+        and the monotonic deadline are read again as the last step before the handle
+        is exposed.  A failed re-confirmation keeps the UNKNOWN outcome with the
+        preserved child handle; it never starts a second Server and never adopts some
+        other listener.
+        """
+        if retried:
+            if process.poll() is not None:
+                raise OwnedServerError(
+                    "owned COMSOL Server exited during its retried listener inventory")
+            if self._published_server_port(port_file) != port:
+                raise OwnedServerError(
+                    "the published Server port changed during the retried listener inventory")
+            current_birth, current_start = _birth_identity(process_pid, self.process_identity_reader)
+            if current_birth != birth or current_start != start_epoch_ms:
+                raise OwnedServerError(
+                    "owned COMSOL Server birth identity changed during the retried inventory")
+        if time.monotonic() >= deadline:
+            raise OwnedServerError(
+                "the reserved ready deadline expired before the listener proof was adopted")
+
+    def _startup_listener_proof(self, port: int, *, deadline: float, process: Any,
+                                process_pid: int, birth: str, start_epoch_ms: int,
+                                port_file: Path) -> tuple[tuple[CanonicalSocket, ...], bool, bool]:
+        """Prove the exact owned loopback listener for the freshly launched Server.
+
+        Every call of the verified macOS inventory, the first one included, gets a
+        per-call budget cut from the ready deadline that start() already reserved, so
+        the inventory cannot run past that deadline; with no time left it is refused
+        without being called. A transient subprocess timeout is retried at most twice:
+        before a retry the same live child, its unchanged birth and its unchanged
+        published port are confirmed.  Whether the gated macOS path ran and whether it
+        had to retry is reported to start(), which then reads the same three facts
+        plus the deadline once more, as late as possible, right before READY; the
+        adoption evidence is read at that single point instead of twice here.
+        Every other inventory outcome (permission or exec failure, empty inventory,
+        malformed rows, a listener owned by another process) and every failed
+        re-confirmation keeps the baseline single-call result, so the UNKNOWN outcome,
+        the preserved child handle and the shutdown path stay as they were. Platform
+        paths other than the verified macOS one, and injected readers of any kind,
+        keep the baseline single un-budgeted call.
+        """
+        attempts_allowed = self._listener_inventory_attempts()
+        gated = attempts_allowed > 1
+        attempt = 0
+        while True:
+            attempt += 1
+            if attempt == 1 and not gated:
+                read_listeners = self.listener_reader
+            else:
+                # The budget is taken immediately before the call, so no inventory
+                # call can outlive the ready deadline start() already reserved.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise OwnedServerError(
+                        "the reserved ready deadline expired before the listener inventory ran")
+                call_budget = min(_DARWIN_LISTENER_TIMEOUT_S, remaining)
+
+                def read_listeners(inventory_port: int, budget: float = call_budget
+                                   ) -> Iterable[ListenerRow]:
+                    return self.listener_reader(inventory_port, timeout_s=budget)
+            try:
+                listeners = _verified_loopback_listener(process_pid, port, read_listeners)
+            except subprocess.TimeoutExpired:
+                if attempt >= attempts_allowed:
+                    raise
+                if process.poll() is not None:
+                    raise
+                if self._published_server_port(port_file) != port:
+                    raise
+                retry_birth, retry_start = _birth_identity(process_pid, self.process_identity_reader)
+                if retry_birth != birth or retry_start != start_epoch_ms:
+                    raise
+                if (deadline - time.monotonic()) <= (
+                        _DARWIN_LISTENER_RETRY_PAUSE_S + _DARWIN_LISTENER_MIN_RETRY_BUDGET_S):
+                    raise
+                time.sleep(_DARWIN_LISTENER_RETRY_PAUSE_S)
+                continue
+            # The checks kept here only decide whether another attempt may start.  The
+            # evidence that is actually adopted is confirmed by start() immediately
+            # before READY, after the blocking digest work, so it is read once and as
+            # late as possible instead of twice in a row here.
+            return listeners, gated, attempt > 1
 
     def start(self, runtime: SessionRuntimeConfig, project_id: str, session_id: str, *,
               observation_sink: Callable[[Mapping[str, Any]], None] | None = None,
@@ -1254,7 +1429,11 @@ class OwnedServerLauncher:
             if port is None:
                 raise OwnedServerError("task-owned COMSOL Server did not publish a valid port", handle=handle, uncertain=True)
             phase_category = "LISTENER_PROOF_FAILED"
-            listeners = _verified_loopback_listener(process_pid, port, self.listener_reader)
+            listeners, gated_inventory, retried_inventory = self._startup_listener_proof(
+                port, deadline=deadline, process=process, process_pid=process_pid,
+                birth=birth, start_epoch_ms=start_epoch_ms,
+                port_file=directories.port_file,
+            )
             phase_category = "PROCESS_IDENTITY_CHANGED"
             current_birth, current_start = _birth_identity(process_pid, self.process_identity_reader)
             if current_birth != birth or current_start != start_epoch_ms:
@@ -1270,6 +1449,20 @@ class OwnedServerLauncher:
                 runtime_id=runtime.runtime_id,
                 server_np=self.server_np,
             )
+            if gated_inventory:
+                # Last gate before the first outward READY.  The birth re-check above
+                # and the argv/executable digests can consume part of the reserved
+                # window, and the port file or the retained child can change during
+                # them, so the retry adoption evidence is read again here.  This
+                # applies only to the verified macOS inventory path; the single-call
+                # paths keep their previous behaviour unchanged.
+                phase_category = "LISTENER_PROOF_FAILED"
+                self._reconfirm_adoption_window(
+                    port=port, deadline=deadline, process=process,
+                    process_pid=process_pid, birth=birth,
+                    start_epoch_ms=start_epoch_ms, port_file=directories.port_file,
+                    retried=retried_inventory)
+                phase_category = "PROCESS_IDENTITY_CHANGED"
             handle.endpoint = endpoint
             handle.process_identity = identity
             if owner_handoff is not None:
