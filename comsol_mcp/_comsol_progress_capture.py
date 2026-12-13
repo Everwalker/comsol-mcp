@@ -41,6 +41,25 @@ API_EVIDENCE = {
 }
 MAX_STORED_BYTES = 1024 * 1024
 CHUNK_BYTES = 8192
+# Fixed allow-list of Worker protocol error codes this audit may publish.
+# A latched reply's code is emitted verbatim only when it is exactly one of
+# these protocol constants; any other present-but-untrusted code is mapped
+# to UNRECOGNIZED so a corrupted or private value can never echo outward.
+PUBLIC_WORKER_ERROR_CODES = frozenset({
+    "ENGINE_BUSY",
+    "ENGINE_CALL_FAILED",
+    "ENGINE_UNRESPONSIVE",
+    "EXECUTION_STATE_UNKNOWN",
+    "HANDLE_RELEASE_IN_PROGRESS",
+    "HANDLE_RELEASE_REQUIRES_LEASE",
+    "INVALID_REQUEST",
+    "METHOD_REJECTED",
+    "OUTCOME_UNKNOWN",
+    "RPC_TIMEOUT",
+    "SERIALIZATION_FAILED",
+    "WORKER_UNRESPONSIVE",
+})
+UNRECOGNIZED_ERROR_CODE = "UNRECOGNIZED"
 _PROGRESS_LEAF = "progress.log"
 PATH_CAPABILITY = "POSIX_PINNED_DIRECTORY_CHAIN"
 CLEANUP_CAPABILITY = "EXCLUSIVE_QUARANTINE_AND_POSTMOVE_IDENTITY_CHECK"
@@ -175,6 +194,68 @@ class ComsolProgressCapture:
         self._windows_scratch: Any = None
         self._windows_binding: Any = None
         self._windows_creation_unknown = False
+
+    def _latch_gate_refusal(self) -> BaseException | None:
+        """Return the error the Worker unknown-operation gate would raise
+        before emitting any request event for our next submit, or None.
+
+        Read-only probe: it re-runs the Worker's own first gate statement
+        (_raise_if_operation_unknown) without sending anything, so a
+        non-None result is evidence that a following submit is refused
+        before dispatch and that the gate replays one identical exception
+        object. Only that same-object shape is ever classified here; other
+        local refusals keep the baseline description untouched.
+        """
+        probe = getattr(self.worker, "_raise_if_operation_unknown", None)
+        if not callable(probe):
+            return None
+        try:
+            probe()
+        except BaseException as exc:
+            return exc
+        return None
+
+    @staticmethod
+    def _sanitized_refusal_fields(refusal: BaseException) -> dict[str, Any]:
+        """Auditable refusal fields with no raw exception text or paths.
+
+        Only two things about the prior request are published. The code is
+        published only when it is exactly a member of
+        PUBLIC_WORKER_ERROR_CODES, so any other present code is mapped to
+        UNRECOGNIZED, and the execution-state-unknown bit is published as a
+        three-state observation. No original-error stage and no original
+        request id are published at all: a bare post_dispatch or
+        execution_state_unknown field inside a latched reply is not
+        independent proof of a stage, a wrk-shaped id proves only a shape,
+        and this exception object only proves that this capture's own step
+        hit the latch gate. Stage and request association are left to the
+        durable request rows that a reader queries separately. Scratch
+        retention is never claimed: until the pinned identity is reverified
+        it stays UNKNOWN.
+        """
+        reply = getattr(refusal, "reply", None)
+        top = reply if isinstance(reply, Mapping) else {}
+        failure = top.get("failure") if isinstance(top.get("failure"), Mapping) else {}
+        code = failure.get("code")
+        if not (isinstance(code, str) and code):
+            code = top.get("code")
+        if isinstance(code, str) and code:
+            code = code if code in PUBLIC_WORKER_ERROR_CODES else UNRECOGNIZED_ERROR_CODE
+        else:
+            code = None
+        unknown_bits = (top.get("execution_state_unknown"),
+                        failure.get("execution_state_unknown"))
+        if True in unknown_bits:
+            original_unknown = True
+        elif unknown_bits == (False, False):
+            original_unknown = False
+        else:
+            original_unknown = None
+        return {"refusal_reason": "operation_unknown_latch",
+                "refusal_cause_type": type(refusal).__name__,
+                "original_error_code": code,
+                "original_execution_state_unknown": original_unknown,
+                "scratch_state": "UNKNOWN"}
 
     def _windows_metadata(self) -> dict[str, Any]:
         if _is_windows():
@@ -546,6 +627,8 @@ class ComsolProgressCapture:
                                            "partial_change": False, "cleanup_verified": True,
                                            "residual_status": "ABSENT"}) from exc
 
+        latched_before_enable = self._latch_gate_refusal()
+        enable_audit_persisted = False
         try:
             self.client = self.worker.client()
             result = self.client.set_progress_log(str(self.log_path))
@@ -557,23 +640,38 @@ class ComsolProgressCapture:
             })
             return self
         except Exception as exc:
+            # Only the same-object latch replay proves this capture's own
+            # enable step was refused before dispatch. That fact stays in
+            # the capture-step fields; the overall stage and the overall
+            # native dispatch claim stay at the baseline conservative
+            # values, because only a complete witness or operation receipt
+            # can decide those. No Worker request is added for this audit.
+            replayed_latch = latched_before_enable is not None and exc is latched_before_enable
+            refusal_fields = ({"enable_dispatched": False,
+                               **self._sanitized_refusal_fields(exc)} if replayed_latch else {})
             self.active = True
             try:
                 self._event("COMSOLProgressCaptureActivationUnknown", {
                     "capture_state": "UNKNOWN", "cause_type": type(exc).__name__,
                     "scratch_id": self.scratch.name if self.scratch else None,
+                    **refusal_fields,
                 })
+                if refusal_fields:
+                    enable_audit_persisted = True
             except Exception:
                 pass
             self._close_pinned_handles()
+            details = {"job_id": self.binding["job_id"],
+                       "capture_id": self.binding["capture_id"],
+                       "cause_type": type(exc).__name__, "partial_change": True,
+                       "native_operation_dispatched": True,
+                       "cleanup_verified": False, "residual_status": "UNKNOWN",
+                       "safe_retry": False, **refusal_fields}
+            if replayed_latch:
+                details["capture_audit_persisted"] = enable_audit_persisted
             raise ExecutionContractError(
                 "EXECUTION_STATE_UNKNOWN", "COMSOL progress sink activation did not return a verified receipt",
-                stage="post_dispatch", details={"job_id": self.binding["job_id"],
-                                                 "capture_id": self.binding["capture_id"],
-                                                 "cause_type": type(exc).__name__, "partial_change": True,
-                                                 "native_operation_dispatched": True,
-                                                 "cleanup_verified": False, "residual_status": "UNKNOWN",
-                                                 "safe_retry": False},
+                stage="post_dispatch", details=details,
             ) from exc
 
     def _enter_posix(self) -> None:
@@ -692,6 +790,9 @@ class ComsolProgressCapture:
         cleanup_attempted = False
         cleanup_verified = False
         failure_step = "disable"
+        latched_before_disable = self._latch_gate_refusal()
+        refusal_fields: dict[str, Any] = {}
+        disable_audit_persisted = False
         try:
             stopped = self.client.set_progress_log(None)
             if not isinstance(stopped, Mapping) or stopped.get("active") is not False or stopped.get("disabled") is not True:
@@ -717,8 +818,15 @@ class ComsolProgressCapture:
                 failure_step = "cleanup"
                 raise OSError("private progress scratch cleanup could not be verified")
         except Exception as failure:
+            # Same-object latch replay proves this capture's disable step
+            # was refused before dispatch, with zero request events for it.
+            # Only capture-step fields change; the overall stage and the
+            # overall native dispatch claim keep the baseline values.
+            if latched_before_disable is not None and failure is latched_before_disable:
+                refusal_fields = {"disable_dispatched": False,
+                                  **self._sanitized_refusal_fields(failure)}
             # OS exception text can include the private project path.
-            diagnostic: dict[str, Any] = {"failure_step": failure_step}
+            diagnostic: dict[str, Any] = {"failure_step": failure_step, **refusal_fields}
             if isinstance(failure, OSError):
                 for key in ("errno", "winerror"):
                     number = getattr(failure, key, None)
@@ -736,6 +844,8 @@ class ComsolProgressCapture:
                     **self._windows_metadata(),
                     "safe_retry": False,
                 })
+                if refusal_fields:
+                    disable_audit_persisted = True
             except Exception:
                 pass
             self._close_pinned_handles()
@@ -748,6 +858,8 @@ class ComsolProgressCapture:
                 "residual_status": "ABSENT" if cleanup_verified else "UNKNOWN",
                 "safe_retry": False,
             }
+            if refusal_fields:
+                details["capture_audit_persisted"] = disable_audit_persisted
             if exc is not None:
                 details["prior_error"] = {"type": type(exc).__name__, "message": str(exc)[:500]}
             raise ExecutionContractError(
@@ -758,4 +870,5 @@ class ComsolProgressCapture:
 
 
 __all__ = ["API_EVIDENCE", "CHUNK_BYTES", "CLEANUP_CAPABILITY", "CLEANUP_SAME_UID_LIMITATION",
-           "MAX_STORED_BYTES", "PATH_CAPABILITY", "PRODUCER", "ComsolProgressCapture"]
+           "MAX_STORED_BYTES", "PATH_CAPABILITY", "PRODUCER", "PUBLIC_WORKER_ERROR_CODES",
+           "UNRECOGNIZED_ERROR_CODE", "ComsolProgressCapture"]

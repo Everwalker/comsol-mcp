@@ -27,6 +27,7 @@ from ._platform_win_fs import private_mkdir, private_mkdtemp
 MODEL_SAVE_FORMAT = "application/vnd.comsol.mph"
 MODEL_SAVE_ROLE = "saved_model"
 MODEL_SAVED_BASELINE_SCHEMA = "comsol-mcp.model-saved-baseline/1"
+MODEL_SAVED_BASELINE_SCHEMA_V2 = "comsol-mcp.model-saved-baseline/2"
 MODEL_RECIPE_SCHEMA = "comsol-mcp-code-recipe"
 MODEL_RECIPE_FORMAT = "comsol-mcp-code-recipe/1"
 MODEL_RECIPE_MAX_BYTES = 256 * 1024
@@ -354,6 +355,187 @@ def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha
     )
 
 
+_LOAD_LINEAGE_FIELDS = ("load_operation", "load_operation_id", "load_artifact_id", "load_sha256", "load_size_bytes")
+
+_BASELINE_ROW_FIELDS = {"schema", "state", "model_ref", "project_id", "revision", "saved_revision",
+                        "source_model_revision", "artifact_id", "sha256", "size_bytes", "operation",
+                        "operation_id"}
+
+
+def _load_lineage_valid(lineage: Any) -> bool:
+    """Strict shape check for the append-only load origin inside a saved baseline.
+
+    The lineage is written once from a public model.load whose operation receipt has
+    already been verified successful, and afterwards only inherited unchanged after
+    _record_saved_baseline revalidates the old row and its producer receipt.  A save,
+    clone or rollback can never introduce it, and a malformed or tampered lineage
+    never stands in as load evidence by itself.
+    """
+    if not isinstance(lineage, Mapping) or set(lineage) != set(_LOAD_LINEAGE_FIELDS):
+        return False
+    if lineage.get("load_operation") != "model.load":
+        return False
+    if not isinstance(lineage.get("load_operation_id"), str) or not lineage.get("load_operation_id"):
+        return False
+    artifact = lineage.get("load_artifact_id")
+    if not isinstance(artifact, str) or _SHA256.fullmatch(artifact) is None:
+        return False
+    if lineage.get("load_sha256") != artifact:
+        return False
+    size = lineage.get("load_size_bytes")
+    if type(size) is not int or size <= 0:
+        return False
+    return True
+
+
+def _baseline_row_shape_ok(record: Mapping[str, Any], required: set) -> bool:
+    """Accepted saved baseline shapes: the original v1 row, or a v2 row with lineage."""
+    if record.get("schema") == MODEL_SAVED_BASELINE_SCHEMA:
+        return set(record) == required
+    if record.get("schema") == MODEL_SAVED_BASELINE_SCHEMA_V2:
+        return set(record) == required | {"load_lineage"} and _load_lineage_valid(record.get("load_lineage"))
+    return False
+
+
+def _baseline_load_evidence(record: Any, model_ref: Mapping[str, Any], project_id: Any):
+    """Normalize a full, exactly shaped baseline row into load evidence or None.
+
+    A v2 row contributes its append-only load_lineage; a v1 row only when its own
+    operation was model.load.  The row must name the exact live ModelRef and project;
+    missing, malformed, foreign or mixed-up rows never yield evidence.
+    """
+    if not isinstance(record, Mapping) or not _baseline_row_shape_ok(record, _BASELINE_ROW_FIELDS):
+        return None
+    if record.get("model_ref") != dict(model_ref):
+        return None
+    if str(record.get("project_id")) != str(project_id) or record.get("state") != "SAVED":
+        return None
+    if record.get("schema") == MODEL_SAVED_BASELINE_SCHEMA_V2 and _load_lineage_valid(record.get("load_lineage")):
+        lineage = record["load_lineage"]
+        return {"operation_id": lineage["load_operation_id"], "artifact_id": lineage["load_artifact_id"],
+                "sha256": lineage["load_sha256"], "size_bytes": lineage["load_size_bytes"]}
+    if record.get("schema") == MODEL_SAVED_BASELINE_SCHEMA and record.get("operation") == "model.load":
+        artifact = record.get("artifact_id")
+        if (not isinstance(artifact, str) or _SHA256.fullmatch(artifact) is None
+                or record.get("sha256") != artifact or type(record.get("size_bytes")) is not int
+                or record["size_bytes"] <= 0 or not isinstance(record.get("operation_id"), str)
+                or not record.get("operation_id")):
+            return None
+        return {"operation_id": record["operation_id"], "artifact_id": artifact,
+                "sha256": artifact, "size_bytes": record["size_bytes"]}
+    return None
+
+
+_LOAD_RECEIPT_PROVEN = "PROVEN"
+_LOAD_RECEIPT_UNPROVEN = "UNPROVEN"
+_LOAD_RECEIPT_UNREADABLE = "UNREADABLE"
+
+
+_ATTR_BOUND = "BOUND"
+_ATTR_NONE = "UNATTRIBUTED"
+_ATTR_UNREADABLE = "ATTRIBUTION_UNREADABLE"
+
+
+def _attributed_project(context: Mapping[str, Any]) -> tuple[str, str | None]:
+    """Report the durable backend attribution of this exact live ModelRef as a tri-state.
+
+    Returns (attribution, project).  BOUND means the backend names a project for this
+    ModelRef, UNATTRIBUTED means it states that it holds no such binding, and
+    ATTRIBUTION_UNREADABLE means the attribution read itself failed.  A failed read is not
+    evidence that no binding exists, so a caller must not treat it like a proven absence;
+    like any unreadable evidence it never authorizes anything on its own.
+    """
+    backend = context.get("backend")
+    model_ref = context.get("model_ref")
+    if backend is None or not isinstance(model_ref, Mapping):
+        return _ATTR_NONE, None
+    binding_fn = getattr(backend, "model_project_binding", None)
+    if not callable(binding_fn):
+        return _ATTR_NONE, None
+    try:
+        binding = binding_fn(dict(model_ref))
+    except Exception:
+        return _ATTR_UNREADABLE, None
+    if not isinstance(binding, Mapping) or binding.get("attribution") != "PROJECT_BOUND":
+        return _ATTR_NONE, None
+    project_id = binding.get("project_id")
+    if project_id is None:
+        return _ATTR_NONE, None
+    return _ATTR_BOUND, str(project_id)
+
+
+def _load_receipt_verification(context: Mapping[str, Any], evidence: Mapping[str, Any]) -> tuple[str, str]:
+    """Classify one durable producer receipt as PROVEN, UNPROVEN or UNREADABLE.
+
+    PROVEN requires the record to exist and be a SUCCEEDED model.load whose persisted
+    result binds this exact ModelRef, artifact id, sha256 and size, and whose project is
+    proved by the recorded execution envelope, by the persisted result (both the result
+    data and the result execution envelope, which is where the public model.load leaves
+    its project), or by the durable backend attribution of this exact ModelRef.  Visible
+    project values that disagree with each other or with the calling project are refused,
+    and no project value at all stays unproven unless that equivalent attribution binds it.
+    A producer read that failed, or an attribution read that failed while it is the only
+    project evidence, is reported as UNREADABLE so an already recorded inline origin is not
+    treated as absent; UNREADABLE never authorizes anything on its own.
+    """
+    store = context.get("operation_store")
+    if store is None or not isinstance(evidence, Mapping):
+        return _LOAD_RECEIPT_UNPROVEN, "store_or_evidence_absent"
+    try:
+        operation = store.get_operation(evidence["operation_id"])
+    except Exception as exc:
+        return _LOAD_RECEIPT_UNREADABLE, "producer_read_failed:" + type(exc).__name__
+    if not isinstance(operation, Mapping):
+        return _LOAD_RECEIPT_UNPROVEN, "producer_record_absent"
+    if operation.get("operation_id") != evidence["operation_id"]:
+        return _LOAD_RECEIPT_UNPROVEN, "producer_operation_id_mismatch"
+    if operation.get("operation") != "model.load":
+        return _LOAD_RECEIPT_UNPROVEN, "producer_not_model_load"
+    if operation.get("status") != "SUCCEEDED":
+        return _LOAD_RECEIPT_UNPROVEN, "producer_not_succeeded"
+    result = operation.get("result")
+    if not isinstance(result, Mapping) or result.get("success") is not True:
+        return _LOAD_RECEIPT_UNPROVEN, "producer_result_unsuccessful"
+    execution = result.get("execution")
+    if not isinstance(execution, Mapping) or execution.get("operation_id") != evidence["operation_id"]:
+        return _LOAD_RECEIPT_UNPROVEN, "producer_execution_binding_mismatch"
+    data = result.get("data")
+    if not isinstance(data, Mapping):
+        return _LOAD_RECEIPT_UNPROVEN, "producer_result_data_absent"
+    if data.get("model_ref") != dict(context.get("model_ref")):
+        return _LOAD_RECEIPT_UNPROVEN, "producer_model_ref_mismatch"
+    if data.get("artifact_id") != evidence["artifact_id"] or data.get("sha256") != evidence["sha256"]:
+        return _LOAD_RECEIPT_UNPROVEN, "producer_artifact_mismatch"
+    if data.get("size_bytes") != evidence["size_bytes"]:
+        return _LOAD_RECEIPT_UNPROVEN, "producer_size_mismatch"
+    current_project = str(context.get("project_id"))
+    recorded: list[str] = []
+    metadata = operation.get("metadata")
+    if isinstance(metadata, Mapping) and isinstance(metadata.get("execution"), Mapping):
+        if metadata["execution"].get("project_id") is not None:
+            recorded.append(str(metadata["execution"].get("project_id")))
+    if data.get("project_id") is not None:
+        recorded.append(str(data.get("project_id")))
+    if execution.get("project_id") is not None:
+        recorded.append(str(execution.get("project_id")))
+    if any(value != current_project for value in recorded):
+        return _LOAD_RECEIPT_UNPROVEN, "project_binding_mismatch"
+    if not recorded:
+        attribution, attributed = _attributed_project(context)
+        if attribution == _ATTR_UNREADABLE:
+            return _LOAD_RECEIPT_UNREADABLE, "project_attribution_unreadable"
+        if attributed is None:
+            return _LOAD_RECEIPT_UNPROVEN, "project_binding_absent"
+        if attributed != current_project:
+            return _LOAD_RECEIPT_UNPROVEN, "project_binding_mismatch"
+    return _LOAD_RECEIPT_PROVEN, ""
+
+
+def _load_receipt_proven(context: Mapping[str, Any], evidence: Mapping[str, Any]) -> bool:
+    """True only when the durable receipt proves the load outright."""
+    return _load_receipt_verification(context, evidence)[0] == _LOAD_RECEIPT_PROVEN
+
+
 def _saved_baseline_key(model_ref: Mapping[str, Any]) -> str:
     encoded = json.dumps(dict(model_ref), sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return "managed-model-saved-baseline:" + hashlib.sha256(encoded).hexdigest()
@@ -363,7 +545,7 @@ def _record_saved_baseline(
     context: Mapping[str, Any], *, model_ref: Mapping[str, Any], state: str,
     saved_revision: int, operation: str, artifact_id: str | None = None,
     sha256: str | None = None, size_bytes: int | None = None,
-    source_model_revision: int | None = None,
+    source_model_revision: int | None = None, prior_baseline: Any = None,
 ) -> dict[str, Any]:
     """Persist the saved-state boundary against this exact live ModelRef.
 
@@ -395,6 +577,38 @@ def _record_saved_baseline(
         "operation": operation,
         "operation_id": str(context["operation_id"]),
     }
+    # Append-only load origin.  A public model.load records it once, backed by the
+    # durable successful producer receipt it just completed.  Later rewrites of the same
+    # exact ModelRef may only inherit an old row that itself passes the exact ModelRef,
+    # project and full-shape checks and whose recorded load receipt is revalidated here.
+    # A row that is foreign, malformed or whose producer is provably absent, failed or
+    # inconsistent is never carried forward.  A producer read that only failed, as opposed
+    # to a producer that is shown to be invalid, keeps the existing inline origin so a
+    # storage outage cannot silently erase a provenance that was already recorded; such an
+    # origin never authorizes an overwrite, because every overwrite path re-runs
+    # _load_receipt_verification and requires a PROVEN result.
+    prior = prior_baseline if isinstance(prior_baseline, Mapping) else None
+    if prior_baseline is None:
+        try:
+            prior_read = context["operation_store"].get_metadata("revisions", _saved_baseline_key(model_ref))
+        except Exception:
+            prior_read = None
+        prior = prior_read if isinstance(prior_read, Mapping) else None
+    evidence = None
+    if isinstance(prior, Mapping):
+        evidence = _baseline_load_evidence(prior, model_ref, context.get("project_id"))
+        if evidence is not None:
+            verification, _reason = _load_receipt_verification(context, evidence)
+            if verification != _LOAD_RECEIPT_PROVEN and verification != _LOAD_RECEIPT_UNREADABLE:
+                evidence = None
+    if evidence is None and operation == "model.load" and prior is None:
+        evidence = {"operation_id": str(context["operation_id"]), "artifact_id": str(artifact_id),
+                    "sha256": str(sha256), "size_bytes": int(size_bytes)}
+    if evidence is not None:
+        row["schema"] = MODEL_SAVED_BASELINE_SCHEMA_V2
+        row["load_lineage"] = {"load_operation": "model.load", "load_operation_id": evidence["operation_id"],
+                               "load_artifact_id": evidence["artifact_id"], "load_sha256": evidence["sha256"],
+                               "load_size_bytes": evidence["size_bytes"]}
     try:
         context["operation_store"].put_metadata("revisions", _saved_baseline_key(model_ref), row)
     except Exception as exc:
@@ -414,10 +628,8 @@ def _saved_baseline(context: Mapping[str, Any], model_ref: Mapping[str, Any], cu
     except Exception as exc:
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "close cannot read durable saved-state provenance",
                               details={"cause_type": type(exc).__name__}) from exc
-    required = {"schema", "state", "model_ref", "project_id", "revision", "saved_revision",
-                "source_model_revision", "artifact_id", "sha256", "size_bytes", "operation", "operation_id"}
-    if (not isinstance(record, Mapping) or set(record) != required
-            or record.get("schema") != MODEL_SAVED_BASELINE_SCHEMA
+    required = _BASELINE_ROW_FIELDS
+    if (not isinstance(record, Mapping) or not _baseline_row_shape_ok(record, required)
             or record.get("model_ref") != dict(model_ref)
             or record.get("project_id") != context.get("project_id")
             or type(record.get("revision")) is not int
@@ -652,6 +864,197 @@ def _validate_loadable_mph(record: Any, resolved: Mapping[str, Any], context: Ma
                               details={"cause_code": getattr(exc, "code", None)}) from exc
 
 
+class _RegistrationConflict(Exception):
+    """These bytes already have a durable row this save may neither reuse nor replace."""
+
+    def __init__(self, artifact_id: str, reason: str) -> None:
+        super().__init__(f"existing artifact registration is not reusable: {reason}")
+        self.artifact_id = artifact_id
+        self.reason = reason
+
+
+def _model_ref_lineage_matches(source_ref: Any, current_ref: Any) -> bool:
+    """True when both ModelRefs name the same live model on the same engine instance."""
+    if not isinstance(source_ref, Mapping) or not isinstance(current_ref, Mapping):
+        return False
+    return all(source_ref.get(field) is not None and source_ref.get(field) == current_ref.get(field)
+               for field in ("server_instance_id", "model_tag", "generation"))
+
+
+def _durable_load_lineage_matches(context: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    """True when a public, successful model.load receipt binds this ModelRef to this row.
+
+    A reloaded model always receives a new model tag and ModelRef, so the strict
+    server-instance/tag/generation comparison can never match the ModelRef that
+    originally published the bytes.  The authority is the public entry's durable
+    evidence: the baseline row keyed to this exact live ModelRef must be full-shaped
+    and carry load evidence (v2 append-only lineage or an unbroken v1 load row), the
+    referenced model.load operation must exist as a SUCCEEDED public receipt whose
+    persisted result binds this exact ModelRef, artifact, sha256 and size, and the
+    registered artifact row must still stand in this project, host, engine host, role
+    and type with the same bytes as the target record.  Missing, failed, UNKNOWN,
+    foreign or inconsistent records never authorize.
+    """
+    store = context.get("operation_store")
+    if store is None or not isinstance(row, Mapping):
+        return False
+    try:
+        base = store.get_metadata("revisions", _saved_baseline_key(context["model_ref"]))
+    except Exception:
+        return False
+    evidence = _baseline_load_evidence(base, context["model_ref"], context.get("project_id"))
+    if evidence is None:
+        return False
+    if not _load_receipt_proven(context, evidence):
+        return False
+    artifact_id = evidence["artifact_id"]
+    if artifact_id != row.get("artifact_id") or artifact_id != row.get("sha256"):
+        return False
+    try:
+        current = store.get_metadata("artifacts", artifact_id)
+    except Exception:
+        return False
+    if not isinstance(current, Mapping) or current.get("schema_version") != 2:
+        return False
+    if (current.get("artifact_id") != artifact_id or current.get("sha256") != artifact_id
+            or current.get("sha256") != row.get("sha256") or current.get("size") != row.get("size")):
+        return False
+    if (str(current.get("project_id")) != str(context.get("project_id"))
+            or current.get("host_identity") != str(context.get("host_identity"))
+            or current.get("engine_host_identity") != str(context.get("engine_host_identity"))):
+        return False
+    if (current.get("role") != MODEL_SAVE_ROLE or current.get("classification") != "project_local"
+            or current.get("artifact_type") != MODEL_SAVE_FORMAT
+            or current.get("format_version") != "comsol-mph-savecopy/1"):
+        return False
+    if current.get("size") != evidence["size_bytes"]:
+        return False
+    binding = context.get("project_root_binding")
+    if binding is not None:
+        try:
+            root_identity = _bound_project_root_identity(context, binding)
+        except ExecutionContractError:
+            return False
+        if current.get("project_root_identity") != root_identity:
+            return False
+    return True
+
+
+def _assert_registered_target_lineage(context: Mapping[str, Any], record: Mapping[str, Any]) -> None:
+    """Prove the registered bytes came from the model that wants to replace them.
+
+    Matching project, relative path, role and current digest shows that some owned
+    saved_model sits at this destination.  On its own that does not show that the
+    model issuing this save produced those bytes, and project write permission is not
+    permission for any model to replace any target.  The durable registration records
+    the ModelRef that published the artifact, so the live model must be the same model
+    on the same engine server instance: same server instance, same model tag and same
+    model generation.  A different session_id is allowed because the same live model
+    can be admitted through another session.  Otherwise the live model may stand for
+    the publisher only when the public successful model.load receipt chain proves it
+    opened exactly these registered bytes.  A registration that records no source
+    model provenance is refused unless that verified load receipt chain exists; byte
+    or project equality alone never authorizes a replacement.
+    """
+    provenance = record.get("provenance") if isinstance(record.get("provenance"), Mapping) else None
+    source_ref = provenance.get("source_model_ref") if isinstance(provenance, Mapping) else None
+    current_ref = context.get("model_ref")
+    if isinstance(source_ref, Mapping) and isinstance(current_ref, Mapping):
+        for field in ("server_instance_id", "model_tag", "generation"):
+            if source_ref.get(field) != current_ref.get(field):
+                if _durable_load_lineage_matches(context, record):
+                    return
+                raise PreWriteRefusal(
+                    "OVERWRITE_MODEL_LINEAGE_UNPROVEN",
+                    "the registered saved_model at this destination was produced by a "
+                    "different model, so replacing it is not authorized",
+                    details={"mismatched_field": field,
+                             "registered_model": str(source_ref.get(field)),
+                             "saving_model": str(current_ref.get(field))})
+        return
+    # Older project registrations may legitimately carry no source model reference.
+    # Absence is never an authorization on its own, but a live model holding a public
+    # successful load receipt for exactly these registered bytes may still save back.
+    if _durable_load_lineage_matches(context, record):
+        return
+    raise PreWriteRefusal("OVERWRITE_MODEL_PROVENANCE_ABSENT",
+                          "the registered saved_model does not record the model that produced it "
+                          "and no verified successful model.load receipt binds this live model to it")
+
+
+def _registration_scope_matches(context: Mapping[str, Any], existing: Any, *,
+                                sha256: str, size: int) -> tuple[bool, str]:
+    """Whether an existing content-addressed row may stand for this save's bytes.
+
+    The artifacts table is content-addressed and immutable, so identical bytes that
+    are already registered inside this project, admitted root, host and engine scope
+    are simply reused: the earlier row keeps its own request and operation provenance
+    and is never rewritten.  A publication by a model other than the row's source
+    model is legitimate for these bytes; its own durable successful save receipt is
+    the publication basis, and content equality grants no overwrite authority over
+    paths registered to other models.  Outside project, root, host or engine scope
+    the row belongs to another principal, so it can be neither reused nor replaced
+    and the caller must refuse.  A row that is not a schema-v2 project registration
+    (for example a thin artifact row written by another subsystem) is not reusable
+    here either.
+    """
+    if not isinstance(existing, Mapping):
+        return False, "registration_row_unreadable"
+    if type(existing.get("schema_version")) is not int or existing.get("schema_version") != 2:
+        return False, "registration_row_not_schema_v2"
+    if existing.get("artifact_id") != sha256 or existing.get("sha256") != sha256:
+        return False, "registration_content_address_mismatch"
+    if existing.get("size") != size:
+        return False, "registration_size_mismatch"
+    if existing.get("project_id") != str(context["project_id"]):
+        return False, "registration_project_mismatch"
+    if existing.get("host_identity") != str(context["host_identity"]):
+        return False, "registration_host_mismatch"
+    if existing.get("engine_host_identity") != str(context["engine_host_identity"]):
+        return False, "registration_engine_host_mismatch"
+    if (existing.get("role") != MODEL_SAVE_ROLE or existing.get("classification") != "project_local"
+            or existing.get("artifact_type") != MODEL_SAVE_FORMAT
+            or existing.get("format_version") != "comsol-mph-savecopy/1"):
+        return False, "registration_role_or_type_mismatch"
+    binding = context.get("project_root_binding")
+    if binding is not None:
+        try:
+            root_identity = _bound_project_root_identity(context, binding)
+        except ExecutionContractError:
+            return False, "registration_project_root_unverifiable"
+        if existing.get("project_root_identity") != root_identity:
+            return False, "registration_project_root_mismatch"
+    provenance = existing.get("provenance")
+    if not isinstance(provenance, Mapping):
+        return False, "registration_provenance_absent"
+    if _model_ref_lineage_matches(provenance.get("source_model_ref"), context.get("model_ref")):
+        return True, "reusable"
+    if _durable_load_lineage_matches(context, existing):
+        return True, "reusable_via_durable_load"
+    return True, "reusable_content_registration"
+
+
+def _assert_registration_reusable(context: Mapping[str, Any], *, sha256: str, size: int,
+                                  destination: str) -> None:
+    """Settle the registration outcome before the destination name is created.
+
+    The candidate is hashed before it is published, so a content address whose
+    durable row belongs to another scope is refused here, while the destination is
+    still absent, instead of publishing the file and only then failing on
+    registration and losing an otherwise completed save.
+    """
+    try:
+        existing = context["operation_store"].get_metadata("artifacts", sha256)
+    except Exception as exc:
+        raise _RegistrationConflict(sha256, "registration_read_failed:" + type(exc).__name__) from exc
+    if existing is None:
+        return
+    matches, reason = _registration_scope_matches(context, existing, sha256=sha256, size=size)
+    if matches:
+        return
+    raise _RegistrationConflict(sha256, reason)
+
+
 def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target: Path,
                                  relative: str) -> tuple[dict[str, Any], str, dict[str, int]]:
     """Prove an existing destination is the exact saved_model previously published here."""
@@ -692,6 +1095,7 @@ def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target:
             or ((resolved.get("file_identity", {}).get("device"), resolved.get("file_identity", {}).get("inode"))
                 == (target_identity.get("device"), target_identity.get("inode")))):
         raise PreWriteRefusal("OVERWRITE_UNSAFE", "destination aliases the immutable registered artifact")
+    _assert_registered_target_lineage(context, record)
     return record, target_digest, target_identity
 
 
@@ -1103,6 +1507,11 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             "revisions", _saved_baseline_key(context["model_ref"]))
     except Exception as exc:
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "model.save cannot preserve the prior saved baseline") from exc
+    if previous_saved_baseline is not None and (
+            not isinstance(previous_saved_baseline, Mapping)
+            or not _baseline_row_shape_ok(previous_saved_baseline, _BASELINE_ROW_FIELDS)):
+        raise PreWriteRefusal("SAVED_STATE_UNKNOWN",
+                              "the prior saved baseline row for this live ModelRef is unreadable or malformed")
     scratch, scratch_identity = _private_model_staging(context, "model-save-")
     source = scratch / "model.mph"
     staging_rejected = False
@@ -1131,6 +1540,15 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "saveCopy changed the live model filepath",
                                          stage="post_dispatch", details={"before": before_path, "after": after_path,
                                                                           "safe_retry": False})
+        # The durable artifacts row is content-addressed and immutable, so whether
+        # these bytes may be registered at all is settled before the destination name
+        # is created.  Identical bytes already registered inside this project, admitted
+        # root, host and engine scope are reused by the row that already exists, whose
+        # own provenance is never rewritten; a row from another scope can be neither
+        # reused nor replaced, so the call is refused while the destination is still
+        # absent.  The engine save already ran once; the refusal reports that exactly.
+        stage = "registration_preflight"
+        _assert_registration_reusable(context, sha256=sha, size=size, destination=relative)
         if existing_record is not None:
             stage = "overwrite_publish"
             if sys.platform == "win32":
@@ -1201,7 +1619,8 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                saved_revision=int(context["source_revision"]) + 1,
                                source_model_revision=int(context["source_revision"]),
                                operation="model.save", artifact_id=str(registration["artifact_id"]),
-                               sha256=sha, size_bytes=size)
+                               sha256=sha, size_bytes=size,
+                               prior_baseline=previous_saved_baseline if isinstance(previous_saved_baseline, Mapping) else None)
         if windows_overwrite is not None:
             stage = "overwrite_finalize"
             overwrite_receipt = windows_overwrite.commit()
@@ -1222,6 +1641,33 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 "overwrite_recovery": (dict(overwrite_receipt) if existing_record is not None and sys.platform == "win32" else None),
                 "publication": published,
                 "live_filepath_preserved": True}
+    except _RegistrationConflict as exc:
+        # Raised from the pre-publication gate above.  Only private staging was
+        # written by this call, never the destination name, so the refusal reports
+        # the engine call it really made and keeps the staged candidate as evidence.
+        refusal_details = {
+            "safe_retry": False, "destination": relative, "artifact_id": exc.artifact_id,
+            "conflict_reason": exc.reason, "engine_save_calls": 1,
+            "destination_side_effect": "none", "save_stage": "registration_preflight",
+        }
+        try:
+            refusal_payload = {
+                "schema": "comsol-mcp-model-save-refusal", "version": 1,
+                "request_id": context.get("request_id"), "operation_id": context.get("operation_id"),
+                "model_ref": context.get("model_ref"), "source_revision": context["source_revision"],
+                "destination": relative, "stage": "registration_preflight", "dispatched": True,
+                "safe_retry": False, "cause_code": "ARTIFACT_REGISTRATION_CONFLICT",
+                "cause_message": str(exc)[:500], "conflict_reason": exc.reason,
+            }
+            refusal_details.update(_model_failure_receipt(source, scratch_identity, refusal_payload))
+        except Exception as receipt_exc:
+            refusal_details["failure_receipt_state"] = "unverified:" + type(receipt_exc).__name__
+        raise ExecutionContractError(
+            "ARTIFACT_REGISTRATION_CONFLICT",
+            "these saved MPH bytes are already registered in a scope this save may not reuse "
+            "or replace, so the destination was left untouched",
+            stage="pre_publication", details=refusal_details,
+        ) from exc
     except Exception as exc:
         if (dispatched and isinstance(exc, ExecutionContractError)
                 and exc.code not in {"EXECUTION_STATE_UNKNOWN", "OVERWRITE_STATE_UNKNOWN", "OVERWRITE_ROLLED_BACK"}):
@@ -1238,7 +1684,8 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 else:
                     _record_saved_baseline(context, model_ref=context["model_ref"], state="UNSAVED",
                                            saved_revision=int(context["source_revision"]),
-                                           operation="model.save.rollback")
+                                           operation="model.save.rollback",
+                                           prior_baseline=previous_saved_baseline if isinstance(previous_saved_baseline, Mapping) else None)
             except Exception as restore_exc:
                 baseline_error = restore_exc
             try:

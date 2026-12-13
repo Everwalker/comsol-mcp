@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -388,7 +389,7 @@ def _write_status(extra: dict[str, Any] | None = None) -> None:
         with tmp_path.open("x", encoding="utf-8") as handle:
             tmp_created = True
             handle.write(_json(payload))
-        os.replace(tmp_path, status_file)
+        _replace_status_atomically(tmp_path, status_file)
     except BaseException:
         if tmp_created:
             try:
@@ -396,6 +397,42 @@ def _write_status(extra: dict[str, Any] | None = None) -> None:
             except OSError:
                 pass
         raise
+
+
+# Windows only: when several frontends rename onto one shared status.json in
+# the same instant, one rename can be denied with ERROR_ACCESS_DENIED
+# (PermissionError, winerror 5) because another party holds the destination
+# open for a moment.  That denial is transient, so the rename of THIS call's
+# own private temporary file is retried a bounded number of times with a
+# short sleep between attempts (never busy waiting).  Any other error, and
+# this denial on any non-Windows platform, propagates immediately; the final
+# denial is re-raised, never swallowed.
+_STATUS_REPLACE_MAX_ATTEMPTS = 10
+_STATUS_REPLACE_RETRY_DELAY_SECONDS = 0.05
+
+
+def _is_transient_windows_replace_denial(exc: BaseException) -> bool:
+    return (
+        sys.platform == "win32"
+        and isinstance(exc, PermissionError)
+        and getattr(exc, "winerror", None) == 5
+    )
+
+
+def _replace_status_atomically(tmp_path: Path, status_file: Path) -> None:
+    last_denial: PermissionError | None = None
+    for attempt in range(_STATUS_REPLACE_MAX_ATTEMPTS):
+        try:
+            os.replace(tmp_path, status_file)
+            return
+        except PermissionError as exc:
+            if not _is_transient_windows_replace_denial(exc):
+                raise
+            last_denial = exc
+            if attempt + 1 < _STATUS_REPLACE_MAX_ATTEMPTS:
+                time.sleep(_STATUS_REPLACE_RETRY_DELAY_SECONDS)
+    assert last_denial is not None
+    raise last_denial
 
 
 def _append_operation(event: dict[str, Any]) -> None:
