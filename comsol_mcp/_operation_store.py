@@ -3114,18 +3114,28 @@ class OperationStore:
         character_offset = 0
         characters_per_piece = max(1, _JOB_RESULT_READ_BLOCK_BYTES // 4)
         while character_offset < character_length:
+            # CAST the code-point slice to BLOB so the exact stored bytes are
+            # returned without SQLite/Python TEXT re-encoding.  A stored TEXT
+            # value with invalid UTF-8 would otherwise leak a raw
+            # sqlite3.OperationalError from the str conversion here; the
+            # caller's incremental UTF-8 decoder projects those bytes as
+            # RESULT_INVALID_UTF8 instead.  This changes error projection
+            # only; it does not bound SQLite allocations or process RSS.
             row = self.db.execute(
-                "SELECT substr(result,?,?) FROM operations WHERE rowid=?",
+                "SELECT CAST(slice AS BLOB), length(slice) "
+                "FROM (SELECT substr(result,?,?) AS slice FROM operations WHERE rowid=?)",
                 (character_offset + 1, characters_per_piece, rowid),
             ).fetchone()
-            text_piece = row[0] if row else None
-            if not isinstance(text_piece, str) or not text_piece:
+            piece = row[0] if row else None
+            characters = row[1] if row else None
+            if (not isinstance(piece, (bytes, bytearray)) or not piece
+                    or type(characters) is not int or characters <= 0):
                 raise RuntimeError("SQLite TEXT result slice ended before the probed character length")
-            piece = text_piece.encode("utf-8", "strict")
+            piece = bytes(piece)
             if len(piece) > _JOB_RESULT_READ_BLOCK_BYTES:
                 raise RuntimeError("SQLite TEXT result slice exceeded its byte block budget")
             yield piece
-            character_offset += len(text_piece)
+            character_offset += characters
 
     def _result_version(self, metadata):
         """Only reuse an index across authorized snapshots that this store owns."""

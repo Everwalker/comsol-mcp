@@ -957,6 +957,146 @@ class _RoutedDesktopCoordinator(DesktopCoordinator):
             scope.reset(token)
 
 
+# ---------------------------------------------------------------------------
+# T33 restart-scope durable Server identity checks
+#
+# These helpers exist so that one public route helper can decide, on its own,
+# whether a registered-session job carries trustworthy physical Server evidence.
+# A test harness may bind a single ControlDaemon method onto a stand-in object
+# (MethodType), so the route-side capture below must stay self-contained and
+# never rely on other ControlDaemon attributes.
+# ---------------------------------------------------------------------------
+
+_T33_OWNED_BIRTH_PATTERN = re.compile(r"start_epoch_ms:[1-9][0-9]{0,18}")
+
+
+def _t33_durable_identifier(value: Any, *, max_length: int = 512) -> str | None:
+    """A strict identifier for durable physical-identity evidence.
+
+    ``_session_lifecycle._nonempty`` accepts all-whitespace and untrimmed
+    strings, so a dedicated check is required before any persisted value is
+    compared as physical evidence.
+    """
+    if (not isinstance(value, str) or not value or len(value) > max_length
+            or value != value.strip()
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        return None
+    return value
+
+
+def _t33_owned_server_birth(value: Any) -> str | None:
+    """Accept only the exact birth form the owned-Server launcher produces.
+
+    ``_session_server._birth_identity`` yields ``start_epoch_ms:<positive
+    integer>`` from a live process identity readback. The lifecycle validator
+    only requires a bounded non-empty string, so a blank or arbitrary token
+    would otherwise reach the identity comparison.
+    """
+    if (not isinstance(value, str)
+            or _T33_OWNED_BIRTH_PATTERN.fullmatch(value) is None):
+        return None
+    try:
+        if int(value.split(":", 1)[1]) <= 0:
+            return None
+    except ValueError:
+        return None
+    return value
+
+
+def _t33_owned_listener(value: Any):
+    """One launcher-proven owned listener: exactly an IPv4 loopback endpoint.
+
+    ``_session_server._verified_loopback_listener`` proves a single
+    ``CanonicalSocket("127.0.0.1", port)`` owned by the Server PID. A hostname,
+    a wildcard, an IPv6 literal, or any other address is not something that
+    launcher could have produced, so it is not evidence.
+    """
+    from ._session_context import CanonicalSocket
+
+    if not isinstance(value, Mapping):
+        return None
+    host = value.get("host")
+    if host is None:
+        host = value.get("address")
+    port = value.get("port")
+    if (not isinstance(host, str) or host != host.strip()
+            or host.strip() != "127.0.0.1"
+            or type(port) is not int or not 1 <= port <= 65535):
+        return None
+    try:
+        socket = CanonicalSocket("127.0.0.1", port)
+    except (TypeError, ValueError):
+        return None
+    return socket if socket.address == "127.0.0.1" else None
+
+
+def _t33_loopback_peer(value: Any):
+    """An observed socket that is a loopback IP literal, as a Worker sees it."""
+    from ._session_context import CanonicalSocket
+
+    if not isinstance(value, Mapping):
+        return None
+    host = value.get("host")
+    if host is None:
+        host = value.get("address")
+    port = value.get("port")
+    if (not isinstance(host, str) or host != host.strip()
+            or type(port) is not int or not 1 <= port <= 65535):
+        return None
+    try:
+        socket = CanonicalSocket(host, port)
+    except (TypeError, ValueError):
+        return None
+    try:
+        address = ipaddress.ip_address(socket.address)
+    except ValueError:
+        return None
+    return socket if address.is_loopback else None
+
+
+def _t33_owned_job_server_identity(context) -> dict[str, Any] | None:
+    """Freeze the attested owned-Server physical identity at job acceptance.
+
+    The durable Worker binding alone cannot later prove which physical Server
+    accepted the job. This records the launcher-proven process birth, its owned
+    loopback listener inventory, the observed peer socket, and the runtime
+    identity into the durable job metadata. Evidence that is absent or
+    non-conforming is omitted, and a job without it stays fail-closed at the
+    UNKNOWN gate.
+    """
+    from ._session_context import CanonicalSocket, OwnedServerProcessIdentity
+
+    try:
+        if getattr(context, "server_ownership", None) != "mcp_managed":
+            return None
+        endpoint = getattr(context, "endpoint", None)
+        peer = getattr(endpoint, "observed_peer", None)
+        owner = getattr(endpoint, "owned_process", None)
+        if (type(peer) is not CanonicalSocket
+                or type(owner) is not OwnedServerProcessIdentity
+                or getattr(context, "process_identity", None) is not owner
+                or not owner.attests_peer(peer)):
+            return None
+        pid = owner.pid if type(owner.pid) is int and owner.pid > 0 else None
+        birth = _t33_owned_server_birth(owner.birth)
+        runtime_id = _t33_durable_identifier(owner.runtime_id, max_length=256)
+        listeners = [_t33_owned_listener({"host": sock.address, "port": sock.port})
+                     for sock in owner.listener_sockets]
+        observed = _t33_loopback_peer({"host": peer.address, "port": peer.port})
+        if (pid is None or birth is None or runtime_id is None or observed is None
+                or not listeners or any(item is None for item in listeners)
+                or not any(item.port == observed.port for item in listeners)):
+            return None
+    except Exception:
+        return None
+    return {
+        "pid": pid,
+        "birth": birth,
+        "runtime_id": runtime_id,
+        "listeners": [{"host": item.address, "port": item.port} for item in listeners],
+        "observed_peer": {"host": observed.address, "port": observed.port},
+    }
+
 class ControlDaemon:
     def __init__(self, home, *, service=None, registry=None, worker=None, project_root=None,
                  desktop_adapter=None, project_authorization_verifier=None,
@@ -11838,16 +11978,186 @@ class ControlDaemon:
             return False
         return True
 
+    def _job_registered_session_context_missing(self, job: Mapping[str, Any]) -> bool:
+        """Whether the only resolution failure for this job is its missing live context.
+
+        The durable binding must be a complete registered-session binding whose
+        recorded execution claims do not contradict it, and the session registry
+        must be missing exactly that project/session context. Malformed,
+        blank-padded, or contradictory bindings, other binding kinds, and bindings
+        whose live context still exists (for example at a different Worker epoch)
+        keep the original fail-closed classification.
+        """
+        metadata = job.get("metadata") if isinstance(job, Mapping) else None
+        binding = metadata.get("runtime_binding") if isinstance(metadata, Mapping) else None
+        if not isinstance(binding, Mapping) or binding.get("kind") != "registered_session":
+            return False
+        project_id = _t33_durable_identifier(binding.get("project_id"), max_length=128)
+        session_id = _t33_durable_identifier(binding.get("session_id"), max_length=128)
+        instance_id = _t33_durable_identifier(binding.get("worker_instance_id"))
+        epoch = binding.get("worker_epoch")
+        if (project_id is None or session_id is None or instance_id is None
+                or type(epoch) is not int or epoch < 1):
+            return False
+        job_execution = metadata.get("execution") if isinstance(metadata, Mapping) else None
+        if isinstance(job_execution, Mapping):
+            for field, expected in (("project_id", project_id), ("session_id", session_id)):
+                supplied = job_execution.get(field)
+                if supplied is not None and supplied != expected:
+                    return False
+        try:
+            self.session_registry.get(project_id, session_id)
+        except SessionContextMissing:
+            return True
+        except Exception:
+            return False
+        return False
+
+    def _durable_job_owned_server_identity(self, job: Mapping[str, Any]):
+        """The job-time owned-Server identity, verified against the durable row.
+
+        Two durable sources must agree before either is treated as the physical
+        Server that accepted this job: the identity frozen into the job's own
+        binding when it was accepted, and the current validated lifecycle row.
+        That row must still name the same project, session, Worker instance and
+        connection epoch, the same runtime identity, and the same process birth
+        and owned listener as the job-time record. A missing job-time record, a
+        blank or malformed field, an endpoint the owned-Server launcher could
+        not have produced, a shared session, or a row that advanced, changed,
+        or was replaced returns None, and the caller keeps the original conflict.
+        """
+        metadata = job.get("metadata") if isinstance(job, Mapping) else None
+        binding = metadata.get("runtime_binding") if isinstance(metadata, Mapping) else None
+        if not isinstance(binding, Mapping) or binding.get("kind") != "registered_session":
+            return None
+        project_id = _t33_durable_identifier(binding.get("project_id"), max_length=128)
+        session_id = _t33_durable_identifier(binding.get("session_id"), max_length=128)
+        instance_id = _t33_durable_identifier(binding.get("worker_instance_id"))
+        epoch = binding.get("worker_epoch")
+        if (project_id is None or session_id is None or instance_id is None
+                or type(epoch) is not int or epoch < 1):
+            return None
+        recorded = binding.get("server_identity")
+        if not isinstance(recorded, Mapping) or not recorded:
+            return None
+        pid = recorded.get("pid")
+        birth = _t33_owned_server_birth(recorded.get("birth"))
+        runtime_id = _t33_durable_identifier(recorded.get("runtime_id"), max_length=256)
+        observed = _t33_loopback_peer(recorded.get("observed_peer"))
+        raw_listeners = recorded.get("listeners")
+        if (type(pid) is not int or pid <= 0 or birth is None or runtime_id is None
+                or observed is None or not isinstance(raw_listeners, (list, tuple))
+                or not 1 <= len(raw_listeners) <= 4):
+            return None
+        listeners = [_t33_owned_listener(item) for item in raw_listeners]
+        if any(item is None for item in listeners):
+            return None
+        if not any(item.address == observed.address and item.port == observed.port
+                   for item in listeners):
+            return None
+        try:
+            row = self.session_lifecycle.get(project_id, session_id)
+        except Exception:
+            return None
+        if not isinstance(row, Mapping) or row.get("server_ownership") != "mcp_managed":
+            return None
+        if row.get("worker_epoch") != epoch or row.get("worker_instance_id") != instance_id:
+            return None
+        identity = row.get("server_process_identity")
+        if not isinstance(identity, Mapping):
+            return None
+        row_listener = _t33_owned_listener(identity.get("endpoint"))
+        row_endpoint = _t33_owned_listener(row.get("endpoint"))
+        if (row_listener is None or row_endpoint is None or row_listener != row_endpoint
+                or identity.get("pid") != pid or identity.get("birth") != birth
+                or identity.get("runtime_id") != runtime_id
+                or row.get("runtime_id") != runtime_id):
+            return None
+        if not any(row_listener == item for item in listeners):
+            return None
+        return {
+            "pid": pid,
+            "birth": birth,
+            "runtime_id": runtime_id,
+            "endpoint": row_listener,
+            "listeners": tuple(listeners),
+            "observed_peer": observed,
+        }
+
+    def _independent_durable_owned_server(self, durable: Mapping[str, Any], context: Any) -> bool:
+        """Conservative independence between the job-time Server and a live one.
+
+        The live context must carry the same observed-peer and owned-process
+        proof that ``_independent_owned_server_contexts`` requires. It must not
+        reach the job's Server through the same process birth, the same observed
+        socket, an attested listener, or a loopback or hostname alias in either
+        direction. The durable side carries the recorded listener inventory
+        rather than a live one, so every recorded listener is screened and the
+        alias check stays at least as wide as the live-to-live rule.
+        """
+        from ._session_context import CanonicalSocket, OwnedServerProcessIdentity
+
+        endpoint = getattr(context, "endpoint", None)
+        peer = getattr(endpoint, "observed_peer", None)
+        owner = getattr(endpoint, "owned_process", None)
+        if (getattr(context, "server_ownership", None) != "mcp_managed"
+                or type(peer) is not CanonicalSocket
+                or type(owner) is not OwnedServerProcessIdentity
+                or getattr(context, "process_identity", None) is not owner
+                or not owner.attests_peer(peer)):
+            return False
+        if (durable["pid"], durable["birth"]) == (owner.pid, owner.birth):
+            return False
+        durable_peer = durable.get("observed_peer")
+        if durable_peer is not None and durable_peer == peer:
+            return False
+        recorded_sockets = (durable["endpoint"],) + tuple(durable["listeners"])
+        for recorded in recorded_sockets:
+            if recorded == peer or owner.attests_peer(recorded):
+                return False
+            if self._endpoint_may_alias_owned_listener(endpoint.host, endpoint.port, recorded):
+                return False
+            if self._endpoint_may_alias_owned_listener(recorded.address, recorded.port, peer):
+                return False
+            if self._endpoint_may_alias_owned_listener(peer.address, peer.port, recorded):
+                return False
+            for live_listener in owner.listener_sockets:
+                if self._endpoint_may_alias_owned_listener(
+                        recorded.address, recorded.port, live_listener):
+                    return False
+        return True
+
     def _unknown_job_conflicts_with_execution(
         self, job: Mapping[str, Any], execution: Mapping[str, Any],
     ) -> bool:
-        """Fail closed unless the job and request have distinct physical owned Servers."""
+        """Fail closed unless the job and request have distinct physical owned Servers.
+
+        When a registered-session job has no live Worker context (for example
+        after the control process was rebuilt over the same durable ledger), the
+        job is judged against the owned-Server physical identity frozen into its
+        own durable binding at acceptance and still confirmed by the current
+        lifecycle row of that session. Any other binding fault, a shared or
+        unattested endpoint, a missing, blank-padded, malformed, changed, or
+        advanced record, and every alias or same-birth match remain conflicts.
+        The UNKNOWN state, quiescence requirements, and reconciliation gates of
+        the job are unchanged by this evidence.
+        """
         try:
             current = self._execution_session_context(execution)
-            unresolved = self._resolve_job_runtime_context(job)
         except Exception:
             return True
-        if current is None or unresolved is None:
+        if current is None:
+            return True
+        try:
+            unresolved = self._resolve_job_runtime_context(job)
+        except Exception:
+            if not self._job_registered_session_context_missing(job):
+                return True
+            durable = self._durable_job_owned_server_identity(job)
+            if durable is None:
+                return True
+            return not self._independent_durable_owned_server(durable, current)
+        if unresolved is None:
             return True
         return not self._independent_owned_server_contexts(current, unresolved)
 
@@ -14709,13 +15019,19 @@ class ControlDaemon:
     def _runtime_binding_for_request(self, context, execution: Mapping[str, Any]) -> dict[str, Any] | None:
         """Capture the exact Worker epoch that accepted a durable engine job."""
         if context is not None:
-            return {
+            binding = {
                 "kind": "registered_session",
                 "project_id": context.project_id,
                 "session_id": context.session_id,
                 "worker_epoch": context.worker_epoch,
                 "worker_instance_id": context.worker_instance_id,
             }
+            # The Worker binding alone cannot later prove which physical Server
+            # accepted this job, so the attested owned-Server identity joins it.
+            owned_server = _t33_owned_job_server_identity(context)
+            if owned_server is not None:
+                binding["server_identity"] = owned_server
+            return binding
         backend = self._default_backend
         service = getattr(backend, "service", None)
         ledger = getattr(service, "ledger", None)
@@ -16603,6 +16919,12 @@ class ControlDaemon:
                     data = index.search(query=arguments.get("query", ""), version=arguments.get("version", ""), product=arguments.get("product"), limit=arguments.get("limit", 10))
                 elif operation == "docs_get":
                     data = index.get(document_ref=arguments.get("document_ref", ""), section=arguments.get("section"), offset=arguments.get("offset", 0), length=arguments.get("length", 6000))
+                elif operation == "docs_error_search":
+                    # docs.error_search reads the error field as the query and keeps node_type
+                    # as a content filter that is never the product dimension, matching the
+                    # dotted handler in _managed_backend.py for standard arguments.
+                    query = arguments.get("error", arguments.get("query", ""))
+                    data = index.search(query=query, version=arguments.get("version", ""), product=None, node_type=arguments.get("node_type"), limit=arguments.get("limit", 10))
                 else:
                     query = arguments.get("query", arguments.get("error", ""))
                     data = index.search(query=query, version=arguments.get("version", ""), product=arguments.get("node_type"), limit=arguments.get("limit", 10))
