@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "2955aabb8d6a5340e7f5f6714767297b917babc1",
-  "candidate_tree": "6d114043fed8456375dfea869f116f4bb6fd68a8",
+  "candidate_commit": "4bc6d5496c5e7c4a9410dc84b682eebb299bec1c",
+  "candidate_tree": "705c21a482d0340159709b14f76a447a6ba84205",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1334,
+    "files_scanned": 1338,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -1434,17 +1434,17 @@
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 3172,
+              "line": 3233,
               "excerpt": "from ._solution_binding import SolutionBinding"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4050,
+              "line": 4111,
               "excerpt": "def _raise_solution_binding_unknown(solution_binding: Any) -> None:"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 4052,
+              "line": 4113,
               "excerpt": "if not isinstance(solution_binding, Mapping):"
             }
           ]
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 548,
+      "test_binding_total": 554,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -2758,8 +2758,8 @@
               "path": "comsol_mcp/_g3_results.py",
               "module": "_g3_results",
               "symbol": "_result_evaluate_body",
-              "line": 7272,
-              "end_line": 11584,
+              "line": 7333,
+              "end_line": 11647,
               "decorators": []
             }
           ],
@@ -2767,17 +2767,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 7272,
+              "line": 7333,
               "excerpt": "def _result_evaluate_body("
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11601,
+              "line": 11664,
               "excerpt": "@wraps(_result_evaluate_body)"
             },
             {
               "path": "comsol_mcp/_g3_results.py",
-              "line": 11615,
+              "line": 11678,
               "excerpt": "return _result_evaluate_body("
             }
           ]
@@ -3360,7 +3360,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 112,
+      "test_binding_total": 113,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 869,
+          "reference_count": 871,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 582,
+      "test_binding_total": 585,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -6160,8 +6160,8 @@
               "path": "comsol_mcp/_managed_backend.py",
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
-              "line": 3152,
-              "end_line": 3620,
+              "line": 3408,
+              "end_line": 3876,
               "decorators": []
             }
           ],
@@ -6174,12 +6174,12 @@
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3152,
+              "line": 3408,
               "excerpt": "def _invoke_g2_model(self, operation, arguments, execution, operation_id, event_callback):"
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 3510,
+              "line": 3766,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
