@@ -1949,9 +1949,24 @@ class ManagedBackend:
                     **args, action=actual, managed_connection=managed_connection)}
             if callback is None:
                 raise ExecutionContractError("UNSUPPORTED_OPERATION", "operation has no managed implementation")
-            result = self.service.execute_legacy(actual, callback, arguments, model_ref=ref,
-                expected_revision=execution.get("expected_revision"), request_id=execution.get("request_id"),
-                session_id=session, path_parameters=("path", "current_main_model_path", "snapshot_dir"))
+            # T37: a managed public save_model either runs the real G3 model.save
+            # route (private staging, hashed registration preflight, durable
+            # saved_model row) or is refused before any side effect.  An
+            # unprovable shape gets no raw-save fallback and there is no
+            # dispatch-wide authority token that the raw save helpers honour.
+            # The private W21 stage save keeps its marker-bound baseline route;
+            # this round changes only the save_model difference, leaving the
+            # snapshot/commit entries on their baseline restrictions with no new
+            # bypass and no unconditional block.
+            bridge_produced = False
+            if actual == "save_model" and stage_marker is None:
+                result = self._managed_save_model_route(
+                    arguments, execution, ref, operation_id, session, bound_model)
+                bridge_produced = True
+            else:
+                result = self.service.execute_legacy(actual, callback, arguments, model_ref=ref,
+                    expected_revision=execution.get("expected_revision"), request_id=execution.get("request_id"),
+                    session_id=session, path_parameters=("path", "current_main_model_path", "snapshot_dir"))
             if (actual in {"run_study", "save_model"} and result.get("success") is True
                     and ref is not None and stage_marker is not None):
                 requested_project = execution.get("project_id")
@@ -1990,13 +2005,254 @@ class ManagedBackend:
                     ) from exc
             else:
                 self.persist()
-            if result.get("success") and actual in {"save_model", "save_main_model_snapshot", "commit_current_main_model"}:
+            # A bridged save already wrote its durable schema-v2 saved_model row;
+            # the legacy thin row shares the same digest key and would replace it.
+            if (result.get("success") and not bridge_produced
+                    and actual in {"save_model", "save_main_model_snapshot", "commit_current_main_model"}):
                 self._artifacts(result, actual)
             return result
 
     @staticmethod
     def _g2_alias(operation: str) -> str:
         return operation.replace(".", "_")
+
+    def _managed_save_model_route(self, arguments, execution, ref, operation_id, session, bound_model):
+        """Run one managed public save_model on the real G3 model.save route.
+
+        Every identity used for the write comes from server-side state: the
+        ledger ModelRef, the persisted project attribution and the open admitted
+        project root.  A shape those cannot prove is refused at the
+        pre_dispatch stage before any engine call, file write or registration,
+        and the baseline legacy raw save route is never used as a fallback.  A
+        G3 refusal or failure envelope is returned unmodified so the original
+        failure stays visible.
+        """
+        from ._model import (
+            _block_if_visible_main_locked, _set_current_model, _visible_main_identity,
+            _visible_main_lock_enabled, _visible_main_mismatch,
+        )
+        from ._state import (
+            _append_operation, _read_workflow_state, _safe_model_label, _safe_model_path,
+        )
+        if self.service is None or self.worker is None:
+            raise ExecutionContractError(
+                "ENGINE_UNRESPONSIVE",
+                "managed save_model needs a connected persistent Worker",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        if ref is None:
+            raise ExecutionContractError(
+                "MODEL_IDENTITY_REQUIRED",
+                "managed save_model requires one exact bound ModelRef; an unbound save cannot "
+                "prove which live model its bytes came from",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        envelope_project = execution.get("project_id")
+        if not isinstance(envelope_project, str) or not envelope_project:
+            envelope_project = None
+        attribution = self.model_project_binding(ref.as_dict())
+        bound_project = (attribution.get("project_id")
+                         if attribution.get("attribution") == "PROJECT_BOUND" else None)
+        if (envelope_project is not None and bound_project is not None
+                and envelope_project != bound_project):
+            raise ExecutionContractError(
+                "PROJECT_IDENTITY_MISMATCH",
+                "managed save_model project identity disagrees with this ModelRef's durable attribution",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False,
+                         "envelope_project_present": True, "attribution_project_present": True},
+            )
+        project_id = envelope_project or bound_project
+        if project_id is None:
+            raise ExecutionContractError(
+                "PROJECT_IDENTITY_REQUIRED",
+                "managed save_model has no project identity in its envelope and no durable "
+                "attribution for this ModelRef",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        admitted = self.project_root_binding
+        active_root = Path(self._project_root_context.get() or self.project_root).resolve()
+        if admitted is None:
+            raise ExecutionContractError(
+                "PROJECT_IDENTITY_REQUIRED",
+                "managed save_model has no open admitted project root, so a project-local "
+                "destination cannot be proven",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        if Path(admitted.path).resolve() != active_root:
+            raise ExecutionContractError(
+                "PROJECT_IDENTITY_MISMATCH",
+                "managed save_model admitted root is not the project root this dispatch uses",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        unexpected = sorted(str(key) for key in arguments if str(key) != "path")
+        if unexpected:
+            raise ExecutionContractError(
+                "INVALID_REQUEST", "managed save_model accepts only the path argument",
+                stage="pre_dispatch", safe_retry=False,
+                details={"unexpected_arguments": unexpected, "engine_save_calls": 0, "model_saved": False},
+            )
+        path_value = arguments.get("path")
+        explicit_path = False
+        if path_value is None or path_value == "":
+            # The public tool signature is save_model(path="").  Only an omitted
+            # argument or that exact empty string is the agreed no-path spelling,
+            # meaning "write where this live model already is".  That authorized
+            # lane stays open, and nothing else is allowed to fold into it.
+            path_value = None
+        elif isinstance(path_value, str):
+            normalized = path_value.strip()
+            if not normalized:
+                # A non-empty string that is entirely whitespace is not that
+                # spelling.  Folding it into the no-path lane would retarget an
+                # explicit argument onto the live model file and skip the
+                # explicit-destination rules, so it is refused before any engine
+                # call, file write or registration.
+                raise ExecutionContractError(
+                    "INVALID_REQUEST",
+                    "managed save_model received a whitespace-only path; it is not the agreed "
+                    "empty-string no-path spelling and is never rewritten into one",
+                    stage="pre_dispatch", safe_retry=False,
+                    details={"path_kind": "whitespace_only", "path_characters": len(path_value),
+                             "engine_save_calls": 0, "model_saved": False},
+                )
+            if not normalized.strip("/." + chr(92)):
+                # An explicit non-blank argument whose only content is separators
+                # and dots (".", "..", "/", " . ") names no project-local file.
+                # It is refused directly instead of becoming some other
+                # destination, so the requested target and the locked live path
+                # both keep their original meaning.
+                raise ExecutionContractError(
+                    "INVALID_REQUEST",
+                    "managed save_model path normalizes to no path component",
+                    stage="pre_dispatch", safe_retry=False,
+                    details={"path_kind": "normalizes_to_empty",
+                             "path_characters": len(path_value),
+                             "engine_save_calls": 0, "model_saved": False},
+                )
+            explicit_path = True
+        else:
+            # A non-string path is an invalid argument.  It is not a request to
+            # drop the path and overwrite the live model file, so it is refused
+            # before any engine call, file write or registration.
+            raise ExecutionContractError(
+                "INVALID_REQUEST",
+                "managed save_model path must be a string or omitted",
+                stage="pre_dispatch", safe_retry=False,
+                details={"path_type": type(path_value).__name__,
+                         "engine_save_calls": 0, "model_saved": False},
+            )
+        # The two visible-main rules of the old save_model callback stay in
+        # front of every destination decision: the current server model must
+        # still match the locked visible main model, and an explicit destination
+        # is blocked while visible_main_locked=true and guard_level=strict.  The
+        # same production helpers are used, but they are bound to the model this
+        # dispatch already resolved from its ModelRef instead of the legacy
+        # connection global, so an unlocked managed save gains no new
+        # dependency and no model is ever adopted as a side effect.  A lock
+        # refusal becomes a structured pre_dispatch refusal, which the public
+        # control plane publishes as FAILED rather than UNKNOWN, and the baseline
+        # visible_main_guard_blocked audit event is still written.
+        workflow = _read_workflow_state()
+        if _visible_main_lock_enabled(workflow):
+            mismatches = _visible_main_mismatch(bound_model, workflow)
+            if mismatches:
+                _append_operation({
+                    "event": "visible_main_guard_blocked",
+                    "tool": "save_model",
+                    "mismatches": mismatches,
+                    "current": _visible_main_identity(bound_model),
+                    "workflow": workflow,
+                })
+                raise ExecutionContractError(
+                    "MODEL_IDENTITY_MISMATCH",
+                    "managed save_model is blocked by the visible main model lock; the current "
+                    "server model no longer matches the locked main model: " + "; ".join(mismatches),
+                    stage="pre_dispatch", safe_retry=False,
+                    details={"visible_main_guard": "strict", "mismatches": mismatches,
+                             "engine_save_calls": 0, "model_saved": False},
+                )
+            if explicit_path:
+                try:
+                    _block_if_visible_main_locked("save_model(path)")
+                except RuntimeError as exc:
+                    raise ExecutionContractError(
+                        "PERMISSION_DENIED",
+                        "managed save_model with an explicit path is restricted while the visible "
+                        "main model is locked: " + str(exc),
+                        stage="pre_dispatch", safe_retry=False,
+                        details={"visible_main_guard": "strict",
+                                 "engine_save_calls": 0, "model_saved": False},
+                    ) from exc
+        if explicit_path:
+            target = canonical_project_path(active_root, path_value)
+        else:
+            live_path = _safe_model_path(bound_model)
+            if not live_path:
+                raise ExecutionContractError(
+                    "MODEL_IDENTITY_MISMATCH",
+                    "pathless managed save_model cannot read the bound model's current filepath",
+                    stage="pre_dispatch", safe_retry=False,
+                    details={"engine_save_calls": 0, "model_saved": False},
+                )
+            try:
+                target = canonical_project_path(active_root, live_path)
+            except ExecutionContractError as exc:
+                # In the baseline lane this shape either wrote the live model
+                # file before failing in the artifact tail (see the recorded
+                # earlier-round red log) or was stopped by an unstaged path
+                # screen.  Here the refusal is always explicit and happens
+                # before any engine call, so no side effect is possible.
+                raise ExecutionContractError(
+                    "PERMISSION_DENIED",
+                    "pathless managed save_model would overwrite a live model path outside the "
+                    "admitted project root; refused before any engine save",
+                    stage="pre_dispatch", safe_retry=False,
+                    details={"engine_save_calls": 0, "model_saved": False,
+                             "destination_outside_admitted_root": True},
+                ) from exc
+        try:
+            relative = target.relative_to(active_root)
+        except ValueError as exc:
+            raise ExecutionContractError(
+                "PERMISSION_DENIED", "managed save_model destination is not project-local",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            ) from exc
+        if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+            raise ExecutionContractError(
+                "INVALID_REQUEST", "managed save_model destination must name a project-local file",
+                stage="pre_dispatch", safe_retry=False,
+                details={"engine_save_calls": 0, "model_saved": False},
+            )
+        body = {"destination": relative.as_posix(), "overwrite": target.is_file(),
+                "include_solution": True}
+        routed_execution = dict(execution)
+        routed_execution["project_id"] = project_id
+        result = self._invoke_g3_model("model.save", ref, body, routed_execution, operation_id, session)
+        if not isinstance(result, Mapping) or result.get("success") is not True:
+            # Preserve the route's own failure envelope; never annotate a failed
+            # save with a destination or a legacy success field.
+            return result
+        data = dict(result["data"]) if isinstance(result.get("data"), Mapping) else {}
+        from ._server import session_server as srv
+        data["saved_path"] = str(target)
+        data.setdefault("label", _safe_model_label(srv._current_model))
+        data["managed_save_route"] = "model.save"
+        # Keep the baseline state cache honest: the old route finished with
+        # _set_current_model(..., requested_path=str(target)), so a bridged save
+        # moves the reported current model path to the published destination
+        # while the engine's own live filepath stays untouched.
+        _set_current_model(bound_model, origin=srv._current_model_origin or "saved",
+                           requested_path=str(target))
+        result = dict(result)
+        result["data"] = data
+        return result
 
     def _invoke_g3_session_model(self, operation, arguments, execution, operation_id):
         """Run model list/create/load on the current Worker without selecting a hidden model."""

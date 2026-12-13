@@ -17535,7 +17535,7 @@ class ControlDaemon:
             if expected_lease_id and req_lease_id != expected_lease_id:
                 return self._error(
                     "UNAUTHORIZED_FORCE_STOP",
-                    f"server_scope lease_id {req_lease_id} does not match backend authorized lease {expected_lease_id}",
+                    "server_scope lease_id does not match the backend authorized lease",
                     data={"job_id": job_id, "cancel_accepted": False, "engine_stopped": False, "mode": "FORCE_STOP_REJECTED"},
                 )
 

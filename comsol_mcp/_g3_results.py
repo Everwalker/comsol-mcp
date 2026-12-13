@@ -1416,6 +1416,67 @@ def _check_point_dimension(request: Mapping[str, Any], context: Mapping[str, Any
         )
 
 
+def _refuse_roi_dimension_outside_geometry(
+    entity_dim: Any, context: Mapping[str, Any], *, aggregate: str, selection: Any,
+) -> None:
+    """Refuse an aggregate ROI entity dimension the dataset geometry cannot contain.
+
+    COMSOL 6.4 Programming Reference "About Geometric Entities" (doc 6530, chunk
+    20325, sha256 33c3b03ae559ebe8872e7e8d3a8d3382e92bab6394f8dbdabec3fa00bc0b6815)
+    Table 6-1 names the entity dimensions a geometry of a given space dimension
+    contains: a 2D geometry has 2D domains and 1D boundaries, never a 3D domain.
+    GeomSequence.getSDim() is the accessor that publishes that space dimension
+    (API page "General Information", doc 4180, chunk 16893, sha256
+    4e4254475462011806041e4ed9403c62c922607c30f8c67ab72b1300e7c374b6) and this
+    module already reads it through _coordinate_context.
+
+    Asking for a missing entity dimension is not a request the engine answers
+    harmlessly. A dispatched result().numerical().create(<tag>,"IntVolume") attempt
+    against a 2D dataset made the engine raise InvalidPropertyValueException
+    "Invalid dataset type" while setting the feature properties, the Worker reply
+    stayed unresolved, and the public metric.evaluate ended EXECUTION_STATE_UNKNOWN
+    with the model dirty and the job row without finished_at. A request whose ROI
+    dimension the resolved geometry
+    provably cannot contain is therefore refused here: the geometry metadata has
+    already been read and no numerical feature has been created and no selection
+    written yet.
+
+    Low-dimensional ROIs stay supported. An edge/boundary/domain selection below
+    the geometry dimension is exactly what IntLine/IntSurface exist for, and a 3D
+    geometry keeps its 3D ROI, so only a dimension above the geometry own dimension
+    is rejected. aggregate="global" has no spatial ROI and a non-integer entity
+    dimension stays owned by the MeasureSpec typed refusal. When the geometry read
+    published no usable space dimension this gate claims nothing: the request keeps
+    the behaviour it had before.
+    """
+    if aggregate == "global":
+        return
+    if isinstance(entity_dim, bool) or not isinstance(entity_dim, int):
+        return
+    space_dimension = context.get("space_dimension")
+    if (isinstance(space_dimension, bool) or not isinstance(space_dimension, int)
+            or space_dimension < 0):
+        return
+    if entity_dim <= space_dimension:
+        # Includes the documented negative global marker; MeasureSpec owns it.
+        return
+    raise PreWriteRefusal(
+        "INVALID_SELECTION",
+        f"selection entity_dimension {entity_dim} cannot exist in the dataset's "
+        f"{space_dimension}D geometry ({context.get('component')}/{context.get('geometry')}); "
+        "an aggregate ROI dimension must be an entity dimension that geometry contains",
+        details={
+            "mutation_issued": False,
+            "entity_dimension": entity_dim,
+            "geometry_space_dimension": space_dimension,
+            "component": context.get("component"),
+            "geometry": context.get("geometry"),
+            "aggregate": aggregate,
+            "selection_kind": selection.get("kind") if isinstance(selection, Mapping) else None,
+            "metadata_source": "GeomSequence.getSDim() read by _coordinate_context",
+        },
+    )
+
 # ---------------------------------------------------------------------------
 # the solution axis (time steps)
 # ---------------------------------------------------------------------------
@@ -7727,6 +7788,9 @@ def _result_evaluate_body(
         elif dset_type in ("CutPlane",):
             entity_dim = 2
 
+    _refuse_roi_dimension_outside_geometry(
+        entity_dim, context, aggregate=aggregate, selection=spec.get("selection")
+    )
     ms = MeasureSpec(
         aggregate=aggregate,
         entity_dim=entity_dim,
@@ -8445,10 +8509,9 @@ def _result_evaluate_body(
             # 6.4 Selection getter contract (com.comsol.model.LocalSelection):
             # named() returns the referenced named-selection tag, and an empty
             # string means the selection is manual (it refers to no named
-            # selection).  The live T07v2 result.evaluate job
-            # 4722d099-56ac-4a22-938d-1d60e163cbc3 published exactly
-            # result "" for this readback right after geom(tag, dim) + all(),
-            # and the old is-not-None gate misread that documented manual
+            # selection).  A live result.evaluate readback published exactly
+            # an empty named() right after geom(tag, dim) + all(), and the
+            # old is-not-None gate misread that documented manual
             # marker as a named reference.  Only a non-empty tag counts as a
             # named reference; any other non-string shape stays a mismatch
             # instead of silently passing.

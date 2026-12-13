@@ -729,6 +729,50 @@ def _bind_created_model(worker: Any, tag: str, context: Mapping[str, Any], *, op
                                                                       "safe_retry": False}) from exc
 
 
+# A tags read failure cannot show which request its transport stage belongs to.
+# ``PersistentJavaWorker._raise_if_operation_unknown`` re-raises the first UNKNOWN
+# already latched for the operation (_java_worker.py:2711-2743) at the top of
+# every submit (:2788-2793), before the current frame is serialized or written
+# (:2412-2437), and ``transport_stage`` only ever records how far some submit got
+# locally - ``reply_read`` means a local write and flush returned, not that the
+# Worker received, parsed or ran a frame.  Nothing at this layer binds such a
+# stage to the current tags call, so this route declares no dispatch stage for it.
+def _tags_read_failure(exc: Exception) -> ExecutionContractError:
+    """Publish a ModelUtil.tags() read failure without an unbound stage claim.
+
+    An ``ExecutionContractError`` already carries a lower layer's judgement, so an
+    explicit refusal - including a proven pre-dispatch refusal with its retry bit -
+    is published exactly as raised.  A cause that certifies an unresolved Worker
+    request keeps that uncertainty and the conservative ``safe_retry=false``, but
+    names no stage, because the cause's own transport stage cannot be authenticated
+    as belonging to this request.  The unbound evidence is still carried, under
+    keys that say it is unbound, so a later query of the original request stays
+    possible.  A cause with no uncertainty certification keeps the transport-shaped
+    refusal and also declares no stage.  A missing stage is fail-closed for the
+    managed backend, so the durable job state stays UNKNOWN instead of inventing
+    a proven pre-write or post-write fact.
+    """
+    if isinstance(exc, ExecutionContractError):
+        return exc
+    details: dict[str, Any] = {"cause_type": type(exc).__name__, "stage_evidence": "unbound"}
+    reply = getattr(exc, "reply", None)
+    if isinstance(reply, Mapping):
+        for key in ("transport_stage", "reason", "request_id"):
+            value = reply.get(key)
+            if isinstance(value, str) and value:
+                details["unattributed_" + key] = value
+    certified = (getattr(exc, "execution_state_unknown", False) is True
+                 or (isinstance(reply, Mapping)
+                     and (reply.get("execution_state_unknown") is True
+                          or reply.get("status") == "UNKNOWN")))
+    if certified:
+        return ExecutionContractError(
+            "EXECUTION_STATE_UNKNOWN",
+            "ModelUtil.tags() outcome is unknown and this request was not attested as dispatched",
+            details=details)
+    return ExecutionContractError("ENGINE_UNRESPONSIVE", "ModelUtil.tags() could not be read", details=details)
+
+
 def list_models(worker: Any, _model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     body, context = _arguments(arguments, set())
     _require_context(context, "execution_service", "backend", "project_id")
@@ -736,8 +780,7 @@ def list_models(worker: Any, _model_tag: str, arguments: Mapping[str, Any]) -> d
     try:
         tags = worker.client().tags()
     except Exception as exc:
-        raise ExecutionContractError("ENGINE_UNRESPONSIVE", "ModelUtil.tags() could not be read", stage="pre_dispatch",
-                                     details={"cause_type": type(exc).__name__}) from exc
+        raise _tags_read_failure(exc) from exc
     if not isinstance(tags, (list, tuple)):
         raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "ModelUtil.tags() returned an invalid shape", stage="post_dispatch")
     rows = []
