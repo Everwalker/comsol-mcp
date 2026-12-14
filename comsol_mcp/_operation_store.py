@@ -3917,6 +3917,70 @@ class OperationStore:
                     self.db.execute("ROLLBACK")
                 raise
 
+    def _materialize_job_page(
+        self, rows: list[sqlite3.Row], max_inline_result_bytes: int,
+    ) -> list[dict[str, Any]]:
+        """Project one job page under a whole-page inline result budget (T35).
+
+        The caller must hold an active read snapshot.  Every stored result is
+        sized through the existing job_result_metadata reader, which never
+        selects operations.result, so an over-budget result is never selected or
+        JSON-decoded just to be thrown away.  While the page-wide budget still
+        covers a result the entry keeps the unchanged _job projection, so an
+        ordinary small page is exactly what it was.  An entry whose stored result
+        is over budget, or is non-null yet cannot be sized, keeps every durable
+        job column plus the complete operation record read under an explicit
+        column list where only result is replaced by SQL NULL: consumers still
+        see the full operation identity (request_id, request_hash,
+        idempotency_key, metadata, timestamps) and only the two result
+        placements change.  result_omitted / result_size_bytes /
+        result_available_via reuse the shape job_for_status_wait already
+        publishes and name the formal job.result.read entry.  A SQL NULL result
+        is the ordinary empty result and keeps the unchanged projection.  The
+        budget bounds stored result bytes selected and decoded per page; the
+        legacy projection names an inlined result twice, so this is not a bound
+        on the emitted frame, on SQLite-internal buffers or on process RSS.
+        Page total, offset, limit and has_more are untouched.
+        """
+        if type(max_inline_result_bytes) is not int or max_inline_result_bytes < 0:
+            raise ValueError("max_inline_result_bytes must be a non-negative integer")
+        columns = [column["name"] for column in self.db.execute("PRAGMA table_info(operations)")]
+        if "result" not in columns:
+            raise RuntimeError("operations table has no result column")
+        projection = ", ".join(
+            'NULL AS "result"' if name == "result" else '"' + name.replace('"', '""') + '"'
+            for name in columns
+        )
+        remaining = int(max_inline_result_bytes)
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            probe = self.job_result_metadata(row["job_id"])
+            if probe is None:
+                raise RuntimeError("job result metadata is missing inside the page read snapshot")
+            size = probe["result_size_bytes"]
+            if probe["result_type"] == "null":
+                # SQL NULL is the ordinary empty result; _job already yields None.
+                items.append(self._job(row))
+                continue
+            if type(size) is int and size <= remaining:
+                remaining -= size
+                items.append(self._job(row))
+                continue
+            value = dict(row)
+            value["metadata"] = json.loads(value["metadata"] or "{}")
+            value["effective_timeouts"] = json.loads(value.get("effective_timeouts") or "{}")
+            operation_row = self.db.execute(
+                f"SELECT {projection} FROM operations WHERE operation_id=?",
+                (probe["operation_id"],),
+            ).fetchone()
+            value["operation"] = self._op(operation_row) if operation_row is not None else None
+            value["result"] = None
+            value["result_omitted"] = True
+            value["result_size_bytes"] = size if type(size) is int else None
+            value["result_available_via"] = "job.result.read"
+            items.append(value)
+        return items
+
     def list_jobs(
         self,
         offset: int = 0,
@@ -3925,11 +3989,19 @@ class OperationStore:
         project_id: str | None = None,
         *,
         enforce_project_binding: bool = False,
+        max_inline_result_bytes: int | None = None,
     ) -> JobList:
         bound_offset = max(0, int(offset))
         bound_limit = max(1, min(int(limit), 1000))
+        if max_inline_result_bytes is not None and (
+            type(max_inline_result_bytes) is not int or max_inline_result_bytes < 0
+        ):
+            raise ValueError("max_inline_result_bytes must be a non-negative integer")
         if enforce_project_binding is True:
-            return self._list_jobs_project_bound(bound_offset, bound_limit, status, project_id)
+            return self._list_jobs_project_bound(
+                bound_offset, bound_limit, status, project_id,
+                max_inline_result_bytes=max_inline_result_bytes,
+            )
         if enforce_project_binding is not False:
             raise TypeError("enforce_project_binding must be a boolean")
         with self.lock:
@@ -3949,16 +4021,31 @@ class OperationStore:
             where_clause = " AND ".join(conditions)
             total = self.db.execute(f"SELECT COUNT(*) FROM jobs WHERE {where_clause}", params).fetchone()[0]
             page_params = list(params) + [bound_limit, bound_offset]
-            rows = self.db.execute(
-                f"SELECT * FROM jobs WHERE {where_clause} ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                page_params,
-            ).fetchall()
-            items = [self._job(row) for row in rows]
+            page_sql = f"SELECT * FROM jobs WHERE {where_clause} ORDER BY rowid DESC LIMIT ? OFFSET ?"
+            if max_inline_result_bytes is None:
+                rows = self.db.execute(page_sql, page_params).fetchall()
+                items = [self._job(row) for row in rows]
+                return JobList(items, total=total, offset=bound_offset, limit=bound_limit)
+            # One read snapshot keeps the result-size probe and the page rows coherent, so
+            # an over-budget stored result is never selected or decoded in the first place.
+            started_transaction = not self.db.in_transaction
+            if started_transaction:
+                self.db.execute("BEGIN")
+            try:
+                rows = self.db.execute(page_sql, page_params).fetchall()
+                items = self._materialize_job_page(rows, max_inline_result_bytes)
+                if started_transaction and self.db.in_transaction:
+                    self.db.execute("COMMIT")
+            except BaseException:
+                if started_transaction and self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
             return JobList(items, total=total, offset=bound_offset, limit=bound_limit)
 
     def _list_jobs_project_bound(
         self, bound_offset: int, bound_limit: int,
         status: str | None, project_id: str | None,
+        *, max_inline_result_bytes: int | None = None,
     ) -> JobList:
         """Strict project-binding job page (T35): one same-snapshot filtered set.
 
@@ -4034,13 +4121,28 @@ class OperationStore:
                             matched_job_ids.append(row["job_id"])
                         total += 1
                 items: list[dict[str, Any]] = []
-                for job_id in matched_job_ids:
-                    job = self.job(job_id)
-                    if job is None:
-                        raise RuntimeError(
-                            "project-bound job row vanished inside its own read snapshot"
-                        )
-                    items.append(job)
+                if max_inline_result_bytes is None:
+                    for job_id in matched_job_ids:
+                        job = self.job(job_id)
+                        if job is None:
+                            raise RuntimeError(
+                                "project-bound job row vanished inside its own read snapshot"
+                            )
+                        items.append(job)
+                else:
+                    page_rows: list[sqlite3.Row] = []
+                    for job_id in matched_job_ids:
+                        # Same one-row lookup shape as self.job(); only the projection of
+                        # the associated operation is bounded, below.
+                        page_row = self.db.execute(
+                            "SELECT * FROM jobs WHERE job_id=?", (job_id,),
+                        ).fetchone()
+                        if page_row is None:
+                            raise RuntimeError(
+                                "project-bound job row vanished inside its own read snapshot"
+                            )
+                        page_rows.append(page_row)
+                    items = self._materialize_job_page(page_rows, max_inline_result_bytes)
                 if started_transaction and self.db.in_transaction:
                     self.db.execute("COMMIT")
                 return JobList(items, total=total, offset=bound_offset, limit=bound_limit)

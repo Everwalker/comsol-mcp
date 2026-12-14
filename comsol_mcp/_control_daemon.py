@@ -16977,9 +16977,18 @@ class ControlDaemon:
                 jobs = self.store.list_jobs(
                     offset=offset, limit=limit, status=status, project_id=scoped_project_id,
                     enforce_project_binding=True,
+                    max_inline_result_bytes=_JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
                 )
             else:
-                jobs = self.store.list_jobs(offset=offset, limit=limit, status=status, project_id=project_id)
+                # T35: cap the stored results one job.list page may inline with the
+                # existing job.log response budget.  Entries past the cap keep their
+                # durable fields and full operation identity and point at
+                # job.result.read.  This bounds the result bytes a page selects and
+                # decodes; it is not a whole-frame or process bound.
+                jobs = self.store.list_jobs(
+                    offset=offset, limit=limit, status=status, project_id=project_id,
+                    max_inline_result_bytes=_JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
+                )
             return {
                 "success": True,
                 "data": {
