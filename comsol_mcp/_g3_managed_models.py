@@ -1975,6 +1975,28 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
             raise ExecutionContractError("EXECUTION_STATE_UNKNOWN", "saveCopy changed the live model filepath",
                                          stage="post_dispatch", details={"before": before_path, "after": after_path,
                                                                           "safe_retry": False})
+        # Container gate: staging bytes whose archive cannot be opened are not a saved model, so
+        # they are registered and published neither at a new name nor at an owned one.  This reuses
+        # the check the managed load path already applies (_validate_loadable_mph calls
+        # _hash_embedded_resources with no members): zipfile parses the central directory and the
+        # entry-count bound is then applied to that listing, no member is extracted, and the bound is
+        # a refusal threshold rather than an allocation limit.  The engine save already ran once, so
+        # the refusal stays post-dispatch and claims no safe retry.
+        stage = "container_gate"
+        from ._g3_model_delivery import _hash_embedded_resources
+        try:
+            _hash_embedded_resources(source, ())
+        except (PreWriteRefusal, ExecutionContractError) as gate_exc:
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "COMSOL saveCopy left a nonempty staging file that is not a readable MPH archive, "
+                "so nothing was registered and no destination name was created or replaced",
+                stage="post_dispatch",
+                details={"safe_retry": False, "cause_code": getattr(gate_exc, "code", None),
+                         "container_gate_code": getattr(gate_exc, "code", None),
+                         "destination": relative, "engine_save_calls": 1,
+                         "destination_side_effect": "none",
+                         "staged_sha256": sha, "staged_size_bytes": size}) from gate_exc
         # The durable artifacts row is content-addressed and immutable, so whether
         # these bytes may be registered at all is settled before the destination name
         # is created.  Identical bytes already registered inside this project, admitted

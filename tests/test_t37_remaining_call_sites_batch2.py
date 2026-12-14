@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -154,6 +155,18 @@ def _run_case(case, root, store, binding, monkeypatch):
     ("clone", "before_call"), ("clone", "during_save"),
 ])
 def test_model_save_and_clone_never_stage_into_replaced_workspace(operation, swap_when, tmp_path, monkeypatch):
+    # The engine double writes a readable MPH archive: with arbitrary bytes the save-side container
+    # gate refuses before the registration step this case injects its workspace swap into, so the
+    # swap would never run and the case would stop covering what it is about.
+    def archive_bytes(payload: bytes) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            info = zipfile.ZipInfo("model/state.xml", date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            archive.writestr(info, payload)
+        return buffer.getvalue()
+
+    saved_bytes = archive_bytes(b"SYNTHETIC MODEL BYTES")
     root = tmp_path / "workspace"
     replacement = tmp_path / "replacement"
     root.mkdir()
@@ -185,7 +198,7 @@ def test_model_save_and_clone_never_stage_into_replaced_workspace(operation, swa
             dispatched.append(Path(args[0]))
             if swap_when == "during_save":
                 swap()
-            Path(args[0]).write_bytes(b"SYNTHETIC MODEL BYTES")
+            Path(args[0]).write_bytes(saved_bytes)
             return {"saved": True}
 
     model = Model()
@@ -219,8 +232,8 @@ def test_model_save_and_clone_never_stage_into_replaced_workspace(operation, swa
             assert error.value.details["safe_retry"] is False
             receipt = Path(error.value.details["failure_receipt"])
             assert not receipt.is_relative_to(root)
-            assert json.loads(receipt.read_text())["retained_mph"]["sha256"] == hashlib.sha256(b"SYNTHETIC MODEL BYTES").hexdigest()
-            assert dispatched[0].read_bytes() == b"SYNTHETIC MODEL BYTES"
+            assert json.loads(receipt.read_text())["retained_mph"]["sha256"] == hashlib.sha256(saved_bytes).hexdigest()
+            assert dispatched[0].read_bytes() == saved_bytes
     finally:
         close_binding_releasing(binding, None)
 

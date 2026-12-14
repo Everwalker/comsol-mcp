@@ -283,4 +283,3 @@ def test_omitted_result_is_still_readable_through_the_named_entry(tmp_path):
     assert len(collected) == first["total_bytes"]
     assert hashlib.sha256(bytes(collected)).hexdigest() == first["result_sha256"]
     assert RESULT_MARKER in bytes(collected).decode("utf-8")
-
