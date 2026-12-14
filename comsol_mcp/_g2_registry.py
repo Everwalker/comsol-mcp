@@ -1027,6 +1027,7 @@ def _effective_input_schema(catalog_schema: Mapping[str, Any], operation_id: str
             effective["required"] = list(dict.fromkeys([*effective.get("required", []), "expected_revision"]))
     if operation_id == "model.package" and isinstance(properties, dict):
         properties["include_solution"].setdefault("default", True)
+        properties["declared_evidence_inputs"] = _declared_evidence_inputs_schema()
     if operation_id == "model.rebuild_target" and isinstance(properties, dict):
         effective["required"] = list(dict.fromkeys([*effective.get("required", []), "expected_revision"]))
     # The offline index adapter accepts optional provenance selectors when it
@@ -1390,6 +1391,64 @@ def _parameter_io_data_schema(operation_id: str) -> dict[str, Any]:
     }
 
 
+def _declared_evidence_inputs_schema() -> dict[str, Any]:
+    """Optional additive input section for model.package (T38 evidence ledger).
+
+    Additive on top of the 272-action design catalog copy, in the same style
+    as the existing managed-wire refinements; the catalog file itself stays
+    byte-identical.  Every entry names exactly one explicit input mode.
+    """
+    sha = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    category = {"enum": ["parameters_assumptions", "raw_numeric_data", "image", "log", "source"]}
+    role = {"type": "string", "minLength": 1, "maxLength": 128}
+    version_token = {"type": "string", "minLength": 1, "maxLength": 128,
+                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._/+-]*$"}
+    registered_mode = {
+        "type": "object", "required": ["category", "artifact_id", "role"],
+        "properties": {"category": category, "artifact_id": sha, "role": role},
+        "additionalProperties": False,
+    }
+    project_file_mode = {
+        "type": "object", "required": ["category", "project_relative_path", "expected_sha256",
+                                        "expected_size_bytes", "origin_version_identity"],
+        "properties": {"category": category, "project_relative_path": {"type": "string", "minLength": 1},
+                        "expected_sha256": sha,
+                        "expected_size_bytes": {"type": "integer", "minimum": 0, "maximum": 16777216},
+                        "origin_version_identity": version_token},
+        "additionalProperties": False,
+    }
+    return {"type": "array", "minItems": 1, "maxItems": 32,
+            "items": {"oneOf": [registered_mode, project_file_mode]},
+            "description": ("Explicit, hash-bound evidence inputs for the package manifest; "
+                            "registered artifacts must already be registered in this project.")}
+
+
+def _declared_evidence_manifest_rows_schema() -> dict[str, Any]:
+    sha = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    registered_origin = {
+        "type": "object", "required": ["mode", "artifact_id", "role"],
+        "properties": {"mode": {"const": "registered_artifact"}, "artifact_id": sha,
+                        "role": {"type": "string", "minLength": 1, "maxLength": 128},
+                        "artifact_type": {"type": ["string", "null"], "maxLength": 128},
+                        "format_version": {"type": ["string", "null"], "maxLength": 128}},
+        "additionalProperties": False,
+    }
+    project_file_origin = {
+        "type": "object", "required": ["mode", "project_relative_path", "origin_version_identity"],
+        "properties": {"mode": {"const": "project_file"}, "project_relative_path": {"type": "string", "minLength": 1},
+                        "origin_version_identity": {"type": "string", "minLength": 1, "maxLength": 128,
+                                                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._/+-]*$"}},
+        "additionalProperties": False,
+    }
+    return {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+        "type": "object", "required": ["category", "origin", "sha256", "size_bytes", "package_path"],
+        "properties": {"category": {"enum": ["parameters_assumptions", "raw_numeric_data", "image", "log", "source"]},
+                        "origin": {"oneOf": [registered_origin, project_file_origin]}, "sha256": sha,
+                        "size_bytes": {"type": "integer", "minimum": 0, "maximum": 16777216},
+                        "package_path": {"type": "string"}},
+        "additionalProperties": False}}
+
+
 def _model_delivery_data_schema(operation_id: str) -> dict[str, Any]:
     """Closed top-level response contracts for the three managed delivery actions."""
     sha = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
@@ -1552,6 +1611,7 @@ def _model_delivery_data_schema(operation_id: str) -> dict[str, Any]:
             "portability_status": {"type": "string", "const": "UNVERIFIED"},
             "absolute_paths_in_manifest": {"type": "boolean", "const": False},
             "save_semantics": {"type": "string"},
+            "declared_evidence_inputs": _declared_evidence_manifest_rows_schema(),
         },
         "additionalProperties": False,
     }
@@ -1592,6 +1652,7 @@ def _model_delivery_data_schema(operation_id: str) -> dict[str, Any]:
             "manifest": package_manifest, "portability_status": {"type": "string", "const": "UNVERIFIED"},
             "safe_retry": {"type": "boolean", "const": False}, **common,
         }
+        properties["declared_evidence_inputs"] = _declared_evidence_manifest_rows_schema()
         required = ["data_schema_version", "operation", "status", "ok", "source_revision", "final_revision", "destination", "sha256", "size_bytes", "mph_sha256", "mph_size_bytes", "include_solution", "resolved_project_dependencies", "artifact_registration", "publication_receipt", "manifest", "portability_status", "safe_retry"]
     else:
         properties = {

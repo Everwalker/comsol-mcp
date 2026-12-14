@@ -34,6 +34,23 @@ MAX_MPH_ARCHIVE_ENTRIES = 20_000
 MAX_EMBEDDED_RESOURCE_MEMBERS = 512
 MAX_EMBEDDED_RESOURCE_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_EMBEDDED_RESOURCE_TOTAL_BYTES = 512 * 1024 * 1024
+DECLARED_EVIDENCE_CATEGORIES = frozenset(
+    {"parameters_assumptions", "raw_numeric_data", "image", "log", "source"})
+DECLARED_EVIDENCE_ROLE_MAP = {
+    "parameters_assumptions": frozenset({"parameter_source", "model_report", "evidence_bundle"}),
+    "raw_numeric_data": frozenset({"parameter_source", "model_report", "mesh_export",
+                                   "geometry_export", "evidence_bundle"}),
+    "image": frozenset({"image_export", "geometry_export", "mesh_export", "evidence_bundle"}),
+    "log": frozenset({"job_log", "model_report", "evidence_bundle"}),
+    "source": frozenset({"model_report", "evidence_bundle", "code_source"}),
+}
+MAX_DECLARED_EVIDENCE_ROWS = 32
+MAX_DECLARED_EVIDENCE_ROW_BYTES = 16 * 1024 * 1024
+MAX_DECLARED_EVIDENCE_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_DECLARED_EVIDENCE_MANIFEST_BYTES = 4 * 1024 * 1024
+DECLARED_EVIDENCE_IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM")
+_ORIGIN_VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,127}\Z")
+_REGISTRY_PASSTHROUGH_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/ -]{0,127}\Z")
 _FILE_OPERATIONS = frozenset({
     "geometry.import", "function.data_import", "function.data_reload",
     "parameter.import", "parameter.export", "material.import",
@@ -665,6 +682,201 @@ def _write_project_dependencies(root: Path, archive: zipfile.ZipFile,
                                          stage="post_dispatch", details={"project_relative_path": item["project_relative_path"]})
 
 
+def _evidence_origin_key(row: Mapping[str, Any]) -> str:
+    origin = row["origin"]
+    if origin["mode"] == "registered_artifact":
+        return f"{origin['artifact_id']}|{origin['role']}"
+    return f"{origin['project_relative_path']}|{origin['origin_version_identity']}"
+
+
+def _evidence_package_path(category: str, sha256_hex: str, origin_key: str) -> str:
+    """Content-addressed evidence member; the verifier recomputes this identity."""
+    return (f"evidence/{category}/{sha256_hex[:16]}/"
+            f"{hashlib.sha256(origin_key.encode('utf-8')).hexdigest()[:16]}.bin")
+
+
+def _declared_evidence_public_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if not key.startswith("_")}
+
+
+def _evidence_token_ok(value: Any, *, registry: bool = False) -> bool:
+    """Bounded screening for short declared metadata tokens (no file access).
+
+    Version identities stay short, printable, path-free identifiers; registry
+    passthrough fields additionally allow the single-slash media/format shape.
+    The same restricted-label screen as every bundle name applies.
+    """
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        return False
+    pattern = _REGISTRY_PASSTHROUGH_TOKEN if registry else _ORIGIN_VERSION_TOKEN
+    if pattern.match(value) is None:
+        return False
+    from ._g3_exports import _check_bundle_input
+    try:
+        _check_bundle_input((value,))
+    except Exception:
+        return False
+    return True
+
+
+def _evidence_image_signature_ok(path: Path) -> bool:
+    """A declared image must actually start with a supported image signature."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(16)
+    except OSError:
+        return False
+    return any(header.startswith(signature) for signature in DECLARED_EVIDENCE_IMAGE_SIGNATURES)
+
+
+def _declared_evidence_inputs(context: Mapping[str, Any], raw: Any) -> list[dict[str, Any]]:
+    """Resolve explicit caller-declared evidence entries before any engine dispatch.
+
+    Only two proof modes exist: an exact schema-v2 project-local registered
+    artifact (controlled registration, matching role, digest-bound bytes) or a
+    project-relative file whose recomputed SHA-256/size must equal the values
+    declared by the caller.  Nothing is discovered automatically, and every
+    resolved input passes the same name, role, media, and content screens as
+    ordinary package dependencies.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_DECLARED_EVIDENCE_ROWS:
+        raise PreWriteRefusal("INVALID_REQUEST", "declared_evidence_inputs must be a list of 1..32 entries")
+    from ._artifact_store import ArtifactStore
+    from ._g3_exports import _check_bundle_content, _resolve_v2_artifact
+    root = Path(str(context["project_root"])).resolve(strict=True)
+    store = ArtifactStore(root)
+    rows: list[dict[str, Any]] = []
+    total_bytes = 0
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            raise PreWriteRefusal("INVALID_REQUEST", "declared evidence entry must be an object")
+        category = entry.get("category")
+        if not isinstance(category, str) or category not in DECLARED_EVIDENCE_CATEGORIES:
+            raise PreWriteRefusal("INVALID_REQUEST", "declared evidence category must be a supported string")
+        keys = set(entry)
+        registered_mode = keys == {"category", "artifact_id", "role"}
+        project_file_mode = keys == {"category", "project_relative_path", "expected_sha256",
+                                     "expected_size_bytes", "origin_version_identity"}
+        if not (registered_mode or project_file_mode):
+            raise PreWriteRefusal("INVALID_REQUEST",
+                                  "declared evidence entry must name exactly one explicit input mode")
+        if registered_mode:
+            role = entry.get("role")
+            if not _evidence_token_ok(role):
+                raise PreWriteRefusal("INVALID_REQUEST",
+                                      "declared evidence role must be a bounded screened token")
+            resolved = _resolve_v2_artifact(context, entry.get("artifact_id"), for_bundle=True)
+            if resolved["artifact_id"] != resolved["sha256"]:
+                raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH",
+                                      "registered evidence artifact identity is not digest-bound")
+            for name in ("artifact_type", "format_version"):
+                if resolved.get(name) is not None and not _evidence_token_ok(resolved[name], registry=True):
+                    raise PreWriteRefusal("ARTIFACT_IDENTITY_MISMATCH",
+                                          f"registered evidence {name} is outside the bounded declared-token contract")
+            if resolved["role"] != role or role not in DECLARED_EVIDENCE_ROLE_MAP[category]:
+                raise PreWriteRefusal("ARTIFACT_ROLE_MISMATCH",
+                                      "registered artifact role does not match the declared evidence category")
+            source_row = {"path": resolved["path"], "sha256": resolved["sha256"],
+                          "size_bytes": int(resolved["size_bytes"]),
+                          "registered_mph": resolved["registered_mph"],
+                          "artifact_type": resolved.get("artifact_type")}
+            origin = {"mode": "registered_artifact", "artifact_id": resolved["artifact_id"], "role": role,
+                      "artifact_type": resolved.get("artifact_type"),
+                      "format_version": resolved.get("format_version")}
+            source_relative = str(resolved["project_relative_path"])
+        else:
+            expected_sha = entry.get("expected_sha256")
+            expected_size = entry.get("expected_size_bytes")
+            origin_version = entry.get("origin_version_identity")
+            declared_path = entry.get("project_relative_path")
+            # Evidence file inputs are strictly project-relative: absolute and
+            # home-expanded spellings are refused even inside the project root.
+            if (not isinstance(declared_path, str) or declared_path.startswith(("/", "~"))
+                    or PureWindowsPath(declared_path).drive or PureWindowsPath(declared_path).is_absolute()):
+                raise PreWriteRefusal("DECLARED_EVIDENCE_NOT_AUTHORIZED",
+                                      "declared evidence file must be a project-relative path")
+            if (not isinstance(expected_sha, str) or not _evidence_token_ok(origin_version)
+                    or type(expected_size) is not int or expected_size < 0):
+                raise PreWriteRefusal("INVALID_REQUEST",
+                                      "declared evidence file entry needs expected SHA-256, a bounded version token, and an integer size")
+            if expected_size > MAX_DECLARED_EVIDENCE_ROW_BYTES:
+                raise PreWriteRefusal("DECLARED_EVIDENCE_LIMIT",
+                                      "declared evidence size exceeds the per-row byte budget")
+            receipt = _project_file(root, declared_path, hash_file=True, for_package=True)
+            if receipt.get("state") != "VERIFIED":
+                raise PreWriteRefusal("DECLARED_EVIDENCE_NOT_AUTHORIZED",
+                                      "declared evidence file is not an authorized project-local input",
+                                      details={"reason": receipt.get("reason"), "state": receipt.get("state")})
+            if receipt["sha256"] != expected_sha or receipt["size_bytes"] != expected_size:
+                raise PreWriteRefusal("DECLARED_EVIDENCE_IDENTITY_MISMATCH",
+                                      "declared evidence SHA-256/size does not match the actual input bytes")
+            source_row = {"path": store.resolve_safe_path(receipt["project_relative_path"], allow_overwrite=True),
+                          "sha256": receipt["sha256"], "size_bytes": receipt["size_bytes"]}
+            origin = {"mode": "project_file", "project_relative_path": receipt["project_relative_path"],
+                      "origin_version_identity": origin_version}
+            source_relative = receipt["project_relative_path"]
+        size = int(source_row["size_bytes"])
+        if size > MAX_DECLARED_EVIDENCE_ROW_BYTES:
+            raise PreWriteRefusal("DECLARED_EVIDENCE_LIMIT", "declared evidence entry exceeds its per-row byte budget")
+        total_bytes += size
+        if total_bytes > MAX_DECLARED_EVIDENCE_TOTAL_BYTES:
+            raise PreWriteRefusal("DECLARED_EVIDENCE_LIMIT", "declared evidence entries exceed the total byte budget")
+        _check_bundle_content(source_row)
+        if category == "image" and not _evidence_image_signature_ok(Path(source_row["path"])):
+            raise PreWriteRefusal("DECLARED_EVIDENCE_CATEGORY_MISMATCH",
+                                  "declared image evidence is not in a supported image format")
+        row = {"category": category, "origin": origin, "sha256": source_row["sha256"],
+               "size_bytes": size, "_source_relative_path": source_relative}
+        row["package_path"] = _evidence_package_path(category, row["sha256"], _evidence_origin_key(row))
+        if any(existing["package_path"] == row["package_path"] for existing in rows):
+            raise PreWriteRefusal("DECLARED_EVIDENCE_CONFLICT", "declared evidence entries collide on one packaged member")
+        rows.append(row)
+    return rows
+
+
+def _write_declared_evidence(root: Path, archive: zipfile.ZipFile,
+                             entries: Sequence[Mapping[str, Any]]) -> None:
+    from ._artifact_store import (
+        ArtifactStore, _assert_no_symlink_components, _open_pinned_artifact, _assert_pinned_artifact_stable,
+    )
+    store = ArtifactStore(root)
+    for item in entries:
+        source_path = store.resolve_safe_path(item["_source_relative_path"], allow_overwrite=True)
+        _assert_no_symlink_components(source_path, field="declared evidence input")
+        source, before = _open_pinned_artifact(source_path)
+        if int(before.st_size) != item["size_bytes"]:
+            source.close()
+            raise ExecutionContractError("ARTIFACT_CHANGED",
+                                         "a declared evidence input changed size after pre-check",
+                                         stage="post_dispatch",
+                                         details={"project_relative_path": item["_source_relative_path"]})
+        info = zipfile.ZipInfo(item["package_path"])
+        info.compress_type = zipfile.ZIP_STORED
+        info.external_attr = 0o600 << 16
+        digest = hashlib.sha256()
+        copied = 0
+        try:
+            with archive.open(info, "w") as out:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    if copied + len(block) > item["size_bytes"]:
+                        raise ExecutionContractError("ARTIFACT_CHANGED",
+                                                     "a declared evidence input grew during packaging",
+                                                     stage="post_dispatch",
+                                                     details={"project_relative_path": item["_source_relative_path"]})
+                    digest.update(block)
+                    copied += len(block)
+                    out.write(block)
+            _assert_pinned_artifact_stable(source_path, before, os.fstat(source.fileno()))
+        finally:
+            source.close()
+        if copied != item["size_bytes"] or digest.hexdigest() != item["sha256"]:
+            raise ExecutionContractError("ARTIFACT_CHANGED", "a declared evidence input changed while packaging",
+                                         stage="post_dispatch",
+                                         details={"project_relative_path": item["_source_relative_path"]})
+
+
 def _retain_package_failure(root: Path, scratch: Path, context: Mapping[str, Any], *,
                             destination: str, stage: str, cause: BaseException,
                             save_dispatched: bool, save_receipt: Any,
@@ -729,7 +941,7 @@ def _retain_package_failure(root: Path, scratch: Path, context: Mapping[str, Any
 
 
 def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    body, context = _body_and_context(arguments, {"destination", "include_solution"})
+    body, context = _body_and_context(arguments, {"destination", "include_solution", "declared_evidence_inputs"})
     _require_context(context, "project_root", "project_id", "host_identity", "engine_host_identity",
                      "operation_store", "operation_id", "request_id", "source_revision", "model_ref")
     destination = body.get("destination")
@@ -759,6 +971,7 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
     for item in project_dependencies:
         source = store.resolve_safe_path(item["project_relative_path"], allow_overwrite=True)
         _check_bundle_content({**item, "path": source}, allow_terminal_nul=source.suffix.lower() == ".bin")
+    declared_evidence = _declared_evidence_inputs(context, body.get("declared_evidence_inputs"))
     scratch = Path(tempfile.mkdtemp(prefix="model-delivery-", dir=root))
     mph_path = scratch / "model.mph"
     zip_path = scratch / "package.zip"
@@ -818,7 +1031,13 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
             "absolute_paths_in_manifest": False,
             "save_semantics": "Model.save(path,true) copied the bound live Model; original live filepath was read before/after by Worker",
         }
+        if declared_evidence:
+            manifest["declared_evidence_inputs"] = [_declared_evidence_public_row(row) for row in declared_evidence]
         manifest_bytes = _json_bytes(manifest)
+        if len(manifest_bytes) > MAX_DECLARED_EVIDENCE_MANIFEST_BYTES:
+            raise ExecutionContractError("MODEL_PACKAGE_LIMIT",
+                                         "package manifest exceeds the archive metadata read budget",
+                                         stage="post_dispatch", details={"manifest_bytes": len(manifest_bytes)})
         stage = "write_package_archive"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             archive.writestr("manifest.json", manifest_bytes)
@@ -844,6 +1063,8 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
                 if copied != mph_size or digest.hexdigest() != mph_sha:
                     raise ExecutionContractError("ARTIFACT_CHANGED", "temporary MPH failed streaming hash readback", stage="post_dispatch")
             _write_project_dependencies(root, archive, project_dependencies)
+            if declared_evidence:
+                _write_declared_evidence(root, archive, declared_evidence)
         stage = "hash_package_archive"
         package_sha, package_size, _ = _stat_digest(zip_path)
         stage = "publish_package"
@@ -883,6 +1104,8 @@ def package(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[s
             "artifact_registration": registration_public,
             "publication_receipt": receipt,
             "manifest": manifest,
+            **({"declared_evidence_inputs": [_declared_evidence_public_row(row) for row in declared_evidence]}
+               if declared_evidence else {}),
             "portability_status": "UNVERIFIED",
             "safe_retry": False,
         }

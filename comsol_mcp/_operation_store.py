@@ -41,6 +41,15 @@ JOB_RESULT_READ_MAX_PAGE_BYTES = 64 * 1024
 _JOB_RESULT_READ_BLOCK_BYTES = 64 * 1024
 JOB_EVENT_FIELD_READ_MAX_BASE64_BYTES = 64 * 1024
 JOB_EVENT_FIELD_READ_MAX_PAGE_BYTES = JOB_EVENT_FIELD_READ_MAX_BASE64_BYTES * 3 // 4
+# Fixed internal read batch for the fallback that has no incremental blob
+# handle (stdlib sqlite3 without Connection.blobopen).  Nothing about a value
+# is carried between requests: the SQLite counters a cross-request cache would
+# need cannot prove the bytes are still the digested ones, because a
+# same-connection ROLLBACK leaves total_changes advanced while the stored
+# bytes revert.  Only this batch grows; the page handed to the caller stays
+# capped by JOB_EVENT_FIELD_READ_MAX_PAGE_BYTES, and the incremental blob
+# branch keeps its original page-sized reads.
+_JOB_EVENT_FIELD_SUBSTR_WINDOW_BYTES = 512 * 1024
 METADATA_TABLES = {
     "sessions": "session_id",
     "runtimes": "runtime_id",
@@ -2848,11 +2857,14 @@ class OperationStore:
         hashed through SQLite's incremental blob API when available. Without
         it, SQLite returns bounded ``substr(CAST(column AS BLOB), ...)`` pieces
         from this same authorized snapshot. Python-side raw staging is limited
-        to one 49,152-byte source piece and page-sized copies. SQLite may
-        materialize the full cast value in C for a substring call; this does
-        not bound SQLite allocations, process RSS, or the complete MCP frame.
-        Each page re-reads and re-hashes the full field, and each piece runs a
-        new SQL expression, so time may greatly exceed one linear pass.
+        to one 524,288-byte source batch
+        (_JOB_EVENT_FIELD_SUBSTR_WINDOW_BYTES) plus page-sized copies. SQLite
+        may materialize the full cast value in C for a substring call; this
+        does not bound SQLite allocations, process RSS, or the complete MCP
+        frame. Each page re-reads and re-hashes the full field from the
+        caller's snapshot, so a reported digest is always re-derived instead of
+        trusted from an earlier request; the larger fixed batch only cuts how
+        many SQL round trips one page costs.
         """
         if not isinstance(job_id, str) or not job_id:
             raise ValueError("job_id must be a non-empty string")
@@ -2955,7 +2967,7 @@ class OperationStore:
                     # Bind both the byte offset and requested piece length.
                     position = 0
                     while position < size:
-                        piece_length = min(JOB_EVENT_FIELD_READ_MAX_PAGE_BYTES, size - position)
+                        piece_length = min(_JOB_EVENT_FIELD_SUBSTR_WINDOW_BYTES, size - position)
                         piece_row = self.db.execute(
                             "SELECT substr(CAST(" + field + " AS BLOB), ?, ?) "
                             "FROM job_events WHERE rowid=? AND job_id=?",

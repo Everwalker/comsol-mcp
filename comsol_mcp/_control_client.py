@@ -86,8 +86,33 @@ class ScmAttachError(ControlStartupError):
 class LocalAttachOnlyError(ControlStartupError):
     """Local attach-only selection failed before operation submission."""
 
-    def __init__(self):
-        super().__init__("Local attach-only control preflight failed; requested operation was not submitted.")
+    def __init__(self, message: str | None = None, *, action: str | None = None) -> None:
+        super().__init__(
+            message or "Local attach-only control preflight failed; requested operation was not submitted.",
+            action=action,
+        )
+
+
+class ControlModeSelectionError(LocalAttachOnlyError):
+    """COMSOL_SERVER_MCP_CONTROL_MODE held a value outside the accepted set.
+
+    The rejected value is never echoed: it can be a mistyped path or a secret.
+    Only the variable name and the accepted values are reported.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "COMSOL_SERVER_MCP_CONTROL_MODE is set to a value outside the accepted set; the requested "
+            "operation was not submitted. Accepted values are exactly auto and attach-only "
+            "(case-sensitive); any other value, including an empty string, is refused before dispatch, "
+            "and an unset variable keeps the default auto behaviour. The rejected value is not "
+            "reported here.",
+            action=(
+                "Unset COMSOL_SERVER_MCP_CONTROL_MODE, or set it to auto or attach-only exactly, in the "
+                "environment of the MCP transport process. No control directory was created and no "
+                "control process was started by this request."
+            ),
+        )
 
 
 # Windows MCP stdio hosts are placed in an SDK-created Job Object whose close
@@ -290,7 +315,7 @@ def _ensure_control() -> dict:
             raise ScmAttachError() from None
     mode = os.environ.get("COMSOL_SERVER_MCP_CONTROL_MODE")
     if mode not in (None, "auto", "attach-only"):
-        raise LocalAttachOnlyError()
+        raise ControlModeSelectionError()
     if mode == "attach-only":
         try:
             home = control_home(create=False)

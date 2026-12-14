@@ -1468,7 +1468,10 @@ def _validate_model_package_manifest(manifest: dict[str, Any]) -> tuple[str | No
         "external_code", "external_libraries_services", "portability_status",
         "absolute_paths_in_manifest", "save_semantics",
     }
-    if set(manifest) != root_keys:
+    declared = manifest.get("declared_evidence_inputs")
+    # Additive optional section: v1 manifests without the key keep the exact
+    # historical shape; a present section must be fully well-formed below.
+    if set(manifest) != (root_keys | ({"declared_evidence_inputs"} if isinstance(declared, list) else set())):
         return "manifest has missing or undeclared fields", {}
     if (manifest.get("schema") != "comsol-mcp-model-package" or type(manifest.get("version")) is not int
             or manifest.get("version") != 1 or manifest.get("format_version") != "comsol-mcp-model-package/1"):
@@ -1589,6 +1592,64 @@ def _validate_model_package_manifest(manifest: dict[str, Any]) -> tuple[str | No
         if (not _package_object(value, {"status", "reason"}) or value.get("status") != "UNVERIFIED"
                 or not isinstance(value.get("reason"), str) or not value["reason"]):
             return f"manifest {key} declaration is malformed", {}
+    if declared is not None:
+        # Shared admission: the packager and this verifier must agree exactly on
+        # row counts, per-row and total byte budgets, category strings, the
+        # category-to-role map, digest-bound registered identities, and bounded
+        # declared metadata tokens.  Constants live in _g3_model_delivery.
+        from ._g3_model_delivery import (
+            DECLARED_EVIDENCE_CATEGORIES, DECLARED_EVIDENCE_ROLE_MAP, MAX_DECLARED_EVIDENCE_ROWS,
+            MAX_DECLARED_EVIDENCE_ROW_BYTES, MAX_DECLARED_EVIDENCE_TOTAL_BYTES,
+            _evidence_package_path, _evidence_token_ok,
+        )
+        if not isinstance(declared, list) or not 1 <= len(declared) <= MAX_DECLARED_EVIDENCE_ROWS:
+            return "manifest declared-evidence list must contain 1..32 entries", {}
+        declared_total = 0
+        for row in declared:
+            if not _package_object(row, {"category", "origin", "sha256", "size_bytes", "package_path"}):
+                return "manifest declared-evidence record is malformed", {}
+            category = row.get("category")
+            if not isinstance(category, str) or category not in DECLARED_EVIDENCE_CATEGORIES:
+                return "manifest declared-evidence category is unsupported or not a string", {}
+            origin = row.get("origin")
+            if not isinstance(origin, dict):
+                return "manifest declared-evidence origin is malformed", {}
+            digest, size = row.get("sha256"), row.get("size_bytes")
+            if (not isinstance(digest, str) or _SHA256_RE.fullmatch(digest) is None
+                    or type(size) is not int or size < 0 or size > MAX_DECLARED_EVIDENCE_ROW_BYTES):
+                return "manifest declared-evidence hash/size is malformed or exceeds the per-row byte budget", {}
+            if origin.get("mode") == "registered_artifact":
+                if (not _package_object(origin, {"mode", "artifact_id", "role"},
+                                        {"artifact_type", "format_version"})
+                        or not isinstance(origin.get("artifact_id"), str)
+                        or _SHA256_RE.fullmatch(origin["artifact_id"]) is None
+                        or origin["artifact_id"] != digest
+                        or not _evidence_token_ok(origin.get("role"))
+                        or origin["role"] not in DECLARED_EVIDENCE_ROLE_MAP[category]
+                        or any(origin.get(name) is not None and not _evidence_token_ok(origin[name], registry=True)
+                               for name in ("artifact_type", "format_version"))):
+                    return ("manifest registered declared-evidence origin is malformed "
+                            "or has a wrong artifact/role binding"), {}
+                origin_key = f"{origin['artifact_id']}|{origin['role']}"
+            elif origin.get("mode") == "project_file":
+                if (not _package_object(origin, {"mode", "project_relative_path", "origin_version_identity"})
+                        or _package_relative_path(origin.get("project_relative_path")) is None
+                        or not _evidence_token_ok(origin.get("origin_version_identity"))):
+                    return ("manifest project-file declared-evidence origin is malformed "
+                            "or the version token is unbounded"), {}
+                origin_key = f"{origin['project_relative_path']}|{origin['origin_version_identity']}"
+            else:
+                return "manifest declared-evidence origin mode is unsupported", {}
+            declared_total += size
+            if declared_total > MAX_DECLARED_EVIDENCE_TOTAL_BYTES:
+                return "manifest declared-evidence exceeds the total byte budget", {}
+            package_path = _package_relative_path(row.get("package_path"))
+            if (package_path is None
+                    or package_path != _evidence_package_path(category, digest, origin_key)):
+                return "manifest declared-evidence path does not match its declared identity", {}
+            if package_path in expected_files:
+                return "manifest declared-evidence duplicates a packaged member", {}
+            expected_files[package_path] = {"sha256": digest, "size_bytes": size}
     if (manifest.get("portability_status") != "UNVERIFIED"
             or type(manifest.get("absolute_paths_in_manifest")) is not bool
             or manifest.get("absolute_paths_in_manifest") is not False

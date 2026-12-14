@@ -316,3 +316,42 @@ def test_real_request_auth_with_fake_urlopen(attach, monkeypatch):
 
 
 ORIGINAL_REQUEST = client._request
+
+
+@pytest.mark.parametrize('value', ['BAD_MODE_SENTINEL', 'attach_only', 'AUTO', ''])
+def test_invalid_control_mode_names_variable_without_echoing_value(attach, value):
+    attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE'] = value
+    assert_refusal(attach)
+    result = dispatch()
+    message = result['error']['message']
+    assert result['error']['type'] == 'ControlModeSelectionError'
+    assert 'COMSOL_SERVER_MCP_CONTROL_MODE' in message
+    assert 'auto' in message and 'attach-only' in message
+    assert 'COMSOL_SERVER_MCP_CONTROL_MODE' in result['error']['action']
+    assert attach['calls'] == []
+    if value:
+        assert value not in json.dumps(result)
+
+
+def test_attach_only_preflight_failure_keeps_attach_only_diagnostic(attach):
+    attach['home_exists'] = False
+    result = dispatch()
+    assert result['error']['type'] == 'LocalAttachOnlyError'
+    assert 'attach-only control preflight' in result['error']['message']
+    assert 'COMSOL_SERVER_MCP_CONTROL_MODE' not in json.dumps(result)
+    assert_refusal(attach)
+
+
+@pytest.mark.parametrize('mode', [None, 'auto', 'attach-only'])
+def test_supported_modes_keep_existing_routes_without_mode_diagnostic(attach, mode):
+    if mode is None:
+        del attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE']
+    else:
+        attach['env']['COMSOL_SERVER_MCP_CONTROL_MODE'] = mode
+    assert dispatch()['success'] is True
+    assert attach['calls'] == ['session_health', 'registry_list']
+    if mode == 'attach-only':
+        assert attach['mutations'] == []
+    else:
+        assert attach['mutations'] == ['mkdir', 'chmod']
+    assert attach['spawn'] == attach['alive'] == 0
