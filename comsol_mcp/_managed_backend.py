@@ -1958,15 +1958,32 @@ class ManagedBackend:
             # this round changes only the save_model difference, leaving the
             # snapshot/commit entries on their baseline restrictions with no new
             # bypass and no unconditional block.
+            commit_admission = None
+            # The publisher reports the exact digest it published, so the legacy artifact
+            # harvest below leaves that one content-addressed key to the authoritative
+            # schema-v2 registration the publication already wrote, while every other path
+            # this operation touched (the snapshot copy, for example) is harvested as before.
+            commit_publications = {"digests": set()}
+            if actual == "commit_current_main_model" and stage_marker is None:
+                commit_admission = self._managed_commit_target_evidence(execution, ref)
+            publisher_token = None
+            if commit_admission is not None:
+                from ._tools_snapshot import reset_managed_main_publisher, set_managed_main_publisher
+                publisher_token = set_managed_main_publisher(self._managed_main_commit_publisher(
+                    commit_admission, execution, ref, operation_id, session, commit_publications))
             bridge_produced = False
-            if actual == "save_model" and stage_marker is None:
-                result = self._managed_save_model_route(
-                    arguments, execution, ref, operation_id, session, bound_model)
-                bridge_produced = True
-            else:
-                result = self.service.execute_legacy(actual, callback, arguments, model_ref=ref,
-                    expected_revision=execution.get("expected_revision"), request_id=execution.get("request_id"),
-                    session_id=session, path_parameters=("path", "current_main_model_path", "snapshot_dir"))
+            try:
+                if actual == "save_model" and stage_marker is None:
+                    result = self._managed_save_model_route(
+                        arguments, execution, ref, operation_id, session, bound_model)
+                    bridge_produced = True
+                else:
+                    result = self.service.execute_legacy(actual, callback, arguments, model_ref=ref,
+                        expected_revision=execution.get("expected_revision"), request_id=execution.get("request_id"),
+                        session_id=session, path_parameters=("path", "current_main_model_path", "snapshot_dir"))
+            finally:
+                if publisher_token is not None:
+                    reset_managed_main_publisher(publisher_token)
             if (actual in {"run_study", "save_model"} and result.get("success") is True
                     and ref is not None and stage_marker is not None):
                 requested_project = execution.get("project_id")
@@ -2009,12 +2026,447 @@ class ManagedBackend:
             # the legacy thin row shares the same digest key and would replace it.
             if (result.get("success") and not bridge_produced
                     and actual in {"save_model", "save_main_model_snapshot", "commit_current_main_model"}):
-                self._artifacts(result, actual)
+                self._artifacts(result, actual, already_registered=commit_publications["digests"])
             return result
 
     @staticmethod
     def _g2_alias(operation: str) -> str:
         return operation.replace(".", "_")
+
+    def _managed_commit_target_evidence(self, execution, ref) -> None:
+        """Refuse a raw commit overwrite unless this ModelRef proves it owns the target.
+
+        commit_current_main_model copies a snapshot, relabels the live model and then
+        issues a raw in-place save on the persisted current_main_model_path.  A new
+        destination and an ordinary project file keep that authorized lane.  What must
+        not happen is replacing bytes a managed public save published at that
+        destination while the requesting ModelRef cannot show it may replace them.
+
+        Every read below is a keyed seek inside the scope this request was admitted
+        for, and the decision is taken from the target itself, never from its content.
+        The digest, device and inode are read through this request's own admitted root
+        binding, and the three save records are keyed by that target identity: the
+        admitted scope plus the destination, the admitted scope plus the physical
+        object, or the physical object plus its bytes with no owner fields at all.  No
+        other project's record, root, path or identity is read, and a refusal carries
+        only the side-effect counters.  A store read error, a malformed or conflicting
+        record, a changed physical object or a missing terminal receipt stays a
+        refusal; none of them is ever downgraded to the ordinary-file lane.
+
+        A record is only a pointer.  _save_target_receipt_proven re-reads the durable
+        public save operation and requires SUCCEEDED plus a result binding this
+        project, this ModelRef and these bytes, so a save that failed, was fenced
+        UNKNOWN or whose ledger write was rolled back grants nothing even when a row
+        survives.  A different ModelRef may stand for the publisher only through the
+        accepted durable model.load reopen proof, and only after that registration is
+        matched to this destination and this object.  Before an authorization is
+        returned the same target is re-read through the same binding, so a target that
+        changed during the check keeps the write refused.
+
+        Like the accepted save bridge, the refusal precedes the commit callback's copy
+        snapshot, both raw saves, the model label write and the workflow advance; it is
+        not a claim that no Worker read happened, because model resolution already read
+        the bound model.
+        """
+        from ._artifact_store import (_capture_project_artifact_identity, _hash_regular_artifact,
+                                      _pinned_record_identity, local_artifact_host_identity,
+                                      local_engine_host_identity)
+        from ._g3_managed_models import (MODEL_SAVE_ROLE, _assert_registered_target_lineage,
+                                         _bound_project_root_identity, _durable_load_lineage_matches,
+                                         _model_ref_lineage_matches, _registered_save_target_matches,
+                                         _save_object_key, _save_object_row_ok, _save_publish_key,
+                                         _save_publish_marker_ok, _save_target_evidence_row_ok,
+                                         _save_target_key, _save_target_receipt_proven)
+        from ._state import _read_workflow_state
+        from pathlib import PurePosixPath
+
+        closed = {"engine_save_calls": 0, "snapshot_saved": False, "model_saved": False,
+                  "target_evidence_proven": False}
+
+        def refuse(code: str, message: str, exc: BaseException | None = None):
+            error = ExecutionContractError(code, message, stage="pre_dispatch", safe_retry=False,
+                                           details=dict(closed))
+            if exc is None:
+                raise error
+            raise error from exc
+
+        if ref is None:
+            return
+        workflow = _read_workflow_state()
+        current_main = str(workflow.get("current_main_model_path", "") or "").strip()
+        if not current_main:
+            return
+        binding = self.project_root_binding
+        active_root = Path(self._project_root_context.get() or self.project_root)
+        try:
+            target = canonical_project_path(active_root, current_main)
+            relative = target.relative_to(active_root)
+        except ExecutionContractError as exc:
+            refuse("PERMISSION_DENIED",
+                   "managed commit_current_main_model cannot resolve its persisted main-model target "
+                   "inside the admitted project root, so no destination evidence can be proven", exc)
+        if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+            refuse("INVALID_REQUEST",
+                   "managed commit_current_main_model target must name one project-local file")
+        relative_posix = relative.as_posix()
+        parts = PurePosixPath(relative_posix).parts
+        # What this check admitted is what the publication below must use: the same
+        # project-local target and, once read, the same file object and bytes.  A refusal
+        # never returns one; the caller then keeps the baseline callback untouched.
+        admission = {"target": target, "relative": relative_posix}
+        # Whether the name already existed is part of what this check admitted.  The
+        # publication lane re-checks that answer instead of re-deciding it, so a target
+        # that appeared or disappeared during the commit cannot be published under the
+        # other lane's guarantees.
+        admission["existed"] = target.is_file()
+        # The admitted root identity belongs to the admission, not to the decision about
+        # this particular target.  A destination that does not exist yet still publishes
+        # through the bound route; a dispatch with no admitted root at all keeps the
+        # baseline lane, exactly as before this check existed.
+        try:
+            root_identity = (None if binding is None else
+                             _bound_project_root_identity({"project_root": str(self.project_root)},
+                                                          binding))
+        except (ExecutionContractError, OSError) as exc:
+            refuse("PROJECT_IDENTITY_MISMATCH",
+                   "the admitted project root binding does not match the root this dispatch uses, "
+                   "so no destination evidence is admissible", exc)
+        if root_identity is None:
+            # With no admitted root there is no bound object identity and no scoped
+            # registration, so nothing about this destination can be proven and no
+            # publication is installed.  That is the pre-existing lane for a backend
+            # without a project binding: nothing is recorded and no foreign scope is read.
+            return
+        admission["root_identity"] = root_identity
+        def read_target() -> tuple[str, Mapping]:
+            """One bound read of this exact target: digest plus object identity."""
+            if binding is None:
+                digest, identity = _hash_regular_artifact(target)
+                return digest, identity
+            pinned, digest = _capture_project_artifact_identity(binding, parts)
+            return digest, _pinned_record_identity(binding, pinned)
+
+        if target.is_file():
+            try:
+                digest, identity = read_target()
+            except (ExecutionContractError, OSError) as exc:
+                refuse("OVERWRITE_UNSAFE",
+                       "the current commit target cannot be read exactly through the admitted project "
+                       "root, so its destination evidence stays unproven and the raw overwrite is refused",
+                       exc)
+            current_object = (int(identity["device"]), int(identity["inode"]))
+            current_size = int(identity["size"])
+            admission.update({"digest": digest, "object": current_object, "size": current_size})
+
+        envelope_project = execution.get("project_id")
+        if not isinstance(envelope_project, str) or not envelope_project:
+            envelope_project = None
+        attribution = self.model_project_binding(ref.as_dict())
+        bound_project = (attribution.get("project_id")
+                         if attribution.get("attribution") == "PROJECT_BOUND" else None)
+        if (envelope_project is not None and bound_project is not None
+                and envelope_project != bound_project):
+            refuse("PROJECT_IDENTITY_MISMATCH",
+                   "managed commit_current_main_model project identity disagrees with this "
+                   "ModelRef's durable attribution, so no destination evidence is admissible")
+        project_id = envelope_project or bound_project
+        if project_id is None:
+            refuse("PROJECT_IDENTITY_REQUIRED",
+                   "managed commit_current_main_model has no project identity in its envelope and no "
+                   "durable attribution for this ModelRef, so no destination evidence is admissible")
+        admission["project_id"] = str(project_id)
+        if not target.is_file():
+            # A destination that does not exist yet was never published, so no ownership
+            # question arises here; the admitted route still creates the name, and it will
+            # not clobber anything that appears in the meantime.
+            return admission
+        host_identity = local_artifact_host_identity()
+        engine_host_identity = local_engine_host_identity(self.endpoint_key)
+        context = {
+            "project_root": str(self.project_root), "project_root_binding": binding,
+            "project_id": str(project_id), "model_ref": ref.as_dict(),
+            "operation_store": self.store, "backend": self,
+            "host_identity": host_identity, "engine_host_identity": engine_host_identity,
+        }
+
+        def get_evidence_rows() -> tuple:
+            try:
+                return (
+                    self.store.get_metadata("save_targets", _save_target_key(
+                        project_id=project_id, project_root_identity=root_identity,
+                        relative_path=relative_posix, sha256=digest)),
+                    self.store.get_metadata("save_targets", _save_object_key(
+                        project_id=project_id, project_root_identity=root_identity,
+                        device=current_object[0], inode=current_object[1], sha256=digest)),
+                    self.store.get_metadata("save_targets", _save_publish_key(
+                        device=current_object[0], inode=current_object[1], sha256=digest)),
+                )
+            except Exception as exc:
+                refuse("SAVE_EVIDENCE_UNAVAILABLE",
+                       "the save-target evidence could not be read, so this destination stays "
+                       "unproven and the raw overwrite is refused", exc)
+
+        try:
+            scoped = self.store.get_project_artifact_metadata(
+                digest, project_id=str(project_id), project_root_identity=root_identity,
+                host_identity=host_identity, engine_host_identity=engine_host_identity)
+        except Exception as exc:
+            refuse("SAVE_EVIDENCE_UNAVAILABLE",
+                   "this project's own saved_model registration could not be read, so this "
+                   "destination stays unproven and the raw overwrite is refused", exc)
+        if scoped is not None and not isinstance(scoped, Mapping):
+            refuse("EVIDENCE_CONFLICT",
+                   "this project's saved_model record for the current bytes is unreadable, so the "
+                   "raw overwrite stays refused")
+
+        def scoped_matches() -> bool:
+            if scoped is None:
+                return False
+            return _registered_save_target_matches(context, scoped, relative_path=relative_posix,
+                                                   sha256=digest, size=current_size)
+
+        def reopen_proven() -> bool:
+            """The accepted public model.load proof, for this registration and target."""
+            if not scoped_matches():
+                return False
+            try:
+                return bool(_durable_load_lineage_matches(context, scoped))
+            except Exception as exc:
+                refuse("SAVE_EVIDENCE_UNAVAILABLE",
+                       "the public model.load receipt chain for this destination could not be read, "
+                       "so the raw overwrite is refused", exc)
+
+        def receipt_proven(operation_id: str, model_ref_in_record: Any, *, proven_path: str) -> bool:
+            """Whether the durable public receipt proves this publication, at its own path.
+
+            The path travels with the claim: a destination record is only answered by the
+            receipt of the entry that published at that destination, so bytes this model
+            saved somewhere else cannot authorize an overwrite here, and a record whose
+            receipt names a different path is treated as inconsistent rather than reused.
+            """
+            try:
+                return _save_target_receipt_proven(self.store, operation_id=operation_id,
+                                                   project_id=project_id, sha256=digest,
+                                                   model_ref=model_ref_in_record,
+                                                   relative_path=proven_path)
+            except Exception as exc:
+                refuse("SAVE_EVIDENCE_UNAVAILABLE",
+                       "the durable save receipt behind this destination record could not be read, "
+                       "so the raw overwrite is refused", exc)
+
+        def authorize_by(model_ref_in_record: Any) -> None:
+            """Same live model, or a proven public reopen, then re-read this same target."""
+            if not (_model_ref_lineage_matches(model_ref_in_record, ref.as_dict()) or reopen_proven()):
+                refuse("OVERWRITE_MODEL_LINEAGE_UNPROVEN",
+                       "this ModelRef holds neither the managed save of these exact bytes at this "
+                       "destination nor a public successful model.load receipt that binds it to them, "
+                       "so the raw overwrite is refused")
+            authorize_after_recheck()
+
+        def authorize_after_recheck() -> None:
+            try:
+                again_digest, again_identity = read_target()
+            except (ExecutionContractError, OSError) as exc:
+                refuse("TARGET_CHANGED_AFTER_CHECK",
+                       "the persisted main-model target could not be re-read through the admitted root "
+                       "before this authorization was returned", exc)
+            if (again_digest != digest
+                    or (int(again_identity["device"]), int(again_identity["inode"])) != current_object):
+                refuse("TARGET_CHANGED_AFTER_CHECK",
+                       "the persisted main-model target changed while its destination evidence was "
+                       "being checked, so this authorization does not carry over to the write")
+            return
+
+        def _object_alias_still_this_target(recorded_path: Any) -> bool:
+            """Whether a same-object record still names this object through its own path.
+
+            One admitted file can legitimately be reached under more than one project-local
+            name.  That is only a same-object alias when the recorded path is a canonical
+            project-local path in this admitted root and still resolves to the exact object
+            this request read; anything else is a stale claim about another file.
+            """
+            if not isinstance(recorded_path, str) or not recorded_path:
+                return False
+            try:
+                alias = canonical_project_path(active_root, recorded_path)
+                alias.relative_to(active_root)
+                identity = alias.lstat()
+            except (ExecutionContractError, OSError, ValueError):
+                return False
+            import stat as _stat
+            return bool(_stat.S_ISREG(identity.st_mode)) and (identity.st_dev, identity.st_ino) == current_object
+
+        target_row, object_row, publish_row = get_evidence_rows()
+        if target_row is not None:
+            if not _save_target_evidence_row_ok(
+                    target_row, project_id=project_id, project_root_identity=root_identity,
+                    relative_path=relative_posix, sha256=digest,
+                    device=current_object[0], inode=current_object[1]):
+                refuse("EVIDENCE_CONFLICT",
+                       "the destination record for the bytes currently at the persisted main-model "
+                       "target is incomplete or inconsistent, so the raw overwrite stays refused")
+            if (int(target_row["device"]), int(target_row["inode"])) != current_object:
+                refuse("TARGET_OBJECT_CHANGED",
+                       "the file now at the persisted main-model target is not the physical object "
+                       "that published these bytes, so the destination record cannot authorize this "
+                       "write")
+            if not receipt_proven(str(target_row["operation_id"]), target_row["model_ref"],
+                                  proven_path=relative_posix):
+                refuse("SAVE_RECEIPT_UNPROVEN",
+                       "the save record for these bytes has no durable successful public save "
+                       "receipt binding this project, this model and these bytes, so it authorizes "
+                       "nothing")
+            authorize_by(target_row["model_ref"])
+            # Authorized: this dispatch publishes through the admission below, whose
+            # recorded object identity the publication re-verifies.  The raw lane is not
+            # used for a target this route can prove.
+            return admission
+        if object_row is not None:
+            if not _save_object_row_ok(object_row, project_id=project_id,
+                                       project_root_identity=root_identity,
+                                       device=current_object[0], inode=current_object[1],
+                                       sha256=digest):
+                refuse("EVIDENCE_CONFLICT",
+                       "the same-object record for the bytes currently at the persisted main-model "
+                       "target is incomplete or inconsistent, so the raw overwrite stays refused")
+            if not _object_alias_still_this_target(object_row.get("relative_path")):
+                refuse("EVIDENCE_CONFLICT",
+                       "the same-object record names a path that no longer resolves to the file object at "
+                       "the persisted main-model target, so it cannot authorize this write")
+            if not receipt_proven(str(object_row["operation_id"]), object_row["model_ref"],
+                                  proven_path=str(object_row["relative_path"])):
+                refuse("SAVE_RECEIPT_UNPROVEN",
+                       "the save record for these bytes on this file object has no durable "
+                       "successful public save receipt, so it authorizes nothing")
+            authorize_by(object_row["model_ref"])
+            return admission
+        if publish_row is not None:
+            if not _save_publish_marker_ok(publish_row, device=current_object[0],
+                                           inode=current_object[1], sha256=digest):
+                refuse("EVIDENCE_CONFLICT",
+                       "the publication marker for the current target object is malformed, so the "
+                       "raw overwrite stays refused")
+            refuse("OVERWRITE_UNSAFE",
+                   "these bytes were published by a managed save on this exact file object in a "
+                   "scope this request cannot show covers it, so the raw overwrite stays refused")
+        if scoped is not None:
+            if (type(scoped.get("schema_version")) is int and scoped.get("schema_version") == 2
+                    and scoped.get("role") == MODEL_SAVE_ROLE and not scoped_matches()):
+                # A saved_model registration exists for these bytes in this scope, but it
+                # names another destination or another object.  It is not authority here, and
+                # nothing was published at this target either, so the ordinary-file lane
+                # keeps its pre-existing behavior.
+                return admission
+            if scoped_matches():
+                try:
+                    _assert_registered_target_lineage(context, scoped)
+                except PreWriteRefusal as exc:
+                    refuse(exc.code,
+                           "managed commit_current_main_model cannot prove it owns the saved_model "
+                           "bytes currently at its target: " + str(exc), exc)
+                authorize_after_recheck()
+                return admission
+        return admission
+
+    def _managed_main_commit_publisher(self, admission, execution, ref, operation_id, session,
+                                       published=None):
+        """Build the one publication a managed commit may use for its main file.
+
+        The publisher exists only for the duration of this commit dispatch and only for the
+        target this request's own pre-publication check admitted through the open project
+        root binding.  It carries that file object identity, so the real publication refuses
+        a target that became a different object, or a different path, after the check instead
+        of replacing whatever the name resolves to at publish time.  It reuses the accepted
+        G3 model.save publication: private staging, hashed registration preflight, an atomic
+        exchange conditioned on the previous object with those bytes retained, the durable
+        saved_model registration with its own lineage, one atomic destination record set, and
+        a verified rollback when any of that fails.  It widens nothing: the destination is the
+        persisted workflow target this dispatch already resolved, never a request argument.
+        """
+        from ._artifact_store import local_artifact_host_identity, local_engine_host_identity
+        from ._g3_managed_models import _SHA256, save_model as _g3_save_model
+
+        def publish(resolved_path: str) -> dict:
+            if Path(str(resolved_path)) != admission["target"]:
+                raise ExecutionContractError(
+                    "TARGET_CHANGED_AFTER_CHECK",
+                    "the managed commit resolved a different main-model target after its pre-publication "
+                    "check, so nothing is staged or published",
+                    stage="post_dispatch", safe_retry=False,
+                    details={"main_publication": "not_attempted", "engine_save_calls": 0})
+            binding = self.project_root_binding
+            if binding is None or admission.get("root_identity") is None:
+                raise ExecutionContractError(
+                    "PROJECT_IDENTITY_REQUIRED",
+                    "the admitted project root binding closed before the managed commit could publish, so "
+                    "no bound target identity can be proven",
+                    stage="post_dispatch", safe_retry=False,
+                    details={"main_publication": "not_attempted", "engine_save_calls": 0})
+            context = {
+                "project_root": str(self.project_root),
+                "project_root_binding": binding,
+                "project_id": admission["project_id"],
+                "operation_id": str(operation_id),
+                "request_id": str(execution.get("request_id") or operation_id),
+                "model_ref": ref.as_dict(),
+                "source_revision": self.service.ledger.revision(ref),
+                "host_identity": local_artifact_host_identity(),
+                "engine_host_identity": local_engine_host_identity(self.endpoint_key),
+                "operation_store": self.store,
+                "execution_service": self.service,
+                "_execution_service": self.service,
+                "backend": self,
+                "project_authorizer": self.project_authorizer,
+                "managed_main_commit": True,
+                # The publication lane re-reads the target and refuses unless it is still
+                # this exact object and these exact bytes; a target that appeared only
+                # after the check carries no observed identity and therefore publishes nothing.
+                "managed_main_admission": {
+                    "relative": admission["relative"],
+                    "sha256": admission.get("digest"),
+                    "size_bytes": admission.get("size"),
+                    "device": (admission["object"][0] if "object" in admission else None),
+                    "inode": (admission["object"][1] if "object" in admission else None),
+                    "existed": admission.get("existed") is True,
+                },
+                "entry_operation": "commit_current_main_model",
+            }
+            payload = _g3_save_model(self.worker, ref.model_tag, {
+                "destination": admission["relative"], "overwrite": True,
+                "include_solution": True, "_managed_context": context})
+            if not isinstance(payload, Mapping) or payload.get("status") != "SAVED":
+                raise ExecutionContractError(
+                    "MAIN_PUBLICATION_UNPROVEN",
+                    "the managed commit publication returned no SAVED publication payload, so the workflow "
+                    "state is not advanced",
+                    stage="post_dispatch", safe_retry=False,
+                    details={"main_publication": (dict(payload) if isinstance(payload, Mapping) else None),
+                             "engine_save_calls": 1})
+            evidence_state = payload.get("save_target_evidence")
+            published_sha = payload.get("sha256")
+            if (evidence_state != "WRITTEN" or payload.get("destination") != admission["relative"]
+                    or not isinstance(published_sha, str)
+                    or _SHA256.fullmatch(published_sha) is None):
+                # A bound publication is only evidence when it names this destination, these
+                # bytes and its own destination record.  A payload claiming success without
+                # all three cannot advance the workflow, and what the route really did stays
+                # in the payload this refusal reports rather than being rewritten as success.
+                raise ExecutionContractError(
+                    "MAIN_PUBLICATION_UNPROVEN",
+                    "the managed commit publication carries no matching destination record, so the "
+                    "workflow state is not advanced",
+                    stage="post_dispatch", safe_retry=False,
+                    details={"main_publication": dict(payload),
+                             "save_target_evidence": str(evidence_state),
+                             "destination_side_effect": "published_unverified",
+                             "partial_change": True, "engine_save_calls": 1})
+            if published is not None and isinstance(payload.get("sha256"), str):
+                # Reported so the caller's legacy artifact harvest does not try to write a
+                # second, thinner row under the key this publication just registered.
+                published["digests"].add(str(payload["sha256"]))
+            return dict(payload)
+
+        return publish
 
     def _managed_save_model_route(self, arguments, execution, ref, operation_id, session, bound_model):
         """Run one managed public save_model on the real G3 model.save route.
@@ -6148,7 +6600,7 @@ class ManagedBackend:
             "dirty_override": dirty_override,
             "restore_scope": metadata.get("restore_scope", {"model_settings": True, "solution": False, "external_dependencies": False, "gui_state": "unknown"})}, "execution": bound["execution"]}
 
-    def _artifacts(self, result, operation):
+    def _artifacts(self, result, operation, *, already_registered=frozenset()):
         data = result.get("data", {})
         for key in ("path", "saved_path", "snapshot_path", "file_path", "current_main_model_path"):
             value = data.get(key)
@@ -6163,6 +6615,7 @@ class ManagedBackend:
                 digest = hasher.hexdigest()
                 artifact = {"path": str(path), "sha256": digest, "size": path.stat().st_size,
                             "model_ref": result.get("execution", {}).get("model_ref")}
-                self.store.persist_artifact(digest, artifact)
+                if digest not in already_registered:
+                    self.store.persist_artifact(digest, artifact)
                 if operation != "save_model":
                     self.store.persist_checkpoint(digest, artifact)

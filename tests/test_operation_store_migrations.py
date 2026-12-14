@@ -106,6 +106,11 @@ def test_historical_v1_extension_preserves_rows_idempotency_and_reopen(tmp_path)
         "host_control_admissions", "idx_operations_request_id", "idx_artifacts_v2_project_scope",
         "job_events_job_log_bound_v1",
         "launch_birth_admissions", "launch_birth_origin_unique",
+        # Additive, authorization-only destination record (same v1-tolerant pattern
+        # as resume_claims/stage_attempts: a new keyed table, no legacy object is
+        # created, altered or removed, and every legacy row is asserted unchanged
+        # below.  tests/test_t37_commit_target_evidence_20261214.py pins that.
+        "save_targets",
     }
     assert [row[1] for row in store.db.execute("PRAGMA table_info(stage_attempts)")] == [
         "attempt_id", "scope_digest", "stage_id", "idempotency_key", "request_hash",

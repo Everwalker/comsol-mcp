@@ -1142,6 +1142,65 @@ def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target:
     return record, target_digest, target_identity
 
 
+def _commit_admission_target(context: Mapping[str, Any], target: Path,
+                             relative: str) -> tuple[dict[str, Any], str, dict[str, int]]:
+    """Bind a managed commit's overwrite to the exact object its admission observed.
+
+    A managed commit may publish on the persisted main-model name of its own project.
+    Which destinations that covers is settled once, by the backend's project ladder,
+    before this route runs.  Asking this route to re-derive the answer from saved_model
+    registrations would add a second and narrower authorizer and refuse commit lanes the
+    entry has always allowed, so this lane never asks who owns the bytes; it only refuses
+    to replace something other than what the admission read.  The target is re-read
+    through this request's own pinned root binding and any change of path, file object,
+    size or digest stops the call before staging.  The record returned carries only the
+    project-local path the journalled Windows lane needs for provenance; it is not a
+    registration and is never treated as one.
+    """
+    from ._artifact_store import _capture_project_artifact_identity, _pinned_record_identity
+
+    admission = context.get("managed_main_admission")
+    if not isinstance(admission, Mapping):
+        raise PreWriteRefusal(
+            "MAIN_PUBLICATION_UNPROVEN",
+            "a managed commit may only overwrite a target whose object and bytes its own "
+            "pre-publication check observed, and this dispatch supplied no such admission")
+    observed_sha = admission.get("sha256")
+    observed_size = admission.get("size_bytes")
+    observed_device = admission.get("device")
+    observed_inode = admission.get("inode")
+    if (admission.get("relative") != relative or not isinstance(observed_sha, str)
+            or _SHA256.fullmatch(observed_sha) is None or type(observed_size) is not int
+            or type(observed_device) is not int or type(observed_inode) is not int):
+        raise PreWriteRefusal(
+            "MAIN_PUBLICATION_UNPROVEN",
+            "the target identity a managed commit observed is missing or inconsistent, "
+            "so nothing is staged or published")
+    binding = context.get("project_root_binding")
+    if binding is None:
+        raise PreWriteRefusal(
+            "PROJECT_IDENTITY_REQUIRED",
+            "a managed commit overwrite needs the pinned project root binding its target "
+            "was read through")
+    try:
+        pinned, target_digest = _capture_project_artifact_identity(
+            binding, PurePosixPath(relative).parts)
+        target_identity = _pinned_record_identity(binding, pinned)
+    except ExecutionContractError as exc:
+        raise PreWriteRefusal(exc.code, str(exc), details=dict(exc.details)) from exc
+    if ((int(target_identity["device"]), int(target_identity["inode"]))
+            != (int(observed_device), int(observed_inode))
+            or target_digest != observed_sha
+            or int(target_identity["size"]) != int(observed_size)):
+        raise PreWriteRefusal(
+            "TARGET_CHANGED_AFTER_CHECK",
+            "the persisted main-model target is no longer the file object and bytes the "
+            "managed commit admission checked, so nothing is staged or published",
+            details={"destination": relative, "destination_side_effect": "none",
+                     "engine_save_calls": 0})
+    return {"path": relative}, target_digest, target_identity
+
+
 def _hash_open_handle(file_descriptor: int) -> tuple[str, int, os.stat_result]:
     digest = hashlib.sha256()
     size = 0
@@ -1493,6 +1552,319 @@ def tree(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str,
             "model_ref": context["model_ref"], "revision": context["source_revision"]}
 
 
+SAVE_TARGET_EVIDENCE_SCHEMA = "comsol-mcp-save-target/v2"
+SAVE_TARGET_MARKER_SCHEMA = "comsol-mcp-save-target-publish/v1"
+SAVE_TARGET_ENTRY_OPERATIONS = ("model.save", "save_model", "commit_current_main_model")
+
+
+def _save_target_record_key(payload: Mapping[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _save_target_key(*, project_id: Any, project_root_identity: str,
+                     relative_path: str, sha256: str) -> str:
+    """Key naming one (admitted scope, destination, published bytes) claim."""
+    return _save_target_record_key({
+        "kind": "target", "schema": SAVE_TARGET_EVIDENCE_SCHEMA, "project_id": str(project_id),
+        "project_root_identity": project_root_identity, "relative_path": relative_path,
+        "sha256": sha256})
+
+
+def _save_object_key(*, project_id: Any, project_root_identity: str, device: Any, inode: Any,
+                     sha256: str) -> str:
+    """Key naming one (admitted scope, physical object, published bytes) claim.
+
+    This is how a destination is traced when one object is reached through another
+    project-local name: the key names the object the admitted root actually opened,
+    never the bytes on their own.
+    """
+    return _save_target_record_key({
+        "kind": "object", "schema": SAVE_TARGET_EVIDENCE_SCHEMA, "project_id": str(project_id),
+        "project_root_identity": project_root_identity, "device": int(device),
+        "inode": int(inode), "sha256": sha256})
+
+
+def _save_publish_key(*, device: Any, inode: Any, sha256: str) -> str:
+    """Key naming one (physical object, published bytes) publication, with no owner data."""
+    return _save_target_record_key({
+        "kind": "publish", "schema": SAVE_TARGET_MARKER_SCHEMA, "device": int(device),
+        "inode": int(inode), "sha256": sha256})
+
+
+def _save_row_common_ok(row: Any, *, schema: str, kind: str, sha256: str) -> bool:
+    """Whether one row is well-formed for the digest part of the key it was read under.
+
+    Every evidence key carries the digest, so a row that records different bytes than the
+    key it was found under is inconsistent.  Physical object identity is deliberately not
+    compared here: a destination record legitimately names the object that published the
+    bytes, and the caller compares that pair with the object standing at the target now,
+    so a replaced file is reported as a changed target rather than as a broken record.
+    """
+    if not isinstance(row, Mapping) or row.get("schema") != schema or row.get("kind") != kind:
+        return False
+    if row.get("sha256") != sha256 or _SHA256.fullmatch(str(sha256)) is None:
+        return False
+    if type(row.get("device")) is not int or type(row.get("inode")) is not int:
+        return False
+    return type(row.get("size_bytes")) is int and int(row["size_bytes"]) > 0
+
+
+def _save_row_object_matches(row: Mapping, device: Any, inode: Any) -> bool:
+    """Whether one well-formed row names this exact physical object."""
+    return (int(row["device"]), int(row["inode"])) == (int(device), int(inode))
+
+
+def _save_target_evidence_row_ok(row: Any, *, project_id: Any, project_root_identity: str,
+                                 relative_path: str, sha256: str, device: Any, inode: Any) -> bool:
+    """Whether one row is the complete destination claim its key makes.
+
+    The destination key does not contain the object identity, so this only checks that the
+    row names one object at all; whether that object is still the one standing at the
+    target is the caller's comparison, which is what distinguishes a moved target from a
+    corrupt record.
+    """
+    if not _save_row_common_ok(row, schema=SAVE_TARGET_EVIDENCE_SCHEMA, kind="target",
+                               sha256=sha256):
+        return False
+    if (str(row.get("project_id")) != str(project_id)
+            or row.get("project_root_identity") != project_root_identity
+            or row.get("relative_path") != relative_path):
+        return False
+    if not isinstance(row.get("model_ref"), Mapping):
+        return False
+    if row.get("operation") not in SAVE_TARGET_ENTRY_OPERATIONS:
+        return False
+    operation_id = row.get("operation_id")
+    return isinstance(operation_id, str) and bool(operation_id)
+
+
+def _save_object_row_ok(row: Any, *, project_id: Any, project_root_identity: str,
+                        device: Any, inode: Any, sha256: str) -> bool:
+    """Whether one row is the complete same-object claim its key makes."""
+    if not _save_row_common_ok(row, schema=SAVE_TARGET_EVIDENCE_SCHEMA, kind="object",
+                               sha256=sha256):
+        return False
+    if not _save_row_object_matches(row, device, inode):
+        return False
+    if (str(row.get("project_id")) != str(project_id)
+            or row.get("project_root_identity") != project_root_identity):
+        return False
+    if row.get("operation") not in SAVE_TARGET_ENTRY_OPERATIONS:
+        return False
+    operation_id = row.get("operation_id")
+    return isinstance(operation_id, str) and bool(operation_id)
+
+
+def _save_publish_marker_ok(row: Any, *, device: Any, inode: Any, sha256: str) -> bool:
+    """Whether one row is a well-formed detail-free publication marker."""
+    if not _save_row_common_ok(row, schema=SAVE_TARGET_MARKER_SCHEMA, kind="publish",
+                               sha256=sha256):
+        return False
+    if not _save_row_object_matches(row, device, inode):
+        return False
+    forbidden = {"project_id", "project_root_identity", "relative_path", "model_ref",
+                 "operation_id", "requested_destination"}
+    return forbidden.isdisjoint(set(row))
+
+
+def _receipt_object_identity(receipt: Any) -> tuple[int, int] | None:
+    """The (device, inode) pair a publisher verified for the object it committed.
+
+    The atomic exchange lane reports ``new_identity`` and the no-clobber lane reports
+    ``file_identity``.  A lane that reports neither leaves the identity link unproven, and
+    an unproven link keeps a later rollback from removing an object this call cannot show
+    it published.
+    """
+    if not isinstance(receipt, Mapping):
+        return None
+    for field in ("new_identity", "file_identity"):
+        pair = receipt.get(field)
+        if (isinstance(pair, Mapping) and type(pair.get("device")) is int
+                and type(pair.get("inode")) is int):
+            return (int(pair["device"]), int(pair["inode"]))
+    return None
+
+
+def _restore_saved_baseline_after_failure(context: Mapping[str, Any], *, model_ref: Any,
+                                          previous: Any, source_revision: int) -> str:
+    """Put the saved-state row back after a publication is undone, or report that it cannot.
+
+    A save that published and then lost its destination record had already advanced the
+    durable saved baseline, so undoing the publication is only complete when the row this
+    call read stands again.  The outcome is returned rather than assumed: a ledger that
+    cannot take the restore leaves an open state, and reporting it as a rollback would be
+    an inference about a write that did not happen.
+    """
+    try:
+        if isinstance(previous, Mapping):
+            context["operation_store"].put_metadata(
+                "revisions", _saved_baseline_key(model_ref), dict(previous))
+        else:
+            _record_saved_baseline(context, model_ref=model_ref, state="UNSAVED",
+                                   saved_revision=int(source_revision),
+                                   operation="model.save.rollback", prior_baseline=None)
+        return "restored"
+    except Exception as exc:
+        return "failed:" + type(exc).__name__
+
+
+def _record_save_target_evidence(context: Mapping[str, Any], *, binding: Any, relative: str,
+                                 destination: str, sha: str, size: int,
+                                 entry_operation: str = "model.save",
+                                 published_identity: tuple[int, int] | None = None) -> str:
+    """Record the bounded save facts of one completed publication, or raise for rollback.
+
+    The call happens only after the destination file, its durable registration and
+    any overwrite finalize have completed, so a failed, rolled back or fenced save
+    leaves nothing behind.  Three keyed rows are written for one published object:
+    the destination claim (admitted root identity, project-relative destination, the
+    requested destination spelling, digest, size, device/inode, ModelRef, operation
+    and operation id), the same-object claim inside the same admitted scope, and a
+    detail-free publication marker naming only the physical object and its bytes.  No
+    row authorizes anything by itself; the managed commit entry re-reads the durable
+    public save receipt and the live object identity, so a record can only ever lose
+    authorization, never grant it.  All three rows land in one transaction, and a
+    store that cannot take them raises: the caller still holds a verified rollback, so
+    a failed record never leaves published bytes with nothing behind them.
+    When the publisher verified which file object it committed, ``published_identity``
+    carries that (device, inode) pair.  Bytes that still match while the object does not
+    are reported rather than recorded, because whoever owns the file now standing at the
+    destination is unknown to this call.
+    """
+    try:
+        if binding is None:
+            return "NOT_APPLICABLE_NO_BOUND_ROOT"
+        if _SHA256.fullmatch(str(sha)) is None or type(size) is not int or int(size) <= 0:
+            return "NOT_APPLICABLE_UNVERIFIED_BYTES"
+        root_identity = _bound_project_root_identity(context, binding)
+        from ._artifact_store import _capture_project_artifact_identity, _pinned_record_identity
+        pinned, readback = _capture_project_artifact_identity(binding, PurePosixPath(relative).parts)
+        identity = _pinned_record_identity(binding, pinned)
+        if readback != sha:
+            return "REFUSED_TARGET_READBACK_MISMATCH"
+        device, inode = int(identity["device"]), int(identity["inode"])
+        if (published_identity is not None
+                and (device, inode) != (int(published_identity[0]), int(published_identity[1]))):
+            # Equal bytes at a different file object: this call cannot show that it
+            # published what now stands at the destination, so no row may claim it.
+            return "REFUSED_TARGET_IDENTITY_MISMATCH"
+        project_id = str(context["project_id"])
+        operation_id = str(context["operation_id"])
+        model_ref = dict(context["model_ref"])
+        scope = {"project_id": project_id, "project_root_identity": root_identity}
+        entry = {"schema": SAVE_TARGET_EVIDENCE_SCHEMA, **scope, "sha256": sha,
+                 "size_bytes": int(size), "device": device, "inode": inode,
+                 "model_ref": model_ref, "operation": entry_operation,
+                 "operation_id": operation_id}
+        store = context["operation_store"]
+        # One transaction, three keyed rows: the destination claim, the same-object claim
+        # inside this admitted scope, and the detail-free publication marker.  A reader can
+        # only ever see all three or none, so another scope cannot fall through to the
+        # ordinary-file lane just because one of the writes was lost.
+        store.put_metadata_rows("save_targets", [
+            (_save_target_key(project_id=project_id, project_root_identity=root_identity,
+                              relative_path=relative, sha256=sha),
+             {**entry, "kind": "target", "relative_path": relative,
+              "requested_destination": str(destination)}),
+            (_save_object_key(project_id=project_id, project_root_identity=root_identity,
+                              device=device, inode=inode, sha256=sha),
+             {**entry, "kind": "object", "relative_path": relative}),
+            (_save_publish_key(device=device, inode=inode, sha256=sha),
+             {"schema": SAVE_TARGET_MARKER_SCHEMA, "kind": "publish", "device": device,
+              "inode": inode, "sha256": sha, "size_bytes": int(size)}),
+        ])
+        return "WRITTEN"
+    except Exception:
+        # Propagated on purpose: the caller still holds a verified rollback, and a
+        # destination record that cannot be written must never be reported as a plain
+        # success of a publication that then has no proof behind it.
+        raise
+
+
+
+def _save_target_receipt_proven(store: Any, *, operation_id: str, project_id: Any,
+                                sha256: str, model_ref: Any,
+                                relative_path: str | None = None) -> bool:
+    """Whether a durable public save receipt proves this publication.
+
+    An evidence row is only a pointer.  What authorizes is the terminal receipt the
+    public entry itself left in the ledger: the operation must exist, be SUCCEEDED,
+    come from a public save entry, and its persisted result must bind this project,
+    this ModelRef, these bytes and - when the claim names one - this project-relative
+    destination.  A missing, failed, UNKNOWN or inconsistent operation grants nothing,
+    so a save that never completed or whose ledger write was rolled back cannot
+    authorize an overwrite.  Store read errors propagate; the caller must refuse.
+    """
+    record = store.get_operation(operation_id)
+    if not isinstance(record, Mapping):
+        return False
+    if record.get("status") != "SUCCEEDED":
+        return False
+    if record.get("operation") not in SAVE_TARGET_ENTRY_OPERATIONS:
+        return False
+    result = record.get("result")
+    if not isinstance(result, Mapping):
+        return False
+    # The row names an operation; the ledger row must still be that operation and must
+    # itself report success, so a record rewritten under another id or a terminal failure
+    # that kept a result payload grants nothing.
+    if record.get("operation_id") != str(operation_id) or result.get("success") is not True:
+        return False
+    data = result.get("data") if isinstance(result.get("data"), Mapping) else {}
+    execution = result.get("execution") if isinstance(result.get("execution"), Mapping) else {}
+    if record.get("operation") == "commit_current_main_model":
+        # A bridged managed commit publishes through this same route, so its own durable
+        # terminal receipt carries the publication under main_publication.  Only that
+        # payload is read; a commit receipt without a published save grants nothing.
+        publication = data.get("main_publication")
+        if not isinstance(publication, Mapping):
+            return False
+        if publication.get("save_target_evidence") != "WRITTEN":
+            return False
+        data = publication
+    if data.get("status") != "SAVED" or data.get("sha256") != sha256:
+        return False
+    if str(execution.get("project_id")) != str(project_id):
+        return False
+    receipt_ref = execution.get("model_ref")
+    if not isinstance(receipt_ref, Mapping) or dict(receipt_ref) != dict(model_ref):
+        return False
+    if relative_path is not None and data.get("destination") != relative_path:
+        return False
+    return True
+
+
+def _registered_save_target_matches(context: Mapping[str, Any], row: Any, *, relative_path: str,
+                                    sha256: str, size: int) -> bool:
+    """Whether one project-scoped saved_model registration describes this destination.
+
+    The lineage helper assumes its caller already matched project, admitted root,
+    current digest and role, so this does the remaining matching: schema v2, the
+    saved_model role, this project's relative destination, and the recorded size.  The
+    row's own file_identity names the registered copy the writer made under this root,
+    not the destination file, so it is only checked as a shape and is never compared
+    with the target object; the destination is already pinned by the digest the caller
+    read through its own admitted binding.  Anything else stands for another
+    destination and is never used as authority here.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    if type(row.get("schema_version")) is not int or row.get("schema_version") != 2:
+        return False
+    if row.get("role") != MODEL_SAVE_ROLE or row.get("artifact_id") != sha256:
+        return False
+    if row.get("sha256") != sha256 or type(row.get("size")) is not int or int(row["size"]) != int(size):
+        return False
+    provenance = row.get("provenance") if isinstance(row.get("provenance"), Mapping) else {}
+    if str(provenance.get("source_project_relative_path", "")) != relative_path:
+        return False
+    recorded = row.get("file_identity") if isinstance(row.get("file_identity"), Mapping) else None
+    if not isinstance(recorded, Mapping):
+        return False
+    return (type(recorded.get("device")) is int and type(recorded.get("inode")) is int
+            and int(recorded.get("size", -1)) == int(size))
+
 def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     body, context = _arguments(arguments, {"destination", "overwrite", "include_solution"})
     _service, _ref, _state = _model_state(context, model_tag)
@@ -1533,16 +1905,36 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
     existing_record = None
     old_digest = None
     old_identity = None
+    # A managed commit's main-file publication reuses this exact route.  The flag only
+    # selects which authorized lane publishes the name; it never widens who may write.
+    managed_main_commit = context.get("managed_main_commit") is True
+    if managed_main_commit and isinstance(context.get("managed_main_admission"), Mapping):
+        # Whether the name already existed is part of what the admission checked.  A name
+        # that appeared or disappeared afterwards is a different publication: the lane that
+        # overwrites a known object and the lane that creates a new one carry different
+        # guarantees, so this call stops instead of letting the answer be re-decided here.
+        admission = context["managed_main_admission"]
+        if bool(target.exists()) is not (admission.get("existed") is True):
+            raise PreWriteRefusal(
+                "TARGET_CHANGED_AFTER_CHECK",
+                "the destination this managed commit admitted no longer has the existence the "
+                "admission checked, so nothing is staged or published",
+                details={"destination": relative, "destination_side_effect": "none",
+                         "engine_save_calls": 0})
     if target.exists():
         if not overwrite:
             raise PreWriteRefusal("DESTINATION_EXISTS", "existing destination is not an owned registered saved_model; it cannot be overwritten")
-        existing_record, old_digest, old_identity = _registered_overwrite_target(context, store, target, relative)
+        if managed_main_commit:
+            existing_record, old_digest, old_identity = _commit_admission_target(context, target, relative)
+        else:
+            existing_record, old_digest, old_identity = _registered_overwrite_target(context, store, target, relative)
         if sys.platform not in {"darwin", "linux", "win32"}:
             raise PreWriteRefusal("OVERWRITE_PLATFORM_UNSUPPORTED", "safe atomic overwrite is unavailable on this platform")
     dispatched = False
     succeeded = False
     overwrite_receipt = None
     windows_overwrite = None
+    published_identity: tuple[int, int] | None = None
     registration_succeeded = False
     stage = "preflight"
     try:
@@ -1617,6 +2009,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 overwrite_receipt = _atomic_exchange_publish(root, relative, source,
                     expected_sha256=sha, expected_size=size, old_sha256=str(old_digest), old_identity=old_identity,
                     expected_project_identity=expected_project_identity)
+            published_identity = _receipt_object_identity(overwrite_receipt)
             published = {"sha256": sha, "size_bytes": size, "reused_existing": False}
         else:
             stage = "publish"
@@ -1626,6 +2019,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                                               expected_source_identity=source_identity,
                                                               expected_source_root_identity=scratch_identity,
                                                               expected_project_identity=expected_project_identity)
+            published_identity = _receipt_object_identity(receipt_publish)
             published = {"sha256": receipt_publish["sha256"], "size_bytes": receipt_publish["size_bytes"],
                          "reused_existing": False}
         stage = "register"
@@ -1658,12 +2052,110 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
         # the live model tree untouched. Bind the durable saved baseline to
         # that terminal revision; the source artifact provenance still records
         # the exact pre-save revision whose bytes COMSOL copied.
-        _record_saved_baseline(context, model_ref=context["model_ref"], state="SAVED",
-                               saved_revision=int(context["source_revision"]) + 1,
-                               source_model_revision=int(context["source_revision"]),
-                               operation="model.save", artifact_id=str(registration["artifact_id"]),
-                               sha256=sha, size_bytes=size,
-                               prior_baseline=previous_saved_baseline if isinstance(previous_saved_baseline, Mapping) else None)
+        if not managed_main_commit:
+            _record_saved_baseline(context, model_ref=context["model_ref"], state="SAVED",
+                                   saved_revision=int(context["source_revision"]) + 1,
+                                   source_model_revision=int(context["source_revision"]),
+                                   operation="model.save", artifact_id=str(registration["artifact_id"]),
+                                   sha256=sha, size_bytes=size,
+                                   prior_baseline=previous_saved_baseline if isinstance(previous_saved_baseline, Mapping) else None)
+        # The destination record set is written while the overwrite lane still holds a
+        # verified rollback of its own: the previous object survives under a retained name,
+        # so a ledger that cannot take the record can still be answered by exchanging the
+        # two names back after reading the destination.  A first publication has no previous
+        # object to go back to, and its only withdrawal would be an unlink by name, which
+        # cannot be made conditional on the object this call published; that case keeps the
+        # scene, records what stands at the destination, and reports the state instead.
+        stage = "target_evidence"
+
+        def _undo_unrecorded_publication(exc: BaseException, evidence_state: str):
+            """Undo a publication the destination record could not describe, or report its state.
+
+            The record is what lets a later managed commit prove the object it is about to
+            replace, so a publication without one is withdrawn where a verified rollback
+            exists.  Only the overwrite lane can do that: it still holds the previous object
+            under a retained name, and it exchanges the two names back only after reading the
+            destination and proving it is still the object this call published.
+
+            A first publication has no previous object to go back to, and its only possible
+            withdrawal is an unlink by name.  Nothing in this route can prove, at the moment of
+            that unlink, that the name still resolves to the object it published: the checks and
+            the unlink are separate steps, so a replacement landing in between is what gets
+            removed, and a same-bytes replacement passes every content check on the way there.
+            Destroying a file this call cannot prove it owns is a write this route has no
+            authority to make, so the scene is kept: the destination stays as it is, its bytes
+            and identity are read back into the durable failure record, and the state is
+            reported as unproven rather than as rolled back.
+
+            The saved baseline this call advanced belongs to the same answer.  A destination
+            that came back while its ledger row stayed advanced is a partial change, and a
+            ledger that cannot take the restore says so.
+            """
+            file_restored = False
+            undo = "not_attempted_first_publication"
+            if overwrite_receipt is not None and windows_overwrite is None:
+                file_restored = _rollback_registered_overwrite(root, overwrite_receipt)
+                undo = ("registered_target_exchanged_back" if file_restored
+                        else "registered_target_exchange_refused")
+            baseline_state = "not_applicable"
+            if not managed_main_commit:
+                baseline_state = _restore_saved_baseline_after_failure(
+                    context, model_ref=context["model_ref"], previous=previous_saved_baseline,
+                    source_revision=int(context["source_revision"]))
+            recovery = (overwrite_receipt or {}).get("backup_relative_path")
+            # A rollback is only complete when both durable halves of this call came back: the
+            # destination object and the saved baseline row it advanced.  Claiming a restored
+            # file while the ledger row stayed advanced would report a change-free outcome the
+            # route cannot show.
+            complete = file_restored and baseline_state in {"restored", "not_applicable"}
+            details = {"destination": relative, "engine_save_calls": 1,
+                       "save_target_evidence": evidence_state,
+                       "baseline_restore_state": baseline_state,
+                       "file_restored": file_restored, "undo": undo,
+                       "accounting_code": ("SAVE_ACCOUNTING_ROLLED_BACK" if complete
+                                           else "SAVE_ACCOUNTING_FAILED")}
+            # The retained backup is named only while it is really still there: a completed
+            # exchange removes it, and pointing a caller at an absent name is worse than
+            # saying nothing about a recovery file.
+            if isinstance(recovery, str) and (root / recovery).is_file():
+                details["recovery_path"] = recovery
+            if complete:
+                details.update({"safe_retry": True, "partial_change": False,
+                                "destination_side_effect": "rolled_back"})
+                raise ExecutionContractError(
+                    "SAVE_ACCOUNTING_ROLLED_BACK",
+                    "the destination record could not be written, so this publication was undone and the "
+                    "destination keeps the bytes it had before this call",
+                    stage="post_dispatch", safe_retry=True, details=details) from exc
+            details.update({"safe_retry": False, "partial_change": True,
+                            "destination_side_effect": ("destination_restored_baseline_unproven"
+                                                        if file_restored else "published_unproven")})
+            raise ExecutionContractError(
+                "SAVE_ACCOUNTING_FAILED",
+                "the destination record could not be written and the publication was not completely "
+                "undone, so these bytes authorize no overwrite and the destination state is reported",
+                stage="post_dispatch", safe_retry=False, details=details) from exc
+
+        try:
+            save_target_evidence = _record_save_target_evidence(
+                context, binding=admitted_root_binding, relative=relative,
+                destination=destination, sha=sha, size=size,
+                entry_operation=str(context.get("entry_operation") or "model.save"),
+                published_identity=published_identity)
+        except Exception as exc:
+            _undo_unrecorded_publication(exc, "NOT_RECORDED")
+        if admitted_root_binding is not None and save_target_evidence != "WRITTEN":
+            # Under an admitted root a bound publication is reported SAVED only with its
+            # destination record standing.  A refused readback or a refused object identity is
+            # the same case as a ledger that raised: the bytes are restored when this call can
+            # prove what it replaces, and kept with their owner unreported when it cannot.
+            _undo_unrecorded_publication(
+                ExecutionContractError(
+                    "SAVE_ACCOUNTING_FAILED",
+                    "the destination record for this publication was refused",
+                    stage="post_dispatch", safe_retry=False,
+                    details={"destination": relative}),
+                save_target_evidence)
         if windows_overwrite is not None:
             stage = "overwrite_finalize"
             overwrite_receipt = windows_overwrite.commit()
@@ -1677,8 +2169,12 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 "destination": relative, "artifact_id": registration["artifact_id"], "sha256": sha,
                 "size_bytes": size, "include_solution": include_solution, "overwrite": overwrite,
                 "overwrite_policy": ("OWNED_REGISTERED_TARGET_JOURNALLED_NO_CLOBBER" if sys.platform == "win32"
-                                     and existing_record is not None else "OWNED_REGISTERED_TARGET_ATOMIC_EXCHANGE"),
+                                     and existing_record is not None else
+                                     ("MANAGED_COMMIT_ADMISSION_TARGET_ATOMIC_EXCHANGE"
+                                      if existing_record is not None and managed_main_commit
+                                      else "OWNED_REGISTERED_TARGET_ATOMIC_EXCHANGE")),
                 "atomic_new_file_publication": True,
+                "save_target_evidence": save_target_evidence,
                 "atomic_path_replacement": bool(existing_record is not None and sys.platform in {"darwin", "linux"}),
                 "visibility_gap_possible": bool(existing_record is not None and sys.platform == "win32"),
                 "overwrite_recovery": (dict(overwrite_receipt) if existing_record is not None and sys.platform == "win32" else None),

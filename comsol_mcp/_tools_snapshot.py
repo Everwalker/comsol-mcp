@@ -15,11 +15,30 @@ from comsol_mcp._state import (
     _safe_model_label, _safe_model_path, _safe_model_tag,
 )
 from comsol_mcp._connection import _require_client
+from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._model import (
     _require_visible_main, _block_if_visible_main_locked,
     _visible_main_identity, _visible_main_mismatch, _visible_main_lock_enabled,
     _set_current_model, _save_model_copy,
 )
+
+# A managed commit may hand the publication of its own main file to the managed route that
+# admitted it.  The managed backend installs that publisher for the duration of this one
+# dispatch and resets it immediately afterwards; the value is never read from a request, and
+# every other caller sees no publisher and keeps its baseline save.
+from contextvars import ContextVar
+
+_MANAGED_MAIN_PUBLISHER: ContextVar = ContextVar("comsol_managed_main_publisher", default=None)
+
+
+def set_managed_main_publisher(publisher):
+    """Install this dispatch's managed main-file publisher; returns its reset token."""
+    return _MANAGED_MAIN_PUBLISHER.set(publisher)
+
+
+def reset_managed_main_publisher(token) -> None:
+    """Remove the publisher installed by set_managed_main_publisher."""
+    _MANAGED_MAIN_PUBLISHER.reset(token)
 
 
 def run_visible_main_iteration(label: str, parameters_json: str = "[]", study_tag: str = "", metrics_json: str = "[]") -> str:
@@ -168,7 +187,26 @@ def commit_current_main_model(snapshot_label: str = "") -> str:
         snapshot_path = _workflow_snapshot_path(label, workflow)
         _save_model_copy(model, snapshot_path)
         model.java.label(resolved_main_label)
-        model.save(str(resolved_main))
+        publisher = _MANAGED_MAIN_PUBLISHER.get()
+        main_publication = None
+        if publisher is None:
+            model.save(str(resolved_main))
+        else:
+            # The admitted route re-checks this exact target and file object, keeps the
+            # previous bytes until the durable registration lands, and writes the
+            # destination record atomically; a refusal here stops the commit before the
+            # workflow state is advanced.
+            try:
+                main_publication = publisher(str(resolved_main))
+            except ExecutionContractError as exc:
+                # A legacy tool callback failure is published as its message, and that
+                # message also lands in the durable operation record, so only the codes
+                # travel here: the route's own text can name host-private staging paths,
+                # and the full original exception stays available as this error's cause.
+                reason = str(exc.details.get("accounting_code") or exc.code)
+                raise RuntimeError(
+                    f"{exc.code}: managed main-model publication did not complete [{reason}]; "
+                    "see the durable operation record for this request") from exc
         # Saving the selected main model must not evict unrelated server models.
         removed_conflicts: list[dict[str, str]] = []
         removed_after_commit: list[dict[str, str]] = []
@@ -202,7 +240,7 @@ def commit_current_main_model(snapshot_label: str = "") -> str:
                 "last_prune_removed_count": 0,
             }
         )
-        return {
+        commit_payload = {
             "snapshot_label": label,
             "snapshot_path": str(snapshot_path),
             "current_main_model_path": str(resolved_main),
@@ -213,6 +251,12 @@ def commit_current_main_model(snapshot_label: str = "") -> str:
             "remaining_loaded_models": kept_after_commit,
             "workflow": workflow,
         }
+        if main_publication is not None:
+            # The durable receipt for this commit then carries the real publication: its
+            # destination, bytes, registration and record status.  A later overwrite of
+            # those bytes is answered from that receipt.
+            commit_payload["main_publication"] = main_publication
+        return commit_payload
 
     return _run_tool("commit_current_main_model", _impl)
 

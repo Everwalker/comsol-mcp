@@ -543,7 +543,17 @@ def test_snapshot_entry_keeps_baseline_route_under_managed_session(lane):
     assert not [row for row in _artifact_rows(lane["store"]) if row.get("role") == "saved_model"], _text(result)
 
 
-def test_commit_entry_keeps_baseline_route_under_managed_session(lane):
+def test_commit_entry_publishes_its_main_file_through_the_safe_route(lane):
+    """This round's decision changes what this entry's main write is.
+
+    An earlier round pinned the commit entry to its baseline raw route, to prove the
+    save bridge neither blocked it nor silently rewrote it.  That expectation is now
+    deliberately replaced: the managed commit's main-file publication is bridged into
+    the existing safe publication route.  The entry is still not blocked, still writes
+    the same bytes at the same persisted target, and still makes its own snapshot copy
+    with a raw save; what is added is the registration and destination record that make
+    its output provable afterwards.
+    """
     ctx = _session_context(lane)
     main = lane["root"] / "main" / "main_model.mph"
     _set_main_identity(lane, main)
@@ -560,9 +570,14 @@ def test_commit_entry_keeps_baseline_route_under_managed_session(lane):
     assert result["success"] is True, _text(result)
     assert zip_member(main) == b"model bytes v1"
     assert sorted((lane["root"] / "snapshot-tree").glob("*.mph")), _text(result)
-    assert lane["model"].counts("raw_save") == 2, _text(result)
-    assert lane["model"].counts("saveModelPackage") == 0
-    assert not [row for row in _artifact_rows(lane["store"]) if row.get("role") == "saved_model"], _text(result)
+    assert lane["model"].counts("raw_save") == 1, _text(result)
+    assert lane["model"].counts("saveModelPackage") == 1, _text(result)
+    publication = result["data"]["main_publication"]
+    assert publication["status"] == "SAVED", _text(result)
+    assert publication["save_target_evidence"] == "WRITTEN", _text(result)
+    registered = [row["sha256"] for row in _artifact_rows(lane["store"])
+                  if row.get("role") == "saved_model"]
+    assert registered == [publication["sha256"]], _text(registered)
 
 
 def test_public_daemon_dispatch_saves_and_refuses_with_real_receipts(tmp_path, monkeypatch):
@@ -729,11 +744,13 @@ def test_locked_visible_main_keeps_pathless_save_authorized(lane):
     row = lane["store"].get_metadata("artifacts", second["data"]["artifact_id"])
     assert row is not None and row["role"] == "saved_model", _text(row)
     assert row["provenance"]["source_project_relative_path"] == "out/live.mph"
-    # The pre-lock published digest is still on record; only the baseline commit
-    # route used raw saves, and the managed lane made two engine saves.
+    # The pre-lock published digest is still on record.  The lock step's own commit now
+    # publishes its main file through the safe route, so that step stages with one
+    # saveModelPackage instead of a raw in-place save; the two managed saves themselves
+    # are unchanged, and the strict lock still stopped the blocked save before the engine.
     assert lane["store"].get_metadata("artifacts", digest)["role"] == "saved_model"
-    assert lane["model"].counts("raw_save") == 2, _text(second)
-    assert lane["model"].counts("saveModelPackage") == 2, _text(second)
+    assert lane["model"].counts("raw_save") == 1, _text(second)
+    assert lane["model"].counts("saveModelPackage") == 3, _text(second)
 
 
 def test_locked_visible_main_identity_mismatch_refused_before_engine(lane):

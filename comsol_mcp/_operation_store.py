@@ -56,6 +56,12 @@ METADATA_TABLES = {
     "revisions": "model_key",
     "artifacts": "artifact_id",
     "checkpoints": "checkpoint_id",
+    # Additive authorization-only table, following the same v1-tolerant pattern as
+    # resume_claims: one bounded keyed row per successful managed save, keyed by the
+    # admitted project root identity, the project-relative destination and the saved
+    # digest.  Only the saving entry writes it; only the same project scope reads it
+    # by that exact key, so no reader ever enumerates another project's destinations.
+    "save_targets": "target_key",
 }
 ARTIFACT_SCOPE_INDEX = "idx_artifacts_v2_project_scope"
 _ARTIFACT_SCOPE_JSON_FIELDS = (
@@ -6498,6 +6504,43 @@ class OperationStore:
             return METADATA_TABLES[table]
         except KeyError as exc:
             raise ValueError("unsupported metadata table") from exc
+
+    def put_metadata_rows(self, table: str, rows: list) -> None:
+        """Write every (key, metadata) row of one table in a single transaction.
+
+        A destination record set is several rows that only mean something together, so a
+        reader must never be able to see part of it: either every row lands or none does,
+        and a failing write leaves the table exactly as it was.  Key and payload rules are
+        the same as put_metadata; this path keeps no state between requests and reads
+        nothing back, so it cannot turn an absent row into an assertion about content.
+        Only the save-target table may be written this way: the other tables keep their own
+        per-row put_metadata rules, and a batch entry point must not become a way around them.
+        """
+        if table != "save_targets":
+            raise ValueError("put_metadata_rows is limited to the save_targets table")
+        column = self._metadata_column(table)
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("metadata rows must be a non-empty list")
+        prepared = []
+        for entry in rows:
+            if (not isinstance(entry, tuple) or len(entry) != 2
+                    or not isinstance(entry[0], str) or not entry[0]
+                    or not isinstance(entry[1], dict)):
+                raise ValueError("metadata rows must be (key, object) pairs")
+            prepared.append((entry[0], json.dumps(entry[1], sort_keys=True)))
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for key, payload in prepared:
+                    self.db.execute(
+                        f"INSERT INTO {table}({column},metadata) VALUES(?,?) "
+                        f"ON CONFLICT({column}) DO UPDATE SET metadata=excluded.metadata",
+                        (key, payload),
+                    )
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
 
     def put_metadata(self, table: str, key: str, metadata: dict[str, Any]) -> None:
         column = self._metadata_column(table)
