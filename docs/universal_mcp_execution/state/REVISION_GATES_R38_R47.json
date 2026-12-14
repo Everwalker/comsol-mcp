@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "c8380a47bc2a2812ff77b32185d07c7db4302b0d",
-  "candidate_tree": "23dfb45130c16ae0bfb9d79ab54f475c9bcf29cc",
+  "candidate_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
+  "candidate_tree": "f4580dd31299337ec58a456ff6b5781982eb5414",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1345,
+    "files_scanned": 1350,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -3164,7 +3164,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 491,
+          "reference_count": 492,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3635,7 +3635,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 491,
+          "reference_count": 492,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
