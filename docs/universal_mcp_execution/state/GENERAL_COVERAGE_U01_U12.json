@@ -633,7 +633,7 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3708,
+      "line": 3717,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -752,7 +752,7 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3573,
+      "line": 3582,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -3331,8 +3331,8 @@
     "handler": "list_models",
     "handler_binding": {
      "decorators": [],
-     "end_line": 800,
-     "line": 776,
+     "end_line": 851,
+     "line": 827,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "list_models"
@@ -3351,19 +3351,19 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3228,
+      "line": 3394,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 2768,
+      "line": 2777,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 3228,
+    "operations_entry_line": 3394,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -3434,8 +3434,8 @@
     "handler": "create_model",
     "handler_binding": {
      "decorators": [],
-     "end_line": 832,
-     "line": 803,
+     "end_line": 883,
+     "line": 854,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "create_model"
@@ -3458,15 +3458,15 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3229,
+      "line": 3395,
       "path": "comsol_mcp/_g3_managed_models.py"
      }
     ],
-    "operations_entry_line": 3229,
+    "operations_entry_line": 3395,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -3592,8 +3592,8 @@
     "handler": "load_model",
     "handler_binding": {
      "decorators": [],
-     "end_line": 863,
-     "line": 835,
+     "end_line": 914,
+     "line": 886,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "load_model"
@@ -3601,7 +3601,7 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 19,
+    "implementation_site_count": 20,
     "implementation_sites": [
      {
       "line": 7415,
@@ -3620,11 +3620,11 @@
       "path": "comsol_mcp/_control_daemon.py"
      }
     ],
-    "operations_entry_line": 3230,
+    "operations_entry_line": 3396,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -3642,9 +3642,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "model.load",
-   "regression_test_count": 29,
+   "regression_test_count": 31,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 68,
+     "def_line": 25,
+     "test_file": "tests/test_ce4_wrapper.py",
+     "test_function": "test_path"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 512,
@@ -3707,13 +3714,6 @@
      "def_line": 802,
      "test_file": "tests/test_g3_chain_c_fixture.py",
      "test_function": "test_chain_c_fixture_missing_dependency_plan_is_reproducible"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1755,
-     "def_line": 1362,
-     "test_file": "tests/test_g3_managed_models.py",
-     "test_function": "test_control_daemon_model_routes_and_recipe_use_durable_worker_execution"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -4070,8 +4070,8 @@
     "handler": "tree",
     "handler_binding": {
      "decorators": [],
-     "end_line": 1552,
-     "line": 1527,
+     "end_line": 1673,
+     "line": 1648,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "tree"
@@ -4086,23 +4086,23 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3231,
+      "line": 3397,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 3923,
+      "line": 3933,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 5402,
+      "line": 5412,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 3231,
+    "operations_entry_line": 3397,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -4180,8 +4180,8 @@
     "handler": "save_model",
     "handler_binding": {
      "decorators": [],
-     "end_line": 2326,
-     "line": 1868,
+     "end_line": 2492,
+     "line": 2019,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "save_model"
@@ -4189,7 +4189,7 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 13,
+    "implementation_site_count": 16,
     "implementation_sites": [
      {
       "line": 3184,
@@ -4200,19 +4200,19 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 1557,
+      "line": 1678,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 1714,
+      "line": 1835,
       "path": "comsol_mcp/_g3_managed_models.py"
      }
     ],
-    "operations_entry_line": 3232,
+    "operations_entry_line": 3398,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -4230,9 +4230,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "model.save",
-   "regression_test_count": 45,
+   "regression_test_count": 48,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 68,
+     "def_line": 25,
+     "test_file": "tests/test_ce4_wrapper.py",
+     "test_function": "test_path"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 84,
@@ -4295,13 +4302,6 @@
      "def_line": 1362,
      "test_file": "tests/test_g3_managed_models.py",
      "test_function": "test_control_daemon_model_routes_and_recipe_use_durable_worker_execution"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 166,
-     "def_line": 147,
-     "test_file": "tests/test_g3_phase4_driver.py",
-     "test_function": "test_legacy_route_fallback_keeps_the_strict_probe_visible"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -4334,8 +4334,8 @@
     "handler": "clone_model",
     "handler_binding": {
      "decorators": [],
-     "end_line": 2482,
-     "line": 2329,
+     "end_line": 2648,
+     "line": 2495,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "clone_model"
@@ -4354,19 +4354,19 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3233,
+      "line": 3399,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 692,
+      "line": 743,
       "path": "comsol_mcp/_g3_managed_models.py"
      }
     ],
-    "operations_entry_line": 3233,
+    "operations_entry_line": 3399,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -4384,7 +4384,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "model.clone",
-   "regression_test_count": 1,
+   "regression_test_count": 2,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -4393,6 +4393,13 @@
      "def_line": 1362,
      "test_file": "tests/test_g3_managed_models.py",
      "test_function": "test_control_daemon_model_routes_and_recipe_use_durable_worker_execution"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 335,
+     "def_line": 316,
+     "test_file": "tests/test_t37_ce4_file_id.py",
+     "test_function": "test_bound_missing_failed_unknown_and_wrong_wrapper"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -4426,8 +4433,8 @@
     "handler": "close_model",
     "handler_binding": {
      "decorators": [],
-     "end_line": 2535,
-     "line": 2485,
+     "end_line": 2701,
+     "line": 2651,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "close_model"
@@ -4450,15 +4457,15 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3234,
+      "line": 3400,
       "path": "comsol_mcp/_g3_managed_models.py"
      }
     ],
-    "operations_entry_line": 3234,
+    "operations_entry_line": 3400,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -5162,7 +5169,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 3274,
+      "line": 3283,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -6334,11 +6341,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 3274,
+      "line": 3283,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 5947,
+      "line": 5957,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -6481,7 +6488,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 3274,
+      "line": 3283,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -7725,7 +7732,7 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3393,
+      "line": 3402,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -7857,7 +7864,7 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 2723,
+      "line": 2889,
       "path": "comsol_mcp/_g3_managed_models.py"
      }
     ],
@@ -8001,7 +8008,7 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3411,
+      "line": 3420,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -8117,8 +8124,8 @@
     "handler": "recipe_register",
     "handler_binding": {
      "decorators": [],
-     "end_line": 3033,
-     "line": 2951,
+     "end_line": 3199,
+     "line": 3117,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "recipe_register"
@@ -8137,19 +8144,19 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3235,
+      "line": 3401,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 3924,
+      "line": 3934,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 3235,
+    "operations_entry_line": 3401,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -8242,8 +8249,8 @@
     "handler": "recipe_run",
     "handler_binding": {
      "decorators": [],
-     "end_line": 3224,
-     "line": 3112,
+     "end_line": 3390,
+     "line": 3278,
      "module": "_g3_managed_models",
      "path": "comsol_mcp/_g3_managed_models.py",
      "symbol": "recipe_run"
@@ -8262,19 +8269,19 @@
       "path": "comsol_mcp/_control_daemon.py"
      },
      {
-      "line": 3236,
+      "line": 3402,
       "path": "comsol_mcp/_g3_managed_models.py"
      },
      {
-      "line": 3924,
+      "line": 3934,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
-    "operations_entry_line": 3236,
+    "operations_entry_line": 3402,
     "publishing_module": "comsol_mcp/_g3_managed_models.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3237,
-    "table_line": 3227,
+    "table_end_line": 3403,
+    "table_line": 3393,
     "table_symbol": "_g3_managed_models.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -8921,7 +8928,7 @@
       "path": "comsol_mcp/_g3_w21.py"
      },
      {
-      "line": 3349,
+      "line": 3358,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
@@ -10020,7 +10027,7 @@
       "path": "comsol_mcp/_g3_w13.py"
      },
      {
-      "line": 5373,
+      "line": 5383,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -10220,7 +10227,7 @@
       "path": "comsol_mcp/_g3_w13.py"
      },
      {
-      "line": 5373,
+      "line": 5383,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -10406,7 +10413,7 @@
       "path": "comsol_mcp/_g3_w13.py"
      },
      {
-      "line": 5327,
+      "line": 5337,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -10538,7 +10545,7 @@
       "path": "comsol_mcp/_g3_w13.py"
      },
      {
-      "line": 5396,
+      "line": 5406,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -12207,7 +12214,7 @@
       "path": "comsol_mcp/_g3_w14.py"
      },
      {
-      "line": 5597,
+      "line": 5607,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -12354,7 +12361,7 @@
       "path": "comsol_mcp/_g3_w14.py"
      },
      {
-      "line": 5597,
+      "line": 5607,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -12705,7 +12712,7 @@
       "path": "comsol_mcp/_g3_w14.py"
      },
      {
-      "line": 5598,
+      "line": 5608,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -13489,7 +13496,7 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
-      "line": 5405,
+      "line": 5415,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -16803,7 +16810,7 @@
       "path": "comsol_mcp/_g3_w16.py"
      },
      {
-      "line": 4226,
+      "line": 4236,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -17744,7 +17751,7 @@
       "path": "comsol_mcp/_g3_model_domains.py"
      },
      {
-      "line": 5406,
+      "line": 5416,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -19045,7 +19052,7 @@
       "path": "comsol_mcp/_g3_w21.py"
      },
      {
-      "line": 3349,
+      "line": 3358,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -20516,7 +20523,7 @@
       "path": "comsol_mcp/_g3_w21.py"
      },
      {
-      "line": 3350,
+      "line": 3359,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -27574,7 +27581,7 @@
       "path": "comsol_mcp/_g3_w20_validation.py"
      },
      {
-      "line": 4043,
+      "line": 4053,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -27731,7 +27738,7 @@
       "path": "comsol_mcp/_g3_w21.py"
      },
      {
-      "line": 3349,
+      "line": 3358,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -28626,15 +28633,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4283,
+      "line": 4293,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3995,
+      "line": 4005,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 4260,
+      "line": 4270,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -28738,11 +28745,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3470,
+      "line": 3479,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3472,
+      "line": 3481,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -28818,11 +28825,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3470,
+      "line": 3479,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3474,
+      "line": 3483,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -28897,15 +28904,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4279,
+      "line": 4289,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3995,
+      "line": 4005,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 4278,
+      "line": 4288,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -29416,11 +29423,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4268,
+      "line": 4278,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 4261,
+      "line": 4271,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -29564,11 +29571,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4288,
+      "line": 4298,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 4261,
+      "line": 4271,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -29705,11 +29712,11 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4293,
+      "line": 4303,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 6131,
+      "line": 6141,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -29795,15 +29802,15 @@
       "path": "comsol_mcp/_g2_registry.py"
      },
      {
-      "line": 4273,
+      "line": 4283,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3995,
+      "line": 4005,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 4261,
+      "line": 4271,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -29907,7 +29914,7 @@
     "handler_definition_count": 0,
     "handler_duplicate_lines": [],
     "handler_resolution": "TABLE_MEMBERSHIP_ONLY",
-    "implementation_site_count": 16,
+    "implementation_site_count": 17,
     "implementation_sites": [
      {
       "line": 3280,
@@ -29947,7 +29954,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "artifact.register",
-   "regression_test_count": 24,
+   "regression_test_count": 25,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -29956,6 +29963,13 @@
      "def_line": 315,
      "test_file": "tests/test_artifact_registration_import.py",
      "test_function": "test_artifact_register_uses_canonical_nested_schema_and_outer_idempotency"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 68,
+     "def_line": 25,
+     "test_file": "tests/test_ce4_wrapper.py",
+     "test_function": "test_path"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -30012,13 +30026,6 @@
      "def_line": 1222,
      "test_file": "tests/test_g3_managed_models.py",
      "test_function": "test_control_daemon_dirty_close_requires_configured_exact_scope_provider"
-    },
-    {
-     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 1755,
-     "def_line": 1362,
-     "test_file": "tests/test_g3_managed_models.py",
-     "test_function": "test_control_daemon_model_routes_and_recipe_use_durable_worker_execution"
     }
    ],
    "requirement_groups_basis": "INHERITED_FROM_PRIOR_MAP_ROW",
@@ -30309,8 +30316,8 @@
     "handler": "artifact_read",
     "handler_binding": {
      "decorators": [],
-     "end_line": 3052,
-     "line": 2915,
+     "end_line": 3086,
+     "line": 2949,
      "module": "_artifact_store",
      "path": "comsol_mcp/_artifact_store.py",
      "symbol": "artifact_read"
@@ -30321,15 +30328,15 @@
     "implementation_site_count": 1,
     "implementation_sites": [
      {
-      "line": 3190,
+      "line": 3224,
       "path": "comsol_mcp/_artifact_store.py"
      }
     ],
-    "operations_entry_line": 3190,
+    "operations_entry_line": 3224,
     "publishing_module": "comsol_mcp/_artifact_store.py",
     "route_table": "G3_OPERATION_TABLE",
-    "table_end_line": 3191,
-    "table_line": 3189,
+    "table_end_line": 3225,
+    "table_line": 3223,
     "table_symbol": "_artifact_store.OPERATIONS"
    },
    "handler_paths_not_materialized_or_absent": [],
@@ -30830,7 +30837,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "desktop.status",
-   "regression_test_count": 22,
+   "regression_test_count": 23,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -32108,11 +32115,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3366,
+      "line": 3375,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3368,
+      "line": 3377,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -32245,7 +32252,7 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3366,
+      "line": 3375,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -32322,11 +32329,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3366,
+      "line": 3375,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3368,
+      "line": 3377,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -32431,11 +32438,11 @@
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3366,
+      "line": 3375,
       "path": "comsol_mcp/_managed_backend.py"
      },
      {
-      "line": 3368,
+      "line": 3377,
       "path": "comsol_mcp/_managed_backend.py"
      }
     ],
@@ -43538,8 +43545,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 525,
-         "line": 508,
+         "end_line": 521,
+         "line": 504,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           267,
@@ -43549,8 +43556,8 @@
         },
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 506,
-         "line": 481,
+         "end_line": 502,
+         "line": 477,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           240,
@@ -43598,8 +43605,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 453,
-         "line": 424,
+         "end_line": 449,
+         "line": 420,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           183,
@@ -43648,8 +43655,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 554,
-         "line": 540,
+         "end_line": 550,
+         "line": 536,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           299,
@@ -43721,8 +43728,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 670,
-         "line": 641,
+         "end_line": 666,
+         "line": 637,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           315,
@@ -43732,8 +43739,8 @@
         },
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 699,
-         "line": 672,
+         "end_line": 695,
+         "line": 668,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           346,
@@ -43743,8 +43750,8 @@
         },
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 709,
-         "line": 701,
+         "end_line": 705,
+         "line": 697,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           375,
@@ -43792,8 +43799,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 479,
-         "line": 470,
+         "end_line": 475,
+         "line": 466,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           229,
@@ -43841,8 +43848,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 538,
-         "line": 527,
+         "end_line": 534,
+         "line": 523,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           286,
@@ -43890,8 +43897,8 @@
        "method_locations": [
         {
          "candidate_resolution": "CURRENT_SPAN_DIFFERS",
-         "end_line": 459,
-         "line": 455,
+         "end_line": 455,
+         "line": 451,
          "path": "comsol_mcp/_desktop_windows.py",
          "prior_map_span": [
           214,
@@ -44633,11 +44640,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "ced89f40807d962affee71c3dac4b650e9ad4361",
+   "candidate_commit": "c96096228e32666da09755df39cae2889cac278a",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "5cf08baf1e17444bea8f487d93b3ec2ac0661149022cabecc579423265283e1a"
+   "sha256": "392c8cf935ef17bff62c183470218b270665a94ad67ab064c5b7f6d159df6abc"
   },
   "registration_test_sha256": "97cbfa4a4ba1ea1881ef2e1332129e02d7658de57941e9b4ccd640826deb9f34",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44647,10 +44654,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "48df852f4706faa517872fc4580cc38837bd0f8906219782a3b49f7c9d4dd5c7"
+   "sha256": "ea25477a3ac53c69e46fc66bf87e848995ccce08e2c8320bba3ec94711cd2a4e"
   },
-  "source_candidate_commit": "ced89f40807d962affee71c3dac4b650e9ad4361",
-  "source_candidate_tree": "c3ce1604630f643e93aada1fad2f121e7e330cdf",
+  "source_candidate_commit": "c96096228e32666da09755df39cae2889cac278a",
+  "source_candidate_tree": "d6f9f7e4d84ae8a6f94257d2919c83394487946f",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
