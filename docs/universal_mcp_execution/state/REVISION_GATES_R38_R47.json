@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
-  "candidate_tree": "f4580dd31299337ec58a456ff6b5781982eb5414",
+  "candidate_commit": "60a48250a15088639aed282923524912da57540b",
+  "candidate_tree": "1081a3fe0d6a9bb4bb1e75574dae88de580643b9",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -12,7 +12,7 @@
       "tools",
       "tests"
     ],
-    "files_scanned": 1350,
+    "files_scanned": 1354,
     "gate_identifiers_searched": [
       "R38-1",
       "R38-2",
@@ -518,7 +518,7 @@
             },
             {
               "path": "tools/g3_3_protocol_acceptance.py",
-              "line": 1005,
+              "line": 1013,
               "excerpt": "receipt_path = run / \"isolation_receipt.json\""
             },
             {
@@ -534,22 +534,22 @@
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_stale_or_wildcard_isolation_receipt_is_rejected",
-          "def_line": 350,
-          "end_line": 388,
+          "def_line": 392,
+          "end_line": 430,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_accepts_exact_bidirectional_server_worker_pair",
-          "def_line": 391,
-          "end_line": 421,
+          "def_line": 433,
+          "end_line": 463,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_rejects_mismatched_server_worker_peer_ports",
-          "def_line": 424,
-          "end_line": 452,
+          "def_line": 466,
+          "end_line": 494,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1651,7 +1651,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 139,
+      "test_binding_total": 141,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -1893,7 +1893,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 555,
+      "test_binding_total": 556,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "TOKEN_DERIVED_NO_MARKER",
@@ -2255,22 +2255,22 @@
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_stale_or_wildcard_isolation_receipt_is_rejected",
-          "def_line": 350,
-          "end_line": 388,
+          "def_line": 392,
+          "end_line": 430,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_accepts_exact_bidirectional_server_worker_pair",
-          "def_line": 391,
-          "end_line": 421,
+          "def_line": 433,
+          "end_line": 463,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_rejects_mismatched_server_worker_peer_ports",
-          "def_line": 424,
-          "end_line": 452,
+          "def_line": 466,
+          "end_line": 494,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -2464,22 +2464,22 @@
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_stale_or_wildcard_isolation_receipt_is_rejected",
-          "def_line": 350,
-          "end_line": 388,
+          "def_line": 392,
+          "end_line": 430,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_accepts_exact_bidirectional_server_worker_pair",
-          "def_line": 391,
-          "end_line": 421,
+          "def_line": 433,
+          "end_line": 463,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_g2_security_guards.py",
           "test": "test_isolation_receipt_rejects_mismatched_server_worker_peer_ports",
-          "def_line": 424,
-          "end_line": 452,
+          "def_line": 466,
+          "end_line": 494,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3164,7 +3164,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 492,
+          "reference_count": 493,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3635,7 +3635,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 492,
+          "reference_count": 493,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 871,
+          "reference_count": 872,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 586,
+      "test_binding_total": 589,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -6161,7 +6161,7 @@
               "module": "_managed_backend",
               "symbol": "_invoke_g2_model",
               "line": 3860,
-              "end_line": 4328,
+              "end_line": 4334,
               "decorators": []
             }
           ],
@@ -6179,7 +6179,7 @@
             },
             {
               "path": "comsol_mcp/_managed_backend.py",
-              "line": 4218,
+              "line": 4224,
               "excerpt": "return self._invoke_g2_model(\"checkpoint.restore\", {**arguments, **restore_args}, execution, operation_id, event_callback)"
             }
           ]
