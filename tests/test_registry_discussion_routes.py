@@ -7,7 +7,9 @@ import pytest
 
 from comsol_mcp import _g3_ops
 from comsol_mcp._execution_contract import ExecutionContractError, model_ref_from_mapping
-from tests.test_g2_security_guards import _execution, _install_trial_checkpoint, backend_context  # noqa: F401
+from tests.test_g2_security_guards import (  # noqa: F401
+    _authorized_checkpoint, _execution, _install_trial_checkpoint, backend_context,
+)
 
 
 def _call(backend, operation, arguments, execution=None, *, via="operation_call"):
@@ -52,20 +54,25 @@ def test_recover_refuses_absent_or_changed_checkpoint(backend_context, monkeypat
     # Only the owned-server proof is simulated. Use the real transaction lookup and restore checks.
     isolation = Mock(return_value={"scope": "recording-worker"})
     monkeypatch.setattr(backend, "_require_g2_isolation", isolation)
-    backend._bind_model_project(ref, "project-1")
     record = {"transaction_id": "txn", "model_ref": ref}
     if has_checkpoint:
-        checkpoint = _install_trial_checkpoint(backend, ref)
+        checkpoint = _authorized_checkpoint(backend_context, monkeypatch)
+        project_id = checkpoint["project_id"]
+        revision = checkpoint["source_revision"]
         record["checkpoint_id"] = checkpoint["checkpoint_id"]
         Path(checkpoint["path"]).write_bytes(b"changed before recovery")
+        isolation.reset_mock()
+    else:
+        project_id, revision = "project-1", 0
+        backend._bind_model_project(ref, project_id)
     backend.transactions.put(record)
-    execution = _execution(ref, project_id="project-1", idempotency_key="recover-1")
+    execution = _execution(ref, project_id=project_id, expected_revision=revision, idempotency_key="recover-1")
     with pytest.raises(ExecutionContractError) as refused:
         _call(backend, "transaction.recover", {"transaction_id": "txn", "strategy": "restore"}, execution)
     assert refused.value.code == code
     isolation.assert_called()
     assert not any(call[0] in {"load", "remove", "save"} for call in worker.calls)
-    assert service.ledger.revision(model_ref_from_mapping(ref)) == 0
+    assert service.ledger.revision(model_ref_from_mapping(ref)) == revision
 
 
 def test_registry_fallback_discovers_recovery_and_respects_domain_and_profile(backend_context):

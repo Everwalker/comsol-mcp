@@ -3938,6 +3938,12 @@ class ManagedBackend:
             if not isinstance(tag, str) or not tag.strip():
                 raise ExecutionContractError("INVALID_REQUEST", "server_model_tag must be a non-empty string")
             return self.adopt(tag, project_id=execution.get("project_id"))
+        if operation in {"checkpoint.create", "checkpoint.restore", "transaction.recover"}:
+            if not isinstance(execution.get("model_ref"), dict):
+                raise ExecutionContractError("MODEL_IDENTITY_MISMATCH", "checkpoint requires an outer ModelRef")
+            for key in ("project_id", "session_id", "model_ref", "expected_revision"):
+                if key in arguments and arguments[key] != execution.get(key):
+                    raise ExecutionContractError("MODEL_IDENTITY_MISMATCH", f"conflicting checkpoint {key}")
         ref_mapping = execution.get("model_ref") or arguments.get("model_ref")
         if refresh_model_inspection:
             # Refresh cannot select the legacy current model. The exact outer
@@ -6162,7 +6168,61 @@ class ManagedBackend:
                 }}
         return {"success": True, "data": data, "error": None}
 
+    @staticmethod
+    def _checkpoint_ref_matches(value, exact):
+        # Python equality alone aliases True and 1 (and 1.0).
+        return (isinstance(value, Mapping) and value == exact
+                and all(type(value[k]) is type(v) for k, v in exact.items()))
+
+    def _checkpoint_project(self, ref, execution, *, transaction=False):
+        # The durable exact-ref row, never caller fields or save output, owns attribution.
+        exact = ref.as_dict()
+        key = self._model_project_key(exact)
+        row = self.store.get_metadata("revisions", key) or {}
+        project = row.get("project_id")
+        selected = active_session_context()
+        # Sessionless transactions may still retain their own recovery evidence.
+        # This does not authorize a project checkpoint or a restore.
+        if (transaction and selected is None and execution.get("project_id") is None
+                and project is None and self._model_project_bindings.get(key) is None
+                and row.get("attribution") in (None, "UNATTRIBUTED")):
+            return None
+        if (row.get("attribution") != "PROJECT_BOUND" or not isinstance(project, str)
+                or not project.strip() or project != execution.get("project_id")
+                or self._model_project_bindings.get(key, project) != project
+                or (selected is not None and (selected.project_id != project
+                    or selected.session_id != ref.session_id or selected.backend is not self))):
+            raise ExecutionContractError("PROJECT_IDENTITY_MISMATCH", "checkpoint requires the bound project")
+        if (execution.get("session_id") != ref.session_id
+                or not self._checkpoint_ref_matches(execution.get("model_ref"), exact)
+                or not self._checkpoint_ref_matches(row.get("model_ref"), exact)):
+            raise ExecutionContractError("MODEL_IDENTITY_MISMATCH", "checkpoint requires the bound ModelRef")
+        return project
+
+    def _publish_checkpoint(self, ref, execution, metadata, *, transaction=False):
+        # Serialize the digest check and the store's upsert across SQLite connections.
+        with self.store.lock:
+            self.store.db.execute("BEGIN IMMEDIATE")
+            try:
+                project = self._checkpoint_project(ref, execution, transaction=transaction)
+                if metadata.get("project_id", project) != project:
+                    raise ExecutionContractError("PROJECT_IDENTITY_MISMATCH", "checkpoint project changed")
+                if project is not None:
+                    metadata["project_id"] = project
+                digest = metadata["sha256"]
+                existing = self.store.get_metadata("checkpoints", digest)
+                if existing is not None and existing != metadata:
+                    raise ExecutionContractError("CHECKPOINT_CONFLICT", "checkpoint digest already registered",
+                                                 stage="post_dispatch", safe_retry=False)
+                self.store.persist_checkpoint(digest, metadata)
+                self.store.db.execute("COMMIT")
+            except BaseException:
+                if self.store.db.in_transaction:
+                    self.store.db.execute("ROLLBACK")
+                raise
+
     def _checkpoint_via_service(self, ref, body, alias, operation_id, execution):
+        self._checkpoint_project(ref, execution)
         label = str(body.get("label") or "checkpoint")
         destination = body.get("destination")
         if destination:
@@ -6176,9 +6236,8 @@ class ManagedBackend:
             metadata = result.get("data", {})
             state = self.service.ledger._state_for(ref)
             metadata = self._bind_checkpoint_metadata(ref, metadata, state=state)
-            result.setdefault("data", {}).update(metadata)
-            if metadata.get("sha256"):
-                self.store.persist_checkpoint(metadata.get("sha256"), metadata)
+            self._publish_checkpoint(ref, execution, metadata)
+            result["data"].update(metadata)
             self.transactions.put({"transaction_id": info or "checkpoint-" + metadata.get("sha256", "")[:12], "checkpoint_id": info, "status": "CHECKPOINT", "metadata": metadata})
         return result
 
@@ -6345,21 +6404,25 @@ class ManagedBackend:
             step_operation_id = f"{operation_id}:step:{_index}"
             return self._run_g2_action(operation, ref.model_tag, args, step_operation_id,
                                        project_id=execution.get("project_id"))
+        needs_checkpoint = body.get("checkpoint_policy", "on_failure") in {"always", "on_failure", "before"}
+        if needs_checkpoint:
+            self._checkpoint_project(ref, execution, transaction=True)
+
         def callback(_args):
             # The checkpoint is part of the ticketed callback.  Permission,
             # current revision, and external-change checks therefore happen
             # before any file or model side effect.
-            if body.get("checkpoint_policy", "on_failure") in {"always", "on_failure", "before"}:
+            if needs_checkpoint:
                 checkpoint_root = self.project_root / "g2_artifacts" / "checkpoints"
                 metadata = create_checkpoint(self.worker, ref.model_tag, checkpoint_root / ("txn-" + operation_id + ".mph"), "transaction-before")
                 # This checkpoint protects recovery of a partial transaction;
                 # unlike checkpoint.create, it is intentionally not a trial
                 # source because its exact pre-action revision is not a
                 # committed post-save ledger observation.
-                metadata["recovery_only"] = True
+                metadata.update(recovery_only=True, source_model_ref=ref.as_dict())
+                self._publish_checkpoint(ref, execution, metadata, transaction=True)
                 checkpoint_id_holder["value"] = metadata["checkpoint_id"]
                 metadata_holder.update(metadata)
-                self.store.persist_checkpoint(metadata["sha256"], metadata)
             # The record is bound to the exact managed model observation: the
             # pre-apply revision is recorded here and the post-apply revision is
             # bound below, once the ticketed callback has finished.
@@ -6531,30 +6594,47 @@ class ManagedBackend:
     def _restore_checkpoint(self, ref, body, operation_id, event_callback, execution):
         if "project_write" not in self.service.ledger.permissions:
             raise ExecutionContractError("PERMISSION_DENIED", "permission required: project_write")
+        trusted_project = self._checkpoint_project(ref, execution)
         self.service.inspect(ref)
         state = self.service.ledger._state_for(ref)
-        expected_revision = execution.get("expected_revision", body.get("expected_revision"))
-        if expected_revision is None or expected_revision != state.revision:
+        expected_revision = execution.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision != state.revision:
             raise ExecutionContractError("REVISION_CONFLICT", "checkpoint restore requires the current expected_revision")
         dirty_override = state.dirty or state.external_event_counter != state.observed_external_event_counter
         if dirty_override and (not isinstance(body.get("authorization_ref"), str) or not body.get("authorization_ref").strip()):
             raise ExecutionContractError("REVISION_CONFLICT", "dirty restore requires an explicit authorization_ref")
         checkpoint_id = body.get("checkpoint_id")
-        rows = self.store.list_metadata("checkpoints")
-        metadata = next((row for row in rows if row.get("checkpoint_id") == checkpoint_id or row.get("sha256") == checkpoint_id), None)
-        if not metadata or not metadata.get("path"):
+        if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
+            raise ExecutionContractError("CHECKPOINT_REQUIRED", "checkpoint identifier required")
+        rows = [row for row in self.store.list_metadata("checkpoints")
+                if checkpoint_id in (row.get("checkpoint_id"), row.get("sha256"))]
+        if len(rows) > 1:
+            raise ExecutionContractError("CHECKPOINT_CONFLICT", "ambiguous checkpoint selector")
+        if not rows or not rows[0].get("path"):
             raise ExecutionContractError("NODE_NOT_FOUND", "checkpoint not found")
+        metadata = rows[0]
+        if metadata.get("project_id") != trusted_project:
+            raise ExecutionContractError("PROJECT_IDENTITY_MISMATCH", "checkpoint belongs to no matching project")
+        # Transaction recovery has no committed post-save revision. It still
+        # needs an exact source ref, and must not become a diff/trial source.
+        binding = metadata.get("source_binding")
+        recovery_only = metadata.get("recovery_only") is True and binding is None
+        if recovery_only:
+            binding = {"model_ref": metadata.get("source_model_ref")}
+        exact = ref.as_dict()
+        if (not isinstance(binding, Mapping)
+                or not self._checkpoint_ref_matches(binding.get("model_ref"), exact)
+                or not self._checkpoint_ref_matches(metadata.get("source_model_ref", exact), exact)
+                or (not recovery_only and (type(binding.get("revision")) is not int or binding["revision"] < 0))
+                or metadata.get("source_revision", binding.get("revision")) != binding.get("revision")
+                or metadata.get("source_fingerprint", binding.get("fingerprint")) != binding.get("fingerprint")):
+            raise ExecutionContractError("MODEL_IDENTITY_MISMATCH", "checkpoint source ModelRef or revision mismatch")
         path = canonical_project_path(self.project_root, metadata["path"])
-        if not path.is_file(): raise ExecutionContractError("ARTIFACT_MISSING", "checkpoint file is unavailable")
+        if not path.is_file():
+            raise ExecutionContractError("ARTIFACT_MISSING", "checkpoint file is unavailable")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if metadata.get("sha256") and digest != metadata["sha256"]:
+        if metadata.get("sha256") != digest or metadata.get("source_sha256", digest) != digest:
             raise ExecutionContractError("ARTIFACT_MISSING", "checkpoint hash does not match durable metadata")
-        old_binding = self.model_project_binding(ref.as_dict())
-        trusted_project = old_binding.get("project_id") if old_binding.get("attribution") == "PROJECT_BOUND" else None
-        requested_project = execution.get("project_id")
-        if (trusted_project is not None and (not isinstance(trusted_project, str) or not trusted_project
-                or requested_project != trusted_project)) or (trusted_project is None and requested_project is not None):
-            raise ExecutionContractError("PROJECT_IDENTITY_MISMATCH", "checkpoint restore requires the original exact ModelRef project binding")
         old_tag = ref.model_tag
         new_tag = "mcp_restore_" + str(metadata.get("sha256", operation_id))[:16]
         if new_tag in {str(tag) for tag in self.worker.client().tags()}:
@@ -6618,4 +6698,10 @@ class ManagedBackend:
                 if digest not in already_registered:
                     self.store.persist_artifact(digest, artifact)
                 if operation != "save_model":
-                    self.store.persist_checkpoint(digest, artifact)
+                    # A thin snapshot must not replace an authoritative checkpoint.
+                    with self.store.lock:
+                        self.store.db.execute(
+                            "INSERT INTO checkpoints(checkpoint_id,metadata) VALUES(?,?) "
+                            "ON CONFLICT(checkpoint_id) DO NOTHING",
+                            (digest, json.dumps(artifact, sort_keys=True)),
+                        )

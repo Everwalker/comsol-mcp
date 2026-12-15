@@ -254,31 +254,73 @@ def test_stale_revision_rejects_transaction_before_checkpoint_save(backend_conte
     assert backend.store.list_metadata("checkpoints") == []
 
 
+def _authorized_checkpoint(backend_context, monkeypatch):
+    """Create an authorized, persisted source before testing artifact integrity."""
+    from zipfile import ZipFile
+    from comsol_mcp._project_authority import ProjectAuthority
+
+    backend, worker, service, ref = backend_context
+    authority = ProjectAuthority(
+        backend.store, workspace_root=backend.project_root,
+        permission_provider=lambda: service.ledger.permissions,
+        grant_ceiling={"inspect", "project_write"},
+    )
+    project = authority.dispatch("project.create", {
+        "label": "integrity", "workspace": "integrity",
+        "policy": {"permissions": ["inspect", "project_write"]},
+    })["data"]["project"]
+    project_id = project["project_id"]
+    backend.project_authorizer = authority.authorize_operation
+    backend.project_root = service.project_root = Path(project["workspace"])
+    backend.worker_identity = dict(runtime_id="synthetic", worker_instance_id="worker", connection_epoch=1)
+    backend._bind_model_project(ref, project_id)
+    backend.persist()
+    assert backend.model_project_binding(ref) == {"attribution": "PROJECT_BOUND", "project_id": project_id}
+    assert service.ledger.revision(model_ref_from_mapping(ref)) == 0
+
+    def save(model, path):
+        model.worker.calls.append(("save", str(path)))
+        with ZipFile(path, "x") as archive:
+            archive.writestr("model.xml", b"original checkpoint")
+
+    monkeypatch.setattr(_FakeModel, "save", save)
+    authority.authorize_operation(project_id, "project_write")
+    result = backend._invoke_g2_model(
+        "checkpoint.create", {"label": "before-corruption"},
+        _execution(ref, project_id=project_id, request_id="create-cp", idempotency_key="create-cp"),
+        "create-cp", None,
+    )
+    assert result["success"], result
+    row = backend.store.get_metadata("checkpoints", result["data"]["sha256"])
+    assert row["project_id"] == project_id and row["source_binding"]["model_ref"] == ref
+    assert row["source_revision"] == service.ledger.revision(model_ref_from_mapping(ref))
+    assert hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest() == row["sha256"]
+    assert any(c[0] == "save" for c in worker.calls)
+    worker.calls.clear()  # The no-replacement assertions cover the restore attempt.
+    return row
+
+
 def test_altered_checkpoint_hash_is_rejected_without_replacing_model(backend_context, monkeypatch, tmp_path):
     backend, worker, service, ref = backend_context
     monkeypatch.setattr(backend, "_require_g2_isolation", lambda: {"verified": True})
-
-    checkpoint = tmp_path / "checkpoint.mph"
-    checkpoint.write_bytes(b"original checkpoint")
-    original_sha = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    backend.store.persist_checkpoint(
-        original_sha,
-        {"checkpoint_id": "checkpoint-1", "path": str(checkpoint), "sha256": original_sha},
-    )
+    row = _authorized_checkpoint(backend_context, monkeypatch)
+    checkpoint = Path(row["path"])
+    assert checkpoint.is_relative_to(tmp_path)
     checkpoint.write_bytes(b"altered checkpoint")
 
     with pytest.raises(ExecutionContractError) as exc:
         backend._invoke_g2_model(
             "checkpoint.restore",
-            {"checkpoint_id": "checkpoint-1"},
-            _execution(ref),
+            {"checkpoint_id": row["checkpoint_id"]},
+            _execution(ref, project_id=row["project_id"], expected_revision=row["source_revision"],
+                       request_id="restore-cp", idempotency_key="restore-cp"),
             "altered-checkpoint",
             lambda _event: None,
         )
 
     assert exc.value.code == "ARTIFACT_MISSING"
     assert not any(call[0] in {"load", "remove", "model", "save"} for call in worker.calls)
-    assert service.ledger.revision(model_ref_from_mapping(ref)) == 0
+    assert service.ledger.revision(model_ref_from_mapping(ref)) == row["source_revision"]
 
 
 def test_trial_cleanup_failure_is_unknown_and_not_reported_as_success(backend_context, monkeypatch):
