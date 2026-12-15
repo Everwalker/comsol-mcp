@@ -1129,6 +1129,29 @@ class TestVariableList:
 
 
 class TestVariableGet:
+    def test_variable_expr_never_probes_parameter_units(self):
+        from comsol_mcp._domain_outcome import classify
+
+        group = FNode(tag="var1", expressions={})
+        model, _ = variable_model(component_vars={"var1": group})
+        worker = worker_for(model)
+        path = {"segments": [{"collection": "component", "tag": "comp1"},
+                             {"collection": "variable", "tag": "var1"}]}
+        written = w13.variable_set(worker, "Model", {"group": path, "variables": [
+            {"name": "X", "expression": "2*x", "description": "span"}]})
+        listed = w13.variable_list(worker, "Model", {"component": "comp1"})
+        fetched = w13.variable_get(worker, "Model", {"group": path, "names": ["X"]})
+        assert not any(method == "evaluateUnit" for method, _ in group.calls)
+        for operation, data, row in (
+            ("variable.set", written, written["applied"][0]),
+            ("variable.list", listed, listed["groups"][0]["variables"][0]),
+            ("variable.get", fetched, fetched["variables"][0]),
+        ):
+            assert row["expression"] == "2*x" and row["unit"] is None
+            assert row["unit_error"]["code"] == "API_UNSUPPORTED"
+            assert "allowlist_entry_required" not in row["unit_error"]
+            assert classify(operation, data).success
+
     def test_reads_requested_names(self):
         group = FNode(tag="var1", expressions={
             "X": {"expression": "x+1", "description": "shift", "unit": None},

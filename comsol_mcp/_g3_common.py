@@ -1841,10 +1841,24 @@ def expression_names(node: Any) -> list[str]:
     return require_string_array(raw, "varnames()", allow_empty=True)
 
 
+# Expr exposes ExpressionBase, not the ParamBase unit evaluator. Java proxy
+# attribute lookup cannot establish method support before Worker dispatch.
+VARIABLE_EXPR = object()
+
+
+def _expression_unit(node: Any, name: str, unit_node: Any) -> dict[str, Any]:
+    if unit_node is VARIABLE_EXPR:
+        return {"ok": False, "value": None, "error": {
+            "code": "API_UNSUPPORTED", "message": "Expr has no documented evaluateUnit getter",
+            "execution_state_unknown": False,
+        }}
+    return call_probe(node if unit_node is None else unit_node, "evaluateUnit", name)
+
+
 def expression_read(node: Any, name: str, label: str = "name", *, unit_node: Any = None) -> dict[str, Any]:
     value = _call(node, "get", name)
     description = call_probe(node, "descr", name)
-    unit = call_probe(node if unit_node is None else unit_node, "evaluateUnit", name)
+    unit = _expression_unit(node, name, unit_node)
     return {
         "name": name,
         "expression": value if isinstance(value, str) else typed_value_from_engine(value),
@@ -1894,7 +1908,7 @@ def expression_write(node: Any, name: str, expression: str, description: str | N
                 "EXECUTION_STATE_UNKNOWN",
                 f"{label} {name!r} description readback did not match the requested text",
             )
-    unit = call_probe(node if unit_node is None else unit_node, "evaluateUnit", name)
+    unit = _expression_unit(node, name, unit_node)
     recorded["unit"] = unit["value"] if unit["ok"] else None
     recorded["unit_error"] = None if unit["ok"] else unit["error"]
     return recorded

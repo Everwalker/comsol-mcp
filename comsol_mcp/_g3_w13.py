@@ -125,6 +125,7 @@ from ._g3_common import (
     SELECTION_REGION_PROPERTIES,
     SPATIAL_CONDITIONS,
     SPATIAL_SELECTION_TYPES,
+    VARIABLE_EXPR,
     accessor_container,
     all_entities_of_dimension,
     apply_local_selection,
@@ -707,7 +708,7 @@ def variable_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> 
         errors = []
         for name in expression_names(node):
             try:
-                entries.append(expression_read(node, name))
+                entries.append(expression_read(node, name, unit_node=VARIABLE_EXPR))
             except ExecutionContractError as exc:
                 errors.append({**describe_engine_failure(exc, "get/descr"), "name": name})
         rows.append({
@@ -739,7 +740,7 @@ def variable_get(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
         missing = [name for name in selected if name not in available]
         if missing:
             raise ExecutionContractError("NAME_NOT_FOUND", f"variables do not exist in this group: {missing}")
-    rows = [expression_read(node, name) for name in selected]
+    rows = [expression_read(node, name, unit_node=VARIABLE_EXPR) for name in selected]
     return {
         "path": path,
         "scope": scope,
@@ -786,7 +787,7 @@ def variable_set(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
     for index, item in enumerate(items):
         try:
             applied.append(expression_write(node, item["name"], item["expression"], item["description"],
-                                            label="variable expression"))
+                                            label="variable expression", unit_node=VARIABLE_EXPR))
         except ExecutionContractError as exc:
             execution_state_unknown = execution_state_unknown or exc.code == "EXECUTION_STATE_UNKNOWN"
             failed.append({"name": item["name"], "error": {"code": exc.code, "message": str(exc)},
