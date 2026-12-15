@@ -360,6 +360,60 @@ def _t18_safe_worker_reply(reply: Any, description: Mapping[str, Any],
     return safe
 
 
+def _t18_observed_failure(worker, project_id, root, operation_id, model_tag, description,
+                          before, reply, unknown):
+    """Only correlate a normal return with this dispatch. Never infer completion."""
+    from ._artifact_store import _ARTIFACT_PROJECT_SCOPE
+    from ._domain_outcome import current_witness
+    from ._java_worker import JavaWorkerError, _SOURCE_BINDING_WORKER_BUILD_ID
+
+    witness = current_witness()
+    scope = _ARTIFACT_PROJECT_SCOPE.get()
+    if (not scope or type(project_id) is not str or not project_id or scope[0] != project_id or scope[1] is not root
+            or root is None or not witness or witness.active_worker_requests
+            or witness.unknown_worker_replies != 1 or not witness.mutation_issued
+            or not _t18_safe_request_id(operation_id) or type(reply) is not dict):
+        return None
+    first = witness._first_worker_unknown
+    context = getattr(getattr(worker, "_operation_context", None), "value", None)
+    if (type(first) is not JavaWorkerError or not context or context[0] != operation_id
+            or context[2]["first_unknown"] is not first or not callable(context[1])
+            or not witness.dispatches or witness.dispatches[-1].get("command") != "code_execute"
+            or witness.dispatches[-1].get("method") != description["entrypoint"]):
+        return None
+    # The request cache and the first-error latch retain the same decoded failure
+    # object. A timeout, a later status read or an exception-attached reply cannot
+    # substitute for the observed return from this invocation.
+    sent = getattr(worker, "_source_request_bindings", {}).get(operation_id)
+    cached = getattr(worker, "_known_requests", {}).get(operation_id)
+    failure = reply.get("failure")
+    fields = {"ok", "request_id", "type", "status", "queued_at_ms", "started_at_ms",
+              "completed_at_ms", "failure", "execution_state_unknown", "safe_retry"}
+    if (type(failure) is not dict or type(cached) is not dict or type(before) is not dict
+            or not before.get("instance_id") or before.get("model_tag") != model_tag
+            or not re.fullmatch(r"[0-9a-f]{64}", description["source_sha256"])
+            or set(failure) - {"ok", "code", "message", "execution_state_unknown", "cause_chain", "diagnostics"}
+            or failure.get("ok", False) is not False
+            or sent != dict(request_id=operation_id, type="code_execute", tag=model_tag,
+                            entrypoint=description["entrypoint"], expected_source_sha256=description["source_sha256"],
+                            expected_worker_build_id=_SOURCE_BINDING_WORKER_BUILD_ID,
+                            expected_worker_instance_id=before["instance_id"])
+            or cached.get("failure") is not failure or first.reply.get("failure") is not failure
+            or any(r.get("request_id") != operation_id or r.get("type") != "code_execute"
+                   or r.get("ok") is not False or r.get("status") != "FAILED"
+                   or set(r) - fields or r.get("execution_state_unknown", True) is not True
+                   or r.get("safe_retry", False) is not False
+                   for r in (cached, reply, first.reply))
+            or failure.get("code") != "ENGINE_CALL_FAILED" or failure.get("execution_state_unknown") is not True
+            or reply.get("execution_state_unknown") is not True or reply.get("safe_retry") is not False):
+        return None
+    safe = unknown["data"]["worker"]["failure"]
+    return {"phase": "execute", "observed_status": "FAILED", "code": safe["code"],
+            "source_sha256": description["source_sha256"], "source_binding_verified": False,
+            "cause_types": safe.get("cause_types", []), "diagnostics": safe.get("diagnostics", []),
+            "partial_change": True, "execution_state_unknown": True, "safe_retry": False}
+
+
 def _t18_unknown_java_result(description: Mapping[str, Any], before: Mapping[str, Any],
                              model_tag: str, worker_request_id: str, reply: Any, *,
                              exception: BaseException | None = None,
@@ -6004,9 +6058,20 @@ class ManagedBackend:
                 and ("success" not in reply or reply.get("success") is True)
             )
             if not valid_success:
-                return _t18_unknown_java_result(
+                unknown = _t18_unknown_java_result(
                     description, before, model_tag, operation_id, reply,
                 )
+                if predispatch_context is not None:
+                    diagnostic = _t18_observed_failure(
+                        self.worker, project_id, self.project_root_binding, operation_id, model_tag,
+                        description, before, reply, unknown,
+                    )
+                    if diagnostic is not None:
+                        raise ExecutionContractError(
+                            "EXECUTION_STATE_UNKNOWN", "code.execute_java returned after an unresolved Worker reply",
+                            stage="post_dispatch", safe_retry=False, details={"java_diagnostic": diagnostic},
+                        )
+                return unknown
             try:
                 data = execution_result(
                     description=description, worker_reply=reply,

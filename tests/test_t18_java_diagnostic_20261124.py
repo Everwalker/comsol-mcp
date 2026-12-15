@@ -492,3 +492,89 @@ if __name__ == "__main__":
     for test in tests:
         test()
         print(f"PASS {test.__name__}")
+
+
+@pytest.mark.parametrize("case", ["bound", "project", "request", "source", "cache", "active",
+                                  "exception", "timeout", "missing", "conflict"])
+def test_t18_witness_diagnostic(case, monkeypatch):
+    import threading
+    from comsol_mcp import _artifact_store, _domain_outcome, _java_worker
+    from comsol_mcp._execution_contract import ExecutionContractError
+
+    fixture = make_fixture(None)
+    backend = fixture.backend
+    worker = object.__new__(_java_worker.PersistentJavaWorker)
+    backend.worker = worker
+    worker._operation_context = threading.local()
+    root = object()
+    backend._project_root_binding_context.set(root)
+    project = fixture.execution["project_id"]
+    scope = _artifact_store._ARTIFACT_PROJECT_SCOPE
+    monkeypatch.setattr(_g2_code, "read_source_snapshot", lambda *_: fixture.snapshot)
+    monkeypatch.setattr(_g2_code, "describe_snapshot", lambda *_: fixture.description)
+    calls = []
+
+    def snapshot(tag):
+        calls.append("before")
+        return {"model_tag": tag, "instance_id": "local", "fingerprint": "before"}
+
+    def execute(tag, name, entrypoint, args, *, request_id, expected_source_sha256, **kwargs):
+        calls.append(request_id)
+        failure = dict(code="ENGINE_CALL_FAILED", execution_state_unknown=True,
+                       message=PRIVATE_TEXT, cause_chain=[
+                           {"type": "java.lang.reflect.InvocationTargetException", "message": PRIVATE_PATH},
+                           {"type": "NewTask$DomainFailure", "stack": PRIVATE_TEXT},
+                           {"type": PRIVATE_PATH}],
+                       diagnostics=[{"line": 4, "column": -1, "token": PRIVATE_TEXT}])
+        raw = dict(type="code_execute", ok=False, status="FAILED", failure=failure,
+                   request_id="old" if case == "request" else request_id)
+        worker._source_request_bindings = {request_id: dict(
+            request_id=request_id, type="code_execute", tag=tag, entrypoint=entrypoint,
+            expected_source_sha256="0"*64 if case == "source" else expected_source_sha256,
+            expected_worker_build_id=_java_worker._SOURCE_BINDING_WORKER_BUILD_ID,
+            expected_worker_instance_id="local")}
+        worker._known_requests = {request_id: dict(raw, failure=dict(failure)) if case == "cache" else raw}
+        reply = dict(raw, execution_state_unknown=True, safe_retry=False)
+        if case == "missing":
+            reply.pop("failure")
+        if case == "conflict":
+            reply["model_tag"] = "other"
+        cls = JavaWorkerTimeout if case == "timeout" else JavaWorkerError
+        error = cls(PRIVATE_TEXT, reply=reply)
+        worker._latch_operation_unknown(error)
+        _domain_outcome.record_engine_method(entrypoint, tag, name, command="code_execute", receiver="trusted_java")
+        if case == "active":
+            _domain_outcome.current_witness().active_worker_requests.add("unfinished")
+        if case in ("exception", "timeout"):
+            raise error
+        return reply
+
+    worker.backend_snapshot, worker.execute_java = snapshot, execute
+    callback = backend._g2_callback("code.execute_java", fixture.ref, fixture.arguments,
+                                    WORKER_REQUEST_ID, 0, project)
+    token = scope.set(("other" if case == "project" else project, root))
+    try:
+        with worker.operation_context(WORKER_REQUEST_ID, on_request_event=lambda _: None):
+            with pytest.raises(ExecutionContractError) as caught:
+                backend.service.execute_legacy("code_execute_java", callback, fixture.arguments,
+                                               model_ref=fixture.ref, expected_revision=0,
+                                               request_id=CLIENT_REQUEST_ID, effect="trusted_code")
+    finally:
+        scope.reset(token)
+    public = caught.value.as_dict()
+    assert public["code"] == "EXECUTION_STATE_UNKNOWN" and public["safe_retry"] is False
+    assert public["details"]["witness"]["unknown_worker_replies"] == 1
+    assert calls == ["before", WORKER_REQUEST_ID]
+    assert fixture.adapter.calls == [("model_snapshot", MODEL_TAG)]
+    state = fixture.ledger._state_for(fixture.ref)
+    assert state.dirty and state.fingerprint is None and state.revision == 1
+    assert PRIVATE_PATH not in json.dumps(public) and PRIVATE_TEXT not in json.dumps(public)
+    evidence = public["details"].get("java_diagnostic")
+    if case != "bound":
+        assert evidence is None
+        return
+    assert evidence == dict(phase="execute", observed_status="FAILED", code="ENGINE_CALL_FAILED",
+                            source_sha256=fixture.snapshot.sha256, source_binding_verified=False,
+                            cause_types=["java.lang.reflect.InvocationTargetException", "NewTask$DomainFailure"],
+                            diagnostics=[{"line": 4}], partial_change=True,
+                            execution_state_unknown=True, safe_retry=False)
