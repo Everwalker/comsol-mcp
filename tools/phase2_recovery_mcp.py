@@ -727,8 +727,38 @@ class Host:
         return {**payload, "_outer_isError": bool(response.isError), "_elapsed_s": elapsed}
 
 
-async def _query(host: Host, job_id: str) -> dict:
-    return {"status": await host.call("job_status", {"job_id": job_id}), "log": await host.call("job_log", {"job_id": job_id, "offset": 0, "limit": 1000}), "result": await host.call("job_result", {"job_id": job_id})}
+async def _read_log(host: Host, job_id: str, *, complete: bool) -> dict:
+    first = await host.call("job_log", {"job_id": job_id, "offset": 0, "limit": 1000})
+    if not complete:
+        return first
+    # Keep the first RPC timing and the original evidence window. A short
+    # page can be byte-limited even while a matching observed event follows.
+    page, events, remaining = first, [], 4 * 1024**2
+    while True:
+        data = page.get("data") or {}
+        rows = data.get("events")
+        if (page.get("success") is not True or page.get("_outer_isError")
+                or data.get("job_id") != job_id or not isinstance(rows, list)
+                or type(data.get("next_offset")) is not int
+                or data["next_offset"] != len(events) + len(rows)
+                or any(row.get("record_type") == "event_gap" for row in rows)):
+            raise ValueError("incomplete recovery job log")
+        if not rows:
+            if data.get("truncated") or data.get("has_more"):
+                raise ValueError("incomplete recovery job log")
+            return {**first, "data": {**data, "events": events}}
+        remaining -= len(json.dumps(rows, allow_nan=False))
+        events.extend(rows)
+        if remaining < 0 or len(events) >= 1000:
+            raise ValueError("recovery job log exceeds evidence window")
+        page = await host.call("job_log", {"job_id": job_id, "offset": data["next_offset"],
+                                           "limit": 1000 - len(events)})
+
+
+async def _query(host: Host, job_id: str, *, complete_log: bool = False) -> dict:
+    return {"status": await host.call("job_status", {"job_id": job_id}),
+            "log": await _read_log(host, job_id, complete=complete_log),
+            "result": await host.call("job_result", {"job_id": job_id})}
 
 
 async def _connect(host: Host, args, prefix: str) -> dict:
@@ -804,13 +834,13 @@ def _p95(samples: list[float]) -> float | None:
 async def _sample_pending_control_plane(host: Host, job_id: str, *, minimum: int, deadline: float) -> tuple[list[dict[str, float]], dict]:
     """Collect only observations bracketed by a real pending worker `run` call."""
     samples: list[dict[str, float]] = []
-    latest = await _query(host, job_id)
+    latest = await _query(host, job_id, complete_log=True)
     while len(samples) < minimum and time.monotonic() < deadline:
         if _status(latest["status"]) != "RUNNING" or not _worker_request_submitted(latest):
             break
         health = await host.call("session_health")
         status = await host.call("job_status", {"job_id": job_id})
-        log = await host.call("job_log", {"job_id": job_id, "offset": 0, "limit": 1000})
+        log = await _read_log(host, job_id, complete=True)
         # Do not count a response that was collected after the real solver call
         # completed; this keeps the T012 evidence tied to an actual pending solve.
         latest = {"status": status, "log": log, "result": latest["result"]}
@@ -866,14 +896,14 @@ async def host_disconnect(args, params, evidence, assertions, transcript, log) -
             assertions["solve_job_created"] = False
             return "BLOCKED"
         deadline = time.monotonic() + args.running_window_seconds
-        before = await _query(submitting, job_id)
+        before = await _query(submitting, job_id, complete_log=True)
         while time.monotonic() < deadline and not (
             _status(before["status"]) == "RUNNING" and _worker_request_submitted(before)
         ):
             if _status(before["status"]) not in ACTIVE:
                 break
             await asyncio.sleep(.1)
-            before = await _query(submitting, job_id)
+            before = await _query(submitting, job_id, complete_log=True)
         if _status(before["status"]) == "RUNNING" and _worker_request_submitted(before):
             inspect_key = "t012-inspect-" + args.idempotency_key
             inspect = await submitting.call("model_inspect", {"refresh": False, "execution": {
@@ -887,7 +917,7 @@ async def host_disconnect(args, params, evidence, assertions, transcript, log) -
                 "no_progress_warning_s": None,
             }})
             inspect_job_id = ((inspect.get("data") or {}).get("job_id") or (inspect.get("execution") or {}).get("job_id"))
-            inspect_before = await _query(submitting, inspect_job_id) if isinstance(inspect_job_id, str) else {}
+            inspect_before = await _query(submitting, inspect_job_id, complete_log=True) if isinstance(inspect_job_id, str) else {}
             samples, before = await _sample_pending_control_plane(
                 submitting, job_id, minimum=args.control_plane_samples, deadline=deadline)
         else:

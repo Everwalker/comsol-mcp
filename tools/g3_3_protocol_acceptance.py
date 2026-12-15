@@ -241,6 +241,21 @@ def scalars(value):
     raise AssertionError(f"Unexpected real result: {value!r}")
 
 
+async def _comparison_log(client, job, key=None):
+    from g33_control_cases import _retry_log
+
+    async def fetch(offset, limit):
+        args = {"job_id": job, "limit": limit, "offset": offset}
+        if key:
+            args["execution"] = protocol._execution(key=key if not offset else f"{key}-{offset}")
+        return await client.host.call("job_log", args, reconcile=False)
+
+    reply = await _retry_log(job, fetch)
+    if reply is None:
+        raise ValueError("incomplete job log for retry comparison")
+    return reply
+
+
 async def execute_java(client, run, name, source, arguments=None):
     source_sha = hashlib.sha256(source.encode()).hexdigest()
     path = run / "java_sources" / source_sha / (name + ".java")
@@ -262,9 +277,9 @@ async def execute_java(client, run, name, source, arguments=None):
                 key = reply["execution"]["idempotency_key"]
                 sent = next(row for row in reversed(client.host.transcript)
                             if row.get("arguments", {}).get("execution", {}).get("idempotency_key") == key)
-                before = await client.host.call("job_log", {"job_id": job, "limit": 1000}, reconcile=False)
+                before = await _comparison_log(client, job)
                 replay = await client.host.call(sent["operation"], copy.deepcopy(sent["arguments"]), reconcile=False)
-                after = await client.host.call("job_log", {"job_id": job, "limit": 1000}, reconcile=False)
+                after = await _comparison_log(client, job)
                 assert replay["execution"]["job_id"] == job and not protocol._success(replay), replay
                 assert before["data"]["events"] == after["data"]["events"]
                 assert len(before["data"]["events"]) < 1000
@@ -309,14 +324,9 @@ async def idempotency_check(client, run, original_data):
                      if row.get("arguments", {}).get("execution", {}).get("idempotency_key") == key)
     original = first_row["structuredContent"]
     job = original["execution"]["job_id"]
-    async def log(suffix):
-        reply = await client.host.call("job_log", {"job_id": job, "limit": 1000,
-            "execution": protocol._execution(key="observe-log-" + suffix)}, reconcile=False)
-        assert protocol._success(reply), reply
-        return reply
-    before = await log("before")
+    before = await _comparison_log(client, job, "observe-log-before")
     replay, retry_record = await client.retry(key)
-    after = await log("after")
+    after = await _comparison_log(client, job, "observe-log-after")
     assert protocol._success(replay) and retry_record["same_body"], replay
     assert replay["execution"]["job_id"] == job
     assert replay["execution"]["operation_id"] == original["execution"]["operation_id"]
@@ -393,11 +403,9 @@ public final class UnboundProbeNegative {
         quiescent = quiescent or data.get("status") in ("SUCCEEDED", "FAILED", "CANCELLED", "REJECTED") or (data.get("metadata") or {}).get("reconciled_quiescent") is True
     write_json(run / "study_fault_observations.json", observations)
     assert quiescent, "Original failing study is not proven quiescent"
-    before = await client.host.call("job_log", {"job_id": job, "limit": 1000,
-        "execution": protocol._execution(key="study-fault-log-before")}, reconcile=False)
+    before = await _comparison_log(client, job, "study-fault-log-before")
     replay, retry_record = await client.retry(key)
-    after = await client.host.call("job_log", {"job_id": job, "limit": 1000,
-        "execution": protocol._execution(key="study-fault-log-after")}, reconcile=False)
+    after = await _comparison_log(client, job, "study-fault-log-after")
     assert protocol._success(before) and protocol._success(after)
     assert retry_record["same_body"] and not protocol._success(replay)
     assert replay["execution"]["job_id"] == job

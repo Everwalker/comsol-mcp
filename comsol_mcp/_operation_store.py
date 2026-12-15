@@ -5546,6 +5546,7 @@ class OperationStore:
     def job_log_page_bounded(
         self, job_id: str, offset: int, limit: int, *,
         max_response_bytes: int, require_bounded_memory: bool = False,
+        soft_response_bytes: int | None = None,
     ) -> list[dict[str, Any]]:
         """Return one byte-budgeted page of one exact job's events (T35).
 
@@ -5556,7 +5557,8 @@ class OperationStore:
         (``ValueError`` otherwise) and no BEGIN, COMMIT or ROLLBACK is issued
         here. ``offset`` is a non-negative integer and ``limit`` an integer
         from 1 through 1000 ids per call; every bound is caller-supplied and
-        validated, never hardcoded from examples.
+        validated, never hardcoded from examples. The optional soft target
+        applies only to additional rows, including gap markers.
 
         Rows are read only for exactly this ``job_id`` in ``ORDER BY id``
         order over the selected ``offset``/``limit`` window. Each candidate
@@ -5605,6 +5607,12 @@ class OperationStore:
             raise ValueError("limit must be an integer from 1 through 1000")
         if type(max_response_bytes) is not int or max_response_bytes <= 0:
             raise ValueError("max_response_bytes must be a positive integer")
+
+        if soft_response_bytes is not None and (
+            type(soft_response_bytes) is not int or soft_response_bytes <= 0
+        ):
+            raise ValueError("soft_response_bytes must be a positive integer")
+        target = min(max_response_bytes, soft_response_bytes or max_response_bytes)
 
         def _wire_bytes(value: Any) -> int:
             # ensure_ascii defaults to True, so the encoding is pure ASCII
@@ -5708,9 +5716,9 @@ class OperationStore:
                         _empty_envelope_bytes(offset + count) + row_bytes + encoded
                         + (2 * (count - 1))
                     )
+                    if page and projected > target:
+                        break
                     if projected > max_response_bytes:
-                        if page:
-                            break
                         raise ValueError("event gap marker exceeds the response byte budget")
                     page.append(item)
                     row_bytes += encoded
@@ -5746,9 +5754,9 @@ class OperationStore:
                 count = len(page) + 1
                 envelope = _empty_envelope_bytes(offset + count)
                 projected = envelope + row_bytes + encoded + (2 * (count - 1))
+                if page and projected > target:
+                    break
                 if projected > max_response_bytes:
-                    if page:
-                        break
                     item = _gap_marker(
                         event_id, raw_bytes, "row_exceeds_response_budget",
                         probe["terminal_event"],
@@ -5759,6 +5767,8 @@ class OperationStore:
                         raise ValueError("event gap marker exceeds the response byte budget")
                 page.append(item)
                 row_bytes += encoded
+                if soft_response_bytes is not None and projected >= target:
+                    break
             return page
 
     def _job_event_snapshot_page(self, job_id: str, snapshot_last_id: int,

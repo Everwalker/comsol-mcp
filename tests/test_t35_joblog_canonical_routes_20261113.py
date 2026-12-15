@@ -75,10 +75,11 @@ def _spy(store: OperationStore, timeline: list[tuple]) -> None:
             timeline.append(('snapshot', project_id, bound))
             yield bound
 
-    def page(job_id: str, offset: int, limit: int, *, max_response_bytes: int):
+    def page(job_id: str, offset: int, limit: int, *, max_response_bytes: int, soft_response_bytes: int | None = None):
         assert store.db.in_transaction
         timeline.append(('page', offset, limit))
-        return real_page(job_id, offset, limit, max_response_bytes=max_response_bytes)
+        return real_page(job_id, offset, limit, max_response_bytes=max_response_bytes,
+                         soft_response_bytes=soft_response_bytes)
 
     def forbid_old(*args: Any, **kwargs: Any) -> None:
         raise AssertionError('job.log must not fall back to unbounded job()/events()')
@@ -104,22 +105,29 @@ def test_t35_canonical_and_nested_byte_short_pages_keep_decimal_cursor(route: st
     store = OperationStore(':memory:')
     try:
         job_id = _seed(store, big=True)
+        expected = store.events(job_id, 0, 3)
+        assert [row['metadata']['index'] for row in expected] == [0, 1, 2]
+        assert all(row['metadata']['bulk'] == 'x' * 1_600_000 for row in expected)
         timeline: list[tuple] = []
         _spy(store, timeline)
         receiver = _Receiver(store, timeline)
-        first = _route(receiver, route, {'job_id': job_id, 'limit': 100}, PROJECT_A)
-        assert first['success'] is True
-        assert [row['metadata']['index'] for row in first['data']['events']] == [0, 1]
-        assert first['data']['next_offset'] == 2 and first['data']['next_cursor'] == '2'
-        assert len(json.dumps(first, allow_nan=False).encode('utf-8')) <= 4 * 1024 * 1024
-        second = _route(receiver, route, {'job_id': job_id, 'limit': 100, 'cursor': '2'}, PROJECT_A)
-        assert second['success'] is True
-        assert [row['metadata']['index'] for row in second['data']['events']] == [2]
-        assert second['data']['next_offset'] == 3 and second['data']['next_cursor'] == '3'
-        assert timeline == [
-            ('authority', PROJECT_A, 'inspect'), ('snapshot', PROJECT_A, True), ('page', 0, 100),
-            ('authority', PROJECT_A, 'inspect'), ('snapshot', PROJECT_A, True), ('page', 2, 100),
-        ]
+        args = {'job_id': job_id, 'limit': 100}
+        for offset, end in enumerate((1, 2, 3, 3)):
+            assert not store.db.in_transaction
+            timeline.clear()
+            page = _route(receiver, route, args, PROJECT_A)
+            assert page['success'] is True
+            assert not store.db.in_transaction
+            assert timeline == [
+                ('authority', PROJECT_A, 'inspect'), ('snapshot', PROJECT_A, True),
+                ('page', offset, 100),
+            ]
+            data = page['data']
+            assert data['job_id'] == job_id
+            assert data['events'] == expected[offset:end]
+            assert data['next_offset'] == end and data['next_cursor'] == str(end)
+            assert len(json.dumps(page, allow_nan=False).encode('utf-8')) <= 4 * 1024 * 1024
+            args = {**args, 'cursor': data['next_cursor']}
     finally:
         store.close()
 

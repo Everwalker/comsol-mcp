@@ -12,7 +12,9 @@ the sibling T35 job.log tests do.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from comsol_mcp._control_daemon import (  # noqa: E402
     ControlDaemon,
-    _JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
+    _JOB_STATUS_WAIT_INLINE_RESULT_MAX_BYTES,
 )
 from comsol_mcp._operation_store import (  # noqa: E402
     JOB_RESULT_READ_MAX_PAGE_BYTES,
@@ -184,10 +186,34 @@ def test_real_daemon_job_list_route_applies_the_existing_budget(tmp_path):
     assert len(jobs) == 6
     inlined = [item for item in jobs if item.get("result") is not None]
     omitted = [item for item in jobs if item.get("result_omitted") is True]
-    assert inlined and omitted
-    _assert_page_budget_walk(store, jobs, _JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES)
+    assert not inlined and len(omitted) == 6
+    assert _JOB_STATUS_WAIT_INLINE_RESULT_MAX_BYTES == 256 * KIB
+    _assert_page_budget_walk(store, jobs, _JOB_STATUS_WAIT_INLINE_RESULT_MAX_BYTES)
     for item in omitted:
-        reference = store.job(item["job_id"])["operation"]
+        original = store.job(item["job_id"])
+        reference = original["operation"]
+        assert item["operation"] == {**reference, "result": None}
+        assert item["result_available_via"] == "job.result.read"
+        assert item["result_size_bytes"] > MIB
+        args = {"job_id": item["job_id"], "offset": 0}
+        result = bytearray()
+        while len(result) < item["result_size_bytes"]:
+            reply = ControlDaemon._control_read(
+                receiver, item["result_available_via"], args,
+                scoped_project_id=original["metadata"]["project_id"],
+            )
+            assert reply["success"], reply.get("error")
+            page = reply["data"]
+            assert args.setdefault("result_sha256", page["result_sha256"]) == page["result_sha256"]
+            chunk = base64.b64decode(page["chunk_base64"], validate=True)
+            assert 0 < len(chunk) <= JOB_RESULT_READ_MAX_PAGE_BYTES
+            result.extend(chunk)
+            assert page["next_offset"] == len(result)
+            assert page["complete"] == (len(result) == item["result_size_bytes"])
+            args["offset"] = len(result)
+        assert len(result) == item["result_size_bytes"]
+        assert hashlib.sha256(result).hexdigest() == args["result_sha256"]
+        assert json.loads(result) == original["result"]
         for key in OPERATION_COLUMNS:
             assert item["operation"][key] == reference[key], key
     assert set(unscoped["data"]) == LIST_RESPONSE_KEYS
@@ -197,7 +223,7 @@ def test_real_daemon_job_list_route_applies_the_existing_budget(tmp_path):
     scoped_jobs = scoped["data"]["jobs"]
     assert len(scoped_jobs) == 5
     assert {(item["metadata"] or {}).get("project_id") for item in scoped_jobs} == {PROJECT}
-    assert [item for item in scoped_jobs if item.get("result_omitted") is True]
+    assert scoped_jobs == [item for item in jobs if item["job_id"] in _own]
     assert set(scoped["data"]) == LIST_RESPONSE_KEYS
     rejected = ControlDaemon._control_read(receiver, "job.list", {"limit": 0})
     assert rejected["success"] is False
@@ -283,3 +309,22 @@ def test_omitted_result_is_still_readable_through_the_named_entry(tmp_path):
     assert len(collected) == first["total_bytes"]
     assert hashlib.sha256(bytes(collected)).hexdigest() == first["result_sha256"]
     assert RESULT_MARKER in bytes(collected).decode("utf-8")
+
+
+def test_list_shares_one_inline_budget_across_jobs(tmp_path):
+    store, _ = _seed(tmp_path, 2, 150 * KIB)
+    try:
+        for scope in (None, PROJECT):
+            reply = ControlDaemon._control_read(_ReadReceiver(store), "job.list", {"limit": 10},
+                                                scoped_project_id=scope)
+            jobs = reply["data"]["jobs"]
+            assert len(jobs) == (3 if scope is None else 2)
+            assert jobs[0] == store.job(jobs[0]["job_id"])
+            assert jobs[0]["result"] is not None
+            for item in jobs[1:]:
+                assert item["result_available_via"] == "job.result.read"
+                assert item["result_omitted"] and item["result_size_bytes"] > 150 * KIB
+                original = store.job(item["job_id"])["operation"]
+                assert item["operation"] == {**original, "result": None}
+    finally:
+        store.close()

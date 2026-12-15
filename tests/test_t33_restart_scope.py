@@ -494,16 +494,27 @@ def test_registered_session_unknown_job_does_not_fence_independent_owned_server_
                                     endpoint=endpoint_a)
         assert implicit["success"] is False
         assert implicit["error"]["code"] == "SESSION_ID_REQUIRED", implicit
-        reconnect = restarted.dispatch({
+        request = {
             "operation": "session.reconnect",
             "arguments": {"project_id": project_id, "session_id": session_a,
                           "idempotency_key": "reconnect-a"},
             "execution": {},
-        })
+        }
+        reconnect = restarted.dispatch(request)
+        assert restarted.dispatch(request) == reconnect
         assert reconnect["success"] is False
         assert reconnect["error"]["code"] == "SERVER_OWNERSHIP_UNKNOWN", reconnect
         reconnect_job = reconnect["execution"]["job_id"]
         assert reconnect["data"]["engine_dispatched"] is False
+        assert reconnect["error"]["execution_state_unknown"] is False
+        assert reconnect["error"]["safe_retry"] is False
+        assert restarted.store.job(reconnect_job)["result"] == reconnect
+        again = restarted.dispatch({**request, "arguments": {
+            **request["arguments"], "idempotency_key": "reconnect-a-again"}})
+        assert again["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+        assert again["error"]["execution_state_unknown"] is False
+        assert again["data"]["engine_dispatched"] is False
+        assert restarted.store.job(again["execution"]["job_id"])["status"] == "FAILED"
         after_probes = restarted.session_lifecycle.get(project_id, session_a)
         assert after_probes["server_process_identity"] == durable_identity_a
         assert after_probes["worker_epoch"] == row_a["worker_epoch"]
@@ -514,25 +525,16 @@ def test_registered_session_unknown_job_does_not_fence_independent_owned_server_
         listed = restarted.dispatch({"operation": "job_list", "arguments": {},
                                      "execution": {"project_id": project_id}})
         rows = {row["job_id"]: row["status"] for row in listed["data"]["jobs"]}
-        assert rows[job_a] == "UNKNOWN"
-        # The unfinished jobs in the original project are exactly the original
-        # UNKNOWN engine job plus the failed reconnect attempt the product
-        # records as its own UNKNOWN lifecycle job (engine_dispatched false);
-        # every refused restart probe stayed terminal without any dispatch.
-        assert sorted(jid for jid, status in rows.items()
-                      if status not in {"SUCCEEDED", "FAILED"}) == sorted([job_a, reconnect_job])
-
-        # Documented residual behaviour, proven rather than assumed: the refused
-        # reconnect probe left its own UNKNOWN job without a Worker binding, and
-        # that job keeps fencing new engine work even on a provably independent
-        # owned Server.  This is the pre-existing conservative gate, unchanged by
-        # the fix, and clearing it stays inside session.recover/reconcile scope.
-        project_c, session_c, _endpoint_c, _started_c, _connected_c = _owned_start_and_attach(
-            harness, restarted, "t33-restart-c")
-        fenced = restarted.dispatch(_engine_request(project_c, session_c, "t33-fenced-by-probe"))
-        assert fenced["success"] is False
-        assert fenced["error"]["code"] == "EXECUTION_STATE_UNKNOWN", fenced
-        assert harness.engine_calls.count((project_c, session_c)) == 0
+        assert rows[reconnect_job] == "FAILED"
+        assert {job for job, state in rows.items() if state not in {"SUCCEEDED", "FAILED"}} == {job_a}
+        assert after_probes["state"] == "UNKNOWN"
+        assert _worker_event_phases(restarted.store, reconnect_job) == []
+        assert restarted.store.job(job_a) == final_a
+        assert worker_a.close_calls == 0 and worker_a.status_calls == []
+        continued = restarted.dispatch(_engine_request(project_b, session_b, "after-rejected-reconnect"))
+        assert continued["success"] is True, continued
+        assert len(harness.engine_calls) == 4 and harness.engine_calls[-1] == (project_b, session_b)
+        assert restarted.store.job(job_a) == final_a
         assert restarted.store.job(job_a)["status"] == "UNKNOWN"
     finally:
         harness.close()

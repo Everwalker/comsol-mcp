@@ -19,7 +19,7 @@ from ._execution_contract import ExecutionContractError, PreWriteRefusal
 from ._g2_contract import NodePath, property_schema_from_engine, resolve_node_path, validate_property_set
 from ._g2_engine import _call, property_set
 from ._g3_common import bound_model, call_probe, node_type, tag_list, validate_tag
-from ._g3_results import dataset_solution_indices, result_at_points
+from ._g3_results import _strict_attached_stationary_singleton, dataset_solution_indices, result_at_points
 from ._job_project_scope import consistent_project_id
 from ._operation_store import JOB_EVENT_MAX_ROW_BYTES, TERMINAL, _sqlite_byte_length_expr
 
@@ -271,6 +271,55 @@ def _probe_solution_state(node: Any) -> dict[str, Any]:
     return {"values": values, "errors": errors}
 
 
+def _optional_axis_gap(indices: Mapping[str, Any], spec: Mapping[str, Any],
+                       state: Mapping[str, Any] | None) -> bool:
+    """An answered count-only inspection proves neither availability nor a tuple."""
+    witness = indices.get("numeric_count_observation")
+    binding = indices.get("dataset_binding")
+    if (not _strict_attached_stationary_singleton(witness)
+            or not isinstance(binding, Mapping) or not isinstance(state, Mapping)
+            or set(spec) - {"dataset", "solution"}):
+        return False
+    observed = witness["observation"]
+    # Reject contradicting evidence even if a count has been supplied.
+    if (observed.get("status") != "OBSERVED_STATIONARY_COUNT_ONLY_INPUTS"
+            or witness.get("reasons") != [] or indices.get("parameters_complete") is not False
+            or indices.get("level_names") != []):
+        return False
+    membership = witness["attached_study_membership"]
+    study = indices.get("study")
+    values = state["values"]
+    # Only the two locally generated empty-axis diagnostics qualify. In
+    # particular, a missing getter result or a failed probe is not an empty axis.
+    return (
+        indices.get("dataset") == binding.get("dataset") == witness.get("dataset") == spec["dataset"]
+        and indices.get("solution") == binding.get("solution") == witness.get("solution") == observed.get("solution_tag")
+        and isinstance(study, str) and bool(study) and study == observed.get("study") == membership.get("study")
+        and binding.get("binding_complete") is True and binding.get("error") is None
+        and binding.get("read_errors") == observed.get("read_errors") == membership.get("read_errors") == []
+        and "status" not in indices and "status" not in binding
+        and not any(key in row for row in (indices, binding, witness, observed, membership) for key in (
+            "execution_state_unknown", "engine_state_unknown", "error_code", "partial_change",
+            "active_worker_requests", "unknown_worker_replies", "success", "cleanup_failed"))
+        and indices.get("error") is None and state["errors"] == {}
+        and values.get("isEmpty") is False and values.get("isInitialized") is True
+        and type(values.get("getDefaultSolnum")) is int and values["getDefaultSolnum"] == 1
+        and type(indices.get("solution_count")) is int and indices["solution_count"] == 1
+        and indices.get("binding_complete") is indices.get("axis_metadata_complete") is False
+        and indices.get("pair_mapping_complete") is False
+        and indices.get("inner_indices") == indices.get("outer_indices") == indices.get("solnum_pairs") == []
+        and indices.get("time_values") == [] and indices.get("parameters") == {"by_pair": {}}
+        and indices.get("read_errors") == [
+            {"method": "getOuterSolnum", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+             "message": "observed empty outer axis; optional tuple diagnostic skipped by caller policy"},
+            {"method": "SolutionInfo", "code": "SOLUTION_AXIS_METADATA_UNAVAILABLE",
+             "message": "outer/inner solution axes could not be read from the engine; "
+                        "no default index is invented and operations that select a solution axis stay refused",
+             "allowlist_entry_required": None},
+        ]
+    )
+
+
 def solver_solution_inspect(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     args = _strict_object(arguments, {"solution"}, {"solution"}, "solver.solution_inspect arguments")
     spec = _normalize_solution_spec(args["solution"])
@@ -297,8 +346,11 @@ def solver_solution_inspect(worker: Any, model_tag: str, arguments: Mapping[str,
         availability = "AVAILABLE"
     else:
         availability = "UNVERIFIED"
+    incomplete = availability == "UNVERIFIED" and _optional_axis_gap(indices, spec, state)
     return {
-        "status": availability, "dataset": spec["dataset"], "solution": solution_tag,
+        "status": "INCOMPLETE" if incomplete else availability,
+        **({"availability": availability} if incomplete else {}),
+        "dataset": spec["dataset"], "solution": solution_tag,
         "dataset_binding": binding, "binding_complete": indices.get("binding_complete") is True,
         "solution_count": indices.get("solution_count"), "solution_state": state,
         "inner_indices": indices.get("inner_indices", []), "outer_indices": indices.get("outer_indices", []),

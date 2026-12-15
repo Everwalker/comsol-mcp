@@ -137,14 +137,39 @@ def _response_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     return row
 
 
+async def _retry_log(job_id, fetch):
+    """Read at most the old comparison window. Never certify a short prefix."""
+    events, remaining = [], 4 * 1024**2
+    while len(events) < _JOB_LOG_LIMIT:
+        page = await fetch(len(events), _JOB_LOG_LIMIT - len(events))
+        data = _data(page)
+        rows = data.get("events")
+        if (not _success(page) or data.get("job_id") != job_id or not isinstance(rows, list)
+                or any(row.get("record_type") == "event_gap" for row in rows)):
+            return None
+        end = data.get("next_offset")
+        if (end is None and data.get("truncated") is False and not data.get("has_more")
+                and not events and len(rows) < _JOB_LOG_LIMIT
+                and len(json.dumps(rows, allow_nan=False)) <= remaining):
+            return page
+        if type(end) is not int or end != len(events) + len(rows):
+            return None
+        if not rows:
+            if data.get("truncated") or data.get("has_more"):
+                return None
+            return {**page, "data": {**data, "events": events, "truncated": False}}
+        remaining -= len(json.dumps(rows, allow_nan=False))
+        if remaining < 0:
+            return None
+        events.extend(rows)
+    return None
+
+
 def _job_log_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     """Summarize a complete public job-log page for a retry comparison.
 
-    The control case must compare the original job's actual public events before
-    and after retry.  A bounded page is evidence only when it contains fewer
-    events than the requested limit (or explicitly reports no truncation); an
-    exact-limit page is therefore rejected as incomplete rather than silently
-    treated as unchanged.
+    A nonempty polling page alone cannot prove completeness. Retry reads
+    carry explicit completion after the final empty page.
     """
     data = _data(payload)
     events = data.get("events")
@@ -160,7 +185,7 @@ def _job_log_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     elif isinstance(explicit_has_more, bool):
         complete = not explicit_has_more
     else:
-        complete = len(events) < _JOB_LOG_LIMIT
+        complete = not events
     return {
         "present": True,
         "complete": complete,
@@ -690,14 +715,17 @@ async def run_control_cases(
     # completion event landing between them and the retry would say nothing about the
     # retry, so the comparison must use a snapshot taken while the job was already
     # quiescent.
-    _pre_log_key, pre_log_reply, pre_log_mode = await _call(
-        ledger, "job_log", {"job_id": job_id, "offset": 0, "limit": _JOB_LOG_LIMIT},
-        "retry-pre-job-log", require_model=False, _probe_unknown=False,
-    )
-    pre_log = _job_log_snapshot(pre_log_reply) if pre_log_mode == "response" else {
-        "present": False, "complete": False, "event_count": None,
-        "events_sha256": None, "limit": _JOB_LOG_LIMIT,
-    }
+    async def retry_snapshot(label):
+        async def fetch(offset, limit):
+            _, reply, _ = await _call(
+                ledger, "job_log", {"job_id": job_id, "offset": offset, "limit": limit},
+                label if not offset else f"{label}-{offset}", require_model=False, _probe_unknown=False,
+            )
+            return reply
+
+        return _job_log_snapshot(await _retry_log(job_id, fetch))
+
+    pre_log = await retry_snapshot("retry-pre-job-log")
     polling_log = next(
         (dict(query.get("event_snapshot")) for query in reversed(queried.get("queries", []))
          if query.get("operation") == "job_log"
@@ -736,14 +764,7 @@ async def run_control_cases(
     # Re-read the original public job log after the exact retry.  This is a
     # bounded read with an explicit limit; an exact-limit response is not
     # considered complete, so a hidden appended event cannot pass by accident.
-    _post_log_key, post_log_reply, post_log_mode = await _call(
-        ledger, "job_log", {"job_id": job_id, "offset": 0, "limit": _JOB_LOG_LIMIT},
-        "retry-post-job-log", require_model=False, _probe_unknown=False,
-    )
-    post_log = _job_log_snapshot(post_log_reply) if post_log_mode == "response" else {
-        "present": False, "complete": False, "event_count": None,
-        "events_sha256": None, "limit": _JOB_LOG_LIMIT,
-    }
+    post_log = await retry_snapshot("retry-post-job-log")
     pre_logs = []
     log_complete = pre_log.get("complete") is True and post_log.get("complete") is True
     log_unchanged = (log_complete

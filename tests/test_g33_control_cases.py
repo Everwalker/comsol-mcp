@@ -278,3 +278,28 @@ def test_unknown_without_job_id_is_a_failure_and_never_retried(tmp_path: Path) -
     assert rows["same-key-retry"]["status"] == "BLOCKED"
     assert client.retry_calls == []
     assert [call[0] for call in client.calls] == ["study.run"]
+
+
+def test_retry_log_requires_progress_and_reads_through_empty_page():
+    from tools.g33_control_cases import _retry_log
+
+    async def fetch(offset, limit):
+        rows = [{"id": 1}, {"id": 2}][offset:offset + 1]
+        return {"success": True, "data": {"job_id": "j", "events": rows,
+                                         "next_offset": offset + len(rows)}}
+
+    async def stuck(offset, limit):
+        return await fetch(0, limit)
+
+    assert asyncio.run(_retry_log("j", fetch))["data"]["events"] == [{"id": 1}, {"id": 2}]
+    assert asyncio.run(_retry_log("j", stuck)) is None
+
+
+def test_retry_log_refuses_exact_limit_as_complete():
+    from tools.g33_control_cases import _retry_log
+
+    async def full(offset, limit):
+        return {"success": True, "data": {"job_id": "j", "events": [{}] * limit,
+                                         "next_offset": offset + limit, "truncated": False}}
+
+    assert asyncio.run(_retry_log("j", full)) is None

@@ -312,7 +312,7 @@ def _install_read_spies(store: OperationStore, timeline: list[tuple[str, ...]]) 
             yield bound
 
     def spy_job_log_page_bounded(job_id: str, offset: int, limit: int, *,
-                                 max_response_bytes: int) -> Any:
+                                 max_response_bytes: int, soft_response_bytes: int | None = None) -> Any:
         # Recorded at the real call: the byte-budgeted event page was
         # actually fetched inside the open snapshot transaction. The
         # window is str-encoded like the list_jobs marker so every
@@ -321,6 +321,7 @@ def _install_read_spies(store: OperationStore, timeline: list[tuple[str, ...]]) 
         timeline.append(("joblog_page", job_id, str(offset), str(limit)))
         return real_job_log_page_bounded(
             job_id, offset, limit, max_response_bytes=max_response_bytes,
+            soft_response_bytes=soft_response_bytes,
         )
 
     store.job = spy_job  # type: ignore[method-assign]

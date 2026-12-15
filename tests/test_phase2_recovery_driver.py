@@ -355,3 +355,34 @@ def test_inspect_submission_detection_only_matches_worker_submit_events():
     observed["log"]["data"]["events"].append(
         {"event": "worker_request", "metadata": {"phase": "submitted"}})
     assert driver._has_worker_submission(observed) is True
+
+
+def test_worker_observation_on_next_page_ends_pending_sample():
+    import asyncio
+
+    class Pages:
+        async def call(self, operation, args):
+            offset = args["offset"]
+            phases = ["submitted", "observed"]
+            rows = [{"event": "worker_request", "metadata": {
+                "phase": phase, "kind": "call", "request_id": "r", "metadata": {"method": "run"},
+            }} for phase in phases[offset:offset + 1]]
+            return {"success": True, "_elapsed_s": offset + 0.1, "data": {
+                "job_id": "j", "events": rows, "next_offset": offset + len(rows)}}
+
+    log = asyncio.run(driver._read_log(Pages(), "j", complete=True))
+    assert log["_elapsed_s"] == 0.1
+    assert len(log["data"]["events"]) == 2
+    assert not driver._worker_request_submitted({"log": log})
+
+
+def test_recovery_refuses_exact_limit_as_complete():
+    import asyncio
+
+    class Full:
+        async def call(self, operation, args):
+            return {"success": True, "data": {"job_id": "j", "events": [{}] * 1000,
+                                              "next_offset": 1000}}
+
+    with pytest.raises(ValueError, match="evidence window"):
+        asyncio.run(driver._read_log(Full(), "j", complete=True))

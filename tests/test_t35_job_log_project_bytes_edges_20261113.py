@@ -219,9 +219,10 @@ def _install_read_spies(store: OperationStore, timeline: list[tuple[str, ...]]) 
             timeline.append(("binding_allowed" if allowed else "binding_rejected", job_id))
             yield allowed
 
-    def spy_page(job_id: str, offset: int, limit: int, *, max_response_bytes: int) -> Any:
+    def spy_page(job_id: str, offset: int, limit: int, *, max_response_bytes: int, soft_response_bytes: int | None = None) -> Any:
         timeline.append(("bounded_page", job_id))
-        return real_page(job_id, offset, limit, max_response_bytes=max_response_bytes)
+        return real_page(job_id, offset, limit, max_response_bytes=max_response_bytes,
+                         soft_response_bytes=soft_response_bytes)
 
     store.job = spy_job  # type: ignore[method-assign]
     store.events = spy_events  # type: ignore[method-assign]

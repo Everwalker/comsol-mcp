@@ -13898,6 +13898,32 @@ class ControlDaemon:
         if reused:
             return record["result"] if record.get("result") is not None else self._pending(record, session_id=session_id)
         self._start_session_mutation_record(record, operation="session.reconnect", session_id=session_id)
+
+        def rejected_status(row):
+            # Only the new request failed. Keep the original physical fence and
+            # require an unambiguous project-local UNKNOWN after losing handles.
+            key = (project_id, session_id)
+            if (row.get("server_ownership") != "mcp_managed"
+                    or row.get("server_state") != "MCP_MANAGED"
+                    or key in self._session_server_handles or key in self._session_worker_handles
+                    or key in self._session_runtime_configs or key in self._session_backends):
+                return "UNKNOWN"
+            try:
+                jobs = self.store.list_jobs(status="UNKNOWN", project_id=project_id, limit=1,
+                                            enforce_project_binding=True, max_inline_result_bytes=0)
+                if jobs.total == 1:
+                    job = jobs[0]
+                    binding = job["metadata"]["runtime_binding"]
+                    if ((binding["project_id"], binding["session_id"]) == key
+                            and self._job_registered_session_context_missing(job)
+                            and self._durable_job_owned_server_identity(job) is not None
+                            and job["operation"]["status"] == "UNKNOWN"
+                            and not job["metadata"].get("reconciled_quiescent")):
+                        return "FAILED"
+            except Exception:
+                pass
+            return "UNKNOWN"
+
         with self._session_connect_lock:
             try:
                 lifecycle = self.session_lifecycle.get(project_id, session_id)
@@ -13906,10 +13932,12 @@ class ControlDaemon:
             if lifecycle is None:
                 return self._finish(record, self._error("SESSION_NOT_FOUND", "session lifecycle record not found"), "FAILED")
             if lifecycle["state"] == "UNKNOWN":
+                status = rejected_status(lifecycle)
                 result = self._error("EXECUTION_STATE_UNKNOWN", "session is UNKNOWN; reconcile its original Worker before reconnecting",
-                                     data={"session_id": session_id, "state": "UNKNOWN", "safe_retry": False},
-                                     safe_retry=False, execution_state_unknown=True)
-                return self._finish(record, result, "UNKNOWN")
+                                     data={"session_id": session_id, "state": "UNKNOWN", "safe_retry": False,
+                                           "engine_dispatched": False},
+                                     safe_retry=False, execution_state_unknown=status == "UNKNOWN")
+                return self._finish(record, result, status)
             if lifecycle["state"] not in {"CONNECTED", "DISCONNECTED"}:
                 return self._finish(record, self._error(
                     "INVALID_STATE_TRANSITION", f"cannot reconnect session in state {lifecycle['state']}",
@@ -13924,11 +13952,13 @@ class ControlDaemon:
             owned_server_handle = None
             owned_process = None
             if lifecycle.get("server_ownership") == "mcp_managed":
+                missing_handle = key not in self._session_server_handles
                 try:
                     owned_server_handle, owned_process = self._owned_server_handle(
                         project_id, session_id, lifecycle,
                     )
                 except OwnedServerError as exc:
+                    status = "UNKNOWN"
                     try:
                         unknown = self._updated_session_lifecycle(
                             lifecycle, state="UNKNOWN", client_state="UNKNOWN",
@@ -13936,15 +13966,17 @@ class ControlDaemon:
                             worker_epoch=lifecycle.get("worker_epoch"),
                             server_instance_id=lifecycle.get("server_instance_id"),
                         )
-                        self.session_lifecycle.save(unknown, expected_revision=lifecycle["revision"])
+                        saved = self.session_lifecycle.save(unknown, expected_revision=lifecycle["revision"])
+                        if missing_handle:
+                            status = rejected_status(saved)
                     except Exception:
                         pass
                     return self._finish(record, self._error(
                         "SERVER_OWNERSHIP_UNKNOWN", str(exc),
                         data={"project_id": project_id, "session_id": session_id,
                               "state": "UNKNOWN", "worker_handle_preserved": worker is not None,
-                              "engine_dispatched": False}, execution_state_unknown=True,
-                    ), "UNKNOWN")
+                              "engine_dispatched": False}, execution_state_unknown=status == "UNKNOWN",
+                    ), status)
             if lifecycle.get("client_state") == "RETIRED":
                 return self._finish(record, self._error(
                     "WORKER_RETIRED", "session Worker was explicitly retired; reconnect cannot create a replacement Worker",
@@ -16977,17 +17009,17 @@ class ControlDaemon:
                 jobs = self.store.list_jobs(
                     offset=offset, limit=limit, status=status, project_id=scoped_project_id,
                     enforce_project_binding=True,
-                    max_inline_result_bytes=_JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
+                    max_inline_result_bytes=_JOB_STATUS_WAIT_INLINE_RESULT_MAX_BYTES,
                 )
             else:
                 # T35: cap the stored results one job.list page may inline with the
-                # existing job.log response budget.  Entries past the cap keep their
+                # status/wait inline budget.  Entries past the cap keep their
                 # durable fields and full operation identity and point at
                 # job.result.read.  This bounds the result bytes a page selects and
                 # decodes; it is not a whole-frame or process bound.
                 jobs = self.store.list_jobs(
                     offset=offset, limit=limit, status=status, project_id=project_id,
-                    max_inline_result_bytes=_JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
+                    max_inline_result_bytes=_JOB_STATUS_WAIT_INLINE_RESULT_MAX_BYTES,
                 )
             return {
                 "success": True,
@@ -17176,6 +17208,7 @@ class ControlDaemon:
                     events = self.store.job_log_page_bounded(
                         job_id, offset, limit,
                         max_response_bytes=_JOB_LOG_ADMISSION_MAX_RESPONSE_BYTES,
+                        soft_response_bytes=1024 * 1024,
                     )
                     page_response = {
                         "success": True,
