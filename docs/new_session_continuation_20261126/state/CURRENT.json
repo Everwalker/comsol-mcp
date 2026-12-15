@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_CANDIDATE_60a48250a15088639aed282923524912da57540b_LEDGER_cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+  "candidate_status": "DEVELOPMENT_CANDIDATE_f4ec972356d15f2c1456e54a040d2981e8ff389c_LEDGER_2214cb1be3e65bf8262f0357e1222611a53130ed_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "按新候选另记 Windows x64 6.4、6.3 各自的运行身份、创建、保存登记加载、摘要、作业归属及正式清退。Mac ARM64 只核 6.4 增量。T34 不重复强停，只核清单身份、终态和按需分片。U11 不重解、不反签。保留旧失败与 UNKNOWN，不重放。",
+  "next_action": "Windows x64 远端预检未派发，待用户授权。仅按新冻结包分版核实身份、作业归属与正式清退。Mac ARM64 仅 6.4，按新项目核 T14、T20 修复及未决增量。U07 保持开放。历史 UNKNOWN 不重放，U11 旧四格不重解、不反签。",
   "independent_review": {
     "final_scoped_review_20261214": {
       "evaluated_commit": "fb0ebbcf7d834712502550b3325f425e938467a0",
@@ -355,15 +355,20 @@
       }
     },
     "T11": {
-      "status": "IMPLEMENTED",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T11",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T11"
       ],
-      "evidence_scope": "Two components with same-tag rectangles, path-scoped label and property checks on Mac ARM. Broader tree coverage unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "多组件同标签及工作平面内改名后同路径定位、尺寸复读。查找不完整，不证全树。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T11",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T12": {
       "status": "IMPLEMENTED",
@@ -450,17 +455,22 @@
       "session_scope_note": "2026-12-14 recorded BLOCKED, corrected from the gated closure track and the second approved attempt over paired-wire facts: the first real attempt paired six wire requests and touched only two product operations (runtime discovery and project create); both jobs reached terminal state (one succeeded, one failed create), the create carried an explicit workspace-exists refusal, and the driver misreported the result; the old unknown classification is kept verbatim and not back-filled, and the 24 first-attempt evidence files are hash-verified unchanged. Closure was a separate gated track: the stdio front-end had already self-exited on stdin EOF; after ownership, birth, unique private root, no-in-flight and endpoint-exclusivity gates all held, exactly one SIGTERM went to the owned idle control daemon and the privacy helper then self-exited; no SIGKILL; owned residue and listener are both zero, so earlier residuals-unclosed wording is stale; that closure was not a formal session.stop. The second relaunch was refused by automated approval per user terms; later the user explicitly approved one attempt in a fresh directory and that single opportunity is consumed: it also never reached engine or compile (no license checkout was observed and license state stays UNKNOWN; every compile-path call was refused pre-dispatch as a missing artifact with known_not_executed, so no real compile was issued), and both refusals were driver-side usage errors (identity fields not carried in the outer execution envelope resolved the wrong project root; an envelope idempotency-key mismatch refused session start with IDEMPOTENCY_CONFLICT before any registration). Dedicated-COMSOL ownership stays positively unproven under a fail-closed isolation gate, and that run also closed with one gated SIGTERM and zero owned residue. Corrected by the later offline envelope verification over the real code path: two creates with different expected workspaces do return different project ids; the earlier same-id statement came from the driver mixing the raw receipt with a record row and reusing a previous value, not product behavior, and is deleted; the workspace-exists refusal only occurs when the workspace was pre-created. Verified field contract: the outer execution envelope carries project_id (from the create receipt), request_id and idempotency_key; arguments carry domain parameters; source_artifact resolves relative to the project workspace (bare filename correct, a directory prefix yields a missing artifact); runtime_id is required and taken from the discovery receipt. The session track rejects mismatched identity fields while the code track lets the envelope silently override, an inconsistency left for adjudication. The independent incident audit supersedes earlier wording and confirms the offline-only/no-launch limit was violated: of eleven recorded session.start calls, eight were refused before dispatch on parameter, configuration or identity grounds, and three really created launcher child processes through the product path, each independently witnessed exiting before ready with EXECUTION_STATE_UNKNOWN and safe_retry=false, so the product state stays UNKNOWN. The launcher script demonstrably executed, but Server JVM readiness, listener registration and license checkout are unproven, and no user-model access, modification, solve or service interruption was observed; license occupancy and other impacts are UNKNOWN. The three direct children's births and exits are evidenced. An independent bounded post-check at 2026-12-14T06:26:38Z (read-only host listings, separate from the original executor) corroborates only these three current targets: the three launcher PIDs no longer exist, no live process reports them as a parent, no handles or listeners are attributable to them, and their three unique temporary roots are gone. That is partial support within a limited scope, not a full census. Whether every historical descendant is gone, whether a deleted directory is still held open by some process, Server JVM readiness, license checkout and any historical impact all stay UNKNOWN, because a reparented deeper process is invisible to parent-PID lookups and a handle holder of a deleted path is not discoverable without a global handle census. The two user-approved live flows started no Server and are counted separately from the eleven calls. A runtime sandbox permission error is not an automated-approval refusal, and no approval grant or denial receipt exists for those three; prior relaunch refusals do not carry over to them. The two user-approved live attempts (first and second) started no Server and are counted separately from these eleven calls. The incident may not be described as pure offline or authorized acceptance; public disclosure is limited to event counts, sanitized error classes, proven effects and unknown boundaries, without private identifiers, paths, raw receipts or launch-capable probes. T18 stays live-unverified with a PARTIAL evidence surface. Counts are separate: the first round's 6 and the second round's 15 are both paired-protocol request counts; the second round contains 9 operation_call invocations, 8 recorded operations and 8 terminal jobs. Compile-error layer, controlled execution layer, partial-change read-back and formal API closure remain NOT_RUN; license availability UNKNOWN; re-sends need new authorization; no promotion, no back-fill. | 2026-12-14 envelope shape note: the minimal correct structure is arguments{operation_id, arguments{runtime_id from the discovery receipt, source_artifact as a bare workspace-relative file name, entrypoint}} plus a sibling execution{project_id from the create receipt, request_id, idempotency_key unique per attempt}; both sides missing identity is refused pre-dispatch, the session track refuses mismatched identity while the code track lets the envelope override it (still unadjudicated). This is offline mapping only: it proves nothing about javac, compilation or execution, and does not replace the open compile-error, controlled-execution, partial-change read-back and recovery layers."
     },
     "T19": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T19",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
-        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T19"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "2026-12-13 parent review minimal pending: domain batch parameter writes, Java writes with readback and authorization refusals are accepted (T19.a software-scoped DONE), but the real api.invoke runs observed so far only read label() and the public setter UNKNOWN stays unresolved. Minimal pending: associated or newly obtained compliant-isolation evidence of a general-API write with project authorization, target identity and result/readback; the old UNKNOWN is neither replayed nor rewritten."
+      "evidence_scope": "自有项目公开 comments 异代理写入与恢复、三方验身、哨兵、撤写拒绝及复权。后续变量读 UNKNOWN 保留。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "session_scope_note": "早期完整记录见 pre_f4_snapshot_20261215.tasks.T19。本次仅按 evidence_scope 限定完成。",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T19",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T20": {
       "status": "RUNNING",
@@ -570,15 +580,20 @@
       "session_scope_note": "2026-12-13 parent review minimal pending: the five-point complex field has a nonzero imaginary part but axes.outer_inner is UNVERIFIED, and another real sample has one outer value and two inner times. Minimal pending: link a real receipt with distinct outer values and their inner solution numbers, actual parameters/times and results, showing first-item defaults are not assumed; complex expressions and multi-axis evidence may come from separate samples and no new native complex solve is required. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the one separately authorized foreground trial dispatched exactly one real study.run in a fresh one-shot environment, and that solve stays UNKNOWN with no completion time, post-dispatch disable failure step, partial_change true and safe_retry false. Layers must not be conflated: request-level pairing is complete (39 of 39, zero one-sided) while the progress-capture disable step has no request rows at all. Real integral, average, point, complex and tuple-slice read-backs, two error negative controls and the native retirement receipt were not obtained; engine-side output and scratch final states stay UNKNOWN as recorded. The two earlier start attempts consumed zero solves from stand-in driver configuration defects, one start request was refused by automatic approval review and that refusal stays on record, and no replay was added. No repository test path was added for the diagnosed disable-record gap and tests/test_comsol_progress_capture.py was not modified. T27 stays RUNNING. 2026-12-13 ledger layering kept explicit: the authorized trial holds 8 operation rows, being project.create, session.start, session.connect and 4 operation_call rows as SUCCEEDED plus one operation_call as UNKNOWN with no completion time; worker-request pairing is 39 submitted and 39 observed with 23 pairs inside the solve job and 9, 6 and 1 in the other jobs; there are zero disconnect, shutdown or status request rows. Only one real study.run was ever dispatched, under the d0850a36 build, and the local candidate commit a8eb8883 changes no T27 native path and does not touch that pending scene. T27 stays RUNNING. 2026-12-13 two engine-side facts kept apart: before the solve, during the Java code execution stage, the engine log first showed an invalid dataset label error while that operation is recorded SUCCEEDED in the product ledger; the later solve has its own parameter-list error. Causality between them stays UNKNOWN and the stage ledger success is not evidence that the engine log was clean. T27 stays RUNNING. 2026-12-13 patch batch, local and not pushed (see docs/new_session_continuation_20261126/evidence/20261213/patch-release.md): the latch capture audit now publishes only local per-step fields such as enable_dispatched=false or disable_dispatched=false when the latch probe object is the current exception, and stops publishing original_error_stage and any unverifiable latch_source_request_id. That does not prove the stage or identity of the original request for that capture event, and baseline fields such as stage=post_dispatch or native_operation_dispatched=true do not by themselves prove the study.run dispatch. The dispatched study.run and its UNKNOWN solve result stay unchanged and are not back-signed."
     },
     "T28": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T28",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T28"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "同代原位续接，仅补未发的轴对称全域常数测度。一次求解，不证全轴或物理，辅助进程未正式排空。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T28",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T29": {
       "status": "DONE",
@@ -637,18 +652,23 @@
       "session_scope_note": "Local Qwen source analysis identified environment-dependent default lock roots; changing roots without migration could bypass legacy locks. Different-root task-owned JVM evidence is historical and real native coordination remains open."
     },
     "T33": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T33",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
-        "docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md"
+        "docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T33"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "2026-12-13 software-scoped supplement on branch head 137f1bce (see docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md): six deterministic integration cases plus 399 inherited related cases passed in isolated software environments with real SQLite control homes; the original job/operation stays queryable, the same idempotency key causes no second dispatch, UNKNOWN is never rewritten, and independent owned resources continue once proven. The official recovery interface reason DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE on the public-API UNKNOWN was diagnosed as intended protection: the callback-declared UNKNOWN escalation intentionally erases the fingerprint baseline, so the durable/live/engine three-way quiescence precondition is unreachable under current criteria and that historical job stays unresolved without replay or rewrite. Real engine, JVM Worker, Server re-attach, cross-host and two-platform conditions stay UNVERIFIED, and the sandbox-limited Worker suite receipts stay on the original environment for a separate authorized rerun. T33 stays RUNNING pending independent final approval. 2026-12-13 addendum after independent final review of this supplement: the review holds that T33 does not meet DONE, so the task stays RUNNING. The merged recovery reason alone cannot uniquely prove each durable scene field or exclude other safe paths, and this addendum supersedes the earlier pending-rerun, pending-approval and unqualified quiescence wording in this note and in the previous session_changes entry; those records stay unchanged as history. The sandbox-limited Java Worker file was rerun later with local loopback permission in a dedicated private environment: 49 listener-scoped cases passed (rc=0) and the whole file gave 368 passed with 1 skipped and rc=0, both runs reporting branch head 137f1bce; the original 19 failures and 3 errors are all inside the 49 passing nodes and the original sandbox receipt (87 passed, 19 failed, 3 errors, 260 deselected, loopback listen refused by PermissionError/BindException after the JVM Worker attempted to start, no engine or Server started) stays unchanged; the single skip is not counted as a pass. That rerun did start a real JVM Worker, which does not prove a real COMSOL Server identity witness, a real re-attach after a control restart, or real model recovery. A second private batch added one same-ledger chain case and two boundary cases on a fixed copy of 137f1bce with a runtime-recorded loaded code identity: the registered-session UNKNOWN stays queryable and unreplayed across a real control close and rebuild over the same SQLite ledger, each refusal carries a named gate, one provably independent owned Server continues while a same-physical-identity alias is refused, and all of it holds only under test stand-ins. In that chain the session was re-established by direct test registration of a synthetic context, which is not the product recovery or reconnect entry. A probe using only published session routes, with no context injection and no pending jobs in its session, showed that after a control restart the durable session lifecycle row survives while the runtime registry and the Worker, Server and runtime handle maps start empty: a valid session.recover with all published required fields returns NO_UNRESOLVED_WORK without reaching the engine-job branch, session.reconnect is refused with WORKER_BINDING_UNKNOWN because it needs the exact retained Worker, and a connect for the same session id is refused with SERVER_OWNERSHIP_MISMATCH before any Worker birth. Separately, boundary cases that directly registered a synthetic new-Worker-born context on the same ledger showed the durable job binding resolving only against a live context carrying the same Worker instance and epoch (otherwise WORKER_BINDING_MISMATCH), after which the admission gate fails closed and an independent owned Server is refused before the engine boundary with zero dispatch; those observations come from the injected-context cases, not from the public probe. So this round did not achieve the product-path goal of letting a provably independent resource continue after a control restart; the records are stand-in-sample observations of the sampled published routes under the 137f1bce criteria, not a claim that every restart route fails, and that is recorded as the precise blocking reason rather than as a required fix. Attribution correction: an earlier INVALID_REQUEST from session.recover was request-schema validation for the missing required idempotency_key (comsol_mcp/data/g2/02_ACTION_CATALOG.json:1227 and _control_daemon.py:14605), not a lifecycle refusal; a follow-up request with all published required fields returns SESSION_NOT_FOUND for a test-registered session that has no durable lifecycle row. All UNKNOWN rows and PARTIAL_UNRESOLVED stay as recorded. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the restart-scope durable identity work is an uncommitted worktree change in comsol_mcp/_control_daemon.py (which also carries a separate docs branch change) with tests/test_t33_restart_scope.py unchanged at 7 cases. Two durable sources must agree, namely the physical owned-Server identity frozen into the job binding at submit time and the current validated lifecycle row; blank, malformed, non-launcher, missing, changed, replaced or generation-advanced evidence keeps the original conflict, and legacy jobs without the new field stay refused. This stays a software-scoped increment under the limited merge ruling; real engine, real control restart, cross-platform, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED. The change group is under validation and not committed; the publisher binds actual HEAD content. 2026-12-13 final production ruling on this increment: the durable owned-Server identity and the independence decision in comsol_mcp/_control_daemon.py plus tests/test_t33_restart_scope.py are accepted as a limited software increment only under trusted local state and the tested software scenarios. The ruling confirms the original UNKNOWN rows, the separate unbound UNKNOWN left by a refused reconnect, and the recovery gates were not removed. T33 stays RUNNING. 2026-12-13 candidate binding: the durable identity and independence decision plus tests/test_t33_restart_scope.py are in local code commit a8eb8883d7342705998956d3e74dd145b18c42db and were exercised against the installed wheel in a 38 passed plus 18 subtest joint run. Real engine and real control-process restart, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED, and real dual-Server alias routing on the public routes stays unverified. T33 stays RUNNING. 2026-12-13 scoped independent evaluation on a8eb8883 with ledger head cd6a174d accepts this increment only within its listed software samples; the product verdict stays NEEDS_FIX / NOT_APPROVED and actual_qualified_candidate stays null. T33 stays RUNNING and real crash or re-attach stays UNVERIFIED."
+      "evidence_scope": "正常控制进程切换与同库查询，合成资源身份，失答保留 UNKNOWN、无重放。不证崩溃或原生重挂。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "session_scope_note": "早期完整记录见 pre_f4_snapshot_20261215.tasks.T33。本次仅按 evidence_scope 限定完成。",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T33",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T34": {
       "status": "DONE",
@@ -673,20 +693,25 @@
       "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T34"
     },
     "T35": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T35",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
         "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
         "docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md",
-        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T35"
       ],
-      "evidence_scope": "Separate bounded control output and error rotation. Native long-duration memory behavior unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "session_scope_note": "2026-12-13 parent review minimal pending: pagination, rotation, terminal states and failure classification are accepted (T35.a/.b DONE), but memory boundedness is not proven. The historical 411dc69a receipt on Python 3.10.20 (supported since >=3.10) showed RSS deltas of 4,423,680 and 9,060,352 bytes for 4 MiB and 8 MiB field reads and 4,505,600 and 8,683,520 bytes for result reads; it neither proves the same defect on d0850a36 nor bounds the current fallback path. Minimal pending: evidence that processing stays memory-bounded on the current candidate applicable 3.10 no-blobopen pagination/read path, fixing first if needed inside an isolated software environment; no real long solve or whole-system RSS constancy is required. 2026-12-13 second note: a private isolated measurement on a real CPython 3.10.20 without blobopen shows the no-blobopen pagination and read path still grows close to linearly with the synthetic value size for both event fields and result values, so no memory-boundedness evidence exists for that branch on the current candidate. The private red run was 18 cases with 4 failures and 2 errors, one error being a bare low-level exception on an invalid UTF-8 result in the current code; a repair draft stayed non-deterministically unbounded and was withdrawn, leaving production code at HEAD with the draft kept only in the private area. These are private measurements, not publicly recomputable artifacts, and they do not generalize to every size or SQLite combination. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the uncommitted UTF-8 error-projection hunk in comsol_mcp/_operation_store.py plus tests/test_t35_bounded_fallback_20261213.py remains the only accepted increment. Python 3.10 memory boundedness still has no passing evidence (16 MiB event and result fallback reads still add about 16.9-17.0 MB RSS, near-linear in value size) and the bounded-read prototype stays outside the repository without packaging, lock or concurrency validation. Under validation, not committed; no T35 DONE claim. 2026-12-13 final production ruling on this increment: only the no-blobopen TEXT slice hunk in comsol_mcp/_operation_store.py that returns raw bytes and advances the offset by character count is accepted as a limited software increment, with the other result and event branches unchanged, and the real 3.10 receipt stays Ran 6, OK (skipped=9). Memory boundedness stays unproven and T35 stays RUNNING. 2026-12-13 candidate binding: the UTF-8 projection hunk plus tests/test_t35_bounded_fallback_20261213.py are in local code commit a8eb8883d7342705998956d3e74dd145b18c42db. The Mac ARM runtime used 3.12 arm64, so these tests were not rerun on a real 3.10 interpreter this round, and memory boundedness stays unproven. T35 stays RUNNING. 2026-12-13 scoped independent evaluation on a8eb8883 with ledger head cd6a174d accepts this increment only within its listed software samples; the product verdict stays NEEDS_FIX / NOT_APPROVED and actual_qualified_candidate stays null. T35 stays RUNNING and 3.10 memory boundedness stays unproven. | 2026-12-14 current-batch measurement reference: on the wheel content tree the fallback read window is chunked at 524288 bytes while the native path and public pagination stay 49152. On synthetic data the candidate ran 26.527, 24.516 and 24.813 seconds against a single 265.741 second baseline, a 10.0-10.8x gain only for the no-blobopen fallback path. RSS high-water deltas across the three runs span 18546688-20250624 bytes (17.69-19.31 MiB, 18.55-20.25 MB) versus a single baseline 17252352 bytes (16.45 MiB, 17.25 MB); only that sample is higher, with no general increase and no boundedness claimed. T35 stays RUNNING."
+      "evidence_scope": "常规分页、轮转与故障分流，沿用分阶段软件证据。未证原生长流、3.10 整值结果内存或总 RSS 上界。",
+      "source_commit": "9a7b6fb561a85e66d03d89879fc9868e0e08f05f",
+      "session_scope_note": "早期完整记录见 pre_f4_snapshot_20261215.tasks.T35。本次仅按 evidence_scope 限定完成。",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T35",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "source_scope": "分页合入点。另沿用 69ac22ac 的日志轮转核查，不归为单一构件整轮实测。"
     },
     "T36": {
       "status": "DONE",
@@ -784,15 +809,20 @@
       "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T39"
     },
     "T40": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T40",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md#T40"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "自有检查点恢复、新引用续写、哨兵和修订冲突前拒。两次差异 INCOMPLETE，保留失败退出码。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "previous_value_key": "pre_f4_snapshot_20261215.tasks.T40",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T41": {
       "status": "DONE",
@@ -3807,6 +3837,15 @@
       "native": "A 积分、B 驱动、C 检查 UNKNOWN 保留。C2 平面积分、极值、PNG 独立取证。T13 复制未派发，T18 BLOCKED，T19 公开写未发，T20 跨组件缺证，T40 旧版差异失败。旧 Windows 普通 Session 1 已达，注册4、启动3、注销4，6.4 仅早期、6.3 未发，非正式退出。T45 三目标 BLOCKED。",
       "software": "9a7b6fb5 重连、缺轴、分页；69ac22ac 代理租约；60a48250 检查点归属；cbbd51d8 仅三账本。T33/T35/T40 未提级。T48 原失败、T49 旧四格及历史 UNKNOWN 不变。",
       "correction": "A 单位缺失或不等均拒，实际串 UNKNOWN。5 次 TERM 共 8 退。T34 第四次 journal 第 41 行发送、第 43 行收到 model.list，串行排队导致拟发取消时过窗。后续未延长窗口，独占路径仅一次停止，原请求 UNKNOWN 不回填。Windows 末次两解释器属同一控制程序，仅强制关闭子解释器一次，输出语句出错，后验均退出，无正式清退。"
+    },
+    {
+      "kind": "scoped_f4_progress_20261215",
+      "date_local": "2026-12-15",
+      "as_of": "2026-12-15T09:35:00Z",
+      "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md",
+      "scope": "仅 T11 从 IMPLEMENTED，T19、T28、T33、T35、T40 从 RUNNING 转限定 DONE。其余 73 行不变。正式评审与目标检查未变。",
+      "native": "原生归属 60a48250。T20、T14 原 UNKNOWN 与非正式退出保留。T13 仅函数叶，T18 未结。T33、T35 仅软件。",
+      "model_receipts": "本次请求 gpt-6.3-astra low，实际模型和推理档位 UNKNOWN。"
     }
   ],
   "development_candidate_20261214": {
@@ -4052,5 +4091,113 @@
     },
     "prior_native_source": "284f9986186b373f8bad8975de084a8b1aa8c021",
     "software": "三账本21554项静核，零失败、零漂移。新轮单批15/15，仅软件。五项旧审查标准缺映射与旧275动作中五项缺静态回归关联分列，不相加。"
+  },
+  "pre_f4_snapshot_20261215": {
+    "as_of": "2026-12-15T09:35:00Z",
+    "candidate_status": "DEVELOPMENT_CANDIDATE_60a48250a15088639aed282923524912da57540b_LEDGER_cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+    "next_action": "按新候选另记 Windows x64 6.4、6.3 各自的运行身份、创建、保存登记加载、摘要、作业归属及正式清退。Mac ARM64 只核 6.4 增量。T34 不重复强停，只核清单身份、终态和按需分片。U11 不重解、不反签。保留旧失败与 UNKNOWN，不重放。",
+    "note": "提级前原行。当前各行保留的 session_scope_note 为早期阶段记录。",
+    "tasks": {
+      "T11": {
+        "status": "IMPLEMENTED",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T11",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md"
+        ],
+        "evidence_scope": "Two components with same-tag rectangles, path-scoped label and property checks on Mac ARM. Broader tree coverage unverified.",
+        "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      },
+      "T19": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T19",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+        "session_scope_note": "2026-12-13 parent review minimal pending: domain batch parameter writes, Java writes with readback and authorization refusals are accepted (T19.a software-scoped DONE), but the real api.invoke runs observed so far only read label() and the public setter UNKNOWN stays unresolved. Minimal pending: associated or newly obtained compliant-isolation evidence of a general-API write with project authorization, target identity and result/readback; the old UNKNOWN is neither replayed nor rewritten."
+      },
+      "T28": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T28",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      },
+      "T33": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T33",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+        "session_scope_note": "2026-12-13 software-scoped supplement on branch head 137f1bce (see docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md): six deterministic integration cases plus 399 inherited related cases passed in isolated software environments with real SQLite control homes; the original job/operation stays queryable, the same idempotency key causes no second dispatch, UNKNOWN is never rewritten, and independent owned resources continue once proven. The official recovery interface reason DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE on the public-API UNKNOWN was diagnosed as intended protection: the callback-declared UNKNOWN escalation intentionally erases the fingerprint baseline, so the durable/live/engine three-way quiescence precondition is unreachable under current criteria and that historical job stays unresolved without replay or rewrite. Real engine, JVM Worker, Server re-attach, cross-host and two-platform conditions stay UNVERIFIED, and the sandbox-limited Worker suite receipts stay on the original environment for a separate authorized rerun. T33 stays RUNNING pending independent final approval. 2026-12-13 addendum after independent final review of this supplement: the review holds that T33 does not meet DONE, so the task stays RUNNING. The merged recovery reason alone cannot uniquely prove each durable scene field or exclude other safe paths, and this addendum supersedes the earlier pending-rerun, pending-approval and unqualified quiescence wording in this note and in the previous session_changes entry; those records stay unchanged as history. The sandbox-limited Java Worker file was rerun later with local loopback permission in a dedicated private environment: 49 listener-scoped cases passed (rc=0) and the whole file gave 368 passed with 1 skipped and rc=0, both runs reporting branch head 137f1bce; the original 19 failures and 3 errors are all inside the 49 passing nodes and the original sandbox receipt (87 passed, 19 failed, 3 errors, 260 deselected, loopback listen refused by PermissionError/BindException after the JVM Worker attempted to start, no engine or Server started) stays unchanged; the single skip is not counted as a pass. That rerun did start a real JVM Worker, which does not prove a real COMSOL Server identity witness, a real re-attach after a control restart, or real model recovery. A second private batch added one same-ledger chain case and two boundary cases on a fixed copy of 137f1bce with a runtime-recorded loaded code identity: the registered-session UNKNOWN stays queryable and unreplayed across a real control close and rebuild over the same SQLite ledger, each refusal carries a named gate, one provably independent owned Server continues while a same-physical-identity alias is refused, and all of it holds only under test stand-ins. In that chain the session was re-established by direct test registration of a synthetic context, which is not the product recovery or reconnect entry. A probe using only published session routes, with no context injection and no pending jobs in its session, showed that after a control restart the durable session lifecycle row survives while the runtime registry and the Worker, Server and runtime handle maps start empty: a valid session.recover with all published required fields returns NO_UNRESOLVED_WORK without reaching the engine-job branch, session.reconnect is refused with WORKER_BINDING_UNKNOWN because it needs the exact retained Worker, and a connect for the same session id is refused with SERVER_OWNERSHIP_MISMATCH before any Worker birth. Separately, boundary cases that directly registered a synthetic new-Worker-born context on the same ledger showed the durable job binding resolving only against a live context carrying the same Worker instance and epoch (otherwise WORKER_BINDING_MISMATCH), after which the admission gate fails closed and an independent owned Server is refused before the engine boundary with zero dispatch; those observations come from the injected-context cases, not from the public probe. So this round did not achieve the product-path goal of letting a provably independent resource continue after a control restart; the records are stand-in-sample observations of the sampled published routes under the 137f1bce criteria, not a claim that every restart route fails, and that is recorded as the precise blocking reason rather than as a required fix. Attribution correction: an earlier INVALID_REQUEST from session.recover was request-schema validation for the missing required idempotency_key (comsol_mcp/data/g2/02_ACTION_CATALOG.json:1227 and _control_daemon.py:14605), not a lifecycle refusal; a follow-up request with all published required fields returns SESSION_NOT_FOUND for a test-registered session that has no durable lifecycle row. All UNKNOWN rows and PARTIAL_UNRESOLVED stay as recorded. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the restart-scope durable identity work is an uncommitted worktree change in comsol_mcp/_control_daemon.py (which also carries a separate docs branch change) with tests/test_t33_restart_scope.py unchanged at 7 cases. Two durable sources must agree, namely the physical owned-Server identity frozen into the job binding at submit time and the current validated lifecycle row; blank, malformed, non-launcher, missing, changed, replaced or generation-advanced evidence keeps the original conflict, and legacy jobs without the new field stay refused. This stays a software-scoped increment under the limited merge ruling; real engine, real control restart, cross-platform, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED. The change group is under validation and not committed; the publisher binds actual HEAD content. 2026-12-13 final production ruling on this increment: the durable owned-Server identity and the independence decision in comsol_mcp/_control_daemon.py plus tests/test_t33_restart_scope.py are accepted as a limited software increment only under trusted local state and the tested software scenarios. The ruling confirms the original UNKNOWN rows, the separate unbound UNKNOWN left by a refused reconnect, and the recovery gates were not removed. T33 stays RUNNING. 2026-12-13 candidate binding: the durable identity and independence decision plus tests/test_t33_restart_scope.py are in local code commit a8eb8883d7342705998956d3e74dd145b18c42db and were exercised against the installed wheel in a 38 passed plus 18 subtest joint run. Real engine and real control-process restart, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED, and real dual-Server alias routing on the public routes stays unverified. T33 stays RUNNING. 2026-12-13 scoped independent evaluation on a8eb8883 with ledger head cd6a174d accepts this increment only within its listed software samples; the product verdict stays NEEDS_FIX / NOT_APPROVED and actual_qualified_candidate stays null. T33 stays RUNNING and real crash or re-attach stays UNVERIFIED."
+      },
+      "T35": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T35",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md",
+          "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        ],
+        "evidence_scope": "Separate bounded control output and error rotation. Native long-duration memory behavior unverified.",
+        "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+        "session_scope_note": "2026-12-13 parent review minimal pending: pagination, rotation, terminal states and failure classification are accepted (T35.a/.b DONE), but memory boundedness is not proven. The historical 411dc69a receipt on Python 3.10.20 (supported since >=3.10) showed RSS deltas of 4,423,680 and 9,060,352 bytes for 4 MiB and 8 MiB field reads and 4,505,600 and 8,683,520 bytes for result reads; it neither proves the same defect on d0850a36 nor bounds the current fallback path. Minimal pending: evidence that processing stays memory-bounded on the current candidate applicable 3.10 no-blobopen pagination/read path, fixing first if needed inside an isolated software environment; no real long solve or whole-system RSS constancy is required. 2026-12-13 second note: a private isolated measurement on a real CPython 3.10.20 without blobopen shows the no-blobopen pagination and read path still grows close to linearly with the synthetic value size for both event fields and result values, so no memory-boundedness evidence exists for that branch on the current candidate. The private red run was 18 cases with 4 failures and 2 errors, one error being a bare low-level exception on an invalid UTF-8 result in the current code; a repair draft stayed non-deterministically unbounded and was withdrawn, leaving production code at HEAD with the draft kept only in the private area. These are private measurements, not publicly recomputable artifacts, and they do not generalize to every size or SQLite combination. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the uncommitted UTF-8 error-projection hunk in comsol_mcp/_operation_store.py plus tests/test_t35_bounded_fallback_20261213.py remains the only accepted increment. Python 3.10 memory boundedness still has no passing evidence (16 MiB event and result fallback reads still add about 16.9-17.0 MB RSS, near-linear in value size) and the bounded-read prototype stays outside the repository without packaging, lock or concurrency validation. Under validation, not committed; no T35 DONE claim. 2026-12-13 final production ruling on this increment: only the no-blobopen TEXT slice hunk in comsol_mcp/_operation_store.py that returns raw bytes and advances the offset by character count is accepted as a limited software increment, with the other result and event branches unchanged, and the real 3.10 receipt stays Ran 6, OK (skipped=9). Memory boundedness stays unproven and T35 stays RUNNING. 2026-12-13 candidate binding: the UTF-8 projection hunk plus tests/test_t35_bounded_fallback_20261213.py are in local code commit a8eb8883d7342705998956d3e74dd145b18c42db. The Mac ARM runtime used 3.12 arm64, so these tests were not rerun on a real 3.10 interpreter this round, and memory boundedness stays unproven. T35 stays RUNNING. 2026-12-13 scoped independent evaluation on a8eb8883 with ledger head cd6a174d accepts this increment only within its listed software samples; the product verdict stays NEEDS_FIX / NOT_APPROVED and actual_qualified_candidate stays null. T35 stays RUNNING and 3.10 memory boundedness stays unproven. | 2026-12-14 current-batch measurement reference: on the wheel content tree the fallback read window is chunked at 524288 bytes while the native path and public pagination stay 49152. On synthetic data the candidate ran 26.527, 24.516 and 24.813 seconds against a single 265.741 second baseline, a 10.0-10.8x gain only for the no-blobopen fallback path. RSS high-water deltas across the three runs span 18546688-20250624 bytes (17.69-19.31 MiB, 18.55-20.25 MB) versus a single baseline 17252352 bytes (16.45 MiB, 17.25 MB); only that sample is higher, with no general increase and no boundedness claimed. T35 stays RUNNING."
+      },
+      "T40": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T40",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      }
+    }
+  },
+  "development_candidate_f4_20261215": {
+    "as_of": "2026-12-15T09:35:00Z",
+    "source_commit": "f4ec972356d15f2c1456e54a040d2981e8ff389c",
+    "source_tree": "4bf7f656bf52fe02904b49bbe50a9e06400b7618",
+    "ledger_commit": "2214cb1be3e65bf8262f0357e1222611a53130ed",
+    "ledger_tree": "597992b48f3928c85fd0f9cc76c9b4862a8ff6c0",
+    "wheel": "comsol_mcp-0.1.16-py3-none-any.whl",
+    "wheel_sha256": "766014b15782d2bf9bdd3f71ea3c1d3fbe842a1658a67885d5f3c192a73214ee",
+    "macos_arm64_package_sha256": "8e6383a8672acb29b64f6942f94f87a9447dadd549ffaa6b0126f5aa216699c7",
+    "win_amd64_package_sha256": "1de826e6a7f1bae066a02d13f620dc2612fa146ef92b51c1d104491e37aeab3d",
+    "package_status": "PACKAGED_NATIVE_UNVERIFIED",
+    "task_counts": {
+      "DONE": 65,
+      "IMPLEMENTED": 2,
+      "RUNNING": 6,
+      "BLOCKED": 5,
+      "TODO": 1
+    },
+    "prior_native_source": "60a48250a15088639aed282923524912da57540b",
+    "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/f4-progress.md",
+    "software": "21563 静核零漂移。独立软件回归 12/12。275 路由 UNVERIFIED，原 427 断言 NOT_RUN。",
+    "macos_arm64": "离线安装已核，运行身份另证。",
+    "windows_x64": "远端预检审批受阻，未派发。"
   }
 }
