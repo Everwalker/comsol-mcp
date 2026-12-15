@@ -628,3 +628,150 @@ def test_solver_log_read_reports_stored_exception_chain_but_no_fabricated_solver
     assert response["exception_chain"]["items"][0]["type"] == "SolverException"
     assert response["solver_output_log"]["status"] == "NOT_CAPTURED"
     store.close()
+
+
+_CLEAR = {"path": {"segments": [{"collection": "sol", "tag": "one"}]}, "scope": "solution_data"}
+
+
+class TracedSolution(SolverSequence):
+    def __init__(self, fault=None, **kwargs):
+        super().__init__(**kwargs)
+        self.events = []
+        self.fault = fault
+
+    def _read(self, method, value):
+        step = ("after." if self.clear_calls else "before.") + method
+        self.events.append(step)
+        if self.fault == step:
+            from comsol_mcp._java_worker import JavaWorkerTimeout
+            raise JavaWorkerTimeout(step)
+        return value
+
+    def isEmpty(self):
+        return self._read("empty", self.empty)
+
+    def isInitialized(self):
+        return self._read("initialized", self.initialized)
+
+    def getDefaultSolnum(self):
+        if self.empty is not False:
+            pytest.fail("number requested without storage evidence")
+        if self.fault == "unsupported":
+            raise ExecutionContractError("API_UNSUPPORTED", "no default number")
+        return self._read("number", self.default_solnum)
+
+    def clearSolutionData(self):
+        self.events.append("clear")
+        super().clearSolutionData()
+        if self.fault == "clear":
+            raise RuntimeError("lost reply")
+        if self.fault == "uncleared":
+            self.empty = False
+
+
+def _clear_once(sequence):
+    return ops.solver_solution_clear(Worker(Model({"one": sequence})), "m1", _CLEAR)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_clear_optional_number_is_not_a_prerequisite(empty):
+    seq = TracedSolution("unsupported", empty=empty)
+    data = _clear_once(seq)
+    assert seq.clear_calls == 1 and data["status"] == "CLEARED"
+    assert data["after"]["values"] == {"isEmpty": True, "isInitialized": True}
+    assert data["after"]["errors"]["getDefaultSolnum"] == {
+        "code": "NO_STORED_SOLUTION", "dispatched": False, "execution_state_unknown": False}
+    assert data["before"]["errors"]["getDefaultSolnum"]["code"] == (
+        "NO_STORED_SOLUTION" if empty else "API_UNSUPPORTED")
+
+
+@pytest.mark.parametrize("fault", ["before.empty", "before.initialized", "before.number"])
+def test_clear_unknown_before_dispatch_stops(fault):
+    seq = TracedSolution(fault)
+    with pytest.raises(ExecutionContractError) as error:
+        _clear_once(seq)
+    assert error.value.code == "EXECUTION_STATE_UNKNOWN" and not error.value.safe_retry
+    assert seq.events[-1] == fault and seq.clear_calls == 0
+
+
+@pytest.mark.parametrize("fault", ["clear", "after.empty", "after.initialized", "uncleared"])
+def test_clear_unverified_after_dispatch_stops(fault):
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    seq = TracedSolution(fault)
+    reply = ManagedBackend._dispatch_with_witness(
+        "solver.solution_clear", lambda: _clear_once(seq), effect="project_write")
+    data = reply["data"]
+    assert not reply["success"] and reply["error"]["code"] == "EXECUTION_STATE_UNKNOWN"
+    assert data["clear_dispatched"] is data["partial_change"] is data["execution_state_unknown"] is True
+    assert seq.clear_calls == 1 and seq.events[-1] == ("after.empty" if fault == "uncleared" else fault)
+
+
+def test_clear_non_boolean_empty_refused_without_mutation():
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    seq = TracedSolution(empty=0)
+    reply = ManagedBackend._dispatch_with_witness(
+        "solver.solution_clear", lambda: _clear_once(seq), effect="project_write")
+    assert reply["success"] is False and reply["error"]["code"] == "ENGINE_CALL_FAILED"
+    assert reply["error"]["details"]["clear_dispatched"] is False
+    assert seq.events == ["before.empty"] and seq.clear_calls == 0
+
+
+def test_inspect_empty_is_not_available_or_failed(monkeypatch):
+    seq = TracedSolution(empty=True)
+    monkeypatch.setattr(ops, "dataset_solution_indices", lambda *_: _indices(solution="one"))
+    result = ops.solver_solution_inspect(Worker(Model({"one": seq})), "m1", {"solution": {"dataset": "dset1"}})
+    assert result["status"] == "EMPTY" and seq.events == ["before.empty", "before.initialized"]
+
+
+def test_inspect_optional_stationary_axis_with_nonempty_state(monkeypatch):
+    from types import SimpleNamespace
+    from comsol_mcp import _g3_results as results
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    seq = TracedSolution()
+    model = Model({"one": seq}, {"source": Study({})})
+    seq.getSize = lambda: [37, 1]
+    seq.getSizeMulti = lambda: [1, 1]
+    seq.getNU = lambda kind: 1
+    seq.getType = lambda: "Stationary"
+    seq.getSequenceType = lambda: "SolverSequence"
+    seq.isAttached = lambda: True
+    seq.getPNames = lambda: [""]
+    seq.getSolutioninfo = lambda: SimpleNamespace(getLevelNames=lambda: [], getLevels=lambda: 0,
+                                                 getOuterSolnum=lambda: [],
+                                                 getSolnum=lambda *_: pytest.fail("no pair on empty outer axis"))
+    seq.getPVals = seq.getPValsImag = lambda *_: [0.]
+    binding = dict(dataset="field", solution="one", dataset_type="Solution", binding_complete=True,
+                   sources={"solution": "dataset.solution -> model.sol().tags()"}, read_errors=[], error=None)
+    monkeypatch.setattr(results, "_dataset_container", lambda _: Collection({"field": object()}))
+    monkeypatch.setattr(results, "_resolve_dataset_binding", lambda *_: binding)
+    reply = ManagedBackend._dispatch_with_witness(
+        "solver.solution_inspect", lambda: ops.solver_solution_inspect(
+            Worker(model), "m1", {"solution": {"dataset": "field"}}), effect="inspect")
+    assert reply["success"] is True
+    data = reply["data"]
+    assert data["status"] == "INCOMPLETE"
+    assert data["availability"] == data["selection_status"] == "UNVERIFIED"
+    assert data["selected_pairs"] == [] and data["binding_complete"] is False
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+def test_clear_inflight_witness_blocks_next_call(stage):
+    from comsol_mcp._domain_outcome import current_witness
+    from comsol_mcp._managed_backend import ManagedBackend
+
+    class Pending(TracedSolution):
+        def isEmpty(self):
+            value = super().isEmpty()
+            if self.events[-1] == stage + ".empty":
+                current_witness().active_worker_requests.add("unanswered")
+            return value
+
+    seq = Pending()
+    with pytest.raises(ExecutionContractError) as error:
+        ManagedBackend._dispatch_with_witness(
+            "solver.solution_clear", lambda: _clear_once(seq), effect="project_write")
+    assert error.value.code == "EXECUTION_STATE_UNKNOWN" and not error.value.safe_retry
+    assert seq.events[-1] == stage + ".empty" and seq.clear_calls == int(stage == "after")

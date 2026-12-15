@@ -18,7 +18,7 @@ from typing import Any
 from ._execution_contract import ExecutionContractError, PreWriteRefusal
 from ._g2_contract import NodePath, property_schema_from_engine, resolve_node_path, validate_property_set
 from ._g2_engine import _call, property_set
-from ._g3_common import bound_model, call_probe, node_type, tag_list, validate_tag
+from ._g3_common import bound_model, call_probe, node_type, probe_state_unknown, tag_list, validate_tag
 from ._g3_results import _strict_attached_stationary_singleton, dataset_solution_indices, result_at_points
 from ._job_project_scope import consistent_project_id
 from ._operation_store import JOB_EVENT_MAX_ROW_BYTES, TERMINAL, _sqlite_byte_length_expr
@@ -258,16 +258,41 @@ def _select_solution_pairs(indices: Mapping[str, Any], spec: Mapping[str, Any]) 
     return selected, "MATCHED" if selected else "NO_MATCH", []
 
 
-def _probe_solution_state(node: Any) -> dict[str, Any]:
+def _require_observed_solution_call(method: str, probe: Mapping[str, Any] | None = None) -> None:
+    from ._domain_outcome import current_witness
+
+    witness = current_witness()
+    if ((probe is not None and probe_state_unknown(probe))
+            or (witness and (witness.active_worker_requests or witness.unknown_worker_replies
+                             or witness._first_worker_unknown is not None))):
+        raise ExecutionContractError(
+            "EXECUTION_STATE_UNKNOWN", f"unresolved solver call at {method}", stage="post_dispatch",
+            details={"probe": method, "execution_state_unknown": True},
+        )
+
+
+def _probe_solution_state(node: Any, *, after_clear: bool = False) -> dict[str, Any]:
     values: dict[str, Any] = {}
     errors: dict[str, Any] = {}
+    _require_observed_solution_call("solution state")
     for method in ("isEmpty", "isInitialized", "getDefaultSolnum"):
+        if method == "getDefaultSolnum" and values.get("isEmpty") is not False:
+            # As in W16, no stored solution exists to number, even when initialized.
+            errors[method] = {"code": "NO_STORED_SOLUTION", "dispatched": False,
+                              "execution_state_unknown": False}
+            break
         probe = call_probe(node, method)
+        _require_observed_solution_call(method, probe)
         if probe.get("ok"):
             value = probe.get("value")
             values[method] = value if isinstance(value, (str, bool, int, float)) or value is None else f"<{type(value).__name__}>"
         else:
             errors[method] = probe.get("error")
+        if method == "isEmpty" and (type(values.get(method)) is not bool
+                                    or (after_clear and values[method] is not True)):
+            errors["getDefaultSolnum"] = {"code": "CLEAR_NOT_VERIFIED" if after_clear else "EMPTY_STATE_UNVERIFIED",
+                                          "dispatched": False, "execution_state_unknown": False}
+            break
     return {"values": values, "errors": errors}
 
 
@@ -331,7 +356,8 @@ def solver_solution_inspect(worker: Any, model_tag: str, arguments: Mapping[str,
                  code="SOLUTION_MISMATCH", details={"dataset": spec["dataset"], "bound_solution": solution_tag,
                                                      "requested_solution": spec["solution"]})
     state = None
-    if isinstance(solution_tag, str) and solution_tag:
+    _require_observed_solution_call("dataset_solution_indices")
+    if isinstance(solution_tag, str) and solution_tag and not probe_state_unknown(indices):
         model = bound_model(worker, model_tag)
         sol_container = _call(model, "sol")
         if solution_tag in tag_list(sol_container):
@@ -342,7 +368,8 @@ def solver_solution_inspect(worker: Any, model_tag: str, arguments: Mapping[str,
         availability = "EMPTY"
     elif values.get("isInitialized") is False:
         availability = "NOT_INITIALIZED"
-    elif values.get("isInitialized") is True and indices.get("binding_complete") is True and indices.get("solution_count", 0) > 0:
+    elif (values.get("isEmpty") is False and values.get("isInitialized") is True
+          and indices.get("binding_complete") is True and indices.get("solution_count", 0) > 0):
         availability = "AVAILABLE"
     else:
         availability = "UNVERIFIED"
@@ -376,21 +403,29 @@ def solver_solution_clear(worker: Any, model_tag: str, arguments: Mapping[str, A
     if len(path.segments) != 1 or path.segments[0].collection != "sol":
         _invalid("solution_data clear requires exactly one solver-sequence path sol:<tag>",
                  code="API_UNSUPPORTED", details={"mutation_issued": False})
+    _require_observed_solution_call("solution clear")
     node = resolve_node_path(bound_model(worker, model_tag), path)
     before = _probe_solution_state(node)
+    if type(before["values"].get("isEmpty")) is not bool:
+        _invalid("isEmpty() did not establish the storage state", code="ENGINE_CALL_FAILED",
+                 details={"clear_dispatched": False, "mutation_issued": False, "before": before})
+    phase = "clearSolutionData"
     try:
         _call(node, "clearSolutionData")
+        _require_observed_solution_call(phase)
+        phase = "readback"
+        after = _probe_solution_state(node, after_clear=True)
     except Exception as exc:
         return {
             "status": "EXECUTION_STATE_UNKNOWN", "scope": "solution_data", "path": canonical,
             "clear_dispatched": True, "partial_change": True, "execution_state_unknown": True,
-            "before": before, "after": _probe_solution_state(node),
+            "before": before, "after": {"values": {}, "errors": {
+                phase: {"code": "EXECUTION_STATE_UNKNOWN", "execution_state_unknown": True}}},
             "error": {"code": "EXECUTION_STATE_UNKNOWN",
                       "message": "clearSolutionData was dispatched but its post-dispatch outcome is unresolved"},
             "dispatch_error": {"code": getattr(exc, "code", type(exc).__name__), "message": str(exc)},
             "documented_effect": _CLEAR_DOC, "cache_state": "NOT_CLEARED_OR_OBSERVED",
         }
-    after = _probe_solution_state(node)
     values = after.get("values", {})
     # COMSOL 6.4 documents that a cleared sequence can remain initialized;
     # only isEmpty() is authoritative evidence that solution data is gone.
