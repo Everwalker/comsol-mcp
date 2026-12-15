@@ -693,7 +693,7 @@ def prepare_invoke(worker: Any, model_tag: str, arguments: Mapping[str, Any]) ->
     for value, signature in zip(values, cap.parameters):
         value["java_signature"] = signature
     return {
-        "node": node, "descriptor": descriptor, "capability": cap, "arguments": values,
+        "node": node, "model_tag": model_tag, "descriptor": descriptor, "capability": cap, "arguments": values,
         "path": NodePath.from_wire(arguments["path"]).as_dict(),
         "property_schema": property_schema, "effect": legacy_effect(cap.effect),
     }
@@ -751,25 +751,137 @@ def _typed_result(value: Any, cap: Capability) -> dict[str, Any]:
     return {"kind": "value", "java_type": cap.returns, "value": typed}
 
 
+def _verify_setter_proxies(worker: Any, prepared: Mapping[str, Any], returned: Any) -> tuple[Any, dict[str, Any]]:
+    """Prove current model-local identity after a false Java reference comparison.
+
+    Private read-only evidence for reviewed setters only. No handle substitution,
+    retry, deletion authority or claim of atomicity across clients.
+    """
+    from ._execution_contract import model_ref_from_mapping
+    from ._java_worker import PersistentJavaWorker, RemoteJava, RemoteModel
+    from ._session_context import active_session_context
+
+    def require(ok: bool) -> None:
+        if not ok:
+            _refuse("public setter proxy identity unverified", "EXECUTION_STATE_UNKNOWN")
+
+    cap = prepared["capability"]
+    getter = {"active": "isActive", "comments": "comments", "label": "label"}[cap.method]
+    require(cap in CAPABILITIES and cap.receiver == MODEL_ENTITY and cap.effect == "WRITE")
+    require(type(worker) is PersistentJavaWorker)
+    ref = model_ref_from_mapping(prepared["model_ref"])
+    require(ref.as_dict() == prepared["model_ref"] and ref.model_tag == prepared["model_tag"])
+    ctx = active_session_context()
+    require(ctx is not None and bool(ctx.project_id) and ctx.session_id == ref.session_id)
+    epoch = ctx.worker_epoch
+    expected = prepared["arguments"][0]["data"]
+    version = prepared["descriptor"]["runtime_version"]
+    require(version.startswith("6.4.") and prepared["descriptor"]["metadata_complete"])
+    path = NodePath.from_wire(prepared["path"], allow_empty=False)
+    require(bool(path.segments[-1].tag) and len(path.segments) <= 32)
+
+    def binding():
+        require(active_session_context() is ctx and ctx.worker is worker and ctx.backend.worker is worker
+                and ctx.service is ctx.backend.service and ctx.client_connected is True and ctx.client_retired is False
+                and type(epoch) is int and epoch > 0 and type(worker.generation) is int and worker.generation == epoch)
+        identity = ctx.backend.worker_identity
+        require(identity["worker_instance_id"] == ctx.worker_instance_id
+                and type(identity["connection_epoch"]) is int and identity["connection_epoch"] == epoch
+                and identity["server_instance_id"] == ref.server_instance_id
+                and normalize_public_runtime_version(identity["remote_engine_version"])[0] == version)
+        require(ctx.backend.model_project_binding(ref.as_dict()) ==
+                {"attribution": "PROJECT_BOUND", "project_id": ctx.project_id})
+        ledger = ctx.service.ledger
+        state = ledger._state_for(ref)
+        require(ledger.session_id == ref.session_id and ledger.server_instance_id == ref.server_instance_id
+                and "project_write" in ledger.permissions and not state.dirty and bool(state.active_operation_id)
+                and state.external_event_counter == state.observed_external_event_counter)
+        return state.active_operation_id, state.revision, state.external_event_counter
+
+    ticket = binding()
+    snapshot = worker.backend_snapshot(ref.model_tag)
+    require(snapshot["instance_id"] == snapshot["worker_instance_id"] == ctx.worker_instance_id
+            and snapshot["model_tag"] == ref.model_tag
+            and type(snapshot["generation"]) is int and snapshot["generation"] == epoch
+            and snapshot["server_instance_id"] == ctx.backend.worker_identity["endpoint"]
+            and snapshot["external_event_counter"] == ticket[2])
+    model_interface = "com.comsol.model.Model"
+    primitive = "com.comsol.model.PrimitiveModelEntity"
+
+    def chain(entity, *, root=False):
+        rows = []
+        handles = set()
+        for depth in range(33):
+            require(isinstance(entity, RemoteJava) and entity._worker is worker
+                    and type(entity._generation) is int and entity._generation == epoch
+                    and type(entity._handle) is str and bool(entity._handle) and entity._handle not in handles)
+            handles.add(entity._handle)
+            desc = describe_receiver(worker, entity)
+            interfaces = frozenset(desc["interfaces"])
+            require(desc["metadata_complete"] and desc["runtime_version"] == version and primitive in interfaces)
+            actual = worker.read_nodegroup(entity, "resolveModelPath")
+            require(type(actual) is str and actual.startswith("/") and len(actual) <= 4096
+                    and not any(ord(c) < 32 or c == chr(92) for c in actual))
+            if rows:
+                require(actual == (rows[-1][0].rsplit("/", 1)[0] or "/"))
+            rows.append((actual, interfaces))
+            if actual == "/":
+                require((root or depth > 0) and model_interface in interfaces and MODEL_ENTITY in interfaces
+                        and entity.tag() == ref.model_tag and worker.read_nodegroup(entity, "getContainer") is None)
+                return rows
+            require(not root and model_interface not in interfaces and depth < 32
+                    and not set(actual[1:].split("/")) & {"", ".", ".."})
+            if depth == 0:
+                require(interfaces == frozenset(prepared["descriptor"]["interfaces"])
+                        and supports(desc, MODEL_ENTITY, cap.method, cap.parameters, MODEL_ENTITY)
+                        and supports(desc, MODEL_ENTITY, getter, (), cap.parameters[0])
+                        and actual.rsplit("/", 1)[1] == entity.tag() == path.segments[-1].tag)
+            entity = worker.read_nodegroup(entity, "getContainer")
+        _refuse("setter container depth exceeded", "EXECUTION_STATE_UNKNOWN")
+
+    model = worker.client().model(ref.model_tag)
+    require(isinstance(model, RemoteModel))
+    root = chain(model, root=True)
+    target = chain(prepared["node"])
+    require(target[-1:] == root and chain(returned) == target)
+    fresh = resolve_node_path(model, path)
+    require(chain(fresh) == target)
+    for receiver in (prepared["node"], returned, fresh):
+        value = getattr(receiver, getter)()
+        require(type(value) is (bool if getter == "isActive" else str) and value == expected)
+    require(binding() == ticket)
+    return value, {"scope": "same_worker_bound_model_path_and_container_chain", "same_reference": False,
+            "resolved_path": target[0][0], "container_hops": len(target) - 1, "worker_generation": epoch,
+            "getter": getter, "matching_receivers": 3, "cross_client_cas": False}
+
+
 def execute_prepared(worker: Any, prepared: Mapping[str, Any]) -> dict[str, Any]:
     cap: Capability = prepared["capability"]
     node = prepared["node"]
     try:
+        proxy_proof = None
         returned = getattr(node, cap.method)(*prepared["arguments"])
         if cap.effect == "WRITE":
             if cap.returns != MODEL_ENTITY or returned is None:
                 _refuse("public setter returned an unexpected receiver", "EXECUTION_STATE_UNKNOWN")
             identity = getattr(worker, "entity_identity", None)
             same_receiver = identity(node, returned) if callable(identity) else returned is node
-            if same_receiver is not True:
+            if same_receiver is False and callable(identity):
+                from ._java_worker import handle_lease
+                # Both receivers predate this scope. Let verification errors
+                # cross the lease boundary before mapping them to UNKNOWN.
+                with handle_lease(worker):
+                    readback, proxy_proof = _verify_setter_proxies(worker, prepared, returned)
+            elif same_receiver is not True:
                 _refuse("public setter returned a different receiver", "EXECUTION_STATE_UNKNOWN")
-            metadata = describe_receiver(worker, returned)
-            if MODEL_ENTITY not in metadata["interfaces"] or metadata["runtime_version"] != prepared["descriptor"]["runtime_version"]:
-                _refuse("public setter returned a foreign/unverified ModelEntity", "EXECUTION_STATE_UNKNOWN")
-            readback = getattr(node, cap.method if cap.method in {"comments", "label"} else "isActive")()
-            expected = prepared["arguments"][0]["data"]
-            if readback != expected or (cap.method == "active" and type(readback) is not bool):
-                _refuse("public setter readback differs from request", "EXECUTION_STATE_UNKNOWN")
+            else:
+                metadata = describe_receiver(worker, returned)
+                if MODEL_ENTITY not in metadata["interfaces"] or metadata["runtime_version"] != prepared["descriptor"]["runtime_version"]:
+                    _refuse("public setter returned a foreign/unverified ModelEntity", "EXECUTION_STATE_UNKNOWN")
+                readback = getattr(node, cap.method if cap.method in {"comments", "label"} else "isActive")()
+                expected = prepared["arguments"][0]["data"]
+                if readback != expected or (cap.method == "active" and type(readback) is not bool):
+                    _refuse("public setter readback differs from request", "EXECUTION_STATE_UNKNOWN")
             typed_return = {"kind": "node_ref", "model_ref": prepared["model_ref"],
                             "path": prepared["path"], "public_interface": MODEL_ENTITY}
         else:
@@ -784,7 +896,8 @@ def execute_prepared(worker: Any, prepared: Mapping[str, Any]) -> dict[str, Any]
                 "resolved_effect": cap.effect,
                 "source_identity": {"model_ref": prepared["model_ref"]},
                 "evidence": {"descriptor": prepared["descriptor"],
-                             "capability_registry_sha": registry_sha()},
+                             "capability_registry_sha": registry_sha(),
+                             **({"receiver_identity": proxy_proof} if proxy_proof else {})},
                 "typed_return": typed_return, "readback": readback,
                 "coverage": [{"path": prepared["path"],
                               "scope": "exact signature, actual receiver, and typed readback",
