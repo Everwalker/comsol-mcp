@@ -39,6 +39,7 @@ GETTER_METHODS = frozenset(
         "getString",
         "getDouble",
         "getValueType",
+        "hasProperty",
         "getAllowedPropertyValues",
     }
 )
@@ -93,12 +94,13 @@ class RecordingSelection(FNode):
     ``fault_at`` names one (method, ordinal) pair: only that real occurrence
     raises the injected unknown and marks ``fault_fired``; ``optional_rejects``
     makes every call of a method report an ordinary METHOD_REJECTED miss (used
-    to reach the property_read_rows getString -> getDouble fallback).
+    to check that rejection on one property does not select a fallback getter).
     """
 
     def __init__(self, events, fault=None, *, fault_at=None, optional_rejects=()):
         super().__init__(tag="sel1", type_id="Explicit", entities_=[1, 2], dim_=2,
-                         geometry_tag="geom1")
+                         geometry_tag="geom1", value_types={"add": "String", "angletol": "Double"},
+                         values={"add": "one"}, numbers={"angletol": 4.5})
         self.events = events
         self.fault = fault
         self.fault_at = fault_at
@@ -162,6 +164,10 @@ class RecordingSelection(FNode):
         return super().geom()
 
     # -- property-value and metadata getters ------------------------------
+    def hasProperty(self, name):
+        self._attempt("hasProperty", name)
+        return super().hasProperty(name)
+
     def getString(self, name):
         self._attempt("getString", name)
         return super().getString(name)
@@ -219,8 +225,8 @@ CASES = [
     ("C06-dim1-structured", "dim", 1, "failure", ()),
     ("C07-dimension1-direct", "dimension", 1, "direct", ()),
     ("C08-dimension1-structured", "dimension", 1, "details", ()),
-    ("C09-named1-direct", "named", 1, "direct", ()),
-    ("C10-named1-structured", "named", 1, "failure", ()),
+    ("presence-direct", "hasProperty", 1, "direct", ()),
+    ("presence-structured", "hasProperty", 1, "failure", ()),
     ("C11-getString1-direct", "getString", 1, "direct", ()),
     ("C12-getString1-structured", "getString", 1, "details", ()),
     ("C13-getDouble1-direct", "getDouble", 1, "direct", ("getString",)),
@@ -262,6 +268,15 @@ def test_post_resolution_getter_unknown_stops_dependent_probes(
     assert error.safe_retry is False, (case_id, error.safe_retry)
 
 
+@pytest.mark.parametrize("kind", ["direct", "failure"], ids=["C09-named1-direct", "C10-named1-structured"])
+def test_local_named_unknown_still_stops(kind):
+    events, node, *_ = _tree(_unknown(kind, "named"), fault_at=("named", 1))
+    with pytest.raises(ExecutionContractError) as caught:
+        w13.selection_state(node, strict_unknown=True)
+    assert caught.value.code == "EXECUTION_STATE_UNKNOWN" and caught.value.safe_retry is False
+    assert node.fault_fired and events == [("named", 1)]
+
+
 def _getter_order(events):
     return [event for event in events if event[0] in GETTER_METHODS]
 
@@ -282,18 +297,19 @@ def test_c21_healthy_control_all_probe_sites_complete_data_shaped():
     assert order[0] == ("getType", 1)
     assert order[1] == ("label", 1)
     assert order[2] == ("entities", 1)
-    assert ("getDouble", 1) not in order
+    assert [e for e in order if e[0] in ("getString", "getDouble")] == [
+        ("getString", 1, "add"), ("getDouble", 1, "angletol")]
     first_string = _first(order, "getString")
-    assert first_string < _first(order, "getValueType")
+    assert _first(order, "hasProperty") < _first(order, "getValueType") < first_string
     assert _first(order, "getValueType") < _first(order, "getAllowedPropertyValues")
     assert ("getType", 2) in order
     assert order.index(("getType", 2)) > _first(order, "getAllowedPropertyValues")
     dim1 = order.index(("dim", 1))
     assert order[dim1 + 1] == ("dimension", 1)
-    named1 = order.index(("named", 1))
-    assert _first(order, "getAllowedPropertyValues") < dim1 < named1
-    assert order[named1:] == [
-        ("named", 1), ("isInheriting", 1), ("entities", 2), ("dim", 2), ("geom", 1),
+    assert ("named", 1) not in order
+    assert _first(order, "getAllowedPropertyValues") < dim1
+    assert order[dim1 + 2:] == [
+        ("isInheriting", 1), ("entities", 2), ("dim", 2), ("geom", 1),
     ]
 
     assert result["type_id"] == "Explicit"
@@ -315,7 +331,8 @@ def test_c22_ordinary_optional_method_rejected_entities_still_completes():
 
     order = _getter_order(events)
     entities1 = order.index(("entities", 1))
-    for later in (("dim", 1), ("dimension", 1), ("named", 1), ("dim", 2), ("geom", 1)):
+    assert ("named", 1) not in order
+    for later in (("dim", 1), ("dimension", 1), ("isInheriting", 1), ("dim", 2), ("geom", 1)):
         assert later in order and order.index(later) > entities1, (order, later)
 
     assert result["label"] == "sel1 label"
@@ -324,3 +341,88 @@ def test_c22_ordinary_optional_method_rejected_entities_still_completes():
     assert result["entities_error"]["execution_state_unknown"] is False
     assert result["state"]["entities"] is None
     assert result["state"]["entities_error"]["code"] == "METHOD_REJECTED"
+
+
+def test_selection_candidates_are_not_properties():
+    from comsol_mcp._domain_outcome import classify
+    from comsol_mcp._execution_contract import permission_for_legacy_tool
+
+    events, node, _, comp, worker = _tree()
+    other = FNode(tag="other", type_id="Explicit")
+    comp.collections["selection"].items["other"] = other
+    node.value_types.pop("add")
+    node.values.clear()
+    node.value_types.update(input="StringArray", condition="String", groupcontang="Boolean",
+                            customcolor="DoubleMatrix", entitydim="Int", color="Unmapped")
+    node.values["condition"] = "inside"
+    node.allowed["condition"] = ["inside", "intersects"]
+    node.arrays["input"] = ["one"]
+    node.matrices["customcolor"] = [[0.25, 0.5, 0.75]]
+    node.booleans["groupcontang"] = False
+    node.integers["entitydim"] = 2
+    data, error = _inspect(worker)
+    assert error is None and classify("selection.inspect", data).success
+    assert permission_for_legacy_tool("selection_inspect") == "inspect"
+    assert permission_for_legacy_tool("selection_update") == "project_write"
+    assert other.calls == [] and data["state"]["named_error"]["code"] == "API_UNSUPPORTED"
+    values, meta = data["properties"], data["property_metadata"]
+    assert values.keys() == meta.keys() == w13._selection_property_allowance("Explicit")
+    assert values["add"]["error"]["code"] == "PROPERTY_NOT_FOUND"
+    assert all(v is None for v in meta["add"].values())
+    assert values["color"]["error"]["code"] == "API_UNSUPPORTED"
+    assert meta["color"]["value_type"] == "Unmapped"
+    assert meta["condition"]["allowed_values"] == ["inside", "intersects"]
+    assert values["input"]["value"] == ["one"] and meta["input"]["shape_rank"] == 1
+    assert values["customcolor"]["value"] == [[0.25, 0.5, 0.75]]
+    assert values["groupcontang"]["value"] is False and values["entitydim"]["value"] == 2
+    assert [e[2] for e in events if e[0] == "getString"] == ["condition"]
+    assert [e[2] for e in events if e[0] == "getDouble"] == ["angletol"]
+    for method in ("getValueType", "getAllowedPropertyValues"):
+        assert [e[2] for e in events if e[0] == method] == sorted(node.value_types)
+
+
+def test_selection_absence_needs_a_boolean():
+    class InvalidPresence(RecordingSelection):
+        def hasProperty(self, name):
+            self._attempt("hasProperty", name)
+            return 0
+
+    events = []
+    node = InvalidPresence(events)
+    model, _ = component_with(selections={"sel1": node})
+    data, error = _inspect(RecordingWorker(model, events))
+    assert data is None and error.code == "ENGINE_CALL_FAILED"
+    assert events[-1][0] == "hasProperty"
+
+
+def test_selection_worker_timeout_stops_at_typed_read():
+    from comsol_mcp._java_worker import JavaWorkerTimeout
+
+    events, node, _, _, worker = _tree(JavaWorkerTimeout("no reply"), fault_at=("getString", 1))
+    data, error = _inspect(worker)
+    assert data is None and error.code == "EXECUTION_STATE_UNKNOWN" and not error.safe_retry
+    assert node.fault_fired and events[-1] == node.fault_event
+
+
+@pytest.mark.parametrize("method", ["hasProperty", "getValueType", "getString"])
+def test_selection_denial_stops(method):
+    denial = ExecutionContractError("PERMISSION_DENIED", "denied")
+    events, node, _, _, worker = _tree(denial, fault_at=(method, 1))
+    data, error = _inspect(worker)
+    assert data is None and error.code == "PERMISSION_DENIED"
+    assert node.fault_fired and events[-1] == node.fault_event
+
+
+def test_selection_null_and_missing_getter_do_not_fall_back():
+    class NoIntGetter(RecordingSelection):
+        getInt = None
+
+    events = []
+    node = NoIntGetter(events)
+    node.value_types.update(entitydim="Int", condition="String")
+    model, _ = component_with(selections={"sel1": node})
+    data, error = _inspect(RecordingWorker(model, events))
+    assert error is None
+    for prop in ("condition", "entitydim"):
+        assert data["properties"][prop]["error"]["code"] == "API_UNSUPPORTED"
+    assert [e[2] for e in events if e[0] == "getDouble"] == ["angletol"]

@@ -2362,8 +2362,8 @@ def selection_create(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
     return result
 
 
-def _selection_inspect_probe(node: Any, method: str) -> dict[str, Any]:
-    probe = call_probe(node, method)
+def _selection_inspect_probe(node: Any, method: str, *args: Any) -> dict[str, Any]:
+    probe = call_probe(node, method, *args)
     if probe_state_unknown(probe):
         raise ExecutionContractError(
             "EXECUTION_STATE_UNKNOWN", f"selection {method}() probe returned an unknown execution state",
@@ -2378,6 +2378,45 @@ def _selection_inspect_metadata_error(exc: Exception, method: str) -> None:
             "EXECUTION_STATE_UNKNOWN", f"selection metadata {method}() probe returned an unknown execution state",
             stage="post_dispatch", details={"execution_state_unknown": True, "probe": method},
         ) from exc
+    if isinstance(exc, ExecutionContractError):
+        raise exc
+    raise ExecutionContractError("ENGINE_CALL_FAILED", f"selection metadata {method}() failed") from exc
+
+
+def _selection_inspect_properties(node: Any, type_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    from ._g2_contract import validate_typed_value
+
+    properties, metadata = {}, {}
+    for name in sorted(_selection_property_allowance(type_id)):
+        # SelectionFeature extends PropFeature. The allowance is only a candidate set.
+        present = _selection_inspect_probe(node, "hasProperty", name)
+        if not present["ok"] or type(present["value"]) is not bool:
+            error = present["error"] or {}
+            raise ExecutionContractError(error.get("code", "ENGINE_CALL_FAILED"),
+                                         f"selection property presence unverified for {name!r}")
+        row = (_metadata_rows(node, [name], on_probe_error=_selection_inspect_metadata_error)[name]
+               if present["value"] else {})
+        if row and row.get("type_id") != type_id:
+            raise ExecutionContractError("ENGINE_CALL_FAILED", "selection type changed during inspection")
+        metadata[name] = {k: row.get(k) for k in ("kind", "shape_rank", "value_type", "allowed_values")}
+        getter = row.get("getter")
+        if not getter or not callable(getattr(node, getter, None)):
+            code = "API_UNSUPPORTED" if present["value"] else "PROPERTY_NOT_FOUND"
+            properties[name] = {"value": None, "error": {"code": code, "message": "no readable property"}}
+            continue
+        probe = _selection_inspect_probe(node, getter, name)
+        if not probe["ok"] and probe["error"]["code"] not in {"METHOD_REJECTED", "API_UNSUPPORTED"}:
+            raise ExecutionContractError(probe["error"]["code"], f"selection {getter}({name!r}) failed")
+        if probe["ok"] and probe["value"] is None:
+            properties[name] = {"value": None, "error": {"code": "API_UNSUPPORTED", "message": "null readback"}}
+            continue
+        if probe["ok"]:
+            typed = typed_value_from_engine(probe["value"], kind=row["kind"])
+            validate_typed_value(typed, expected={"kind": row["kind"], "shape_rank": row["shape_rank"]})
+        properties[name] = {"value": probe["value"], "error": probe["error"]}
+        if getter != "getString" and probe["ok"]:
+            properties[name]["source_getter"] = getter
+    return properties, metadata
 
 
 def selection_inspect(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -2398,13 +2437,7 @@ def selection_inspect(worker: Any, model_tag: str, arguments: Mapping[str, Any])
     properties: dict[str, Any] = {}
     metadata: dict[str, Any] = {}
     if type_id in SELECTION_REGION_PROPERTIES or type_id == "Explicit":
-        names = sorted(_selection_property_allowance(type_id))
-        properties = property_read_rows(node, names, strict_unknown=True)
-        metadata = {
-            name: {"kind": row.get("kind"), "shape_rank": row.get("shape_rank"),
-                   "value_type": row.get("value_type"), "allowed_values": row.get("allowed_values")}
-            for name, row in _metadata_rows(node, names, on_probe_error=_selection_inspect_metadata_error).items()
-        }
+        properties, metadata = _selection_inspect_properties(node, type_id)
     return {
         "component": component,
         "tag": tag,
@@ -2418,7 +2451,7 @@ def selection_inspect(worker: Any, model_tag: str, arguments: Mapping[str, Any])
         "entity_count": len(entities) if entities is not None else None,
         "entities_sha256": entity_list_hash(entities) if entities is not None else None,
         "entities_error": None if entities_probe["ok"] else entities_probe["error"],
-        "state": selection_state(node, strict_unknown=True),
+        "state": selection_state(node, strict_unknown=True, local_selection=False),
         "properties": properties,
         "property_metadata": metadata,
         "notes": ["entity ids are geometry-version dependent; no cross-revision stability is promised"],

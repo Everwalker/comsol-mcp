@@ -1741,7 +1741,7 @@ def apply_local_selection(node: Any, worker: Any, model_tag: str, component: str
 
 
 def selection_state(node: Any, *, strict_unknown: bool = False,
-                    stop_at_first_unknown: bool = False) -> dict[str, Any]:
+                    stop_at_first_unknown: bool = False, local_selection: bool = True) -> dict[str, Any]:
     """Report the node's current selection wiring without inventing values.
 
     Default (lenient) shape is unchanged: read-only inspect/list routes keep
@@ -1785,7 +1785,10 @@ def selection_state(node: Any, *, strict_unknown: bool = False,
         state["state_unknown_error"] = record["error"]
         return state
 
-    named = _probe("named")
+    # named() belongs to LocalSelection, not the component's SelectionFeature.
+    named = _probe("named") if local_selection else {
+        "ok": False, "error": {"code": "API_UNSUPPORTED", "message": "named() requires LocalSelection"},
+    }
     state: dict[str, Any] = {
         "named": named["value"] if named["ok"] else None,
         "named_error": None if named["ok"] else named["error"],
