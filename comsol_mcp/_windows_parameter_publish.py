@@ -684,8 +684,11 @@ class _API:
                 raise OSError("zero-byte write")
             offset += count.value
 
-    def readback(self, handle):
+    def rewind(self, handle):
         self.check(self.k.SetFilePointerEx(handle, 0, None, 0))
+
+    def readback(self, handle):
+        self.rewind(handle)
         digest = hashlib.sha256(); size = 0; buffer = C.create_string_buffer(1024 * 1024)
         while True:
             count = DWORD(); self.check(self.k.ReadFile(handle, buffer, len(buffer), C.byref(count), None))
@@ -873,7 +876,7 @@ def publish(project_root, destination, payload, *, _api=None):
 
 
 def publish_chunks(project_root, destination, chunks, *, expected_sha256, expected_size,
-                   expected_project_identity=None, _api=None):
+                   expected_project_identity=None, _api=None, require_full_identity=False):
     """Publish a stream supplied by an internal, already-pinned source reader.
 
     The caller owns and verifies the source handle. This function owns only the
@@ -909,6 +912,9 @@ def publish_chunks(project_root, destination, chunks, *, expected_sha256, expect
                 handle = api.create_owned(parent, temp_leaf); owned_created = True
                 creation_pending = False
                 identity = api.info(handle)[0]
+                # Bound model records use FileIdInfo, not the legacy volume/index.
+                # Witness the owned handle before any name can be published.
+                full = api.full_identity(handle) if require_full_identity else None
                 for block in chunks:
                     if not isinstance(block, bytes):
                         raise PublishError("INVALID_REQUEST", "stream source yielded a non-byte chunk")
@@ -937,6 +943,9 @@ def publish_chunks(project_root, destination, chunks, *, expected_sha256, expect
                 observed_digest, observed_size = api.readback(handle)
                 if api.info(handle)[0] != identity or api.child_identity(parent, parts[-1]) != identity:
                     raise PublishError("ARTIFACT_IDENTITY_MISMATCH", "published file identity failed readback")
+                if require_full_identity and (api.full_identity(handle) != full
+                        or api.relative_full_identity(parent, parts[-1]) != full):
+                    raise PublishError("ARTIFACT_IDENTITY_MISMATCH", "published FileIdInfo changed")
                 if observed_digest != digest or observed_size != size:
                     raise PublishError("ARTIFACT_HASH_MISMATCH", "published bytes failed digest and size readback")
                 for path, expected in binding:
@@ -944,8 +953,11 @@ def publish_chunks(project_root, destination, chunks, *, expected_sha256, expect
                         raise PublishError("ACCESS_VIOLATION", "export directory identity changed during publication")
                 api.flush(handle)
                 api.close(handle); handle = None
-                return {'relative_path': '/'.join(parts), 'sha256': digest, 'size_bytes': observed_size,
-                        'file_identity': {'device': identity[0], 'inode': identity[1]}}
+                receipt = {'relative_path': '/'.join(parts), 'sha256': digest, 'size_bytes': observed_size,
+                           'file_identity': {'device': identity[0], 'inode': identity[1]}}
+                if require_full_identity:
+                    receipt['full_identity'] = {'device': full[0], 'inode': full[1]}
+                return receipt
             except Exception as cause:
                 # The chunk iterable owns source reads and can fail with any
                 # ordinary exception (including contract/runtime errors). Once

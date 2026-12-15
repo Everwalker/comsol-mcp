@@ -316,7 +316,8 @@ def _pinned_record_identity(binding: Any, identity: tuple[int, ...]) -> dict[str
     return {"device": int(device), "inode": int(inode), "size": int(size), "mtime_ns": int(mtime_ns)}
 
 
-def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str]) -> Iterator[bytes]:
+def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str], *, _borrow_source=None,
+                            _expected_source=None) -> Iterator[bytes]:
     """Stream one project file from a handle opened under the bound root object.
 
     The handle is opened beneath the already-open project root (native no-reparse
@@ -326,7 +327,9 @@ def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str]) -> Iter
     """
     api = getattr(binding, "_api", None)
     if api is not None:
-        with _open_bound_project_artifact_windows(binding, relative_parts) as (handle, fingerprint):
+        with _open_bound_project_artifact_windows(binding, relative_parts, _borrow_source=_borrow_source) as (handle, fingerprint):
+            if _expected_source is not None and _windows_project_artifact_identity(fingerprint) != _expected_source:
+                raise _contract_error("ARTIFACT_CHANGED", "registration source changed before copy")
             remaining = int(fingerprint[1])
             while remaining > 0:
                 block = api.read_chunk(handle, min(1024 * 1024, remaining))
@@ -340,6 +343,8 @@ def _pinned_artifact_blocks(binding: Any, relative_parts: Sequence[str]) -> Iter
                 raise _contract_error("ARTIFACT_CHANGED", "pinned registration stream ended before its fingerprinted size")
         return
     with _open_bound_project_artifact(binding, relative_parts) as (fd, _before, _parent_fd, _name):
+        if _expected_source is not None and _file_identity(_before) != _expected_source:
+            raise _contract_error("ARTIFACT_CHANGED", "registration source changed before copy")
         while True:
             block = os.read(fd, 1024 * 1024)
             if not block:
@@ -479,6 +484,13 @@ def _pinned_registered_destination(binding: Any, root: Path, digest: str,
     return anchored
 
 
+def _registered_source_witness(binding, fingerprint, project_id, root_id, relative, digest, operation_id):
+    """Bind the original handle (including full Windows IDs) without exposing raw IDs."""
+    facts = ["registered-source/v1", project_id, root_id, tuple(binding.identity),
+             relative, digest, tuple(fingerprint), operation_id]
+    return hashlib.sha256(json.dumps(facts, separators=(",", ":")).encode()).hexdigest()
+
+
 def register_project_artifact(
     project_root: str | Path,
     operation_store: Any,
@@ -497,6 +509,8 @@ def register_project_artifact(
     project_root_binding: Any | None = None,
     expected_project_identity: tuple[int, ...] | None = None,
     _stage_callback: Any | None = None,
+    _attest_saved_source: bool = False,
+    _borrow_source=None,
 ) -> dict[str, Any]:
     """Copy and register a project-local ordinary file without widening access."""
     def stage(name: str) -> None:
@@ -517,7 +531,8 @@ def register_project_artifact(
         provenance_fields = {}
     if not isinstance(provenance_fields, Mapping):
         raise _contract_error("INVALID_REQUEST", "provenance_fields must be an object")
-    reserved_provenance = {"source_project_relative_path", "request_id", "registering_operation_id", "source_sha256"}
+    reserved_provenance = {"source_project_relative_path", "request_id", "registering_operation_id", "source_sha256",
+                           "registered_source_witness"}
     if set(provenance_fields) & reserved_provenance:
         raise _contract_error("INVALID_REQUEST", "provenance_fields cannot replace registration identity")
     try:
@@ -535,6 +550,8 @@ def register_project_artifact(
         raise _contract_error("INVALID_REQUEST", "expected_project_identity must be a non-empty tuple of integers")
     if pinned and not _bound_project_artifact_read_supported(project_root_binding):
         raise _contract_error("ACCESS_VIOLATION", "pinned artifact registration requires a live bound project root")
+    if _borrow_source is not None and getattr(project_root_binding, "_api", None) is None:
+        raise _contract_error("ACCESS_VIOLATION", "borrowed source requires a native binding")
     source_lexical = Path(source_relative_path)
     if source_lexical.is_absolute() or any(part == ".." for part in source_lexical.parts):
         raise _contract_error("ACCESS_VIOLATION", "artifact.register accepts only project-relative paths without traversal")
@@ -557,7 +574,10 @@ def register_project_artifact(
         # same-size in-place rewrite during the stream.
         if tuple(project_root_binding.identity) != tuple(expected_project_identity):
             raise _contract_error("PROJECT_WORKSPACE_IDENTITY_MISMATCH", "bound project root identity differs from the admitted root")
-        source_file_identity, digest = _capture_project_artifact_identity(project_root_binding, source_relative_parts)
+        # Only the admitted source may borrow. Registered copies always get independent snapshots.
+        source_options = {"_borrow_source": _borrow_source} if _borrow_source is not None else {}
+        source_file_identity, digest = _capture_project_artifact_identity(
+            project_root_binding, source_relative_parts, **source_options)
         source_identity = _pinned_record_identity(project_root_binding, source_file_identity)
     else:
         digest, source_identity = _hash_regular_artifact(source)
@@ -614,7 +634,10 @@ def register_project_artifact(
         _ensure_pinned_registered_directory(project_root_binding, ("g2_artifacts", "registered"))
         stage("DIRECTORY_COMPLETE")
         created_destination = False
-        stream = _pinned_artifact_blocks(project_root_binding, source_relative_parts)
+        if _attest_saved_source:
+            source_options["_expected_source"] = source_file_identity
+        stream = _pinned_artifact_blocks(
+            project_root_binding, source_relative_parts, **source_options)
         try:
             stage("PUBLICATION_START")
             _publish_project_chunks_no_clobber(
@@ -727,6 +750,12 @@ def register_project_artifact(
             **extra_provenance,
         },
     }
+    if (pinned and _attest_saved_source and created_destination and role == "saved_model"
+            and classification == "project_local" and source_relative_path == source.relative_to(root).as_posix()
+            and tuple(part.casefold() for part in source_relative_parts[:2]) != ("g2_artifacts", "registered")):
+        record["provenance"]["registered_source_witness"] = _registered_source_witness(
+            project_root_binding, source_file_identity, project_id, root_id, source_relative_path,
+            digest, registering_operation_id)
     if artifact_type is not None:
         record["artifact_type"] = artifact_type
     if format_version is not None:
@@ -802,6 +831,7 @@ def publish_project_file_no_clobber(
     expected_source_identity: Mapping[str, Any] | None = None,
     expected_source_root_identity: Mapping[str, Any] | None = None,
     expected_project_identity: tuple[int, ...] | None = None,
+    require_full_identity: bool = False,
 ) -> dict[str, Any]:
     """Pin a backend-owned file and stream-publish it atomically.
 
@@ -895,6 +925,7 @@ def publish_project_file_no_clobber(
             from ._windows_parameter_publish import publish_chunks
             try:
                 return publish_chunks(project_root, destination_relative_path, windows_chunks(),
+                                      **({"require_full_identity": True} if require_full_identity else {}),
                                       expected_sha256=expected_sha256, expected_size=expected_size,
                                       expected_project_identity=expected_project_identity)
             except PublishError as exc:
@@ -1909,7 +1940,7 @@ def _windows_project_artifact_identity(fingerprint: Any) -> tuple[int, ...]:
 
 
 @contextmanager
-def _open_bound_project_artifact_windows(binding: Any, relative_parts: Sequence[str]):
+def _open_bound_project_artifact_windows(binding: Any, relative_parts: Sequence[str], *, _borrow_source=None):
     """Hold a native no-reparse chain and a read-only Windows artifact handle."""
     from ._project_root import _finish_cleanup
     from ._windows_parameter_publish import _component
@@ -1946,7 +1977,10 @@ def _open_bound_project_artifact_windows(binding: Any, relative_parts: Sequence[
 
         leaf = parts[-1]
         _component(leaf)
-        file_handle = api.open_source_for_snapshot(current, leaf)
+        # A loan is scoped to the exact root object and relative components. The
+        # transaction owns its cursor and lifetime, including on failed reads.
+        file_handle = (api.open_source_for_snapshot(current, leaf) if _borrow_source is None
+                       else _borrow_source(binding, parts))
         before = api.full_fingerprint(file_handle)
         if int(before[5]) != 1:
             raise _contract_error("ACCESS_VIOLATION", "registered artifact must be a single-link regular file")
@@ -1979,17 +2013,17 @@ def _open_bound_project_artifact_windows(binding: Any, relative_parts: Sequence[
         primary_error = exc
         raise
     finally:
-        owned = ([] if file_handle is None else [file_handle]) + [item[2] for item in reversed(directories)]
+        owned = ([] if file_handle is None or _borrow_source is not None else [file_handle]) + [item[2] for item in reversed(directories)]
         _finish_cleanup(api.close, owned, primary_error)
 
 
 def _capture_project_artifact_identity(
-    binding: Any, relative_parts: Sequence[str],
+    binding: Any, relative_parts: Sequence[str], *, _borrow_source=None,
 ) -> tuple[tuple[int, ...], str]:
     """Pin identity and SHA-256 from one bounded stream on the opened handle."""
     if getattr(binding, "_api", None) is not None:
         api = binding._api
-        with _open_bound_project_artifact_windows(binding, relative_parts) as (handle, fingerprint):
+        with _open_bound_project_artifact_windows(binding, relative_parts, _borrow_source=_borrow_source) as (handle, fingerprint):
             file_size = int(fingerprint[1])
             digest = hashlib.sha256()
             observed_size = 0

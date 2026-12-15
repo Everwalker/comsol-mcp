@@ -142,11 +142,21 @@ def _hash_handle(api: Any, handle: Any) -> tuple[str, int, tuple[Any, ...]]:
 
 
 def _identity_matches(actual: tuple[Any, ...], expected: Mapping[str, Any]) -> bool:
-    # Win32 volume serial/file index maps to Python's st_dev/st_ino on Windows.
+    # Legacy journal pair, retained even when a full witness is also required.
     return (len(actual) >= 2 and isinstance(actual[0], tuple) and len(actual[0]) == 2
             and actual[0][0] == expected.get("device")
             and actual[0][1] == expected.get("inode")
             and ("size" not in expected or actual[1] == expected.get("size")))
+
+
+def _full_matches(api, parent, leaf, handle, expected):
+    if "full_identity" not in expected:  # pre-FileIdInfo journal
+        return True
+    full = expected["full_identity"]
+    if not isinstance(full, Mapping) or any(type(full.get(k)) is not int for k in ("device", "inode")):
+        return False
+    pair = (full["device"], full["inode"])
+    return api.full_identity(handle) == pair == api.relative_full_identity(parent, leaf)
 
 
 def _verify_named(api: Any, parent: Any, leaf: str, handle: Any,
@@ -158,7 +168,8 @@ def _verify_named(api: Any, parent: Any, leaf: str, handle: Any,
     got_hash, got_size, after = _hash_handle(api, handle)
     if after[0] != actual[0] or got_hash != digest or got_size != size:
         raise _contract("ARTIFACT_HASH_MISMATCH", "model file failed exact identity/SHA/size readback")
-    if expected_identity is not None and not _identity_matches(after, expected_identity):
+    if expected_identity is not None and (not _identity_matches(after, expected_identity)
+            or not _full_matches(api, parent, leaf, handle, expected_identity)):
         raise _contract("ARTIFACT_IDENTITY_MISMATCH", "model file identity differs from its registered preflight")
     return after
 
@@ -168,11 +179,35 @@ class WindowsModelPublication:
 
     def __init__(self, *, root: Path, store: Any, journal: dict[str, Any], api: Any,
                  parent_context: Any, parent: Any, parts: tuple[str, ...], binding: Any,
-                 old_handle: Any, new_handle: Any, receipt: dict[str, Any]):
+                 old_handle: Any, new_handle: Any, receipt: dict[str, Any], project_binding=None):
         self.root, self.store, self.journal, self.api = root, store, journal, api
         self.parent_context, self.parent, self.parts, self.binding = parent_context, parent, parts, binding
         self.old_handle, self.new_handle, self.receipt = old_handle, new_handle, receipt
         self.closed = False
+        self._project_binding = project_binding
+
+    def source_reader(self, project_id, store):
+        if self.closed or project_id != self.journal["project_id"] or store is not self.store:
+            raise _contract("ACCESS_VIOLATION", "publication belongs to a different project or ledger")
+        return self._borrow_source
+
+    def _borrow_source(self, binding, parts):
+        """Borrow the transaction's DELETE + READ pin for a single synchronous stream.
+
+        No second data open: a share-read snapshot would deny our own DELETE.
+        Binding and name are checked again by the bound reader on both sides.
+        """
+        expected = self.journal.get("new_published_identity")
+        if (self.closed or self.new_handle is None or binding is None
+                or binding is not self._project_binding or tuple(parts) != self.parts
+                or self.journal.get("status") != "NEW_PUBLISHED"
+                or not isinstance(expected, Mapping) or "full_identity" not in expected):
+            raise _contract("ACCESS_VIOLATION", "source is outside the active pinned publication")
+        self._assert_binding()
+        if not _full_matches(self.api, self.parent, self.parts[-1], self.new_handle, expected):
+            raise _contract("ARTIFACT_CHANGED", "pinned publication identity changed")
+        self.api.rewind(self.new_handle)
+        return self.new_handle
 
     def _assert_binding(self) -> None:
         self.api.verify_named_binding(self.binding)
@@ -353,7 +388,12 @@ def begin_registered_overwrite(
         old_handle = _open_existing_delete_handle(selected_api, parent, destination_leaf)
         old_actual = selected_api.source_fingerprint(old_handle)
         old_hash, old_size, old_actual = _hash_handle(selected_api, old_handle)
-        if (not _identity_matches(old_actual, old_identity) or old_hash != old_sha256
+        native = getattr(project_root_binding, "_api", None) is not None
+        old_witness = {"device": old_actual[0][0], "inode": old_actual[0][1], "size": old_size}
+        if native:
+            old_witness["full_identity"] = {k: old_identity[k] for k in ("device", "inode")}
+        if (not (_full_matches(selected_api, parent, destination_leaf, old_handle, old_witness)
+                 if native else _identity_matches(old_actual, old_identity)) or old_hash != old_sha256
                 or old_size != old_identity.get("size") or old_actual[4] != 1):
             raise _contract("ARTIFACT_CHANGED", "registered destination changed before exact-handle overwrite")
         backup_relative = str(PurePosixPath(*parts[:-1], backup_name))
@@ -376,8 +416,7 @@ def begin_registered_overwrite(
             "old_artifact_relative_path": old_artifact_relative_path,
             "old_sha256": old_sha256,
             "old_size_bytes": int(old_size),
-            "old_identity": {"device": int(old_actual[0][0]), "inode": int(old_actual[0][1]),
-                             "size": int(old_size)},
+            "old_identity": old_witness,
             "new_sha256": new_sha256,
             "new_size_bytes": new_size_bytes,
             "new_source_relative_path": source_relative,
@@ -412,15 +451,22 @@ def begin_registered_overwrite(
             publisher_options.update(owned_source_root=source_root,
                                      expected_source_identity=expected_source_identity,
                                      expected_source_root_identity=expected_source_root_identity)
+        if native:
+            publisher_options["require_full_identity"] = True
         published = publisher(root, destination, source_path, **publisher_options)
         published_identity = published.get("file_identity") if isinstance(published, Mapping) else None
         if not isinstance(published_identity, Mapping):
             raise _contract("ARTIFACT_IDENTITY_MISMATCH", "no-clobber publisher did not return target identity")
+        # Pin the publisher's witness before opening the name. Even a failed
+        # verification must never authorize rollback of a same-byte substitute.
+        expected = {"device": published_identity["device"], "inode": published_identity["inode"],
+                    "size": new_size_bytes}
+        if native:
+            expected["full_identity"] = published.get("full_identity")
+        journal["new_published_identity"] = expected
         new_handle = _open_existing_delete_handle(selected_api, parent, destination_leaf)
-        new_actual = _verify_named(selected_api, parent, destination_leaf, new_handle,
-                                   new_sha256, new_size_bytes, published_identity)
-        journal["new_published_identity"] = {"device": int(new_actual[0][0]), "inode": int(new_actual[0][1]),
-                                             "size": int(new_size_bytes)}
+        _verify_named(selected_api, parent, destination_leaf, new_handle,
+                      new_sha256, new_size_bytes, expected)
         _set_status(operation_store, journal, "NEW_PUBLISHED")
         receipt = {"destination": destination, "recovery_path": backup_relative,
                    "journal_id": journal_id, "old_sha256": old_sha256,
@@ -428,10 +474,13 @@ def begin_registered_overwrite(
                    "atomic_new_file_publication": True,
                    "atomic_path_replacement": False,
                    "visibility_gap_possible": True}
+        if native:
+            receipt["full_identity"] = dict(expected["full_identity"])
         return WindowsModelPublication(root=root, store=operation_store, journal=journal,
                                        api=selected_api, parent_context=parent_context, parent=parent,
                                        parts=tuple(parts), binding=binding, old_handle=old_handle,
-                                       new_handle=new_handle, receipt=receipt)
+                                       new_handle=new_handle, receipt=receipt,
+                                       project_binding=project_root_binding)
     except Exception as exc:
         if moved_old and journal is not None:
             tx = WindowsModelPublication(root=root, store=operation_store, journal=journal,
@@ -519,12 +568,14 @@ def recover_model_publication(operation_store: Any, journal_id: str, *,
                 current_hash, current_size, current_id = _hash_handle(api, current)
                 old_match = (current_hash == journal["old_sha256"]
                              and current_size == journal["old_size_bytes"]
-                             and _identity_matches(current_id, journal["old_identity"]))
+                             and _identity_matches(current_id, journal["old_identity"])
+                             and _full_matches(api, parent, dest_leaf, current, journal["old_identity"]))
                 new_expected = journal.get("new_published_identity")
                 new_match = (current_hash == journal["new_sha256"]
                              and current_size == journal["new_size_bytes"]
                              and isinstance(new_expected, Mapping)
-                             and _identity_matches(current_id, new_expected))
+                             and _identity_matches(current_id, new_expected)
+                             and _full_matches(api, parent, dest_leaf, current, new_expected))
                 if old_match and not backup_exists:
                     _set_status(operation_store, journal, "RESTORED", recovered_at_ns=__import__("time").time_ns())
                     return {"status": "RESTORED", "journal_id": journal_id,

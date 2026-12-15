@@ -43,6 +43,7 @@ from comsol_mcp._control_daemon import ControlDaemon
 from comsol_mcp._execution_contract import (
     ExecutionContractError,
     SessionLedger,
+    canonical_request_hash,
     model_ref_from_mapping,
 )
 from comsol_mcp._execution_service import ExecutionService
@@ -264,7 +265,7 @@ def _revision(lane) -> int:
 
 def _invoke(lane, operation: str, arguments: dict, *, request: str,
             bound: bool = True, project: str | None = PROJECT, cas: bool = True,
-            model_ref=None):
+            model_ref=None, persist_save=False):
     execution = {"request_id": request, "idempotency_key": request,
                  "session_id": lane["service"].ledger.session_id}
     if bound:
@@ -273,13 +274,46 @@ def _invoke(lane, operation: str, arguments: dict, *, request: str,
             execution["expected_revision"] = _revision(lane)
     if project is not None:
         execution["project_id"] = project
-    with lane["backend"].project_root_scope(lane["root"]):
-        return lane["backend"].invoke(operation, arguments, execution, request, None)
+    def invoke(operation_id):
+        with lane["backend"].project_root_scope(lane["root"]):
+            return lane["backend"].invoke(operation, arguments, execution, operation_id, None)
+
+    if not persist_save:
+        return invoke(request)
+    assert operation == "save_model"
+    db = lane["store"]
+    digest = canonical_request_hash(operation, arguments, execution.get("model_ref"),
+                                    execution.get("expected_revision"), project_id=project,
+                                    session_id=execution["session_id"])
+    record, reused = db.begin(request_id=request, idempotency_key=request, request_hash=digest,
+                              operation=operation, metadata={"operation": operation,
+                              "arguments": arguments, "execution": execution})
+    assert not reused
+    oid = record["operation_id"]
+
+    def finish(reply):
+        reply.setdefault("execution", {}).update({k: record[k] for k in
+            ("request_id", "operation_id", "request_hash", "idempotency_key", "job_id")})
+        error = reply.get("error") or {}
+        unknown = (error.get("code") in {"EXECUTION_STATE_UNKNOWN", "UNKNOWN", "SAVED_STATE_UNKNOWN"}
+                   or any(part.get(k) for part in (reply, reply.get("data") or {})
+                          for k in ("execution_state_unknown", "cleanup_failed")))
+        status = "UNKNOWN" if unknown else ("SUCCEEDED" if reply["success"] else "FAILED")
+        accepted = db.finish(oid, status=status, result=reply)
+        assert accepted == (True, status)
+
+    try:
+        result = invoke(oid)
+    except ExecutionContractError as exc:
+        finish(ControlDaemon._exception(exc))
+        raise
+    finish(result)
+    return result
 
 
 def _save(lane, *, path=None, request: str, **kwargs):
     return _invoke(lane, "save_model", {} if path is None else {"path": path},
-                   request=request, **kwargs)
+                   request=request, persist_save=True, **kwargs)
 
 
 def _text(value) -> str:
@@ -652,6 +686,20 @@ def test_public_daemon_dispatch_saves_and_refuses_with_real_receipts(tmp_path, m
         assert "PROJECT_IDENTITY_MISMATCH" in text, text
         assert worker.models["m"].counts("raw_save") == 0
         assert worker.models["m"].counts("saveModelPackage") == 1, "the refusal must not reach the engine"
+
+        # The same public request shape has no separate session_id. The
+        # persisted first save must prove the project before a second write.
+        receipt = daemon.store.get_operation(result["execution"]["operation_id"])
+        assert receipt["result"]["execution"]["project_id"] == project_id
+        assert receipt["result"]["execution"]["model_ref"] == ref
+        worker.models["m"].payload = b"public v2"
+        second = daemon.dispatch(dict(request, execution=dict(request["execution"],
+            expected_revision=result["execution"]["revision"],
+            request_id="t37-public-again", idempotency_key="t37-public-again")))
+        assert second["success"] and second["data"]["overwrite"] is True, _text(second)
+        assert second["execution"]["project_id"] == project_id
+        assert zip_member(target) == b"public v2"
+        assert worker.models["m"].counts("saveModelPackage") == 2
     finally:
         daemon.close()
 
@@ -1021,3 +1069,12 @@ def test_explicit_path_normalizing_to_empty_refused_before_engine(lane):
     assert sorted(path.name for path in (lane["root"] / "out").iterdir()) == ["named.mph"]
     assert target.read_bytes() == original, "a path naming no file may not rewrite the model"
     assert (lane["model"].counts("saveModelPackage"), lane["model"].counts("raw_save")) == before
+
+
+def test_unrecorded_direct_save_cannot_authorize_overwrite(lane):
+    args = {"path": "orphan.mph"}
+    first = _invoke(lane, "save_model", args, request="no-operation")
+    assert first["success"] and lane["store"].get_operation("no-operation") is None
+    refused = _save(lane, path=args["path"], request="verify-orphan")
+    assert not refused["success"] and refused["error"]["code"] == "SAVE_RECEIPT_UNPROVEN"
+    assert lane["model"].counts("saveModelPackage") == 1

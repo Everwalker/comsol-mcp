@@ -2758,6 +2758,15 @@ class ManagedBackend:
                            requested_path=str(target))
         result = dict(result)
         result["data"] = data
+        # The public bridge may omit the outer session. Only attest a missing
+        # project for this exact ModelRef and its durable server-side binding.
+        reply = result.get("execution")
+        if (bound_project and envelope_project == bound_project
+                and execution.get("model_ref") == ref.as_dict()
+                and execution.get("session_id", ref.session_id) == ref.session_id
+                and isinstance(reply, Mapping) and "project_id" not in reply
+                and reply.get("session_id") == ref.session_id and reply.get("model_ref") == ref.as_dict()):
+            result["execution"] = {**reply, "project_id": bound_project}
         return result
 
     def _invoke_g3_session_model(self, operation, arguments, execution, operation_id):
@@ -3828,6 +3837,7 @@ class ManagedBackend:
                 project_root_binding=project_root_binding,
                 expected_project_identity=expected_project_identity,
                 _stage_callback=receipt,
+                _attest_saved_source=(project_root_binding is not None and arguments.get("role") == "saved_model"),
             )
         except _RegisteredDirectoryFailure as exc:
             partial = "MAY_REMAIN" if exc.create_attempted or exc.created else "NONE_CREATED"

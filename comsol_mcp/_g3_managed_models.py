@@ -239,7 +239,8 @@ def _remove_clone_source(context: Mapping[str, Any], name: str, identity: Mappin
         os.close(fd)
 
 
-def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha256: str, size: int) -> dict[str, Any]:
+def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha256: str, size: int,
+                          _borrow_source=None) -> dict[str, Any]:
     from ._artifact_store import register_project_artifact
     admitted_root_binding = context.get("project_root_binding")
     expected_project_identity = getattr(admitted_root_binding, "identity", None)
@@ -352,6 +353,7 @@ def _register_saved_model(context: Mapping[str, Any], relative_path: str, *, sha
                            "source_revision": context["source_revision"], "size_bytes": size},
         project_root_binding=admitted_root_binding,
         expected_project_identity=expected_project_identity,
+        **({"_borrow_source": _borrow_source} if _borrow_source is not None else {}),
     )
 
 
@@ -464,6 +466,52 @@ def _attributed_project(context: Mapping[str, Any]) -> tuple[str, str | None]:
     return _ATTR_BOUND, str(project_id)
 
 
+def _public_operation_body(record, action, project_id):
+    """Read one canonical public action and its terminal, request-bound envelope."""
+    if not isinstance(record, Mapping) or record.get("status") != "SUCCEEDED":
+        return None
+    meta, result = record.get("metadata"), record.get("result")
+    if not isinstance(meta, Mapping) or not isinstance(result, Mapping) or result.get("success") is not True:
+        return None
+    outer = record.get("operation")
+    request, reply = meta.get("execution"), result.get("execution")
+    if (meta.get("operation") != outer or not isinstance(request, Mapping) or not isinstance(reply, Mapping)
+            or request.get("project_id") != project_id or reply.get("project_id") != project_id
+            or not isinstance(result.get("data"), Mapping)):
+        return None
+    for key in ("operation_id", "request_id", "idempotency_key", "request_hash"):
+        if not record.get(key) or reply.get(key) != record[key]:
+            return None
+    if any(request.get(k) != record[k] for k in ("request_id", "idempotency_key")):
+        return None
+    body = meta.get("arguments")
+    if outer in {"operation_call", "registry_call"}:
+        if (not isinstance(body, Mapping) or set(body) != {"operation_id", "arguments"}
+                or body["operation_id"] != action):
+            return None
+        body = body["arguments"]
+    elif outer != action:
+        return None
+    return body if isinstance(body, Mapping) else None
+
+
+def _public_load_matches(record, context, artifact_id):
+    body = _public_operation_body(record, "model.load", context.get("project_id"))
+    if (body is None or set(body) - {"artifact_id", "path_policy"}
+            or body.get("artifact_id") != artifact_id
+            or body.get("path_policy") not in (None, {}, {"mode": "registered_artifact"})):
+        return False
+    ref = context["model_ref"]
+    request = record["metadata"]["execution"]
+    reply, data = record["result"]["execution"], record["result"]["data"]
+    return (isinstance(ref, Mapping) and bool(ref.get("session_id")) and bool(ref.get("model_tag"))
+            and request.get("session_id") == reply.get("session_id") == ref["session_id"]
+            and reply.get("model_ref") == data.get("model_ref") == ref
+            and data.get("model_tag") == ref["model_tag"] and data.get("status") == "LOADED"
+            and data.get("project_id") == context["project_id"]
+            and data.get("artifact_id") == data.get("sha256") == artifact_id)
+
+
 def _load_receipt_verification(context: Mapping[str, Any], evidence: Mapping[str, Any]) -> tuple[str, str]:
     """Classify one durable producer receipt as PROVEN, UNPROVEN or UNREADABLE.
 
@@ -489,7 +537,10 @@ def _load_receipt_verification(context: Mapping[str, Any], evidence: Mapping[str
         return _LOAD_RECEIPT_UNPROVEN, "producer_record_absent"
     if operation.get("operation_id") != evidence["operation_id"]:
         return _LOAD_RECEIPT_UNPROVEN, "producer_operation_id_mismatch"
-    if operation.get("operation") != "model.load":
+    if operation.get("operation") in {"operation_call", "registry_call"}:
+        if not _public_load_matches(operation, context, evidence["artifact_id"]):
+            return _LOAD_RECEIPT_UNPROVEN, "producer_wrapped_load_mismatch"
+    elif operation.get("operation") != "model.load":
         return _LOAD_RECEIPT_UNPROVEN, "producer_not_model_load"
     if operation.get("status") != "SUCCEEDED":
         return _LOAD_RECEIPT_UNPROVEN, "producer_not_succeeded"
@@ -1139,7 +1190,77 @@ def _registered_overwrite_target(context: Mapping[str, Any], store: Any, target:
                 == (target_identity.get("device"), target_identity.get("inode")))):
         raise PreWriteRefusal("OVERWRITE_UNSAFE", "destination aliases the immutable registered artifact")
     _assert_registered_target_lineage(context, record)
+    if binding is not None:
+        _require_bound_publication(context, binding, relative, target_digest, target_identity, record, identity)
     return record, target_digest, target_identity
+
+
+def _registered_origin_proven(context, binding, scope, fingerprint, registration):
+    """Only an original public registration plus a verified load can stand in for a save."""
+    from ._artifact_store import _registered_source_witness
+
+    provenance = registration["provenance"]
+    witness = provenance.get("registered_source_witness")
+    if not isinstance(witness, str) or "source_model_ref" in provenance:
+        return False
+    ledger = context["operation_store"]
+    relative, digest = scope["relative_path"], scope["sha256"]
+    project, root = scope["project_id"], scope["project_root_identity"]
+    operation_id = provenance.get("registering_operation_id")
+    op = ledger.get_operation(operation_id)
+    body = _public_operation_body(op, "artifact.register", project)
+    if (body is None or op["operation_id"] != operation_id or op["request_id"] != provenance.get("request_id")
+            or body.get("path") != relative or body.get("project_id") != project
+            or body.get("idempotency_key") != op["idempotency_key"]
+            or registration.get("project_root_identity") != root
+            or registration.get("path") == relative or registration.get("size") != fingerprint[2]):
+        return False
+    data = op["result"]["data"]
+    if (data.get("reused") is not False or data.get("provenance") != provenance
+            or any(data.get(k) != registration[k] for k in ("artifact_id", "sha256", "path", "size"))
+            or any(body.get(k) != registration[k] or data.get(k) != registration[k]
+                   for k in ("role", "classification", "artifact_type", "format_version"))):
+        return False
+    if witness != _registered_source_witness(binding, fingerprint, project, root, relative, digest, operation_id):
+        raise PreWriteRefusal("TARGET_OBJECT_CHANGED", "the original registered source was replaced or changed")
+    # A missing target row cannot erase a conflicting same-name or same-object publication.
+    for prior in ledger.list_metadata("save_targets"):
+        if ((prior.get("project_id") == project and prior.get("project_root_identity") == root
+             and prior.get("relative_path") == relative)
+                or (prior.get("device"), prior.get("inode")) == fingerprint[:2]):
+            return False
+    ref = context["model_ref"]
+    evidence = _baseline_load_evidence(ledger.get_metadata("revisions", _saved_baseline_key(ref)), ref, project)
+    return bool(evidence and _durable_load_lineage_matches(context, registration)
+                and _public_load_matches(ledger.get_operation(evidence["operation_id"]), context, digest))
+
+
+def _require_bound_publication(context, binding, relative, digest, identity, registration, fingerprint):
+    """The registered copy proves content, never ownership of the destination."""
+    ledger = context["operation_store"]
+    scope = dict(project_id=context["project_id"],
+                 project_root_identity=_bound_project_root_identity(context, binding),
+                 relative_path=relative, sha256=digest)
+    try:
+        row = ledger.get_metadata("save_targets", _save_target_key(**scope))
+        if row is None and _registered_origin_proven(context, binding, scope, fingerprint, registration):
+            return
+        if (not _save_target_evidence_row_ok(row, **scope, device=identity["device"], inode=identity["inode"])
+                or row.get("requested_destination") != relative or row["size_bytes"] != identity["size"]):
+            raise PreWriteRefusal("SAVE_EVIDENCE_UNAVAILABLE", "no matching destination publication")
+        if not _save_row_object_matches(row, identity["device"], identity["inode"]):
+            raise PreWriteRefusal("TARGET_OBJECT_CHANGED", "the published file object was replaced")
+        if not _save_target_receipt_proven(
+                ledger, operation_id=row["operation_id"], project_id=context["project_id"],
+                sha256=digest, model_ref=row["model_ref"], relative_path=relative, target=row):
+            raise PreWriteRefusal("SAVE_RECEIPT_UNPROVEN", "no successful public save proves this target")
+    except PreWriteRefusal:
+        raise
+    except Exception as exc:
+        raise PreWriteRefusal("SAVE_EVIDENCE_UNAVAILABLE", "destination evidence could not be read") from exc
+    if not (_model_ref_lineage_matches(row["model_ref"], context["model_ref"])
+            or _durable_load_lineage_matches(context, registration)):
+        raise PreWriteRefusal("OVERWRITE_MODEL_LINEAGE_UNPROVEN", "the publication belongs to another model")
 
 
 def _commit_admission_target(context: Mapping[str, Any], target: Path,
@@ -1668,7 +1789,7 @@ def _save_publish_marker_ok(row: Any, *, device: Any, inode: Any, sha256: str) -
     return forbidden.isdisjoint(set(row))
 
 
-def _receipt_object_identity(receipt: Any) -> tuple[int, int] | None:
+def _receipt_object_identity(receipt: Any, *, require_full_identity: bool = False) -> tuple[int, int] | None:
     """The (device, inode) pair a publisher verified for the object it committed.
 
     The atomic exchange lane reports ``new_identity`` and the no-clobber lane reports
@@ -1678,7 +1799,7 @@ def _receipt_object_identity(receipt: Any) -> tuple[int, int] | None:
     """
     if not isinstance(receipt, Mapping):
         return None
-    for field in ("new_identity", "file_identity"):
+    for field in (("full_identity",) if require_full_identity else ("new_identity", "file_identity")):
         pair = receipt.get(field)
         if (isinstance(pair, Mapping) and type(pair.get("device")) is int
                 and type(pair.get("inode")) is int):
@@ -1712,7 +1833,7 @@ def _restore_saved_baseline_after_failure(context: Mapping[str, Any], *, model_r
 def _record_save_target_evidence(context: Mapping[str, Any], *, binding: Any, relative: str,
                                  destination: str, sha: str, size: int,
                                  entry_operation: str = "model.save",
-                                 published_identity: tuple[int, int] | None = None) -> str:
+                                 published_identity: tuple[int, int] | None = None, _borrow_source=None) -> str:
     """Record the bounded save facts of one completed publication, or raise for rollback.
 
     The call happens only after the destination file, its durable registration and
@@ -1739,8 +1860,12 @@ def _record_save_target_evidence(context: Mapping[str, Any], *, binding: Any, re
             return "NOT_APPLICABLE_UNVERIFIED_BYTES"
         root_identity = _bound_project_root_identity(context, binding)
         from ._artifact_store import _capture_project_artifact_identity, _pinned_record_identity
-        pinned, readback = _capture_project_artifact_identity(binding, PurePosixPath(relative).parts)
+        pinned, readback = _capture_project_artifact_identity(
+            binding, PurePosixPath(relative).parts,
+            **({"_borrow_source": _borrow_source} if _borrow_source is not None else {}))
         identity = _pinned_record_identity(binding, pinned)
+        if getattr(binding, "_api", None) is not None and published_identity is None:
+            return "REFUSED_TARGET_IDENTITY_MISMATCH"
         if readback != sha:
             return "REFUSED_TARGET_READBACK_MISMATCH"
         device, inode = int(identity["device"]), int(identity["inode"])
@@ -1785,7 +1910,8 @@ def _record_save_target_evidence(context: Mapping[str, Any], *, binding: Any, re
 
 def _save_target_receipt_proven(store: Any, *, operation_id: str, project_id: Any,
                                 sha256: str, model_ref: Any,
-                                relative_path: str | None = None) -> bool:
+                                relative_path: str | None = None,
+                                target: Mapping[str, Any] | None = None) -> bool:
     """Whether a durable public save receipt proves this publication.
 
     An evidence row is only a pointer.  What authorizes is the terminal receipt the
@@ -1801,7 +1927,27 @@ def _save_target_receipt_proven(store: Any, *, operation_id: str, project_id: An
         return False
     if record.get("status") != "SUCCEEDED":
         return False
-    if record.get("operation") not in SAVE_TARGET_ENTRY_OPERATIONS:
+    operation = record.get("operation")
+    if target is not None:
+        # Ordinary bound overwrites alone accept a canonical wrapped model.save.
+        # The public save_model bridge also records its inner entry as model.save.
+        metadata = record.get("metadata", {})
+        if not isinstance(metadata, Mapping) or metadata.get("operation", operation) != operation:
+            return False
+        request = metadata.get("execution", {})
+        if (not isinstance(request, Mapping) or request.get("project_id", project_id) != project_id
+                or request.get("model_ref", model_ref) != model_ref):
+            return False
+        if operation in {"operation_call", "registry_call"}:
+            outer = metadata.get("arguments")
+            if (not isinstance(outer, Mapping) or set(outer) != {"operation_id", "arguments"}
+                    or outer["operation_id"] != "model.save" or not isinstance(outer["arguments"], Mapping)
+                    or outer["arguments"].get("destination") != relative_path):
+                return False
+            operation = "model.save"
+        if target["operation"] != operation and (target["operation"], operation) != ("model.save", "save_model"):
+            return False
+    if operation not in SAVE_TARGET_ENTRY_OPERATIONS:
         return False
     result = record.get("result")
     if not isinstance(result, Mapping):
@@ -1823,6 +1969,11 @@ def _save_target_receipt_proven(store: Any, *, operation_id: str, project_id: An
         if publication.get("save_target_evidence") != "WRITTEN":
             return False
         data = publication
+    if target is not None and (data.get("size_bytes") != target["size_bytes"]
+            or data.get("save_target_evidence") != "WRITTEN"
+            or execution.get("operation_id") != operation_id
+            or data.get("model_ref", model_ref) != model_ref):
+        return False
     if data.get("status") != "SAVED" or data.get("sha256") != sha256:
         return False
     if str(execution.get("project_id")) != str(project_id):
@@ -2004,10 +2155,20 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
         # own provenance is never rewritten; a row from another scope can be neither
         # reused nor replaced, so the call is refused while the destination is still
         # absent.  The engine save already ran once; the refusal reports that exactly.
+        native = getattr(admitted_root_binding, "_api", None) is not None
         stage = "registration_preflight"
         _assert_registration_reusable(context, sha256=sha, size=size, destination=relative)
         if existing_record is not None:
             stage = "overwrite_publish"
+            if (not managed_main_commit and admitted_root_binding is not None
+                    and existing_record["provenance"].get("registered_source_witness")):
+                # The engine ran between admission and publication. Never adopt
+                # a different target or registration when repeating the proof.
+                current, digest_now, identity_now = _registered_overwrite_target(
+                    context, store, target, relative)
+                if current != existing_record or digest_now != old_digest or identity_now != old_identity:
+                    raise ExecutionContractError("ARTIFACT_CHANGED", "registered source changed after admission",
+                                                 stage="post_dispatch", safe_retry=False)
             if sys.platform == "win32":
                 from ._windows_model_publish import begin_registered_overwrite
                 windows_overwrite = begin_registered_overwrite(
@@ -2031,7 +2192,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 overwrite_receipt = _atomic_exchange_publish(root, relative, source,
                     expected_sha256=sha, expected_size=size, old_sha256=str(old_digest), old_identity=old_identity,
                     expected_project_identity=expected_project_identity)
-            published_identity = _receipt_object_identity(overwrite_receipt)
+            published_identity = _receipt_object_identity(overwrite_receipt, require_full_identity=native)
             published = {"sha256": sha, "size_bytes": size, "reused_existing": False}
         else:
             stage = "publish"
@@ -2040,13 +2201,18 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                                                               owned_source_root=scratch,
                                                               expected_source_identity=source_identity,
                                                               expected_source_root_identity=scratch_identity,
-                                                              expected_project_identity=expected_project_identity)
-            published_identity = _receipt_object_identity(receipt_publish)
+                                                              expected_project_identity=expected_project_identity,
+                                                              **({"require_full_identity": True} if native else {}))
+            published_identity = _receipt_object_identity(receipt_publish, require_full_identity=native)
             published = {"sha256": receipt_publish["sha256"], "size_bytes": receipt_publish["size_bytes"],
                          "reused_existing": False}
         stage = "register"
         try:
-            registration = _register_saved_model(context, relative, sha256=sha, size=size)
+            source_options = {}
+            if native and windows_overwrite is not None:
+                source_options["_borrow_source"] = windows_overwrite.source_reader(
+                    str(context["project_id"]), context["operation_store"])
+            registration = _register_saved_model(context, relative, sha256=sha, size=size, **source_options)
             registration_succeeded = True
         except Exception:
             if windows_overwrite is not None:
@@ -2163,7 +2329,7 @@ def save_model(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dic
                 context, binding=admitted_root_binding, relative=relative,
                 destination=destination, sha=sha, size=size,
                 entry_operation=str(context.get("entry_operation") or "model.save"),
-                published_identity=published_identity)
+                published_identity=published_identity, **source_options)
         except Exception as exc:
             _undo_unrecorded_publication(exc, "NOT_RECORDED")
         if admitted_root_binding is not None and save_target_evidence != "WRITTEN":
