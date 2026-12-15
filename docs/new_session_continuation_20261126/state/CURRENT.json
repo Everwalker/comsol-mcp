@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_CANDIDATE_284f9986186b373f8bad8975de084a8b1aa8c021_LEDGER_31e10c8e8b80ec9ce2530a175a146b3c81009ad4_SOFTWARE_INCREMENTS_ACCEPT_SCOPED_PLUS_ONE_MAC_ARM64_6_4_ROW_LEVEL_NATIVE_ATTEMPT_ROW_EVIDENCE_NOT_OVERALL_PASS_PRODUCT_NEEDS_FIX_NOT_APPROVED_ACTUAL_QUALIFIED_CANDIDATE_NULL_PRIOR_ROUNDS_UNDER_KEY_historical_status_values_20261214",
+  "candidate_status": "DEVELOPMENT_CANDIDATE_60a48250a15088639aed282923524912da57540b_LEDGER_cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "下一步（单条）：在该账户已登录的普通交互会话内，用一个一次性普通权限任务依次跑 Windows 6.4 与 6.3 的最短非 GUI 链路（发现与精确版本身份、新建空模型、参数写读、正常保存与拒绝保旧、登记读回、job.list 与 job.status、正规 retire 与 stop），结束后注销并删除该任务，再走正式卸载清退；提权 Session 0 通道只算安装层，不顶替普通用户。T34 与 T18 已达停止线、不自动重试；不重放任何历史引用、旧根或旧标记；更早各轮记录见 historical_status_values_20261214、historical_status_values_20261215 与 session_changes。",
+  "next_action": "按新候选另记 Windows x64 6.4、6.3 各自的运行身份、创建、保存登记加载、摘要、作业归属及正式清退。Mac ARM64 只核 6.4 增量。T34 不重复强停，只核清单身份、终态和按需分片。U11 不重解、不反签。保留旧失败与 UNKNOWN，不重放。",
   "independent_review": {
     "final_scoped_review_20261214": {
       "evaluated_commit": "fb0ebbcf7d834712502550b3325f425e938467a0",
@@ -651,9 +651,9 @@
       "session_scope_note": "2026-12-13 software-scoped supplement on branch head 137f1bce (see docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md): six deterministic integration cases plus 399 inherited related cases passed in isolated software environments with real SQLite control homes; the original job/operation stays queryable, the same idempotency key causes no second dispatch, UNKNOWN is never rewritten, and independent owned resources continue once proven. The official recovery interface reason DURABLE_MODEL_REVISION_BINDING_MISSING_OR_STALE on the public-API UNKNOWN was diagnosed as intended protection: the callback-declared UNKNOWN escalation intentionally erases the fingerprint baseline, so the durable/live/engine three-way quiescence precondition is unreachable under current criteria and that historical job stays unresolved without replay or rewrite. Real engine, JVM Worker, Server re-attach, cross-host and two-platform conditions stay UNVERIFIED, and the sandbox-limited Worker suite receipts stay on the original environment for a separate authorized rerun. T33 stays RUNNING pending independent final approval. 2026-12-13 addendum after independent final review of this supplement: the review holds that T33 does not meet DONE, so the task stays RUNNING. The merged recovery reason alone cannot uniquely prove each durable scene field or exclude other safe paths, and this addendum supersedes the earlier pending-rerun, pending-approval and unqualified quiescence wording in this note and in the previous session_changes entry; those records stay unchanged as history. The sandbox-limited Java Worker file was rerun later with local loopback permission in a dedicated private environment: 49 listener-scoped cases passed (rc=0) and the whole file gave 368 passed with 1 skipped and rc=0, both runs reporting branch head 137f1bce; the original 19 failures and 3 errors are all inside the 49 passing nodes and the original sandbox receipt (87 passed, 19 failed, 3 errors, 260 deselected, loopback listen refused by PermissionError/BindException after the JVM Worker attempted to start, no engine or Server started) stays unchanged; the single skip is not counted as a pass. That rerun did start a real JVM Worker, which does not prove a real COMSOL Server identity witness, a real re-attach after a control restart, or real model recovery. A second private batch added one same-ledger chain case and two boundary cases on a fixed copy of 137f1bce with a runtime-recorded loaded code identity: the registered-session UNKNOWN stays queryable and unreplayed across a real control close and rebuild over the same SQLite ledger, each refusal carries a named gate, one provably independent owned Server continues while a same-physical-identity alias is refused, and all of it holds only under test stand-ins. In that chain the session was re-established by direct test registration of a synthetic context, which is not the product recovery or reconnect entry. A probe using only published session routes, with no context injection and no pending jobs in its session, showed that after a control restart the durable session lifecycle row survives while the runtime registry and the Worker, Server and runtime handle maps start empty: a valid session.recover with all published required fields returns NO_UNRESOLVED_WORK without reaching the engine-job branch, session.reconnect is refused with WORKER_BINDING_UNKNOWN because it needs the exact retained Worker, and a connect for the same session id is refused with SERVER_OWNERSHIP_MISMATCH before any Worker birth. Separately, boundary cases that directly registered a synthetic new-Worker-born context on the same ledger showed the durable job binding resolving only against a live context carrying the same Worker instance and epoch (otherwise WORKER_BINDING_MISMATCH), after which the admission gate fails closed and an independent owned Server is refused before the engine boundary with zero dispatch; those observations come from the injected-context cases, not from the public probe. So this round did not achieve the product-path goal of letting a provably independent resource continue after a control restart; the records are stand-in-sample observations of the sampled published routes under the 137f1bce criteria, not a claim that every restart route fails, and that is recorded as the precise blocking reason rather than as a required fix. Attribution correction: an earlier INVALID_REQUEST from session.recover was request-schema validation for the missing required idempotency_key (comsol_mcp/data/g2/02_ACTION_CATALOG.json:1227 and _control_daemon.py:14605), not a lifecycle refusal; a follow-up request with all published required fields returns SESSION_NOT_FOUND for a test-registered session that has no durable lifecycle row. All UNKNOWN rows and PARTIAL_UNRESOLVED stay as recorded. 2026-12-13 round-2 development record (see docs/new_session_continuation_20261126/evidence/20261213/recovery-and-readback.md): the restart-scope durable identity work is an uncommitted worktree change in comsol_mcp/_control_daemon.py (which also carries a separate docs branch change) with tests/test_t33_restart_scope.py unchanged at 7 cases. Two durable sources must agree, namely the physical owned-Server identity frozen into the job binding at submit time and the current validated lifecycle row; blank, malformed, non-launcher, missing, changed, replaced or generation-advanced evidence keeps the original conflict, and legacy jobs without the new field stay refused. This stays a software-scoped increment under the limited merge ruling; real engine, real control restart, cross-platform, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED. The change group is under validation and not committed; the publisher binds actual HEAD content. 2026-12-13 final production ruling on this increment: the durable owned-Server identity and the independence decision in comsol_mcp/_control_daemon.py plus tests/test_t33_restart_scope.py are accepted as a limited software increment only under trusted local state and the tested software scenarios. The ruling confirms the original UNKNOWN rows, the separate unbound UNKNOWN left by a refused reconnect, and the recovery gates were not removed. T33 stays RUNNING. 2026-12-13 candidate binding: the durable identity and independence decision plus tests/test_t33_restart_scope.py are in local code commit a8eb8883d7342705998956d3e74dd145b18c42db and were exercised against the installed wheel in a 38 passed plus 18 subtest joint run. Real engine and real control-process restart, cross-version and legacy UNKNOWN stay NOT_RUN or UNVERIFIED, and real dual-Server alias routing on the public routes stays unverified. T33 stays RUNNING. 2026-12-13 scoped independent evaluation on a8eb8883 with ledger head cd6a174d accepts this increment only within its listed software samples; the product verdict stays NEEDS_FIX / NOT_APPROVED and actual_qualified_candidate stays null. T33 stays RUNNING and real crash or re-attach stays UNVERIFIED."
     },
     "T34": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T34",
         "comsol_mcp/_control_daemon.py",
@@ -662,11 +662,15 @@
         "tests/test_control_daemon_sessions.py",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
-        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T34"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open. 2026-12-12 in-run plain cancel on the 67a08814 install returned cancel_accepted=true with UNSUPPORTED_NATIVE_CANCEL and engine_stopped=false; the original job still ended SUCCEEDED with one write, and no supported stop path halted a running task. Only the original plain-cancel receipt is recorded this phase; the separately authorized T34 trial has its own executor. T34 remains unaccepted. 2026-12-13 update: the follow-up experiment facts are now recorded as-is on the candidate-d0850a36 page and in session_changes (3 additional wait-only jobs, 2 formal force-stop sends, 1 scoped termination genuinely effective; client receipt, job-event and session UNKNOWNs unclosed). T34 remains unaccepted and unsigned. 2026-12-13 closure record: an identity-bound read-only reconciliation of the original session on the installed package recorded job.status CANCELLED, job.result outer success=false with data.status CANCELLED, runtime_live=false and server_state STOPPED while other lifecycle fields stayed UNKNOWN; ledger row counts, terminal states and database, WAL and SHM digests were unchanged with no in-flight job, and the idle trial owner control process was terminated with a single SIGTERM after identity and idle verification, recorded as a manual close because the daemon.close() drain channel was unreachable and never ran. T34 remains unaccepted and unsigned. | 2026-12-14 current-batch record: three tracks are kept separate (earlier frozen-version launcher crash with migrated marker and a later approval refusal; a different frozen-version driver IndexError with the marker consumed in place; this batch's pre-dispatch census refusal with the marker unconsumed and zero product contact). The census gate is the original template exclusivity predicate; it does not mean product execution requires an idle machine. The official tool surface cannot census foreign processes, the port check returns no owner, and staged or coexistence alternatives were assessed as inadmissible under the current wording. Foreign processes stay untouched; old 17 records and every UNKNOWN stay in place. Current-batch evidence is on the 2026-12-14 evidence page. | 2026-12-14 resource and ownership correction: the process that blocked the earlier pre-dispatch census was identified as this project's own leftover IPC test Java Worker (entry class in the project worker package, parameters uniquely bound to one pytest IPC fixture root), and the old listener or established-connection counts came from a union-style port listing that mixed in other processes; with an intersection query the process had zero listeners and no IP or unix sockets. After explicit user permission for that single process, one SIGTERM ended it within two seconds, with no KILL, no second signal and no other process touched. The old protected-PID roster and old records stay as written, but their PID anchors no longer resolve, so any preflight must resample PID, birth time and digests. Two later live driver attempts each started their own idle control daemon and both failed on driver-side gates with zero product contact, so zero-process wording is wrong: the first failed the owner child identity check because the framework CPython launcher re-execs and changes argv[0], and that daemon was later retired by a dedicated authorized pass with one SIGTERM after immediate gates; the second passed the argv equality gate but stopped when the ledger control file appeared about 0.4 ms after the readiness check, with ledger counts operations, jobs, job events, sessions and projects all zero. That second idle daemon is still alive with one loopback listener and needs a separately authorized retirement, and until then the census counts it as an owned MCP-class process and blocks new live attempts. Remediation candidates were not implemented and the server stayed unchanged: use a byte copy of the framework interpreter binary, and add a bounded readiness wait for the ledger file. T34 stays RUNNING and unaccepted; license availability stays UNKNOWN."
+      "evidence_scope": "仅限 Mac ARM64 6.4 独占、非求解等待作业。窗内一次强制取消，持久终态 CANCELLED，原请求 UNKNOWN 不回填。保留共享与陈旧身份负控，未查会话终态。",
+      "source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
+      "bound_candidate_ledger_commit": "31e10c8e8b80ec9ce2530a175a146b3c81009ad4",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "独占停止与持久终态限定审查",
+      "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T34"
     },
     "T35": {
       "status": "RUNNING",
@@ -739,36 +743,45 @@
       "previous_value_key": "historical_status_values_20261215.tasks.T37"
     },
     "T38": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T38",
         "docs/new_session_continuation_20261126/evidence/20261212/development.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
-        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T38"
       ],
-      "evidence_scope": "Saved copies and project input checks tested. Distribution and external dependency coverage unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
-      "session_scope_note": "A synthetic same-dispatch root replacement is now rejected at final publication when the managed binding is present; earlier/later stages and missing-binding behavior remain open. | 2026-12-14 current-batch reference and wording correction: in the final tests _register_public is reached through daemon.dispatch artifact.register with a synthetic worker, not by calling the registration function directly, so public producer behavior is not proven; roles and versions stay declared and image signatures are checked only at packaging. Current project packaging, dependency verification, a same-version fresh Worker storage decode in a new directory and recovery remain open.",
+      "evidence_scope": "仅限本例客户侧八类16件迁移及两端摘要一致。裸模型验包 INVALID、成员 FAIL，依赖闭包 INCOMPLETE。未证服务端打包验包或长期保存。",
+      "source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
       "supplemental_software_evidence": {
         "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
         "scope": "Metadata and registered-source screening applies to explicit and automatic inputs. Content and portability remain unverified."
-      }
+      },
+      "bound_candidate_ledger_commit": "31e10c8e8b80ec9ce2530a175a146b3c81009ad4",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "客户侧迁移限定审查",
+      "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T38"
     },
     "T39": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T39",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T39"
       ],
-      "evidence_scope": "Scoped same-version stored-solution reopen passed in a separate Worker and project on each active native target. Full external dependency recovery unverified.",
-      "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      "evidence_scope": "仅限同版新目录、新项目、新 Worker 登记重开同一存储解，五点原序一致，无重求解。B 驱动 UNKNOWN 保留，未证通用依赖恢复、轴配对或跨版迁移。",
+      "source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
+      "bound_candidate_ledger_commit": "31e10c8e8b80ec9ce2530a175a146b3c81009ad4",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "同版重开限定审查",
+      "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T39"
     },
     "T40": {
       "status": "RUNNING",
@@ -804,15 +817,16 @@
       "implementation_done": true,
       "execution_complete": true,
       "changed_local_date": "2026-12-15",
-      "review_basis": "resumed15 review/inheritance.md：仅 T42 接受 IMPLEMENTED->DONE，其余不提级",
+      "review_basis": "既有包级限定判定，按本次双平台静态冻结复核更新绑定",
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T42",
         "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T42"
       ],
-      "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS 基础上于 2026-12-15 提级，仅接受本轮独审范围（resumed15 review/inheritance）：Intel Mac 明确排除且属排除项非缺口；macos_arm64 与 win_amd64 两离线包共用同一 wheel ab61e4e9、同一锁与同一离线 wheelhouse，清单 53/46 全符、禁索引且验哈希；Mac ARM64 安装层已实测，Windows 仅静态核对，Windows 实机另审。绑定源码 284f9986186b373f8bad8975de084a8b1aa8c021 与账本 31e10c8e8b80ec9ce2530a175a146b3c81009ad4。execution_complete 只覆盖上述包级一致性与安装层证据，不构成产品验收。原整行逐字见 historical_status_values_20261215.tasks.T42。 | 2026-12-15 correction: the live source_commit field is re-bound to the packaged candidate 284f9986186b373f8bad8975de084a8b1aa8c021, while the earlier row that carried source_commit 7cc3183d7c2640132038feba149ac5f7d2f62102 stays byte-exact under previous_value_key. Platform correction: the two offline bundles share one application wheel (ab61e4e9) and one uv.lock, but requirements.lock and the wheelhouse are generated per platform (53 and 46 manifest rows, all per-file hashes verified), so they are not one shared set. Windows later gained an install-layer measurement over an elevated non-interactive channel only; ordinary-user, runtime, service and desktop coverage stays open.",
-      "source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
-      "previous_value_key": "historical_status_values_20261215.tasks.T42",
-      "previous_bound_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      "evidence_scope": "仅限双平台包级一致性。共用应用 wheel 和 uv.lock，requirements.lock 与轮库分平台生成。新 Mac ARM64 源外安装已核，新 Windows x64 本快照仅签静态包。旧 Windows 提权安装及普通 Session 1 早期运行另列，不继承为新包运行验收。Intel Mac 排除。",
+      "source_commit": "60a48250a15088639aed282923524912da57540b",
+      "previous_value_key": "pre_freeze_snapshot_20261215.tasks.T42",
+      "previous_bound_source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
+      "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T43": {
       "status": "DONE",
@@ -3779,10 +3793,20 @@
     {
       "kind": "two_segment_progress_sync_t42_rebind_and_three_scoped_promotions_20261215",
       "date_local": "2026-12-15",
-      "correction": "证据页 evidence/20261215/integration.md 按当日时段前后重写，删除把早期时点写成现在的表述（Windows 仅静态核对、T34 仅一次真实启动、本轮无真实求解），保留全部失败、拒绝与范围。T42 的判定不变，仅把当前 source_commit 更正绑定 284f9986186b373f8bad8975de084a8b1aa8c021，旧行含 7cc3183d7c2640132038feba149ac5f7d2f62102 逐字留在历史键；同一应用 wheel 与同一 uv.lock 之外，requirements.lock 与 wheelhouse 按平台分别生成（清单 53 与 46 条），不是同一套。按 resumed15 review 的 model-scope、entry-scope、save-scope 三份独立限定判断，T22、T36、T37 各自限定 DONE、execution_complete=true 并绑定当前候选；三份原行逐字保存在 historical_status_values_20261215.tasks。同段新增真实进展：A 路线一次真实求解与含解双件（含 UNIT_READBACK_MISMATCH 积分 UNKNOWN、504 条 Worker 请求终态、正式恢复部分未解且未走正式停服、8 个自持对象各一次正常 TERM 后全退）；T34 第二至第四次（前三次引擎前停、第四次正式 retire/stop 但 0 取消、真实停止仍未证，等待落在 model.list 约 18.9 秒而非 job.status 约 11 毫秒）；T18 保持 BLOCKED 且自有监听已收尾清退；Windows 仅提权通道安装层实测与原机就绪预检。",
+      "correction": "证据页 evidence/20261215/integration.md 按当日时段前后重写，删除把早期时点写成现在的表述（Windows 仅静态核对、T34 仅一次真实启动、本轮无真实求解），保留全部失败、拒绝与范围。T42 的判定不变，仅把当前 source_commit 更正绑定 284f9986186b373f8bad8975de084a8b1aa8c021，旧行含 7cc3183d7c2640132038feba149ac5f7d2f62102 逐字留在历史键；同一应用 wheel 与同一 uv.lock 之外，requirements.lock 与 wheelhouse 按平台分别生成（清单 53 与 46 条），不是同一套。按建模、入口、保存三份独立限定判断，T22、T36、T37 各自限定 DONE、execution_complete=true 并绑定当时的 284f9986；三份原行逐字保存在 historical_status_values_20261215.tasks。同段新增真实进展：A 路线一次真实求解与含解双件（含 UNIT_READBACK_MISMATCH 积分 UNKNOWN，单位缺失或不等均拒，实际串 UNKNOWN、504 条 Worker 请求终态、正式恢复部分未解且未走正式停服、5 次 TERM，3 个自然退出，共 8 个退出）；T34 第二至第四次（前三次引擎前停、第四次正式 retire/stop 但 0 取消、截至第四次未证真实停止，journal 第41行发送、第43行收到 model.list，串行排队约18.9秒，拟发取消时已过窗，job.status 约11毫秒）；T18 保持 BLOCKED 且自有监听已收尾清退；当时 Windows 已有提权安装与就绪预检，后续见新快照。",
       "scope": "活任务分布变为 DONE 56、IMPLEMENTED 3、RUNNING 14、BLOCKED 5、TODO 1；baseline_task_counts 与 baseline_parent_counts 保持基线原值。T18 仍 BLOCKED、T34 与 T35 仍 RUNNING、T45 仍 RUNNING 且三目标 BLOCKED、T48 与 T50.a 不动、T49 依据与作用域不改、actual_qualified_candidate 仍 null。T22、T36、T37 的限定 DONE 不使 U05、U08、U09 组通过，也不构成产品验收。",
       "checks": "静态：JSON 解析与 79 条任务对照、状态分布复算、baseline 计数逐键未变、冻结 finished_dependencies 核对（仅 T01.a 已 DONE）、历史键原行与新行逐字段对照、新增行脱敏扫描、git diff --check 与 git diff --cached --check 干净、除两份点名文档外工作树 0 改。本轮该步未运行测试、安装、探针、引擎、产品、Windows 原机或远端。",
-      "model_receipts": "委派要求 Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S max；实际调用模型与推理档位无独立回执：UNKNOWN。"
+      "model_receipts": "早期执行请求为 Qwen3.8 max，独审请求为 gpt-6.3-astra low。07:06 UTC 后新派任务统一指定 gpt-6.3-astra low，在途任务沿原分工完成。实际后端模型及推理档位回执 UNKNOWN。"
+    },
+    {
+      "kind": "scoped_progress_snapshot_20261215",
+      "date_local": "2026-12-15",
+      "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/integration.md",
+      "model_receipts": "早期执行请求为 Qwen3.8 max，独审请求为 gpt-6.3-astra low。07:06 UTC 后新派任务统一指定 gpt-6.3-astra low，在途任务沿原分工完成。实际后端模型及推理档位回执 UNKNOWN。",
+      "scope": "79条。仅 T34、T38、T39 新增限定 DONE，依据 284f9986。T42 保持 DONE 并重绑 60a48250。原行见 pre_freeze_snapshot_20261215。未改正式评审、基线或目标检查。",
+      "native": "A 积分、B 驱动、C 检查 UNKNOWN 保留。C2 平面积分、极值、PNG 独立取证。T13 复制未派发，T18 BLOCKED，T19 公开写未发，T20 跨组件缺证，T40 旧版差异失败。旧 Windows 普通 Session 1 已达，注册4、启动3、注销4，6.4 仅早期、6.3 未发，非正式退出。T45 三目标 BLOCKED。",
+      "software": "9a7b6fb5 重连、缺轴、分页；69ac22ac 代理租约；60a48250 检查点归属；cbbd51d8 仅三账本。T33/T35/T40 未提级。T48 原失败、T49 旧四格及历史 UNKNOWN 不变。",
+      "correction": "A 单位缺失或不等均拒，实际串 UNKNOWN。5 次 TERM 共 8 退。T34 第四次 journal 第 41 行发送、第 43 行收到 model.list，串行排队导致拟发取消时过窗。后续未延长窗口，独占路径仅一次停止，原请求 UNKNOWN 不回填。Windows 末次两解释器属同一控制程序，仅强制关闭子解释器一次，输出语句出错，后验均退出，无正式清退。"
     }
   ],
   "development_candidate_20261214": {
@@ -3934,5 +3958,99 @@
       }
     },
     "previous_next_action_20261215": "下一步（单条）：在标准非提权用户与交互窗口内对 Windows 离线包做最短非 GUI 安装与发现样本；T34 与 T18 已达停止线、不再自动重试；不重放任何历史引用、旧根或旧标记；更早各轮记录见 historical_status_values_20261214 与 session_changes。"
+  },
+  "pre_freeze_snapshot_20261215": {
+    "tasks": {
+      "T34": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T34",
+          "comsol_mcp/_control_daemon.py",
+          "comsol_mcp/_operation_store.py",
+          "tests/test_g3_6_defects_d01_d06.py",
+          "tests/test_control_daemon_sessions.py",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
+          "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+        "session_scope_note": "Synthetic project-scoped force-stop admission and conditional result recording tested; real termination, remaining race and native acceptance stay open. 2026-12-12 in-run plain cancel on the 67a08814 install returned cancel_accepted=true with UNSUPPORTED_NATIVE_CANCEL and engine_stopped=false; the original job still ended SUCCEEDED with one write, and no supported stop path halted a running task. Only the original plain-cancel receipt is recorded this phase; the separately authorized T34 trial has its own executor. T34 remains unaccepted. 2026-12-13 update: the follow-up experiment facts are now recorded as-is on the candidate-d0850a36 page and in session_changes (3 additional wait-only jobs, 2 formal force-stop sends, 1 scoped termination genuinely effective; client receipt, job-event and session UNKNOWNs unclosed). T34 remains unaccepted and unsigned. 2026-12-13 closure record: an identity-bound read-only reconciliation of the original session on the installed package recorded job.status CANCELLED, job.result outer success=false with data.status CANCELLED, runtime_live=false and server_state STOPPED while other lifecycle fields stayed UNKNOWN; ledger row counts, terminal states and database, WAL and SHM digests were unchanged with no in-flight job, and the idle trial owner control process was terminated with a single SIGTERM after identity and idle verification, recorded as a manual close because the daemon.close() drain channel was unreachable and never ran. T34 remains unaccepted and unsigned. | 2026-12-14 current-batch record: three tracks are kept separate (earlier frozen-version launcher crash with migrated marker and a later approval refusal; a different frozen-version driver IndexError with the marker consumed in place; this batch's pre-dispatch census refusal with the marker unconsumed and zero product contact). The census gate is the original template exclusivity predicate; it does not mean product execution requires an idle machine. The official tool surface cannot census foreign processes, the port check returns no owner, and staged or coexistence alternatives were assessed as inadmissible under the current wording. Foreign processes stay untouched; old 17 records and every UNKNOWN stay in place. Current-batch evidence is on the 2026-12-14 evidence page. | 2026-12-14 resource and ownership correction: the process that blocked the earlier pre-dispatch census was identified as this project's own leftover IPC test Java Worker (entry class in the project worker package, parameters uniquely bound to one pytest IPC fixture root), and the old listener or established-connection counts came from a union-style port listing that mixed in other processes; with an intersection query the process had zero listeners and no IP or unix sockets. After explicit user permission for that single process, one SIGTERM ended it within two seconds, with no KILL, no second signal and no other process touched. The old protected-PID roster and old records stay as written, but their PID anchors no longer resolve, so any preflight must resample PID, birth time and digests. Two later live driver attempts each started their own idle control daemon and both failed on driver-side gates with zero product contact, so zero-process wording is wrong: the first failed the owner child identity check because the framework CPython launcher re-execs and changes argv[0], and that daemon was later retired by a dedicated authorized pass with one SIGTERM after immediate gates; the second passed the argv equality gate but stopped when the ledger control file appeared about 0.4 ms after the readiness check, with ledger counts operations, jobs, job events, sessions and projects all zero. That second idle daemon is still alive with one loopback listener and needs a separately authorized retirement, and until then the census counts it as an owned MCP-class process and blocks new live attempts. Remediation candidates were not implemented and the server stayed unchanged: use a byte copy of the framework interpreter binary, and add a bounded readiness wait for the ledger file. T34 stays RUNNING and unaccepted; license availability stays UNKNOWN."
+      },
+      "T38": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T38",
+          "docs/new_session_continuation_20261126/evidence/20261212/development.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-d3929a11.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+          "docs/new_session_continuation_20261126/evidence/20261214/diagnostics-and-delivery.md"
+        ],
+        "evidence_scope": "Saved copies and project input checks tested. Distribution and external dependency coverage unverified.",
+        "source_commit": "53ec1d51118414423f4a272570e9202123c90341",
+        "session_scope_note": "A synthetic same-dispatch root replacement is now rejected at final publication when the managed binding is present; earlier/later stages and missing-binding behavior remain open. | 2026-12-14 current-batch reference and wording correction: in the final tests _register_public is reached through daemon.dispatch artifact.register with a synthetic worker, not by calling the registration function directly, so public producer behavior is not proven; roles and versions stay declared and image signatures are checked only at packaging. Current project packaging, dependency verification, a same-version fresh Worker storage decode in a new directory and recovery remain open.",
+        "supplemental_software_evidence": {
+          "source_commit": "ed97f6d0028f61d0ec2777237e4db0287070a3b8",
+          "scope": "Metadata and registered-source screening applies to explicit and automatic inputs. Content and portability remain unverified."
+        }
+      },
+      "T39": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T39",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-53ec1d51.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
+        ],
+        "evidence_scope": "Scoped same-version stored-solution reopen passed in a separate Worker and project on each active native target. Full external dependency recovery unverified.",
+        "source_commit": "53ec1d51118414423f4a272570e9202123c90341"
+      },
+      "T42": {
+        "status": "DONE",
+        "implementation_done": true,
+        "execution_complete": true,
+        "changed_local_date": "2026-12-15",
+        "review_basis": "resumed15 review/inheritance.md：仅 T42 接受 IMPLEMENTED->DONE，其余不提级",
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T42",
+          "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T42"
+        ],
+        "evidence_scope": "UPSTREAM_REPORTED_TASK_STATUS 基础上于 2026-12-15 提级，仅接受本轮独审范围（resumed15 review/inheritance）：Intel Mac 明确排除且属排除项非缺口；macos_arm64 与 win_amd64 两离线包共用同一 wheel ab61e4e9、同一锁与同一离线 wheelhouse，清单 53/46 全符、禁索引且验哈希；Mac ARM64 安装层已实测，Windows 仅静态核对，Windows 实机另审。绑定源码 284f9986186b373f8bad8975de084a8b1aa8c021 与账本 31e10c8e8b80ec9ce2530a175a146b3c81009ad4。execution_complete 只覆盖上述包级一致性与安装层证据，不构成产品验收。原整行逐字见 historical_status_values_20261215.tasks.T42。 | 2026-12-15 correction: the live source_commit field is re-bound to the packaged candidate 284f9986186b373f8bad8975de084a8b1aa8c021, while the earlier row that carried source_commit 7cc3183d7c2640132038feba149ac5f7d2f62102 stays byte-exact under previous_value_key. Platform correction: the two offline bundles share one application wheel (ab61e4e9) and one uv.lock, but requirements.lock and the wheelhouse are generated per platform (53 and 46 manifest rows, all per-file hashes verified), so they are not one shared set. Windows later gained an install-layer measurement over an elevated non-interactive channel only; ordinary-user, runtime, service and desktop coverage stays open.",
+        "source_commit": "284f9986186b373f8bad8975de084a8b1aa8c021",
+        "previous_value_key": "historical_status_values_20261215.tasks.T42",
+        "previous_bound_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102"
+      }
+    },
+    "candidate_status": "DEVELOPMENT_CANDIDATE_284f9986186b373f8bad8975de084a8b1aa8c021_LEDGER_31e10c8e8b80ec9ce2530a175a146b3c81009ad4_SOFTWARE_INCREMENTS_ACCEPT_SCOPED_PLUS_ONE_MAC_ARM64_6_4_ROW_LEVEL_NATIVE_ATTEMPT_ROW_EVIDENCE_NOT_OVERALL_PASS_PRODUCT_NEEDS_FIX_NOT_APPROVED_ACTUAL_QUALIFIED_CANDIDATE_NULL_PRIOR_ROUNDS_UNDER_KEY_historical_status_values_20261214",
+    "next_action": "下一步（单条）：在该账户已登录的普通交互会话内，用一个一次性普通权限任务依次跑 Windows 6.4 与 6.3 的最短非 GUI 链路（发现与精确版本身份、新建空模型、参数写读、正常保存与拒绝保旧、登记读回、job.list 与 job.status、正规 retire 与 stop），结束后注销并删除该任务，再走正式卸载清退；提权 Session 0 通道只算安装层，不顶替普通用户。T34 与 T18 已达停止线、不自动重试；不重放任何历史引用、旧根或旧标记；更早各轮记录见 historical_status_values_20261214、historical_status_values_20261215 与 session_changes。",
+    "as_of": "cbbd51d8",
+    "note": "重绑前原行。早期 T42 共享轮库及 Windows 仅静核说法已更正，旧状态不代表现场。"
+  },
+  "development_candidate_20261215": {
+    "source_commit": "60a48250a15088639aed282923524912da57540b",
+    "source_tree": "1081a3fe0d6a9bb4bb1e75574dae88de580643b9",
+    "ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f",
+    "ledger_tree": "1d92efc328c3a7783714f9717670920bbca46a9e",
+    "wheel": "comsol_mcp-0.1.16-py3-none-any.whl",
+    "wheel_sha256": "08d2a74f4f767dcf544381fdfe67f8fc1a10cbadfe9295cdf61d50cc5211b52c",
+    "macos_arm64_package_sha256": "cdf1b9a3d55e9f7c88795ff22e320bbdef706c0f3ba724c86db36a0203f7b325",
+    "win_amd64_package_sha256": "2b3618d34ff9e50c616b9ef06027e1e73f63c2ceec04e35310f4998972a6d3e0",
+    "package_status": "PACKAGED_NATIVE_UNVERIFIED",
+    "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/integration.md#T42",
+    "task_counts": {
+      "DONE": 59,
+      "IMPLEMENTED": 3,
+      "RUNNING": 11,
+      "BLOCKED": 5,
+      "TODO": 1
+    },
+    "prior_native_source": "284f9986186b373f8bad8975de084a8b1aa8c021",
+    "software": "三账本21554项静核，零失败、零漂移。新轮单批15/15，仅软件。五项旧审查标准缺映射与旧275动作中五项缺静态回归关联分列，不相加。"
   }
 }
