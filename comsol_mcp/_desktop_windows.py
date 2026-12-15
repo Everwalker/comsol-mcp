@@ -327,92 +327,88 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
 
     def enumerate_windows_for_project(self, project_id: str,
                                       runtime_id: str | None = None) -> list[WindowObservation]:
-        """Include this project's retained private desktop, with ordinary observations."""
-        rows = list(super().enumerate_windows(runtime_id))
-        rows.extend(self._owned_private_windows(project_id))
-        return self._decorate_windows(rows)
+        rows = self._owned_private_windows(project_id)
+        return self.enumerate_windows(runtime_id) if rows is None else self._decorate_windows(rows)
 
-    def revalidate_window(self, identity: WindowIdentity) -> WindowObservation | None:
-        normal = super().revalidate_window(identity)
-        if normal is not None:
-            return normal
-        # The coordinator binds the window lease to its originating project.
-        # Revalidation still repeats Job, desktop, birth and token checks.
-        return next((row for row in self._decorate_windows(self._owned_private_windows(None))
-                     if row.identity == identity), None)
+    def revalidate_private_window(self, project_id: str, identity: WindowIdentity) -> WindowObservation | None:
+        rows = self._owned_private_windows(project_id)
+        if not rows or len(rows) != 1 or rows[0].identity != identity:
+            return None
+        return self._decorate_windows(rows)[0]
 
-    def _owned_private_windows(self, project_id: str | None) -> list[WindowObservation]:
-        """Observe only current Job members on our retained private desktop.
-
-        Process handles remain open until the private desktop has been
-        enumerated and each HWND's creation-time identity has been compared.
-        Unreadable or changing membership yields no private observation.
-        """
+    def _owned_private_windows(self, project_id: str) -> list[WindowObservation] | None:
+        """Only None permits ordinary discovery. A failed private proof fences the owner."""
         with self._gui_launch_owner_guard:
             owner = self._gui_launch_owner
         if owner is None:
-            return []
-        try:
-            import win32api
-            import win32con
-            from ._desktop_capture import _observe_hwnd
-            from ._desktop_windows_launch import _normalize_path
+            return None
+        with owner._owner_lock:
+            if owner._owner_project_id != project_id or owner._phase in ("IDLE", "RELEASED"):
+                return None
+            if owner._phase != "ACTIVE":
+                return []
+            try:
+                rows = self._prove_private_window(owner)
+            except Exception:
+                rows = []
+            if not rows:
+                owner._phase, owner._hold_reason = "HELD", "private_window_unproven"
+            return rows
 
-            with owner._owner_lock:
-                if (owner._phase != "ACTIVE" or not owner._owner_project_id
-                        or (project_id is not None and owner._owner_project_id != project_id)):
-                    return []
-                desktop, job = owner._handles.get("desktop"), owner._handles.get("job")
-                source = owner._launch_identity
-                image, sid = source.get("image_path"), source.get("owner_sid")
-                if not desktop or not job or not image or not sid or owner._launch_unix is None:
-                    return []
-                allowed = wpf_desktop_tree_allowed_images(str(image))
-                allowed_keys = {_normalize_path(value) for value in allowed}
-                members = {int(pid) for pid in owner.gateway.job_member_pids(job)}
-                if not members or len(members) > 512 or any(pid <= 0 for pid in members):
-                    return []
-                handles = []
-                try:
-                    for pid in sorted(members):
-                        handles.append(win32api.OpenProcess(
-                            win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
-                    proofs = {pid: dict(owner.gateway.member_proof(
-                        pid, allowed, 1, float(owner._launch_unix) - 5.0, sid))
-                              for pid in members}
-                    if any(row.get("proven") is not True or row.get("pid") != pid
-                           or row.get("session") != 1 or row.get("token_user_sid") != sid
-                           or not isinstance(row.get("birth_utc"), str)
-                           or _normalize_path(str(row.get("image") or "")) not in allowed_keys
-                           for pid, row in proofs.items()):
-                        return []
-                    candidates = owner.gateway.enumerate_desktop_windows(desktop, members)
-                    observations = []
-                    for row in candidates:
-                        pid, hwnd = int(row.get("pid") or 0), int(row.get("hwnd") or 0)
-                        if pid not in members or hwnd <= 0:
-                            continue
-                        identity = _observe_hwnd(hwnd)
-                        if (identity.platform != "windows" or identity.native_window_id != f"HWND:{hwnd:x}"
-                                or identity.process_id != pid or identity.process_birth != proofs[pid]["birth_utc"]
-                                or identity.login_id != sid or identity.desktop_session_id != "WTS:1"):
-                            continue
-                        observations.append(WindowObservation(identity, str(row.get("title") or ""),
-                                                              UNSUPPORTED_CONTROL, owner._owner_project_id))
-                    if {int(pid) for pid in owner.gateway.job_member_pids(job)} != members:
-                        return []
-                    fresh = {(int(row.get("hwnd") or 0), int(row.get("pid") or 0))
-                             for row in owner.gateway.enumerate_desktop_windows(desktop, members)}
-                    if any((int(row.identity.native_window_id[5:], 16), row.identity.process_id) not in fresh
-                           for row in observations):
-                        return []
-                    return observations
-                finally:
-                    for handle in reversed(handles):
-                        win32api.CloseHandle(handle)
-        except Exception:
-            # No identity or window lease is minted from a partial proof.
+    @staticmethod
+    def _prove_private_window(owner) -> list[WindowObservation]:
+        import win32api
+        import win32con
+        from ._desktop_capture import _observe_hwnd
+        from ._desktop_windows_launch import _normalize_path
+        desktop, job = owner._handles.get("desktop"), owner._handles.get("job")
+        source = owner._launch_identity
+        image, sid = source.get("image_path"), source.get("owner_sid")
+        if not desktop or not job or not image or not sid or owner._launch_unix is None:
             return []
+        allowed = wpf_desktop_tree_allowed_images(str(image))
+        allowed_keys = {_normalize_path(value) for value in allowed}
+        members = {int(pid) for pid in owner.gateway.job_member_pids(job)}
+        if not members or len(members) > 512 or any(pid <= 0 for pid in members):
+            return []
+        handles = []
+        try:
+            for pid in sorted(members):
+                handles.append(win32api.OpenProcess(
+                    win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
+            proofs = {pid: dict(owner.gateway.member_proof(
+                pid, allowed, 1, float(owner._launch_unix) - 5.0, sid))
+                      for pid in members}
+            if any(row.get("proven") is not True or row.get("pid") != pid
+                   or row.get("session") != 1 or row.get("token_user_sid") != sid
+                   or not isinstance(row.get("birth_utc"), str)
+                   or _normalize_path(str(row.get("image") or "")) not in allowed_keys
+                   for pid, row in proofs.items()):
+                return []
+
+            def candidates():
+                return [(int(row["pid"]), int(row["hwnd"]))
+                        for row in owner.gateway.enumerate_desktop_windows(desktop, members)
+                        if int(row["pid"]) in members]
+
+            windows = candidates()
+            if len(windows) != 1:
+                return []
+            pid, hwnd = windows[0]
+            birth = proofs[pid]["birth_utc"]
+            if hwnd <= 0 or (pid, hwnd, birth) != owner._window_key:
+                return []
+            identity = _observe_hwnd(hwnd)
+            if (identity.platform != "windows" or identity.native_window_id != f"HWND:{hwnd:x}"
+                    or identity.process_id != pid or identity.process_birth != birth
+                    or identity.login_id != sid or identity.desktop_session_id != "WTS:1"
+                    or candidates() != windows
+                    or {int(pid) for pid in owner.gateway.job_member_pids(job)} != members):
+                return []
+            return [WindowObservation(identity, "", UNSUPPORTED_CONTROL, owner._owner_project_id)]
+        finally:
+            for handle in reversed(handles):
+                win32api.CloseHandle(handle)
 
     def _selector(self, identity: WindowIdentity, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
         profile = self._profile(identity)

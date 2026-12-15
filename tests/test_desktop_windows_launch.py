@@ -443,7 +443,9 @@ def _policy(tmp_path: Path, *, image_bytes: bytes = b"fake pinned launcher image
 
 def _owner(gateway: FakeGuiGateway, policy: WindowsGuiLaunchPolicy):
     clock = FakeClock()
-    return WindowsSessionOneGuiLaunchOwner(policy, gateway, clock=clock.now, sleep=clock.advance)
+    return WindowsSessionOneGuiLaunchOwner(policy, gateway, clock=clock.now, sleep=clock.advance,
+                                          wall_clock=lambda: launch_module._utc_text_to_unix(
+                                              "UTC:2026-12-09T00:00:00.000000Z"))
 
 
 def _launch_root(policy: WindowsGuiLaunchPolicy, operation_id: str) -> Path:
@@ -501,6 +503,7 @@ def test_happy_launch_passes_the_enforced_argv_and_private_desktop_to_create_pro
     assert receipt["process_birth"] == "UTC:2026-12-09T00:00:00.000000Z"
     assert receipt["token_user_sid"] == CONFORMING_SID
     assert receipt["window"]["pid"] == gateway.child_pid
+    assert receipt["window"] == {"pid": gateway.child_pid, "hwnd": 65536}
     assert receipt["argv"][1] == FLAG
     assert receipt["kill_on_job_close_read_back"] is True
     # Read-back evidence, not constructed values.
@@ -1492,6 +1495,8 @@ def test_release_requires_allowed_member_image(tmp_path, member_image, accepted,
     class MemberImageGateway(FakeGuiGateway):
         def member_proof(self, pid, allowed_images, session_id, min_birth_unix=None, expected_owner_sid=None):
             row = super().member_proof(pid, allowed_images, session_id, min_birth_unix, expected_owner_sid)
+            if owner._phase != "ACTIVE":
+                return row
             if int(pid) == self.child_pid:
                 row["image"] = (directory + "\\" + member_image.replace("/", "\\")
                                 if windows_path else str(tmp_path / member_image))
@@ -1631,9 +1636,10 @@ def test_native_owned_process_handles_are_not_converted_to_integers(monkeypatch,
 
 
 def test_release_with_an_unproven_member_nothing_is_closed_or_signalled(tmp_path):
-    gateway = FakeGuiGateway(unproven_pids={4243})
+    gateway = FakeGuiGateway()
     owner = _owner(gateway, _policy(tmp_path))
     owner.launch({"project_id": "project-test", "operation_id": "op-rel-unproven"}, lambda: None)
+    gateway.unproven_pids.add(gateway.child_pid)
     with pytest.raises(DesktopOperationError) as raised:
         owner.release({"project_id": "project-test", "operation_id": "op-rel-unproven-2"}, lambda: None)
     assert raised.value.code == "DESKTOP_RELEASE_MEMBER_UNPROVEN"
@@ -2078,3 +2084,28 @@ def test_other_desktop_routes_still_require_the_window_effect_authority(tmp_path
     finally:
         daemon.close()
 
+
+@pytest.mark.parametrize("problem", ["duplicate", "unproven", "birth_changed"])
+def test_private_launch_fences_uncertain_window(tmp_path, problem):
+    class ChangingGateway(FakeGuiGateway):
+        def enumerate_desktop_windows(self, desktop, members):
+            rows = super().enumerate_desktop_windows(desktop, members)
+            if rows and problem == "duplicate":
+                rows.append(dict(rows[0], hwnd=123))
+            return rows
+
+        def member_proof(self, *args):
+            row = super().member_proof(*args)
+            if problem == "birth_changed" and self.names.count("member_proof") > 1:
+                row["birth_utc"] = "UTC:2026-12-09T00:00:01.000000Z"
+            return row
+
+    gateway = ChangingGateway()
+    if problem == "unproven":
+        gateway.unproven_pids.add(gateway.child_pid)
+    owner = _owner(gateway, _policy(tmp_path))
+    with pytest.raises(DesktopOperationError) as caught:
+        owner.launch({"project_id": "project-test", "operation_id": "op-window"}, lambda: None)
+    assert caught.value.code == "DESKTOP_LAUNCH_STATE_UNKNOWN"
+    assert owner.state()["phase"] == "HELD" and owner._active is None
+    assert gateway.close_posted is None and not gateway.closed

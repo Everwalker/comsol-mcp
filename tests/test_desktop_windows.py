@@ -127,6 +127,7 @@ def test_owned_private_windows_checks_each_member_image(monkeypatch, tmp_path, m
         enumerate_desktop_windows=lambda *_args: [{"hwnd": 0xABC, "pid": 321, "title": "COMSOL"}])
     owner = types.SimpleNamespace(
         _owner_lock=threading.RLock(), _phase="ACTIVE", _owner_project_id="project-a",
+        _window_key=(321, 0xABC, birth),
         _handles={"desktop": 4, "job": 5}, _launch_identity={"image_path": image, "owner_sid": sid},
         _launch_unix=1.0, gateway=gateway)
     closed = []

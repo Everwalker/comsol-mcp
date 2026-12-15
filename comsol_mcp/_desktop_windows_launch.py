@@ -1598,6 +1598,7 @@ class WindowsSessionOneGuiLaunchOwner:
         self._wall_clock = wall_clock
         self._phase = "IDLE"
         self._hold_reason: str | None = None
+        self._window_key: tuple[int, int, str] | None = None
         self._active: Mapping[str, Any] | None = None
         self._release_receipt: Mapping[str, Any] | None = None
         # Raw image-file, desktop, Job, and child-process handles from Process
@@ -2394,13 +2395,40 @@ class WindowsSessionOneGuiLaunchOwner:
         while True:
             members = {int(value) for value in self.gateway.job_member_pids(job)}
             if members:
-                rows = [row for row in self.gateway.enumerate_desktop_windows(desktop, members)
-                        if self.policy.window_needle in str(row.get("title", ""))]
+                def matches():
+                    return [(int(row["pid"]), int(row["hwnd"]))
+                            for row in self.gateway.enumerate_desktop_windows(desktop, members)
+                            if self.policy.window_needle in str(row.get("title", ""))]
+
+                rows = matches()
                 if rows:
-                    row = sorted(rows, key=lambda item: int(item["hwnd"]))[0]
-                    if int(row["pid"]) not in members:
+                    if len(rows) != 1:
+                        raise _held_refusal("launch", "window_ambiguous")
+                    pid, hwnd = rows[0]
+                    if pid not in members or pid <= 0 or hwnd <= 0:
                         raise _held_refusal("launch", "window_ownership_mismatch")
-                    return dict(row)
+                    source = self._launch_identity
+                    allowed = wpf_desktop_tree_allowed_images(source["image_path"])
+                    sid = source["owner_sid"]
+                    minimum = float(self._launch_unix) - 5.0
+
+                    def proof():
+                        row = self.gateway.member_proof(pid, allowed, 1, minimum, sid)
+                        image = _normalize_path(str(row.get("image") or ""))
+                        birth = row.get("birth_utc")
+                        if (row.get("proven") is not True or row.get("pid") != pid
+                                or row.get("session") != 1 or row.get("token_user_sid") != sid
+                                or image not in {_normalize_path(path) for path in allowed}
+                                or not isinstance(birth, str) or _utc_text_to_unix(birth) < minimum):
+                            raise _held_refusal("launch", "window_process_unproven")
+                        return image, birth
+
+                    first = proof()
+                    if (matches() != rows or proof() != first
+                            or {int(value) for value in self.gateway.job_member_pids(job)} != members):
+                        raise _held_refusal("launch", "window_changed")
+                    self._window_key = pid, hwnd, first[1]
+                    return {"pid": pid, "hwnd": hwnd}
             if self._clock() >= deadline:
                 if not members:
                     raise _held_refusal("launch", "target_tree_exited_before_window")

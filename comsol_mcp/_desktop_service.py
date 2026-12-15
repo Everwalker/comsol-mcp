@@ -678,8 +678,8 @@ class DesktopCoordinator:
                 binding_status = BLOCKED_PERMISSION
             elif not controls_available or item.control_status != AVAILABLE:
                 binding_status = UNSUPPORTED_CONTROL
-            elif (identity.process_birth.upper() in {"UNKNOWN", "UNVERIFIED"}
-                  or identity.comsol_version.upper() in {"UNKNOWN", "UNVERIFIED"}):
+            elif (identity.process_birth.upper().split(":", 1)[0] in {"UNKNOWN", "UNVERIFIED"}
+                  or identity.comsol_version.upper().split(":", 1)[0] in {"UNKNOWN", "UNVERIFIED"}):
                 binding_status = MODEL_BINDING_UNKNOWN
             else:
                 token = "dw_" + secrets.token_urlsafe(32)
@@ -689,7 +689,7 @@ class DesktopCoordinator:
                 binding_status = AVAILABLE
             windows.append({
                 "window_ref": token,
-                "title": item.title,
+                "title": item.title if item.owner_project_id is None else "",
                 "platform": identity.platform,
                 "comsol_version": identity.comsol_version,
                 "identity_fingerprint": identity.fingerprint(),
@@ -897,7 +897,7 @@ class DesktopCoordinator:
                                         "window_ref belongs to a different project",
                                         category=MODEL_BINDING_UNKNOWN, safe_retry=False)
         # Reject a stale or reused OS handle, then reauthorize this operation.
-        self._revalidate(lease)
+        self._revalidate(lease, project_id)
         self._authorize_effect(operation, project_id)
         sessions: list[str] = []
         if operation == "desktop.migrate_standalone":
@@ -914,7 +914,7 @@ class DesktopCoordinator:
             sessions.append(snapshot.model_ref.session_id)
 
         with self._serialized(lease.observation.identity, sessions):
-            observation = self._revalidate(lease)
+            observation = self._revalidate(lease, project_id)
             if operation == "desktop.bind":
                 return self._bind(project_id, token, observation, snapshot, record, context, mark_effect)
             if operation == "desktop.show_model":
@@ -1150,7 +1150,7 @@ class DesktopCoordinator:
             raise DesktopOperationError("MODEL_BINDING_UNKNOWN", "Worker label challenge did not advance the exact managed revision", category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False)
 
         try:
-            current = self._revalidate(self._get_lease(token))
+            current = self._revalidate(self._get_lease(token), project_id)
             if current.identity != identity:
                 raise DesktopOperationError("WINDOW_IDENTITY_CHANGED", "Desktop window identity changed during label challenge", category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False)
             challenge_readback = self._observe_model(current.identity).active_model_label
@@ -1163,7 +1163,7 @@ class DesktopCoordinator:
             restored_revision = self._response_data(restore_result).get("revision")
             if type(restored_revision) is not int or restored_revision != revision_after_set + 1:
                 raise DesktopOperationError("MODEL_BINDING_UNKNOWN", "Worker did not verify the original label restoration revision", category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False)
-            restored_observation = self._revalidate(self._get_lease(token))
+            restored_observation = self._revalidate(self._get_lease(token), project_id)
             if restored_observation.identity != identity:
                 raise DesktopOperationError("WINDOW_IDENTITY_CHANGED", "Desktop window identity changed during label restoration", category=MODEL_BINDING_UNKNOWN, side_effect_started=True, safe_retry=False)
             restored_label = self._observe_model(restored_observation.identity).active_model_label
@@ -1189,7 +1189,7 @@ class DesktopCoordinator:
         value = self.adapter.show_model(observation.identity, snapshot)
         if not isinstance(value, Mapping) or value.get("verified") is not True:
             raise DesktopOperationError("DESKTOP_ACTION_UNVERIFIED", "adapter did not verify the displayed server model", category=MODEL_BINDING_UNKNOWN, side_effect_started=True)
-        after_observation = self._revalidate(self._get_lease(token))
+        after_observation = self._revalidate(self._get_lease(token), project_id)
         after = self._observe_model(after_observation.identity)
         managed_after = self._engine_snapshot("desktop.binding.inspect", {"project_id": project_id}, snapshot.model_ref, context)
         if managed_after.model_ref != snapshot.model_ref or managed_after.fingerprint != snapshot.fingerprint:
@@ -1257,7 +1257,7 @@ class DesktopCoordinator:
                                      binding: _VerifiedBinding, context: DesktopDispatchContext,
                                      *, side_effect_started: bool) -> None:
         try:
-            current = self._revalidate(self._get_lease(token))
+            current = self._revalidate(self._get_lease(token), project_id)
             desktop = self._observe_model(current.identity)
             model = self._engine_snapshot("desktop.binding.inspect", {"project_id": project_id}, binding.model_ref, context)
             if model.model_ref != binding.model_ref or model.fingerprint != binding.fingerprint_at_bind:
@@ -1285,7 +1285,7 @@ class DesktopCoordinator:
             raise
 
     def _wait_for_save_copy_completion(self, token: str, identity: WindowIdentity,
-                                       *, timeout_s: float = 120.0) -> None:
+                                       *, timeout_s: float = 120.0, project_id: str | None = None) -> None:
         observer = getattr(self.adapter, "save_copy_completion_state", None)
         if not callable(observer):
             raise DesktopOperationError(
@@ -1297,7 +1297,7 @@ class DesktopCoordinator:
         busy_seen = False
         while time.monotonic() < deadline:
             try:
-                current = self._revalidate(self._get_lease(token))
+                current = self._revalidate(self._get_lease(token), project_id)
                 if current.identity != identity:
                     raise DesktopOperationError(
                         "WINDOW_IDENTITY_CHANGED", "Desktop window identity changed during Save Copy",
@@ -1368,7 +1368,7 @@ class DesktopCoordinator:
             raise DesktopOperationError("SAVE_COPY_UNVERIFIED", "adapter did not return the exact private staging path and an optional valid SHA-256", category=MODEL_BINDING_UNKNOWN, side_effect_started=True)
         if not copy.source_preserved or copy.source_dirty_after != source.dirty or copy.source_fingerprint_after != source.fingerprint:
             raise DesktopOperationError("SOURCE_MODEL_NOT_PRESERVED", "save-copy changed or discarded the standalone source state", category=MODEL_BINDING_UNKNOWN, side_effect_started=True)
-        self._wait_for_save_copy_completion(token, observation.identity)
+        self._wait_for_save_copy_completion(token, observation.identity, project_id=project_id)
         source_preservation = self.adapter.verify_source_preserved(observation.identity, source)
         if (not isinstance(source_preservation, SourcePreservation) or not source_preservation.still_open
                 or source_preservation.standalone_model_id != source.standalone_model_id
@@ -1404,7 +1404,7 @@ class DesktopCoordinator:
         snapshot = self._snapshot_from_response(loaded)
         if snapshot.model_ref.session_id != args["target_session_id"]:
             raise DesktopOperationError("MODEL_IDENTITY_MISMATCH", "loaded ModelRef belongs to a different target session", category=MODEL_BINDING_UNKNOWN, side_effect_started=True)
-        final_observation = self._revalidate(self._get_lease(token))
+        final_observation = self._revalidate(self._get_lease(token), project_id)
         final_model = self._observe_model(final_observation.identity)
         if (final_model.mode != "STANDALONE" or final_model.standalone_model_id != source.standalone_model_id
                 or final_model.active_model_label != source.active_model_label
@@ -1705,7 +1705,7 @@ class DesktopCoordinator:
             raise DesktopOperationError("WINDOW_HANDLE_EXPIRED", "window_ref is missing or expired; call desktop.status again", category=WINDOW_NOT_FOUND, safe_retry=True)
         return lease
 
-    def _revalidate(self, lease: _WindowLease) -> WindowObservation:
+    def _revalidate(self, lease: _WindowLease, project_id: str | None = None) -> WindowObservation:
         try:
             platform_status = self.adapter.status()
         except Exception as exc:
@@ -1715,12 +1715,25 @@ class DesktopCoordinator:
         if platform_status.get("control_status") != AVAILABLE:
             raise DesktopOperationError("UNSUPPORTED_CONTROL", self._control_problem(platform_status), category=UNSUPPORTED_CONTROL, safe_retry=True)
         try:
-            current = self.adapter.revalidate_window(lease.observation.identity)
+            owner = lease.observation.owner_project_id
+            scoped = getattr(self.adapter, "enumerate_windows_for_project", None)
+            if owner is None and project_id and callable(scoped):
+                matches = [row for row in scoped(project_id, None)
+                           if row.owner_project_id is None and row.identity == lease.observation.identity]
+                current = matches[0] if len(matches) == 1 else None
+            elif owner is None:
+                current = self.adapter.revalidate_window(lease.observation.identity)
+            else:
+                private = getattr(self.adapter, "revalidate_private_window", None)
+                current = (private(owner, lease.observation.identity)
+                           if owner and owner == lease.project_id and project_id in (None, owner)
+                           and callable(private) else None)
         except DesktopOperationError:
             raise
         except Exception as exc:
             raise DesktopOperationError("WINDOW_REVALIDATION_FAILED", f"platform identity revalidation failed: {type(exc).__name__}", category=MODEL_BINDING_UNKNOWN) from exc
-        if current is None or not current.identity.same_process_window(lease.observation.identity):
+        if (current is None or current.owner_project_id != owner
+                or not current.identity.same_process_window(lease.observation.identity)):
             with self._lease_lock:
                 self._bindings.pop(lease.token, None)
             raise DesktopOperationError("WINDOW_IDENTITY_CHANGED", "window, process birth, login, session, or COMSOL version changed", category=WINDOW_NOT_FOUND, safe_retry=True)
