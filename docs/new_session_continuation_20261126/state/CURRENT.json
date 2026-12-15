@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_CANDIDATE_f4ec972356d15f2c1456e54a040d2981e8ff389c_LEDGER_2214cb1be3e65bf8262f0357e1222611a53130ed_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+  "candidate_status": "DEVELOPMENT_CANDIDATE_ced89f40807d962affee71c3dac4b650e9ad4361_LEDGER_854cd355b09dfcb27b5cfa78068b0b5e01606371_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "Windows x64 远端预检未派发，待用户授权。仅按新冻结包分版核实身份、作业归属与正式清退。Mac ARM64 仅 6.4，按新项目核 T14、T20 修复及未决增量。U07 保持开放。历史 UNKNOWN 不重放，U11 旧四格不重解、不反签。",
+  "next_action": "CE 按独立授权分场核运行身份、差异与正式清退。Windows x64 远端预检待自动审批确认。U07 开放，历史 UNKNOWN 不重放，U11 旧矩阵不反签。",
   "independent_review": {
     "final_scoped_review_20261214": {
       "evaluated_commit": "fb0ebbcf7d834712502550b3325f425e938467a0",
@@ -473,17 +473,22 @@
       "bound_candidate_ledger_commit": "cbbd51d8c3f1f3368d8ea46370ac8fa89055d41f"
     },
     "T20": {
-      "status": "RUNNING",
+      "status": "DONE",
       "implementation_done": true,
-      "execution_complete": false,
+      "execution_complete": true,
       "evidence_refs": [
         "references/CURRENT_20261123.json#/tasks/T20",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
-        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+        "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/ce-progress.md#T20"
       ],
-      "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
-      "session_scope_note": "2026-12-13 parent review minimal pending: project2 shows two global parameters and two component-node readbacks, with variable/interpolation/path evidence only in software stand-ins. Minimal pending: link existing native receipts for parameter, variable and function operations, readbacks and evaluation scoped under different components with reasonable names, or add one applicable sample; exhaustive function coverage is not required."
+      "evidence_scope": "F4 Mac ARM64 双组件参数、同名变量异式与描述回读、两侧插值实算。米仅属参数，变量单位 API_UNSUPPORTED，本体求值未证。",
+      "source_commit": "f4ec972356d15f2c1456e54a040d2981e8ff389c",
+      "session_scope_note": "2026-12-13 parent review minimal pending: project2 shows two global parameters and two component-node readbacks, with variable/interpolation/path evidence only in software stand-ins. Minimal pending: link existing native receipts for parameter, variable and function operations, readbacks and evaluation scoped under different components with reasonable names, or add one applicable sample; exhaustive function coverage is not required.",
+      "previous_value_key": "pre_ce_snapshot_20261215.tasks.T20",
+      "changed_local_date": "2026-12-15",
+      "review_basis": "仅按阶段证据限定，不代表整包验收",
+      "bound_candidate_ledger_commit": "2214cb1be3e65bf8262f0357e1222611a53130ed"
     },
     "T21": {
       "status": "RUNNING",
@@ -3846,6 +3851,15 @@
       "scope": "仅 T11 从 IMPLEMENTED，T19、T28、T33、T35、T40 从 RUNNING 转限定 DONE。其余 73 行不变。正式评审与目标检查未变。",
       "native": "原生归属 60a48250。T20、T14 原 UNKNOWN 与非正式退出保留。T13 仅函数叶，T18 未结。T33、T35 仅软件。",
       "model_receipts": "本次请求 gpt-6.3-astra low，实际模型和推理档位 UNKNOWN。"
+    },
+    {
+      "kind": "scoped_ce_progress_20261215",
+      "date_local": "2026-12-15",
+      "as_of": "2026-12-15T10:30:00Z",
+      "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/ce-progress.md",
+      "scope": "仅 T20 由 RUNNING 转限定 DONE，其余 78 行及正式评审与目标检查不变。",
+      "native": "F4 的异常、Pair 列表、Study 复制、Integration 继承四场 UNKNOWN 保留，均非正式排空。CE 原生待核。",
+      "model_receipts": "请求 gpt-6.3-astra low，实际模型及推理档位 UNKNOWN。"
     }
   ],
   "development_candidate_20261214": {
@@ -4199,5 +4213,50 @@
     "software": "21563 静核零漂移。独立软件回归 12/12。275 路由 UNVERIFIED，原 427 断言 NOT_RUN。",
     "macos_arm64": "离线安装已核，运行身份另证。",
     "windows_x64": "远端预检审批受阻，未派发。"
+  },
+  "pre_ce_snapshot_20261215": {
+    "as_of": "2026-12-15T10:30:00Z",
+    "candidate_status": "DEVELOPMENT_CANDIDATE_f4ec972356d15f2c1456e54a040d2981e8ff389c_LEDGER_2214cb1be3e65bf8262f0357e1222611a53130ed_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+    "next_action": "Windows x64 远端预检未派发，待用户授权。仅按新冻结包分版核实身份、作业归属与正式清退。Mac ARM64 仅 6.4，按新项目核 T14、T20 修复及未决增量。U07 保持开放。历史 UNKNOWN 不重放，U11 旧四格不重解、不反签。",
+    "note": "提级前原行，session_scope_note 保留早期记录。",
+    "tasks": {
+      "T20": {
+        "status": "RUNNING",
+        "implementation_done": true,
+        "execution_complete": false,
+        "evidence_refs": [
+          "references/CURRENT_20261123.json#/tasks/T20",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261213/scoped-recovery.md"
+        ],
+        "evidence_scope": "Software implementation review only. Execution, product approval and per-target live checks are separate.",
+        "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f",
+        "session_scope_note": "2026-12-13 parent review minimal pending: project2 shows two global parameters and two component-node readbacks, with variable/interpolation/path evidence only in software stand-ins. Minimal pending: link existing native receipts for parameter, variable and function operations, readbacks and evaluation scoped under different components with reasonable names, or add one applicable sample; exhaustive function coverage is not required."
+      }
+    }
+  },
+  "development_candidate_ce_20261215": {
+    "as_of": "2026-12-15T10:30:00Z",
+    "source_commit": "ced89f40807d962affee71c3dac4b650e9ad4361",
+    "source_tree": "c3ce1604630f643e93aada1fad2f121e7e330cdf",
+    "ledger_commit": "854cd355b09dfcb27b5cfa78068b0b5e01606371",
+    "ledger_tree": "b50ea86822cbe825af27a5d2bcd822acccb96883",
+    "wheel": "comsol_mcp-0.1.16-py3-none-any.whl",
+    "wheel_sha256": "9ce1eb35234c65cae562c9021ec5691afe50e6ba0a01b4653913b3a5b60b2a1c",
+    "macos_arm64_package_sha256": "1d7f8d2e698321a5edf1cd5a740a44a3841f3b1bb7e7feff84cf205fdacfb589",
+    "win_amd64_package_sha256": "2b457e5090d0e1a7a2473e1b945d8e2235acf456ba05cf570afb497a14100fb2",
+    "package_status": "PACKAGED_NATIVE_UNVERIFIED",
+    "task_counts": {
+      "DONE": 66,
+      "IMPLEMENTED": 2,
+      "RUNNING": 5,
+      "BLOCKED": 5,
+      "TODO": 1
+    },
+    "prior_native_source": "f4ec972356d15f2c1456e54a040d2981e8ff389c",
+    "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261215/ce-progress.md",
+    "software": "三账本 21566 静核零漂移，独立软件 20/20，68 未选，合成 Worker。",
+    "macos_arm64": "离线实装已核，运行身份未证。",
+    "windows_x64": "仅本地重钉，远端预检待自动审批确认。"
   }
 }
