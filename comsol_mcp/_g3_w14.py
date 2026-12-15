@@ -92,7 +92,7 @@ definition.coordinate_manage
 definition.pair_manage
     ``pair().create(<tag>,<type>[,<gtag>])`` with the documented type
     vocabulary Contact|GeneralContact|Identity|SectorSymmetry,
-    ``pair().remove(<tag>)``, ``getType()``.  ``source()``/``destination()``
+    ``pair().remove(<tag>)``, ``type()``.  ``source()``/``destination()``
     return a ``LocalSelection`` (javap of the installed 6.4 jar:
     ``Pair.source()``/``Pair.destination()``, Programming Reference
     ``model.pair()``); a ``definition.source``/``definition.destination``
@@ -103,7 +103,7 @@ definition.pair_manage
     geometry existence, entity dimension vs ``getSDim()``) run before
     ``pair().create()``; a post-create binding failure is returned as data
     (``created``/``partial_change``/``execution_state_unknown``) and never
-    rolls the pair or another user's node back.  ``type()``/``pairName()``/
+    rolls the pair or another user's node back.  ``pairName()``/
     ``swap()`` and the contact-search members remain outside the worker
     allow-list and are reported as unavailable.
 definition.coupling_manage
@@ -130,7 +130,7 @@ never edits Java): ``axisymmetric``, ``isAxisymmetric``, ``angularUnit``,
 ``current``, ``isBuilt``, ``status``, ``problems``, ``problem``, ``message``,
 ``hasError``, ``errors``, ``warnings``, ``object``, ``objects``, ``obj``,
 ``coord``, ``isLinear``, ``isOrthonormal``, ``masterSystem``,
-``type``, ``pairName``, ``swap``,
+``pairName``, ``swap``,
 ``hasAutoSelection``, ``manualSelection``, ``searchMethod``, ``searchDist``,
 ``duplicate``.
 
@@ -142,7 +142,7 @@ refused before the first write. ``objectNames()`` is also available only on a
 receiver-scoped worker entry.  ``source``/``destination`` were added to the
 worker allow-list for the T21 Pair source/destination binding (2026-11-08,
 javap-verified zero-argument ``Pair.source()``/``Pair.destination()`` getters
-only); ``type()``/``pairName()``/``swap()`` and the contact-search members
+only); ``pairName()``/``swap()`` and the contact-search members
 remain refused before the first write.
 """
 
@@ -2547,7 +2547,7 @@ def _definition_create(worker: Any, model_tag: str, component: str, collection: 
     container = _definition_list(worker, model_tag, component, collection)
     existing = _definition_tags(container)
     if tag in existing:
-        current = _node_kind(_call(container, "get", tag))
+        current = _definition_kind(_call(container, "get", tag), collection)
         if types is not None and type_id is not None and current is not None and current != type_id:
             raise ExecutionContractError(
                 "TYPE_CONFLICT",
@@ -2588,13 +2588,33 @@ def _definition_create(worker: Any, model_tag: str, component: str, collection: 
         raise ExecutionContractError(
             "EXECUTION_STATE_UNKNOWN", f"{display} {tag!r} was created but the tag readback does not show it"
         )
-    readback = _node_kind(_call(container, "get", tag))
-    if type_id is not None and readback is not None and readback != type_id:
+    pair_info = {}
+    if collection == "pair":
+        # The new tag was observed. Never report a readback failure as a
+        # pre-write refusal, nor dispatch a selection behind that failure.
+        probe = call_probe(container, "get", tag)
+        method = "get"
+        if probe["ok"]:
+            node = probe["value"]
+            method = _pair_type_method(node)
+            pair_info["type_unavailable"] = _pair_type_unavailable(method)
+            probe = call_probe(node, method)
+        readback = probe["value"] if probe["ok"] and isinstance(probe["value"], str) else None
+        if readback != type_id:
+            pair_info["type_failure"] = {
+                "stage": "type_readback", "probe": method, "code": "EXECUTION_STATE_UNKNOWN",
+                "message": "created Pair type could not be confirmed", "probe_error": probe["error"],
+                "mutation_issued": True, "partial_change": True, "execution_state_unknown": True,
+            }
+    else:
+        readback = _node_kind(_call(container, "get", tag))
+    if collection != "pair" and type_id is not None and readback is not None and readback != type_id:
         raise ExecutionContractError(
             "EXECUTION_STATE_UNKNOWN",
             f"{display} {tag!r} readback type {readback!r} does not match the requested {type_id!r}",
         )
     return {
+        **pair_info,
         "path": _definition_path(component, collection, tag),
         "tag": tag,
         "type_id": type_id,
@@ -2612,7 +2632,7 @@ def _definition_remove(worker: Any, model_tag: str, component: str, collection: 
     if tag not in before:
         raise node_not_found(f"{display} {tag!r} does not exist")
     node = _call(container, "get", tag)
-    type_readback = _node_kind(node)
+    type_readback = _definition_kind(node, collection)
     _call(container, "remove", tag)
     after = _definition_tags(container)
     if tag in after:
@@ -3038,10 +3058,38 @@ def _pair_read_skip_record(field: str, probe: str, abort: Mapping[str, Any]) -> 
     }
 
 
+def _pair_type_method(node: Any) -> str:
+    # Pair.type() is the 6.4 getter. Dynamic Worker proxies declare neither
+    # method locally. Only legacy adapters declaring getType alone need it.
+    cls = type(node)
+    if callable(getattr(cls, "getType", None)) and not callable(getattr(cls, "type", None)):
+        return "getType"
+    return "type"
+
+
+def _pair_type_unavailable(method: str) -> dict[str, Any]:
+    if method == "getType":
+        return {"pair_type": {"method": "type", "status": "UNAVAILABLE_ON_ADAPTER"}}
+    return {}
+
+
+def _definition_kind(node: Any, collection: str) -> str | None:
+    if collection != "pair":
+        return _node_kind(node)
+    method = _pair_type_method(node)
+    probe = call_probe(node, method)
+    _refuse_pair_mutation_on_probe_unknown(probe, method)
+    value = probe["value"]
+    if not probe["ok"] or not isinstance(value, str) or not value.strip():
+        raise ExecutionContractError("API_UNSUPPORTED", "cannot verify existing Pair type",
+                                     details={"probe": method, "probe_error": probe["error"]})
+    return value
+
+
 def _pair_report_fields(node: Any, abort: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Read one Pair node's report fields, fenced at the first structured UNKNOWN.
 
-    ``getType``/``label``/``isActive`` go through ``call_probe`` here rather
+    ``type``/``label``/``isActive`` go through ``call_probe`` here rather
     than the shared ``node_type()``/bare ``call_probe(...)["value"]`` forms,
     because those flatten a structured ``EXECUTION_STATE_UNKNOWN`` or
     ``JavaWorkerTimeout`` into a plain ``None`` and the marker is lost (T21
@@ -3068,9 +3116,10 @@ def _pair_report_fields(node: Any, abort: dict[str, Any]) -> tuple[dict[str, Any
         abort["probe"] = probe
         abort["error"] = error
 
-    kind_probe = call_probe(node, "getType")
+    kind_method = _pair_type_method(node)
+    kind_probe = call_probe(node, kind_method)
     if probe_state_unknown(kind_probe):
-        _abort_at("getType", kind_probe["error"])
+        _abort_at(kind_method, kind_probe["error"])
         fields["type_id"] = None
     else:
         value = kind_probe["value"] if kind_probe["ok"] else None
@@ -3383,7 +3432,7 @@ def definition_pair_manage(worker: Any, model_tag: str, arguments: Mapping[str, 
                 "tag": tag,
                 **fields,
                 "unavailable": {
-                    "pair_type": _unavailable("type"),
+                    **_pair_type_unavailable(_pair_type_method(node)),
                     "pairName": _unavailable("pairName"),
                 },
             })
@@ -3472,12 +3521,23 @@ def definition_pair_manage(worker: Any, model_tag: str, arguments: Mapping[str, 
             "not_executed": [],
             "execution_state_unknown": False,
             "unavailable": {
-                "pair_type": _unavailable("type"),
+                **created.get("type_unavailable", {}),
                 "pairName": _unavailable("pairName"),
                 "swap": _unavailable("swap"),
             },
             "notes": notes,
         }
+        if "type_failure" in created:
+            # The managed envelope derives partial_change from applied_count
+            # on UNKNOWN. Only creation, not the requested type, was observed.
+            result["applied"].append({"stage": "create", "path": created["path"], "tag": tag})
+            result["failed"].append(created["type_failure"])
+            for side, plan in (("source", source_plan), ("destination", destination_plan)):
+                if plan is not None:
+                    result["not_executed"].append({"stage": "selection", "side": side,
+                                                   "kind": plan["kind"], "reason": "unconfirmed Pair type"})
+            result.update(_status(result["applied"], result["failed"], result["not_executed"], True))
+            return result
         node = resolve_path(worker, model_tag, created["path"], label="path")[1]
         # F2 (T21 independent review): once one side fails the readback/engine
         # contract, the loop must not keep dispatching further side mutations -
@@ -3723,7 +3783,7 @@ def definition_pair_manage(worker: Any, model_tag: str, arguments: Mapping[str, 
             "tag": tag,
             **fields,
             "unavailable": {
-                "pair_type": _unavailable("type"),
+                **_pair_type_unavailable(_pair_type_method(node)),
                 "pairName": _unavailable("pairName"),
                 "hasAutoSelection": _unavailable("hasAutoSelection"),
                 "manualSelection": _unavailable("manualSelection"),
