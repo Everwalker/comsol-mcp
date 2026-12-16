@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_CANDIDATE_c96096228e32666da09755df39cae2889cac278a_LEDGER_316901a8e6acd41071d7cca34a4a2d0fdf7554ad_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+  "candidate_status": "DEVELOPMENT_CANDIDATE_f858ce6f71f191fa7346488b09ba2c2329428c52_LEDGER_45662195cef5228f2b1b8130526fbfaf6ea2552a_PACKAGED_MANAGED_MIGRATION_OBSERVED_DESKTOP_HANDOFF_PENDING_NOT_QUALIFIED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "c960 统一独审已完成，整体 NEEDS_FIX 未完成，合格候选仍为 null，任务计数 73/79 与目标检查 8/11 不变，旧失败及 UNKNOWN 保留，U11 继承旧四格，未在新包重解。三平台 T45 还需取得可核验专窗证据，随后复核受影响范围。开发进展快进同步开发分支已获准，与产品签署分开，无产品终签或发布。",
+  "next_action": "三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。",
   "independent_review": {
     "final_c960_review_20261216": {
       "kind": "FINAL_C960_UNIFIED_INDEPENDENT_REVIEW",
@@ -974,10 +974,11 @@
         "references/CURRENT_20261123.json#/tasks/T45",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
-        "docs/new_session_continuation_20261126/evidence/20261215/ce-native-progress.md#T45"
+        "docs/new_session_continuation_20261126/evidence/20261215/ce-native-progress.md#T45",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "evidence_scope": "See target_checks for current scoped verification and retained blockers. No blanket acceptance. All three T45 target rows remain BLOCKED with 2026-12-12 partials on the febcdec7 and 67a08814 installs; see their blocker fields for the targeted next steps. | 2026-12-14 stop-gate note: historical Windows SSH context was session 0 and elevated, which does not satisfy the interactive non-elevated precondition; of 17 gates 4 passed, 2 failed and 11 were not run. Two later probe continuations were refused by automated approval because continuing would bypass the stop gate; that refusal does not prove the absence of an interactive desktop. Selector guessing and guard changes remain prohibited, and the task can stay RUNNING while its three target checks stay BLOCKED.",
-      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+      "evidence_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。",
+      "source_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52"
     },
     "T46": {
       "status": "DONE",
@@ -1503,50 +1504,56 @@
     "T45/windows-x64-6.3": {
       "status": "BLOCKED",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
-      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls; w26 task9 passed Session-1 private-desktop COMSOL 6.3.0.290 capture_windows_window with -disablehwacceleration (11 bins, luminance span 255.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
+      "blocker": "待该版本人工另存事实及新件回读。",
+      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+      "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "[private evidence]/report.md",
         "[private evidence]/task9_capture_summary.json",
-        "[private evidence]/report.md"
+        "[private evidence]/report.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "observed_result": "PARTIAL"
+      "observed_result": "正式状态通过，局部观察失败，模型绑定未证。两版受管模型修订依次为 0、1、0，脏态均为 false。正式指纹随引用变化，差异分量未逐项确认。三参、版本及结构计数一致，组合摘要不能替代正式指纹。两版均已清退注销。"
     },
     "T45/windows-x64-6.4": {
       "status": "BLOCKED",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
-      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls (and left unresolved server_start op op-ref-aa1 / job job-ref-aa2 UNKNOWN, safe_retry=false, without supported terminal reconciliation before disposable task DB/root deletion); w26 passed Session-1 private-desktop COMSOL 6.4.0.293 capture_windows_window with -disablehwacceleration (11 bins, luminance span 251.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
+      "blocker": "待该版本人工另存事实及新件回读。",
+      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+      "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "[private evidence]/report.md",
-        "[private evidence]/report.md"
+        "[private evidence]/report.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "observed_result": "PARTIAL"
+      "observed_result": "正式状态通过，同桌结构可读，模型绑定未证。两版受管模型修订依次为 0、1、0，脏态均为 false。正式指纹随引用变化，差异分量未逐项确认。三参、版本及结构计数一致，组合摘要不能替代正式指纹。两版均已清退注销。"
     },
     "T45/macos-arm64-6.4": {
       "status": "BLOCKED",
       "evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "blocker": "Needs a supported path to unique non-empty AX identifiers with a completely readable subtree, or the explicit save-migration chain with independent source identity, fingerprint, dirty state, save controls and idle-busy-complete observation. All 130 AXIdentifier probes returned -25212 and 61 AXChildren reads returned no value.",
-      "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
-      "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION. 2026-12-12 dedicated replica-window route per the Desktop route review (scoped to the febcdec7-era observation): window identity was bound through matching application PID, birth time and command summary with the copy title appearing exactly once, and authorized closure was recorded with the original unchanged; however all 130 reachable-node AXIdentifier probes returned error -25212, 61 AXChildren reads returned no value, and the traversal ended in DESKTOP_SELECTOR_TREE_INCOMPLETE, so matching correctly rejected the incomplete control tree. A separate static inference notes that default enumeration of the bin-path executable without an .app ancestor yields an UNVERIFIED version and no lease. Neither model path currently reaches its required readback.",
+      "blocker": "待该版本人工另存事实及新件回读。",
+      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+      "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
         "[private evidence]/report.md",
-        "[private evidence]/summary.json"
+        "[private evidence]/summary.json",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
       ],
-      "observed_result": "PARTIAL"
+      "observed_result": "历史桌面文档与脏态未证。18 次请求中 17 次成功，另一次为预期拒绝。受管另存已写入，修订从 0 到 1，重开为 0。两次加载均未标脏。两份正式指纹各自独立复算吻合，差异为模型标记、标签、文件路径和修改时间。三参及返回的完整结构一致。"
     },
     "T46/windows-x64-6.3": {
       "status": "DONE",
@@ -2473,7 +2480,7 @@
       "id": "20261129-existing-ci-evidence-check",
       "scope": "Read-only check for existing GitHub Actions evidence on the continuation branch",
       "base_commit": "d0249b0c19141e7d6aaec6f444cd10f43186db2f",
-      "verification": "gh run list --repo Everwalker/comsol-mcp --branch work/new-session-20261126 --limit 20 returned an empty array; git ls-files for .github/workflows at the same checkout returned no tracked workflow files. No workflow, test, install or COMSOL process was triggered.",
+      "verification": "gh run list --repo [repository] --branch work/new-session-20261126 --limit 20 returned an empty array; git ls-files for .github/workflows at the same checkout returned no tracked workflow files. No workflow, test, install or COMSOL process was triggered.",
       "remaining": "The empty response provides no CI test result and does not establish the state of other branches or external checks. It does not remove the current test-environment refusal, fix the reported failures, or qualify the product. Read-only source investigations were still pending when checked."
     },
     {
@@ -4680,5 +4687,143 @@
     ],
     "note": "限定接受不提级任务计数或候选状态。U11 继承旧四格，未在新包重解。旧证非本次实测、新证非求解。门齐后完整审查可先结子审再结父审，拒绝亦可记录审查完成，产品仍需 T51 批准。开发进展快进同步开发分支已获准，与产品签署分开，无产品终签或发布。",
     "model_receipts": "协调者经本地服务计数与调用记录已核。开发实收 Qwen4-35B-A3B-NVFP4 请求 max。独立终审实收 gpt-6.3-astra 请求 low。生效强度均未知。"
+  },
+  "pre_freeze5_20261216": {
+    "candidate_status": "DEVELOPMENT_CANDIDATE_c96096228e32666da09755df39cae2889cac278a_LEDGER_316901a8e6acd41071d7cca34a4a2d0fdf7554ad_PACKAGED_NATIVE_UNVERIFIED_PRODUCT_NEEDS_FIX_NOT_APPROVED",
+    "next_action": "c960 统一独审已完成，整体 NEEDS_FIX 未完成，合格候选仍为 null，任务计数 73/79 与目标检查 8/11 不变，旧失败及 UNKNOWN 保留，U11 继承旧四格，未在新包重解。三平台 T45 还需取得可核验专窗证据，随后复核受影响范围。开发进展快进同步开发分支已获准，与产品签署分开，无产品终签或发布。"
+  },
+  "desktop_evidence_20261216": {
+    "as_of": "2026-12-16",
+    "source_commit": "c96096228e32666da09755df39cae2889cac278a",
+    "ledger_commit": "316901a8e6acd41071d7cca34a4a2d0fdf7554ad",
+    "wheel_sha256": "f987cf321e01f64545dfb2821c6f129fb0bafeed96cbe237b450ee5e9068f6a9",
+    "package_status": "PACKAGED_NATIVE_UNVERIFIED",
+    "package_status_note": "仅表示冻结时的离线构建状态，后续实测按平台分别记录。",
+    "task_counts": {
+      "DONE": 73,
+      "IMPLEMENTED": 0,
+      "RUNNING": 1,
+      "BLOCKED": 4,
+      "TODO": 1
+    },
+    "target_check_counts": {
+      "DONE": 8,
+      "BLOCKED": 3
+    },
+    "mac_desktop": "Mac ARM64 6.4 两次获准专窗实测均核对 C960 身份，只读观察自有已保存空模型副本，未求解。标题仅辅助本应用窗口关联。首次 AXDocument 无值，窗口根不支持 AXEdited。第二次 AXProxy 无值，系统元素相等性证明关闭按钮归属，按钮 AXEdited 为 false。首窗身份和模型绑定均未证。",
+    "permission_denied": "另一次受限调用者的辅助功能和录屏权限均为 false，适配器报告 BLOCKED_PERMISSION。同进程仅验证 model.create 目录查询可用，未调用完整 desktop.status 或执行创建、写入、求解。",
+    "windows_readonly_precheck": "仅历史预检阶段远端零写入。两版厂商启动器及 C960 安装文件与钉值相符。传输截断及变量错误后复核完成。后续 6.4 已复用该安装执行。",
+    "windows_service_offline": "已有用户授权。预检未见四项已知服务注册。仍缺可信配置、匹配的专用运行体及完整回退方案，原生服务未测。受管会话不能证明服务可用。",
+    "rss_history": "旧事件三次 RSS 为 58,802,272、57,813,616、45,044,976 KiB。样本回落，缺节点记录及修正后同口径数据。合成日志增长外推不能归因，根因 UNKNOWN。部分测试已有自动清理，另有模块依赖显式清理。",
+    "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+    "model_receipts": "开发请求由 Qwen4 max 切换至 Astra low，独审请求 Astra low。两类请求均仅部分核见 HTTP 200，实际生效推理强度 UNKNOWN。",
+    "windows_64": "本人限权专窗原任务仅 project.create 与 desktop.launch_session1_gui 原答成功。SCOPE 失证，具体断言 UNKNOWN，未发 desktop.status，未取得 UIA 证据，原任务退出 3。",
+    "windows_64_release": "同一原主经 attach-only 正式释放一次。成员证明 1，关闭请求投递 23 次，不代表窗口数。启动器退出 0，六柄全清，专用桌面消失。核销任务退出 0。",
+    "windows_64_close": "原 Python 无限等待。按授权复核归属、仅三对成功作业与操作、无在途、外连或额外后代，等待未退后持柄强退该解释器一次，转发器自然退出。无残留监听或后代。两项临时任务各注册、启动、注销一次，同名和全路径双查均为零。SCOPE 仍 UNKNOWN。",
+    "mac_exit": "两次各向唯一自有主程发送一次 SIGTERM。探针脚本均退出 0，另有原生启动器退出 0 和定点无残留记录。源与副本摘要不变。",
+    "pending": "C960 旧结论保留，双版结果见 Freeze5。",
+    "windows_63": "SCOPE 解包失败，业务 FAIL。私窗未证，进入 HELD。",
+    "windows_63_release": "正式释放后六个句柄关闭，专用桌面消失。转发器与实际运行进程身份不同，原清退检查仍拒绝。分别核实两者已退出后，单独移除本次临时任务，同名与全路径双查均未发现。未重跑业务。",
+    "windows_64_diag": "另一次诊断业务 FAIL。三次采样均见一个已证成员、三扇可见窗、唯一标题匹配及原窗口键。每次前后稳定，直接复核均返回空。启动按匹配数筛选，旧复核却要求全部可见窗唯一。不能倒推前两次同因，也不能判定版本异常。模型绑定 UNKNOWN。",
+    "windows_64_diag_release": "正式释放后分别核对转发器与实际运行进程退出。专用桌面消失，本次任务注销后双查均未发现。"
+  },
+  "development_candidate_freeze5_20261216": {
+    "source_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+    "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
+    "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
+    "ledger_sha256": {
+      "GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
+      "REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
+      "GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
+    },
+    "packages": {
+      "macos_arm64": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
+      "win_amd64": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959"
+    },
+    "evidence_ref": "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+    "fix": "代码提交两件，含 Windows 私窗复核和定向测试。唯一匹配仍须符合原窗口键，成员和可见窗集合须稳定。歧义或漂移仍拒绝。合成反例修前失败，修后所选一项通过。轮内仅实现文件和 RECORD 改变。",
+    "build": "第二次提交仅更新三表。21580 项通过，零失败、零漂移。较前次少六项仅因提交变更从八件降为两件，275 个动作和 427 条断言未减。双包内轮与安装锁核符。",
+    "mac": "18 次请求中 17 次成功，另一次为预期拒绝。受管另存已写入，修订从 0 到 1，重开为 0。两次加载均未标脏。两份正式指纹各自独立复算吻合，差异为模型标记、标签、文件路径和修改时间。三参及返回的完整结构一致。",
+    "inheritance": "U11 沿用旧四格及登记重开，未重新求解，物理未验证。保留旧 6.4 整表比较 FAIL 和退出码 1。Intel Mac 与 Mac 6.3 跳过，不计通过。",
+    "windows": "两版受管模型修订依次为 0、1、0，脏态均为 false。正式指纹随引用变化，差异分量未逐项确认。三参、版本及结构计数一致，组合摘要不能替代正式指纹。两版均已清退注销。",
+    "model_receipt": "UNKNOWN",
+    "windows_install": "Windows 仅安装一次。SSH 返回 1，安装器原生退出码和原回执仍为 UNKNOWN。复用原安装，独立验证器退出 0，轮内文件 239/239、产品文件 234/234 核符。双版共轮 9cbdb22a，加载身份 bcf18b0c 均匹配。",
+    "windows_status": "两版各三次采样均见一个已证成员、三个可见候选和一个原键匹配，集合稳定。正式状态指纹一致，各三对操作与作业成功。",
+    "windows_uia": "两版均报 UIA_ACTION_UNVERIFIED。仅证实观察子进程非零退出，未返回指纹，不能据此否定正式状态。结构数量、模型绑定和根因仍为 UNKNOWN。",
+    "windows_cleanup": "6.4 首次注销前核查为 UNPROVEN，失败项未知。保留原结果，未重跑业务。随后两版均按名复核 22 项布尔条件及任务状态和退出码。各正式释放一次，原主排空，转发器与解释器分别确认退出，无残留。各注销一次，同名和全路径双查均未发现。",
+    "window_followup": "Windows 6.4 后续诊断在结构遍历前因窗口归属检查未通过而停止，具体原因未知。最后一次同桌观察确认专窗归属，读取 20 个结构元素，其中 14 个自动化标识非空。观察者先退出，再正式释放、排空和注销。只证明窗口结构可读，不证明模型绑定或早先失败原因。",
+    "permission_then_api": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
+    "registration_history": "6.4 受管迁移首次注册调用退出 1，原因 UNKNOWN，复核后未重复注册。原先两版局部观察失败和 6.4 注销前核查未证的记录均保留。",
+    "desktop_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+    "manual_handoff": "三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。"
+  },
+  "pre_manual_handoff_history_20261216": {
+    "candidate_status": "DEVELOPMENT_CANDIDATE_f858ce6f71f191fa7346488b09ba2c2329428c52_LEDGER_45662195cef5228f2b1b8130526fbfaf6ea2552a_PACKAGED_MAC_STATIC_WINDOWS_UIA_FAILED_NOT_QUALIFIED",
+    "next_action": "核实 UIA 观察失败原因，再复核受影响范围。T45 和 T50 仍阻断。",
+    "targets": {
+      "T45/windows-x64-6.3": {
+        "status": "BLOCKED",
+        "evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        ],
+        "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
+        "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
+        "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls; w26 task9 passed Session-1 private-desktop COMSOL 6.3.0.290 capture_windows_window with -disablehwacceleration (11 bins, luminance span 255.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
+        "partial_evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+          "[private evidence]/report.md",
+          "[private evidence]/task9_capture_summary.json",
+          "[private evidence]/report.md"
+        ],
+        "observed_result": "PARTIAL"
+      },
+      "T45/windows-x64-6.4": {
+        "status": "BLOCKED",
+        "evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        ],
+        "blocker": "Needs an approved interactive dedicated model window per version with the version-matched UIA selector profile and the session-1 GUI launch profile configured, with verifiable window ownership and controls. Zero-window counts and one conditional unversioned launch denial are not per-version GUI positive control or binding proof. That PERMISSION_REQUIRED occurred under inspect-only project permissions and disabled host control without a version argument; the cause is not separable, so it is recorded as a precondition refusal only and is not a valid per-version permission negative control.",
+        "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
+        "partial_scope": "w24_win_final_verify passed UIA status/Save As/negative controls (and left unresolved server_start op op-ref-aa1 / job job-ref-aa2 UNKNOWN, safe_retry=false, without supported terminal reconciliation before disposable task DB/root deletion); w26 passed Session-1 private-desktop COMSOL 6.4.0.293 capture_windows_window with -disablehwacceleration (11 bins, luminance span 251.0, visual UI confirmed). Managed model bind/show/select skipped per 2026-12-09T11:04:01+08:00 user decision. 2026-12-12, 67a08814 install (Windows x64 code identity sha256:dadc3bd1...): an isolated ordinary-user interactive session (session_zero=false) discovered COMSOL 6.3.0 build 290 and 6.4.0 build 293; desktop_status returned success twice with identical replies and zero windows for each version; with an inspect-only project and host control disabled, an unversioned desktop_launch_session1_gui returned PERMISSION_REQUIRED (conditional, precondition-only refusal); afterwards project permissions were unchanged (same inspect-only reply), session health was unchanged, no Worker backend started, the control process owner closed, the temporary task definition was deregistered (remaining 0, definition matched), and 19 protected processes were verified intact. Retained failures: Session-0 private control path verification failed with ControlPrivacyError, and the negative_desktop/state directory failed daemon-SID ownership with ExecutionContractError. An earlier eligibility probe recorded both desktop profiles unset, zero Desktop processes, and the control side in Session 0. Zero-window counts and this conditional unversioned denial do not establish per-version GUI positive control or binding.",
+        "partial_evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+          "[private evidence]/report.md",
+          "[private evidence]/report.md"
+        ],
+        "observed_result": "PARTIAL"
+      },
+      "T45/macos-arm64-6.4": {
+        "status": "BLOCKED",
+        "evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md"
+        ],
+        "blocker": "Needs a supported path to unique non-empty AX identifiers with a completely readable subtree, or the explicit save-migration chain with independent source identity, fingerprint, dirty state, save controls and idle-busy-complete observation. All 130 AXIdentifier probes returned -25212 and 61 AXChildren reads returned no value.",
+        "status_scope": "Dedicated Desktop binding or verified save migration, display, readback and permission checks remain open.",
+        "partial_scope": "After an initial full run failed with 442 passed, 12 failed, 79 errors (exit 1; missing COMSOL_PROJECT_ROOT and fixture scoping), temporary fixture/environment adjustments (COMSOL_PROJECT_ROOT + w27 3-file process-scope patches in disposable copy) yielded a complete pytest pass collecting 533, passing 533, failing 0, skipping 0 under -W error across all 18 macOS Desktop modules against installed w28_final site-packages; live AX control remains BLOCKED_PERMISSION. 2026-12-12 dedicated replica-window route per the Desktop route review (scoped to the febcdec7-era observation): window identity was bound through matching application PID, birth time and command summary with the copy title appearing exactly once, and authorized closure was recorded with the original unchanged; however all 130 reachable-node AXIdentifier probes returned error -25212, 61 AXChildren reads returned no value, and the traversal ended in DESKTOP_SELECTOR_TREE_INCOMPLETE, so matching correctly rejected the incomplete control tree. A separate static inference notes that default enumeration of the bin-path executable without an .app ancestor yields an UNVERIFIED version and no lease. Neither model path currently reaches its required readback.",
+        "partial_evidence_refs": [
+          "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+          "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
+          "[private evidence]/report.md",
+          "[private evidence]/summary.json"
+        ],
+        "observed_result": "PARTIAL"
+      }
+    },
+    "task": {
+      "status": "RUNNING",
+      "implementation_done": true,
+      "execution_complete": false,
+      "evidence_refs": [
+        "references/CURRENT_20261123.json#/tasks/T45",
+        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
+        "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
+        "docs/new_session_continuation_20261126/evidence/20261215/ce-native-progress.md#T45"
+      ],
+      "evidence_scope": "See target_checks for current scoped verification and retained blockers. No blanket acceptance. All three T45 target rows remain BLOCKED with 2026-12-12 partials on the febcdec7 and 67a08814 installs; see their blocker fields for the targeted next steps. | 2026-12-14 stop-gate note: historical Windows SSH context was session 0 and elevated, which does not satisfy the interactive non-elevated precondition; of 17 gates 4 passed, 2 failed and 11 were not run. Two later probe continuations were refused by automated approval because continuing would bypass the stop gate; that refusal does not prove the absence of an interactive desktop. Selector guessing and guard changes remain prohibited, and the task can stay RUNNING while its three target checks stay BLOCKED.",
+      "source_commit": "c41eb2da590c7ba289db7d4100515860e494862f"
+    },
+    "mac": "Mac ARM64 独立离线安装，依赖检查、两个入口静核和代码身份一致，未启动产品。沿用未变部分的旧证据。",
+    "windows": "Windows 6.4 和 6.3 正式 desktop.status 均成功，UIA 业务均 FAIL。"
   }
 }
