@@ -8,15 +8,8 @@ Two shipped entries reach the same offline documentation index:
 * the control-plane route: ControlDaemon.dispatch accepts the legacy underscore
   names listed in CONTROL_READS and sends them to _control_read.
 
-The only product change under test is docs.error_search on the control route:
-the error field feeds the query, node_type stays a content filter, and node_type
-is never mapped onto the product dimension. docs_examples, docs_search and
-docs_get keep the control-route behaviour they had before this change, and the
-tests below pin that retained behaviour instead of pretending it was aligned:
-docs_examples still searches the caller query verbatim, still accepts error as a
-query alias, and still passes node_type to the product filter. That last point is
-a retained defect of the withdrawn part, recorded so it is not mistaken for
-fixed or verified behaviour.
+docs.error_search treats node_type as a content filter. docs_examples
+ignores it on the control route. The dotted schema rejects it.
 
 Availability refusals (UNAVAILABLE), content misses (NOT_FOUND), documentation
 root permission refusals, unknown or empty sources, cross-version refusals,
@@ -297,20 +290,16 @@ def test_examples_control_route_keeps_the_legacy_error_alias(docs):
     assert alias["data"]["status"] == "SUCCEEDED"
 
 
-def test_examples_control_route_keeps_the_legacy_node_type_product_alias(docs):
-    # Retained defect of the withdrawn part: on the docs_examples control route a
-    # node_type still reaches the product filter, so a non-matching product name
-    # empties the result. Pinned so nobody reads it as fixed.
-    aliased = control_route(docs, "docs_examples",
-                            {"project_id": PROJECT_ID, "query": "iterative solver",
-                             "version": CORPUS_VERSION, "node_type": "Some Other Product"})
-    assert aliased["success"] is True
-    assert aliased["data"] == {"status": "UNAVAILABLE", "version": CORPUS_VERSION,
-                               "results": [], "query": "iterative solver"}
-    content_needle = control_route(docs, "docs_examples",
-                                   {"project_id": PROJECT_ID, "query": "iterative solver",
-                                    "version": CORPUS_VERSION, "node_type": NODE_TYPE_NEEDLE})
-    assert content_needle["data"]["status"] == "UNAVAILABLE"
+def test_examples_node_type_never_filters_product(docs):
+    base = {"project_id": PROJECT_ID, "query": "iterative solver", "version": CORPUS_VERSION}
+    expected = control_route(docs, "docs_examples", base)
+    assert expected["data"]["status"] == "SUCCEEDED"
+    for node_type in ("Some Other Product", NODE_TYPE_NEEDLE):
+        arguments = dict(base, node_type=node_type)
+        assert control_route(docs, "docs_examples", arguments)["data"] == expected["data"]
+        with pytest.raises(ExecutionContractError) as error:
+            registry_route(docs, "docs.examples", arguments)
+        assert error.value.code == "INVALID_REQUEST"
 
 
 def test_examples_invalid_input_refusals_are_unchanged(docs):

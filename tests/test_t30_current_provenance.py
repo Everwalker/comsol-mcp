@@ -126,7 +126,7 @@ def test_boundary_rule_coverage_keeps_known_results_and_unknowns_separate():
     for entities, known, overall in [([2], "PASS", "UNVERIFIED"), ([1], "FAIL", "FAIL")]:
         result = dispatch("validate.boundary_conditions", None, "model-a", {
             "rules": rules, "boundary_data": {"boundaries": [
-                {"tag": "a", "entities": [1]}, {"tag": "b", "entities": entities},
+                {"tag": "temp1", "entities": [1]}, {"tag": "temp2", "entities": entities},
             ]},
         })
         assert [(row["rule"], row["status"]) for row in result["findings"]] == [

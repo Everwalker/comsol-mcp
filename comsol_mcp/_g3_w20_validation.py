@@ -743,6 +743,34 @@ def validate_preflight(worker: Any, model_tag: str, arguments: Mapping[str, Any]
     }
 
 
+def _validation_model(worker, model_tag):
+    try:
+        client = getattr(worker, "client", lambda: worker)()
+        model = _call(client, "model", model_tag) if client is not None else None
+        return model, "client_unavailable" if client is None else "model_unavailable"
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN",
+                "engine model lookup ended with an unknown execution state; the operation may have completed and no retry is implied",
+                stage="post_dispatch", details={"model_tag": model_tag, "cause_type": type(exc).__name__},
+            ) from exc
+        return None, f"model_lookup_failed:{type(exc).__name__}"
+
+
+def _finite_number(value):
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
+
+
+def _unit_request(item, context):
+    for source in (item, context):
+        if isinstance(source, Mapping):
+            for key in ("expected_unit", "unit", "units", "check_units", "unit_check", "unit_consistency", "check_unit_consistency"):
+                if key in source and source[key] is not None and source[key] is not False:
+                    return source[key]
+    return None
+
+
 def validate_expressions(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """validate.expressions: syntax, finite check, and known unit consistency."""
     arguments = _unpack_wrapped_arguments(arguments)
@@ -770,13 +798,7 @@ def validate_expressions(worker: Any, model_tag: str, arguments: Mapping[str, An
 
     findings: list[dict[str, Any]] = []
 
-    model = None
-    try:
-        client = getattr(worker, "client", lambda: worker)()
-        if client is not None:
-            model = _call(client, "model", model_tag)
-    except Exception:
-        pass
+    model, unavailable = _validation_model(worker, model_tag)
 
     for item in expressions:
         if item.get("invalid_type"):
@@ -795,18 +817,40 @@ def validate_expressions(worker: Any, model_tag: str, arguments: Mapping[str, An
             findings.append({"name": name, "expr": expr, "status": STATUS_FAIL, "reason": syntax_msg})
             continue
 
-        if val is not None and isinstance(val, (int, float)):
-            if not math.isfinite(val):
-                findings.append({"name": name, "expr": expr, "status": STATUS_FAIL, "reason": "Non-finite value (NaN/Inf)"})
-                continue
+        if val is not None and not _finite_number(val):
+            findings.append({"name": name, "expr": expr, "status": STATUS_FAIL, "reason": "Invalid or non-finite value (NaN/Inf)"})
+            continue
 
-        if model is not None and expr:
+        finding = {"name": name, "expr": expr, "status": STATUS_UNVERIFIED}
+        expected = _unit_request(item, arguments.get("context"))
+        if expected is not None or "[" in expr:
+            finding["unit_check"] = STATUS_UNVERIFIED
+        if not expr:
+            finding.update(source="caller_only", reason="caller_value_only_no_model_evaluation")
+        elif model is None:
+            finding.update(source="syntax_only", reason="syntax_only_no_model", unavailable_reason=unavailable)
+        else:
+            finding["source"] = "engine"
             try:
                 param_node = _call(model, "param")
                 eval_val = _call(param_node, "evaluate", expr)
-                if eval_val is not None and isinstance(eval_val, (int, float)) and not math.isfinite(eval_val):
-                    findings.append({"name": name, "expr": expr, "status": STATUS_FAIL, "reason": "Engine evaluated to NaN/Inf"})
-                    continue
+                if not _finite_number(eval_val):
+                    finding.update(status=STATUS_FAIL, reason="Engine result is not a finite number (NaN/Inf)")
+                elif "unit_check" not in finding:
+                    finding["status"] = STATUS_PASS
+                else:
+                    # Only an exact engine unit witness proves the requested unit.
+                    # Different spellings may be equivalent, so leave them unverified.
+                    finding["reason"] = "unit_consistency_unverified"
+                    if isinstance(expected, str) and expected.strip():
+                        try:
+                            actual = _call(param_node, "evaluateUnit", expr)
+                        except Exception as exc:
+                            _raise_worker_unknown(exc)
+                        else:
+                            if actual == expected.strip():
+                                finding.update(status=STATUS_PASS, unit_check=STATUS_PASS)
+                                del finding["reason"]
             except Exception as exc:
                 if _worker_failure_unknown(exc):
                     raise ExecutionContractError(
@@ -821,7 +865,7 @@ def validate_expressions(worker: Any, model_tag: str, arguments: Mapping[str, An
                 findings.append({"name": name, "expr": expr, "status": STATUS_FAIL, "reason": f"Engine evaluate failed: {exc}"})
                 continue
 
-        findings.append({"name": name, "expr": expr, "status": STATUS_PASS})
+        findings.append(finding)
 
     has_fail = any(f.get("status") == STATUS_FAIL for f in findings)
     has_unverified = any(f.get("status") == STATUS_UNVERIFIED for f in findings)
@@ -856,6 +900,137 @@ def _physical_rule_coverage(rules: Any) -> list[dict[str, str]]:
             for name in rules]
 
 
+_SCOPE_FIELDS = {
+    "component": ("component", "component_tag"),
+    "physics": ("physics", "physics_tag"),
+    "geometry": ("geometry", "geom", "geom_tag", "geometry_tag"),
+    "dimension": ("dimension", "dim", "entity_dim", "entity_dimension"),
+}
+
+
+def _boundary_scope(values):
+    return {field: values[key] for field, keys in _SCOPE_FIELDS.items() for key in keys if key in values}
+
+
+def _boundary_kind(feature):
+    for value in (feature.get("type") or feature.get("feature_type"), feature.get("tag")):
+        token = re.sub(r"[^a-z]", "", str(value).lower())
+        if token in {"thermalinsulation", "insulation", "tins", "ins", "bcthermalinsulation"}:
+            return "bc.thermal_insulation"
+        if token in {"temperatureinflow", "inflowtemperature", "tempinflow", "inflowtemp", "bctemperatureinflow"}:
+            return "bc.temperature_inflow"
+        if token in {"temperature", "temperatureboundary", "temperatureboundarycondition", "temp", "bctemperature"}:
+            return "bc.temperature"
+    return None
+
+
+def _boundary_read(node, method, *args):
+    """Optional, read-only metadata. An uncertain worker reply always stops inspection."""
+    try:
+        return _call(node, method, *args)
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise
+        return None
+
+
+def _live_boundaries(model, scope):
+    components = _boundary_read(model, "component")
+    tags = _actual_tags(components) if components is not None else []
+    rows = []
+    checked = False
+    for component in tags or [None]:
+        if component and scope.get("component", component) != component:
+            continue
+        parent = _call(model, "component", component) if component else model
+        for tag in _actual_tags(_call(parent, "physics")):
+            if scope.get("physics", tag) != tag:
+                continue
+            physics = _call(parent, "physics", tag)
+            comp = component or _boundary_read(physics, "component")
+            if comp is not None and not isinstance(comp, str):
+                comp = _boundary_read(comp, "tag")
+            geom = _boundary_read(physics, "geom")
+            if geom is not None and not isinstance(geom, str):
+                geom = _boundary_read(geom, "tag")
+            base = dict(component=comp, physics=tag, geometry=geom)
+            if all(base.get(k) == v for k, v in scope.items()):
+                checked = True
+            container = _boundary_read(physics, "feature")
+            for ftag in _actual_tags(container if container is not None else physics):
+                feature = _call(physics, "feature", ftag)
+                row = dict(base, tag=ftag, type=_boundary_read(feature, "getType"))
+                selection = _boundary_read(feature, "selection")
+                dim = _boundary_read(selection, "inputDimension")
+                if dim is None:
+                    dim = _boundary_read(selection, "dim")
+                if dim is None:
+                    dim = _boundary_read(feature, "dim")
+                row["dimension"] = dim
+                if not geom:
+                    row["geometry"] = _boundary_read(selection, "geom") or _boundary_read(feature, "geom")
+                if not all(row.get(k) == v for k, v in scope.items()):
+                    continue
+                checked = True
+                if not _boundary_kind(row):
+                    continue
+                entities = _boundary_read(selection, "entities")
+                if entities is None:
+                    for d in ([dim] if dim is not None else [2, 1, 0]):
+                        ids = _boundary_read(selection, "entities", d)
+                        if ids is not None:
+                            entities = ids
+                            if len(ids) or dim is not None:
+                                row["dimension"] = d
+                                break
+                if entities is None:
+                    entities = _boundary_read(selection, "getIntArray", "entities")
+                if entities is None:
+                    entities = _boundary_read(selection, "getIntArray")
+                if entities is None:
+                    entities = _boundary_read(selection, "get")
+                row["entities"] = entities
+                rows.append(row)
+    return rows, checked
+
+
+def _check_boundaries(finding, rows, checked):
+    rule = finding["rule"]
+    conflict_rule = rule == "conflicting_temperature_boundaries"
+    kinds = {"bc.temperature", "bc.temperature_inflow"} if conflict_rule else {rule}
+    matches = [row for row in rows if _boundary_kind(row) in kinds]
+    finding["features_checked"] = [row.get("tag", "bc") for row in matches]
+    if not matches:
+        finding["reason"] = "no_matching_features_in_scope"
+        if checked and not conflict_rule:
+            finding["status"] = STATUS_FAIL
+        return
+
+    owners = {}
+    unreadable = False
+    for row in matches:
+        ids = row.get("entities")
+        if row.get("read_error") or not isinstance(ids, (list, tuple)) or any(type(i) is not int or i < 0 for i in ids):
+            unreadable = True
+            continue
+        if not ids:
+            finding.update(status=STATUS_FAIL, reason="empty_selection")
+            return
+        component, geometry = row.get("component"), row.get("geometry")
+        # Retain any partial namespace as well as the physics fallback.
+        namespace = (component, geometry, None if component and geometry else row.get("physics"))
+        for entity in set(ids):
+            key = (*namespace, row.get("dimension"), entity)
+            owners.setdefault(key, []).append(row.get("tag", "bc"))
+    conflicts = {str(key): tags for key, tags in owners.items() if len(tags) > 1}
+    if conflicts:
+        finding.update(status=STATUS_FAIL, reason="conflicting_selections", conflicts=conflicts)
+    elif unreadable:
+        finding["reason"] = "unreadable_selection"
+    else:
+        finding["status"] = STATUS_PASS
+
+
 def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """validate.boundary_conditions: diagnose missing, conflicting, or unassigned boundary conditions."""
     arguments = _unpack_wrapped_arguments(arguments)
@@ -875,116 +1050,43 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
     findings: list[dict[str, Any]] = _physical_rule_coverage(rules)
     boundary_data = arguments.get("boundary_data") or arguments.get("model_data")
 
-    # Priority 1: inspect live model if worker is provided
-    model = None
+    scope = arguments.get("scope")
+    if scope is None or scope in ("all", "model"):
+        scope = {}
+    elif isinstance(scope, str):
+        scope = {"physics": scope}
+    model, unavailable = _validation_model(worker, model_tag)
     try:
-        client = getattr(worker, "client", lambda: worker)()
-        if client is not None:
-            model = _call(client, "model", model_tag)
-    except Exception:
-        pass
-
-    if model is not None:
-        try:
-            phys_node = _call(model, "physics")
-            phys_tags = list(_call(phys_node, "tags") or []) if hasattr(phys_node, "tags") else []
-            features_by_phys: dict[str, list[dict[str, Any]]] = {}
-            for ptag in phys_tags:
-                p_node = _call(model, "physics", ptag)
-                ftags: list[str] = []
-                try:
-                    feat_container = _call(p_node, "feature")
-                    if feat_container is not None:
-                        ftags = list(_call(feat_container, "tags") or [])
-                except Exception:
-                    pass
-                if not ftags:
-                    try:
-                        ftags = list(_call(p_node, "tags") or [])
-                    except Exception:
-                        pass
-                feat_list = []
-                for ftag in ftags:
-                    try:
-                        f = _call(p_node, "feature", ftag)
-                        ftype = _call(f, "getType") if hasattr(f, "getType") else ftag
-                        sel = []
-                        read_error = None
-                        try:
-                            sel_node = _call(f, "selection")
-                            # Pure read-only inspection; NEVER call selection.all() or any setter!
-                            read_fns = [
-                                lambda: _call(sel_node, "entities", 2),
-                                lambda: _call(sel_node, "entities", 1),
-                                lambda: _call(sel_node, "entities", 0),
-                                lambda: _call(sel_node, "entities"),
-                                lambda: _call(sel_node, "getIntArray", "entities"),
-                                lambda: _call(sel_node, "getIntArray"),
-                                lambda: _call(sel_node, "get"),
-                            ]
-                            for extract_fn in read_fns:
-                                try:
-                                    res = extract_fn()
-                                    if res is not None:
-                                        sel = list(res)
-                                        if sel:
-                                            break
-                                except Exception as e:
-                                    read_error = e
-                                    continue
-                        except Exception as e:
-                            read_error = e
-                        feat_list.append({"tag": ftag, "type": ftype, "entities": sel, "read_error": read_error})
-                    except Exception:
-                        pass
-                features_by_phys[ptag] = feat_list
-
-            for finding in findings:
-                r_str = finding["rule"]
-                if r_str in _BOUNDARY_RULES:
-                    all_ht_feats = [f for feats in features_by_phys.values() for f in feats if "temp" in f["tag"].lower() or "temp" in str(f["type"]).lower()]
-                    unreadable = [f["tag"] for f in all_ht_feats if f.get("read_error") is not None and not f["entities"]]
-                    if unreadable:
-                        finding["message"] = f"Selection getter unavailable for features: {unreadable}"
-                        continue
-                    entity_map = {}
-                    for f in all_ht_feats:
-                        for ent in f["entities"]:
-                            entity_map.setdefault(ent, []).append(f["tag"])
-                    conflicts = {ent: tags for ent, tags in entity_map.items() if len(tags) > 1}
-                    if conflicts:
-                        finding.update(status=STATUS_FAIL, message=f"Conflicting boundary conditions on entities: {conflicts}")
-                    else:
-                        finding.update(status=STATUS_PASS, features_checked=[f["tag"] for f in all_ht_feats])
-                else:
-                    finding["message"] = f"Rule '{r_str}' not implemented in boundary inspector"
-        except Exception as exc:
-            for finding in findings:
-                if finding["status"] == STATUS_UNVERIFIED:
-                    finding["message"] = f"Engine inspection error: {exc}"
-    elif boundary_data and isinstance(boundary_data, dict):
-        bc_list = boundary_data.get("boundaries", [])
-        entity_map: dict[Any, list[str]] = {}
-        for b in bc_list:
-            tag = b.get("tag", "bc")
-            for ent in b.get("entities", []):
-                entity_map.setdefault(ent, []).append(tag)
-        conflicts = {ent: tags for ent, tags in entity_map.items() if len(tags) > 1}
+        if not isinstance(scope, Mapping) or len(_boundary_scope(scope)) != len(scope):
+            raise ValueError("unsupported boundary scope")
+        scope = _boundary_scope(scope)
+        if any(value is None or value == "" for value in scope.values()):
+            raise ValueError("empty boundary scope target")
+        if model is not None:
+            rows, checked = _live_boundaries(model, scope)
+        elif isinstance(boundary_data, Mapping):
+            rows = []
+            for feature in boundary_data.get("boundaries", []):
+                row = {**feature, **_boundary_scope(boundary_data), **_boundary_scope(feature)}
+                if all(row.get(k) == v for k, v in scope.items()):
+                    rows.append(row)
+            checked = bool(rows)
+        else:
+            rows, checked = [], False
         for finding in findings:
-            r_str = finding["rule"]
-            if r_str in _BOUNDARY_RULES:
-                if conflicts and "conflict" in r_str.lower():
-                    finding.update(status=STATUS_FAIL, conflicts=conflicts)
-                elif conflicts:
-                    finding.update(status=STATUS_FAIL, message=f"Conflicting boundary conditions: {conflicts}")
-                else:
-                    finding.update(status=STATUS_PASS, boundaries=bc_list)
-            else:
-                finding["message"] = f"Rule '{r_str}' not implemented in offline boundary inspector"
-    else:
+            if finding["rule"] in _BOUNDARY_RULES:
+                _check_boundaries(finding, rows, checked)
+                if model is None and not boundary_data:
+                    finding["unavailable_reason"] = unavailable
+    except Exception as exc:
+        if _worker_failure_unknown(exc):
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", "boundary inspection ended with an unknown execution state",
+                stage="post_dispatch", details={"model_tag": model_tag, "cause_type": type(exc).__name__},
+            ) from exc
         for finding in findings:
             if finding["status"] == STATUS_UNVERIFIED:
-                finding["reason"] = "No engine or boundary data available for inspection"
+                finding.update(reason="boundary_inspection_unavailable", message=str(exc), features_checked=[])
 
     has_fail = any(f.get("status") == STATUS_FAIL for f in findings)
     uncovered = [f for f in findings if f["status"] == STATUS_NOT_COVERED]

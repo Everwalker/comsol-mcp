@@ -666,6 +666,14 @@ def _environment_host_permission_ceiling():
     return permissions
 
 
+def _check_code_identity(operation, arguments, execution):
+    if not isinstance(operation, str) or not operation.startswith(("code.", "code_")):
+        return
+    for field in ("project_id", "session_id", "idempotency_key"):
+        if field in arguments and field in execution and arguments[field] != execution[field]:
+            raise ExecutionContractError("INVALID_REQUEST", f"{operation} {field} conflicts with the execution envelope")
+
+
 class ManagedBackend:
     def __init__(self, home, store, *, service=None, registry=None, worker=None, project_root=None,
                  session_worker_factory=None, session_peer_observer=None,
@@ -1682,6 +1690,7 @@ class ManagedBackend:
         return {"success": True, "data": {"model_tag": tag}, **metadata}
 
     def invoke(self, operation, arguments, execution, operation_id, event_callback):
+        _check_code_identity(operation, arguments, execution)
         from ._g2_registry import NODE_ACTIONS
         from ._java_worker import PersistentJavaWorker, handle_lease
         unit_a = NODE_ACTIONS | {"api.describe", "api.invoke", "checkpoint.branch", "api.probe", "checkpoint.diff", "model.compare"}
@@ -1723,6 +1732,7 @@ class ManagedBackend:
             supplied_args = arguments.get("arguments", {})
             if not isinstance(supplied_args, Mapping):
                 raise ExecutionContractError("INVALID_REQUEST", "registry call arguments must be an object")
+            _check_code_identity(inner, supplied_args, execution)
             if inner in {"code.inspect_run", "code_inspect_run"}:
                 project_id = execution.get("project_id")
                 if not isinstance(project_id, str) or not project_id.strip():

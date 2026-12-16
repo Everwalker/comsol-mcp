@@ -109,7 +109,7 @@ class ThreadingHTTPServer(_StdlibThreadingHTTPServer):
 from ._execution_contract import (
     ExecutionContractError, ResourceReservationOutcome, canonical_request_hash,
 )
-from ._managed_backend import ManagedBackend, ProcessLock, SessionConnectFailure, collect_legacy_registry, _g3_operations
+from ._managed_backend import ManagedBackend, ProcessLock, SessionConnectFailure, collect_legacy_registry, _g3_operations, _check_code_identity
 from ._operation_store import (
     IdempotencyConflict, JobCleanupError, JobResultReadError, JobEventFieldReadError, OperationStore,
     StagePlanStoreConflict, JOB_RESULT_READ_MAX_PAGE_BYTES,
@@ -3089,6 +3089,7 @@ class ControlDaemon:
                 if not isinstance(inner, str) or not isinstance(inner_args, dict):
                     break
                 nested_operation, nested_arguments = inner, inner_args
+            _check_code_identity(nested_operation, nested_arguments, execution)
             if nested_operation in {"code.inspect_run", "code_inspect_run"}:
                 project_id = execution.get("project_id")
                 if not isinstance(project_id, str) or not project_id.strip():
@@ -16959,7 +16960,7 @@ class ControlDaemon:
                     data = index.search(query=query, version=arguments.get("version", ""), product=None, node_type=arguments.get("node_type"), limit=arguments.get("limit", 10))
                 else:
                     query = arguments.get("query", arguments.get("error", ""))
-                    data = index.search(query=query, version=arguments.get("version", ""), product=arguments.get("node_type"), limit=arguments.get("limit", 10))
+                    data = index.search(query=query, version=arguments.get("version", ""), product=None, node_type=None, limit=arguments.get("limit", 10))
                 return {"success": True, "data": data}
             except ExecutionContractError as exc:
                 return self._exception(exc)

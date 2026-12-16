@@ -362,8 +362,9 @@ class TestG3ValidationOperations:
                 {"name": "T0", "expr": "300[K]", "value": 300.0},
             ]
         })
-        assert data["status"] == STATUS_PASS
-        assert data["numerical_verification_status"] == STATUS_PASS
+        # Syntax and caller values cannot establish bound-model evaluation.
+        assert data["status"] == STATUS_UNVERIFIED
+        assert data["numerical_verification_status"] == STATUS_UNVERIFIED
 
         # Negative control: syntax error and string expression handling
         bad_data = _g3_ops.dispatch("validate.expressions", mock_worker, "model1", {
@@ -386,8 +387,8 @@ class TestG3ValidationOperations:
             "rules": ["bc.thermal_insulation", "bc.temperature_inflow"],
             "boundary_data": {
                 "boundaries": [
-                    {"tag": "temp1", "entities": [1]},
-                    {"tag": "temp2", "entities": [6]},
+                    {"tag": "ins1", "type": "ThermalInsulation", "entities": [1]},
+                    {"tag": "in1", "type": "TemperatureInflow", "entities": [6]},
                 ]
             }
         })
