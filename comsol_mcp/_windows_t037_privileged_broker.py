@@ -4399,6 +4399,7 @@ class LaunchAdmissionAuthority:
     def verify_launch_admission(self, *, admission_id: Any, phase: str, plan_sha256: str,
                                 profile_sha256: str, op: str, payload: Any,
                                 session: Mapping[str, Any]) -> dict[str, Any]:
+        """Abstract hook implemented structurally by OperationStoreLaunchAdmissionAuthority."""
         raise NotImplementedError
 
 
