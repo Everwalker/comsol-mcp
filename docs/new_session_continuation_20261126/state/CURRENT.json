@@ -5,10 +5,10 @@
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": null,
-  "candidate_status": "DEVELOPMENT_CANDIDATE_f858ce6f71f191fa7346488b09ba2c2329428c52_LEDGER_45662195cef5228f2b1b8130526fbfaf6ea2552a_PACKAGED_MANAGED_MIGRATION_OBSERVED_DESKTOP_HANDOFF_PENDING_NOT_QUALIFIED",
+  "candidate_status": "DEVELOPMENT_CANDIDATE_f858ce6f71f191fa7346488b09ba2c2329428c52_LEDGER_45662195cef5228f2b1b8130526fbfaf6ea2552a_PACKAGED_MANAGED_MIGRATION_OBSERVED_MAC_HANDOFF_DONE_WINDOWS_HANDOFF_PENDING_NOT_QUALIFIED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。",
+  "next_action": "补齐 Windows 6.4 和 6.3 各自的桌面另存、关闭及同版回读证据，再复核 T45 和 T50.a。",
   "independent_review": {
     "final_c960_review_20261216": {
       "kind": "FINAL_C960_UNIFIED_INDEPENDENT_REVIEW",
@@ -975,9 +975,10 @@
         "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
         "docs/new_session_continuation_20261126/evidence/20261215/ce-native-progress.md#T45",
-        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md"
       ],
-      "evidence_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。",
+      "evidence_scope": "Mac ARM64 6.4 明确保存迁移及项目拒绝后 API 可用性已独审通过，不覆盖活动窗口控制。Windows 两版仍阻断。停止 UIA 和 AX 探测。",
       "source_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52"
     },
     "T46": {
@@ -1035,7 +1036,7 @@
         "references/CURRENT_20261123.json#/tasks/T50",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "T45 on three targets is incomplete. Scoped review exists. The final product gate has not run.",
+      "evidence_scope": "T45 remains incomplete on both Windows targets. Scoped review exists. The final product gate has not run.",
       "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
       "blocker": "Final gate requires T50.a and all three T45 target checks."
     },
@@ -1401,9 +1402,9 @@
         "references/CURRENT_20261123.json#/tasks/T50.a",
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md"
       ],
-      "evidence_scope": "T45 on three targets is incomplete. Scoped review exists. The final product gate has not run. | 2026-12-14: a final scoped 12-group independent evaluation report for fb0ebbcf/86db00fd exists and honestly records a rejection verdict, yet this task stays BLOCKED because three of its eleven validation checks (the T45 targets) are not DONE and inheritance of older candidate evidence for the current batch still needs contract-bounded checking. No promotion is implied by the report itself.",
+      "evidence_scope": "T45 remains incomplete on both Windows targets. Scoped review exists. The final product gate has not run. | 2026-12-14: a final scoped 12-group independent evaluation report for fb0ebbcf/86db00fd exists and honestly records a rejection verdict, yet this task stays BLOCKED because three of its eleven validation checks (the T45 targets) are not DONE and inheritance of older candidate evidence for the current batch still needs contract-bounded checking. No promotion is implied by the report itself.",
       "source_commit": "febcdec714af31ed0ffa6a0fd7335c5a33a47746",
-      "blocker": "Desktop binding or verified migration, display and permission evidence absent on three targets."
+      "blocker": "目标检查 9/11，尚缺 T45 Windows x64 6.4 和 6.3。"
     }
   },
   "target_checks": {
@@ -1505,10 +1506,11 @@
       "status": "BLOCKED",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
-        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md"
       ],
-      "blocker": "待该版本人工另存事实及新件回读。",
-      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+      "blocker": "据用户转告的 Windows 端记录，本轮桌面交接未启动，待另存及同版回读。",
+      "status_scope": "限明确保存迁移，不认定产品直接接管活动桌面。",
       "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
@@ -1523,10 +1525,11 @@
       "status": "BLOCKED",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
-        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md"
       ],
-      "blocker": "待该版本人工另存事实及新件回读。",
-      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
+      "blocker": "据用户转告的 Windows 端记录，本轮桌面交接首次调用中断，窗口未证，待另存及同版回读。",
+      "status_scope": "限明确保存迁移，不认定产品直接接管活动桌面。",
       "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
       "partial_evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
@@ -1537,23 +1540,17 @@
       "observed_result": "正式状态通过，同桌结构可读，模型绑定未证。两版受管模型修订依次为 0、1、0，脏态均为 false。正式指纹随引用变化，差异分量未逐项确认。三参、版本及结构计数一致，组合摘要不能替代正式指纹。两版均已清退注销。"
     },
     "T45/macos-arm64-6.4": {
-      "status": "BLOCKED",
+      "status": "DONE",
       "evidence_refs": [
         "docs/new_session_continuation_20261126/evidence/20261212/candidate-67a08814.md",
-        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md",
+        "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md"
       ],
-      "blocker": "待该版本人工另存事实及新件回读。",
-      "status_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
-      "partial_scope": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
-      "partial_evidence_refs": [
-        "docs/new_session_continuation_20261126/evidence/20261212/candidate-febcdec7.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/save-staging.md",
-        "docs/new_session_continuation_20261126/evidence/20261212/acceptance.md",
-        "[private evidence]/report.md",
-        "[private evidence]/summary.json",
-        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md"
-      ],
-      "observed_result": "历史桌面文档与脏态未证。18 次请求中 17 次成功，另一次为预期拒绝。受管另存已写入，修订从 0 到 1，重开为 0。两次加载均未标脏。两份正式指纹各自独立复算吻合，差异为模型标记、标签、文件路径和修改时间。三参及返回的完整结构一致。"
+      "blocker": null,
+      "status_scope": "明确保存迁移及受限项目拒绝后另一授权项目 API 可用。限 Mac ARM64 6.4，不覆盖活动窗口控制或系统拒权。",
+      "observed_result": "历史桌面文档与脏态未证。18 次请求中 17 次成功，另一次为预期拒绝。受管另存已写入，修订从 0 到 1，重开为 0。两次加载均未标脏。两份正式指纹各自独立复算吻合，差异为模型标记、标签、文件路径和修改时间。三参及返回的完整结构一致。本次桌面另存后原件不变。同版独立副本回读 11/11 成功，正式指纹运行时复算一致，未留全套分量供独立离线复算。正式停止时服务子进程返回 143，已确认回收且监听消失。",
+      "source_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+      "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7"
     },
     "T46/windows-x64-6.3": {
       "status": "DONE",
@@ -4754,8 +4751,9 @@
     "window_followup": "Windows 6.4 后续诊断在结构遍历前因窗口归属检查未通过而停止，具体原因未知。最后一次同桌观察确认专窗归属，读取 20 个结构元素，其中 14 个自动化标识非空。观察者先退出，再正式释放、排空和注销。只证明窗口结构可读，不证明模型绑定或早先失败原因。",
     "permission_then_api": "三端均在受限项目先收到 PERMISSION_REQUIRED 和 BLOCKED_PERMISSION，提示无法核实 HOST_CONTROL。拒绝发生在窗口访问前，仅证项目和绑定前置条件，不能推断系统拒权。随后同一调用者在独立项目通过正常 API 登记受管副本、加载、另存新件并重开。原件未改，正式断开、回收和停止均核符，未求解。",
     "registration_history": "6.4 受管迁移首次注册调用退出 1，原因 UNKNOWN，复核后未重复注册。原先两版局部观察失败和 6.4 注销前核查未证的记录均保留。",
-    "desktop_scope": "尚未验证直接控制桌面。当前可核验的交接方式是明确保存迁移。T45 独审未通过，尚未进入 T50。停止 UIA 和 AX 探测。",
-    "manual_handoff": "三端均待人工确认同版 Desktop 另存事实并回读新件。记录版本、源件与当前文档、改前参数、修改标记出现及消失、保存完成和关闭。随后核文件身份与摘要，在同版隔离项目登记重开，核对正式指纹、脏态、修订、参数和结构。未报告项保留 UNKNOWN。"
+    "desktop_scope": "Mac ARM64 6.4 明确保存迁移及项目拒绝后 API 可用性已独审通过，不覆盖活动窗口控制。Windows 两版仍阻断。停止 UIA 和 AX 探测。",
+    "manual_handoff": "Mac 桌面另存、正常关闭及同版回读已独审通过。本轮只读核实 Windows 版本、源件、输出目录为空、无锁及登录状态。据用户转告的 Windows 端记录，6.4 首次调用中断，窗口未证，6.3 未启动。未访问此后的交接件。",
+    "handoff_evidence_ref": "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md"
   },
   "pre_manual_handoff_history_20261216": {
     "candidate_status": "DEVELOPMENT_CANDIDATE_f858ce6f71f191fa7346488b09ba2c2329428c52_LEDGER_45662195cef5228f2b1b8130526fbfaf6ea2552a_PACKAGED_MAC_STATIC_WINDOWS_UIA_FAILED_NOT_QUALIFIED",
