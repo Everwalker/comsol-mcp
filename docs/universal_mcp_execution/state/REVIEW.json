@@ -1,9 +1,53 @@
 {
   "schema_version": 1,
-  "status": "NOT_RUN",
-  "main_session_id": null,
-  "reviewer_session_id": null,
-  "candidate_identity": null,
+  "status": "APPROVED",
+  "review_date": "2026-12-16",
+  "main_session_id": "sha256:36b57e3607347efff5bddc5d737468b268cc9fe8d3d6f8b2ccf0b1f4c63059ae",
+  "reviewer_session_id": "sha256:e435bdf82ba682c0c64f8d1416482c698d8370f800034631eb46fb03b16681b1",
+  "reviewer_role": "独立终审人，未参与实现或实测，延续本人逐组审查与总判。",
+  "candidate_identity": {
+    "code_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+    "code_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
+    "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
+    "ledger_tree": "bb835fe77863eca659fcafde49f5ae88526785e9",
+    "ledger_sha256": {
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
+      "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
+    },
+    "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
+    "packages": {
+      "macos_arm64": {
+        "offline_zip_sha256": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
+        "installed_code_sha256": "dc3d923157480967e274db984978649fed9d4c183f647e093d09331d698e2128"
+      },
+      "win_amd64": {
+        "offline_zip_sha256": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959",
+        "installed_code_sha256": "bcf18b0c143befe883fdf46dabc2ef65812df0ef5b1e6c2bd7443070408674bd"
+      }
+    }
+  },
+  "approval_scope": "UNIVERSAL_CORE_VERIFIED_SCOPED",
+  "targets": [
+    "windows-x64-6.3.0.290",
+    "windows-x64-6.4.0.293",
+    "macos-arm64-6.4.0.293"
+  ],
   "findings": [],
-  "note": "Manual factual record; no script certifies independence or native execution."
+  "remediation": "NO_BLOCKING_FINDINGS",
+  "decision": "正式批准 U01–U12，逐组依据与限制见所列 T50a.md，总判见 T50.md。三端明确保存迁移及项目拒权后授权 API 可用的证据已补齐。复核无新增阻断，无需返工。",
+  "evidence_sha256": {
+    "docs/new_session_continuation_20261126/evidence/20261216/T50.md": "5a71a89c1fd429ad06870414441367256955220bb69d0038f9f775e4b5b24015",
+    "docs/new_session_continuation_20261126/evidence/20261216/T50a.md": "ac48cb991e3f1c9f26a05403614c984d65d1e49a31602e86c88cbb6e1fe303e8",
+    "docs/new_session_continuation_20261126/evidence/20261216/desktop.md": "667343d1bf3a944b07fcd25994ad2125c3363c77c18b781661babeed5018f432",
+    "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md": "5c95f6e3d722868ba3a6eed47c7de17beb83e36b1b85b58900c90593ba13e293",
+    "docs/new_session_continuation_20261126/evidence/20261216/windows-handoff.md": "bf20b67f0273136e5342cd0cdb0d3ba9cece814c132f13e1667ed1f5e372b70f"
+  },
+  "limits": [
+    "桌面限明确另存、关闭及同版受管重开。未认证自动接管或系统拒权。Windows 桌面内部修改标志仍为 UNKNOWN。",
+    "T48 保持 BLOCKED，仅计尝试。原求解前失败、其余未运行格、历史失败和全部 UNKNOWN 原样保留。继承修复版 44c49e32 两族四格题内数值，未在本候选重新求解。",
+    "275 动作、60 测试、427 条子断言仅核映射。保留 UNVERIFIED 和 NOT_RUN。软件负控不计原生。未授予物理或专项科学验证。",
+    "Intel Mac 全部工作及 Mac 6.3 按用户指示跳过，不计通过。Windows 服务及历史 56 GiB 条件非阻断。"
+  ],
+  "note": "本次独立签署晚于冻结。候选内原 REVIEW 模板及三表快照仍为历史 NOT_RUN。本判定只适用于上述冻结身份，不代表交付或发布。"
 }
