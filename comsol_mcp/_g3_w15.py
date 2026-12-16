@@ -694,9 +694,26 @@ def _engine_call(node: Any, method: str, *args: Any) -> Any:
         raise ExecutionContractError(failure["code"], f"{failure['message']} ({method})") from exc
 
 
+def _selection_probe(owner: Any) -> dict[str, Any]:
+    probe = call_probe(owner, "selection")
+    if probe_state_unknown(probe):
+        raise ExecutionContractError(
+            "EXECUTION_STATE_UNKNOWN", "selection() returned an unknown execution state",
+            details={"probe": "selection", "probe_state_unknown": True, "execution_state_unknown": True},
+        )
+    return probe
+
+
+def _node_selection_summary(owner: Any) -> dict[str, Any]:
+    probe = _selection_probe(owner)
+    if not probe["ok"] or probe["value"] is None:
+        return {**_selection_summary(None), "selection_error": probe["error"]}
+    return _selection_summary(probe["value"])
+
+
 def _selection_summary(node: Any) -> dict[str, Any]:
     """Selection readback for a physics interface or one of its features."""
-    state = selection_state(node)
+    state = selection_state(node, strict_unknown=True) if node is not None else {}
     return {
         "dimension": state.get("dimension"),
         "geometry": state.get("geometry"),
@@ -1472,7 +1489,7 @@ def _material_kind(material: Any) -> dict[str, Any]:
 
 
 def _material_domain_selection(material: Any) -> dict[str, Any]:
-    probe = call_probe(material, "selection")
+    probe = _selection_probe(material)
     if not probe["ok"] or probe["value"] is None:
         return {
             "selection": None,
@@ -2183,7 +2200,7 @@ def material_selection_set(worker: Any, model_tag: str, arguments: Mapping[str, 
     node, canonical = _material_lookup(worker, model_tag, args["path"])
     selection = validate_selection_spec(args["selection"])
     _require_explicit_dimension(selection, "selection")
-    geometry_probe = call_probe(node, "selection")
+    geometry_probe = _selection_probe(node)
     if not geometry_probe["ok"] or geometry_probe["value"] is None:
         raise ExecutionContractError(
             "API_UNSUPPORTED", "material.selection() is unavailable; the material domain binding cannot be set"
@@ -2596,9 +2613,8 @@ def _feature_tree(node: Any, container_method: str, *, depth: int, remaining: li
             "tag": str(tag),
             "type_id": child_type["value"] if child_type["ok"] else None,
         }
-        child_selection = call_probe(child, "selection")
         if include_selection:
-            row["selection"] = _selection_summary(child) if child_selection["ok"] else None
+            row["selection"] = _node_selection_summary(child)
         if include_properties:
             names_probe = call_probe(child, "properties")
             names = [str(item) for item in names_probe["value"]] if names_probe["ok"] and names_probe["value"] else []
@@ -2666,7 +2682,7 @@ def physics_list(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -> d
             "tag": tag,
             "type_id": type_probe["value"] if type_probe["ok"] else None,
             "geometry": geom_probe["value"] if geom_probe["ok"] else None,
-            "selection": _selection_summary(node),
+            "selection": _node_selection_summary(node),
             "feature_tags": feature_tags,
         })
     multiphysics_tags: list[str] = []
@@ -2800,7 +2816,7 @@ def physics_create(worker: Any, model_tag: str, arguments: Mapping[str, Any]) ->
             "source": "completion_data LicenseRequirement" if verified["license_products"] else "base_product",
             "note": "a hint only; physics.create does not allocate a license on its own",
         },
-        "selection": _selection_summary(node),
+        "selection": _node_selection_summary(node),
         "applied": applied,
         "failed": [],
         "not_executed": [],
@@ -2881,7 +2897,7 @@ def _default_feature_inventory(node: Any, type_id: str | None) -> dict[str, Any]
                     "observed": True,
                     "classification": "documented_default" if tag in documented_tags else "undocumented",
                     "documented_role": (role or {}).get("role") if role else None,
-                    "selection": _selection_summary(child),
+                    "selection": _node_selection_summary(child),
                 }
                 expected_type = (role or {}).get("type_id") if role else None
                 if expected_type is not None:
@@ -2942,7 +2958,7 @@ def physics_inspect(worker: Any, model_tag: str, arguments: Mapping[str, Any]) -
         "tag": tag,
         "type_id": type_probe["value"] if type_probe["ok"] else None,
         "geometry": geom_probe["value"] if geom_probe["ok"] else None,
-        "selection": _selection_summary(node),
+        "selection": _node_selection_summary(node),
         "depth": depth,
         "children": trees,
         "errors": errors,
@@ -3174,7 +3190,7 @@ def physics_feature_create(worker: Any, model_tag: str, arguments: Mapping[str, 
         "tag": tag,
         "type_id": type_id,
         "entity_dimension": entity_dimension,
-        "selection": _selection_summary(node),
+        "selection": None if execution_state_unknown else _node_selection_summary(node),
         "applied": applied,
         "failed": failed,
         "not_executed": not_executed,
@@ -3286,7 +3302,7 @@ def physics_selection_set(worker: Any, model_tag: str, arguments: Mapping[str, A
         )
     selection = validate_selection_spec(args["selection"])
     _require_explicit_dimension(selection, "selection")
-    selection_probe = call_probe(node, "selection")
+    selection_probe = _selection_probe(node)
     if not selection_probe["ok"] or selection_probe["value"] is None:
         raise ExecutionContractError(
             "API_UNSUPPORTED",
@@ -3340,7 +3356,7 @@ def physics_selection_set(worker: Any, model_tag: str, arguments: Mapping[str, A
         "level": level,
         "path_collection": last_collection,
         "selection_requested": selection,
-        "selection_readback": _selection_summary(node),
+        "selection_readback": None if execution_state_unknown else _selection_summary(local),
         "applied": applied,
         "failed": failed,
         "not_executed": not_executed,
@@ -3714,14 +3730,14 @@ def physics_validate(worker: Any, model_tag: str, arguments: Mapping[str, Any]) 
                             "reason": "the interface node could not be resolved"})
             observations.append(entry)
             continue
-        entry["selection"] = _selection_summary(node)
+        entry["selection"] = _node_selection_summary(node)
         feature_probe = call_probe(node, "feature")
         features: list[dict[str, Any]] = []
         if feature_probe["ok"] and feature_probe["value"] is not None:
             container = feature_probe["value"]
             for child_tag in _list_tags(container):
                 child = _call(container, "get", child_tag)
-                child_selection = _selection_summary(child)
+                child_selection = _node_selection_summary(child)
                 features.append({"tag": child_tag, "type_id": node_type(child), "selection": child_selection})
                 if child_selection.get("dimension") == 0 and child_selection.get("entities"):
                     # A point feature carrying a domain entity id is a

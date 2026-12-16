@@ -1856,7 +1856,8 @@ class TestMaterialValidate:
 
 class TestPhysicsList:
     def test_lists_interfaces_with_type_geometry_features_and_couplings(self):
-        model = build_model(couplings={"te1": FFeature(tag="te1", type_id="ThermalExpansion")})
+        model = build_model(component=FComponent(physics={"ht": physics_node(dim=0)}),
+                            couplings={"te1": FFeature(tag="te1", type_id="ThermalExpansion")})
         result = w15.physics_list(worker_for(model), "Model", {"component": "comp1"})
         assert result["component"] == "comp1"
         assert result["interface_count"] == 1
@@ -1865,7 +1866,7 @@ class TestPhysicsList:
         assert row["type_id"] == "HeatTransferInSolids"
         assert row["geometry"] == "geom1"
         assert row["feature_tags"] == ["solid1", "init1"]
-        assert row["selection"]["dimension"] == 0  # the fake physics node carries no selection
+        assert row["selection"]["dimension"] == 0
 
     def test_single_component_model_is_resolved_without_guessing_the_tag(self):
         model = build_model()
@@ -1890,6 +1891,25 @@ class TestPhysicsList:
 
 
 class TestPhysicsCreate:
+    def test_readback_uses_local_selection(self, monkeypatch):
+        rejected = []
+
+        def reject(owner, *args):
+            rejected.append(owner)
+            raise RuntimeError("NoSuchMethodException on PhysicsClient")
+
+        for method in ("named", "entities", "dim"):
+            monkeypatch.setattr(FPhysics, method, reject)
+        component = FComponent(materials={}, physics={})
+        result = w15.physics_create(worker_for(build_model(component=component)), "Model", {
+            "component": "comp1", "tag": "ht", "type_id": "HeatTransferInSolids", "geometry": "geom1",
+        })
+        interface = component.physics("ht")
+        assert ("selection", ()) in interface.calls
+        assert {"named", "entities", "dim"} <= {name for name, _ in interface.selection_obj.calls}
+        assert result["status"] == "APPLIED"
+        assert not rejected
+
     def test_creates_an_interface_on_a_verified_geometry(self):
         component = FComponent(materials={}, physics={})
         model = build_model(component=component)

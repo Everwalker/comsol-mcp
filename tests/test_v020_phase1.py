@@ -117,6 +117,14 @@ def test_required_boundary(rule, kind):
     assert offline([], rule)["status"] == "UNVERIFIED"
 
 
+@pytest.mark.parametrize("tag", ["temp1", "ins1", "inflow1"])
+def test_explicit_heat_flux_overrides_boundary_tag(tag):
+    row = {"type": "HeatFluxBoundary", "tag": tag, "physics_tag": "ht", "entities": [1]}
+    for rule in RULES[1:]:
+        assert offline([row], rule, {"physics": "ht"})["status"] == "FAIL"
+    assert offline([row], CONFLICT, {"physics": "ht"})["status"] == "UNVERIFIED"
+
+
 def test_boundary_namespaces_and_scope():
     first = dict(component_tag="c1", geom_tag="g1", physics_tag="ht", entity_dim=2,
                  tag="temp1", entities=[1, 1])

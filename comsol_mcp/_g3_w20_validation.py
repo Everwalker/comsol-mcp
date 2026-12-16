@@ -913,14 +913,17 @@ def _boundary_scope(values):
 
 
 def _boundary_kind(feature):
-    for value in (feature.get("type") or feature.get("feature_type"), feature.get("tag")):
-        token = re.sub(r"[^a-z]", "", str(value).lower())
-        if token in {"thermalinsulation", "insulation", "tins", "ins", "bcthermalinsulation"}:
-            return "bc.thermal_insulation"
-        if token in {"temperatureinflow", "inflowtemperature", "tempinflow", "inflowtemp", "bctemperatureinflow"}:
-            return "bc.temperature_inflow"
-        if token in {"temperature", "temperatureboundary", "temperatureboundarycondition", "temp", "bctemperature"}:
-            return "bc.temperature"
+    explicit_type = feature.get("type") if feature.get("type") is not None else feature.get("feature_type")
+    if explicit_type is not None and not isinstance(explicit_type, str):
+        return None
+    value = explicit_type if explicit_type and explicit_type.strip() else feature.get("tag")
+    token = re.sub(r"[^a-z]", "", str(value).lower())
+    if token in {"thermalinsulation", "insulation", "tins", "ins", "bcthermalinsulation"}:
+        return "bc.thermal_insulation"
+    if token in {"temperatureinflow", "inflowtemperature", "tempinflow", "inflowtemp", "bctemperatureinflow"}:
+        return "bc.temperature_inflow"
+    if token in {"temperature", "temperatureboundary", "temperatureboundarycondition", "temp", "bctemperature"}:
+        return "bc.temperature"
     return None
 
 
