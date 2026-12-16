@@ -18,33 +18,38 @@ def _reconcile_project(daemon):
     return created["data"]["project"]["project_id"]
 
 
-def test_health_without_worker_and_unknown_operation(tmp_path):
+def test_health_without_worker_and_unknown_operation(tmp_path, request):
     daemon = ControlDaemon(tmp_path)
+    request.addfinalizer(daemon.close)
     assert daemon.dispatch({"operation": "session_health", "arguments": {}, "execution": {}})["success"]
     assert daemon.dispatch({"operation": "nope", "arguments": {}, "execution": {}})["error"]["code"] == "UNSUPPORTED_OPERATION"
 
 
-def test_daemon_routes_callback_through_service_and_idempotency(tmp_path):
+def test_daemon_routes_callback_through_service_and_idempotency(tmp_path, request):
     service = ExecutionService(SessionLedger("s", "server"), Adapter(), project_root=tmp_path)
     ref = service.bind_model("m")["execution"]["model_ref"]
     daemon = ControlDaemon(tmp_path, service=service, registry={"set_parameters": lambda args: {"success": True, "data": args}})
+    request.addfinalizer(daemon.close)
     request = {"operation": "set_parameters", "arguments": {"x": 1}, "execution": {"model_ref": ref, "expected_revision": 0, "idempotency_key": "key", "request_id": "r"}}
     one = daemon.dispatch(request)
     two = daemon.dispatch(request)
     assert one["success"] and two == one
 
 
-def test_lazy_bootstrap_requires_explicit_runtime_environment(tmp_path, monkeypatch):
+def test_lazy_bootstrap_requires_explicit_runtime_environment(tmp_path, monkeypatch, request):
     monkeypatch.delenv("COMSOL_ROOT", raising=False)
     monkeypatch.delenv("COMSOL_JAVA_HOME", raising=False)
     monkeypatch.delenv("JAVA_HOME", raising=False)
-    result = ControlDaemon(tmp_path).dispatch({"operation": "server_connect", "arguments": {"host": "127.0.0.1", "port": 5678}, "execution": {}})
+    daemon = ControlDaemon(tmp_path)
+    request.addfinalizer(daemon.close)
+    result = daemon.dispatch({"operation": "server_connect", "arguments": {"host": "127.0.0.1", "port": 5678}, "execution": {}})
     assert result["success"] is False
     assert result["error"]["code"] == "RUNTIME_CONFIGURATION_REQUIRED"
 
 
-def test_timeout_fields_reject_bool_and_nonfinite_without_callback(tmp_path):
+def test_timeout_fields_reject_bool_and_nonfinite_without_callback(tmp_path, request):
     daemon = ControlDaemon(tmp_path)
+    request.addfinalizer(daemon.close)
     for value in (True, float("inf"), -1):
         result = daemon.dispatch({"operation": "session_health", "arguments": {}, "execution": {"queue_timeout_s": value}})
         assert result["error"]["code"] == "INVALID_REQUEST"

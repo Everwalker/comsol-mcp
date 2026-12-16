@@ -70,7 +70,7 @@ class _FixedZipWorker(_Worker):
 
 
 @pytest.fixture
-def dmn(tmp_path, monkeypatch):
+def dmn(tmp_path, monkeypatch, request):
     monkeypatch.setenv("COMSOL_MCP_TRUSTED_CODE", "1")
     monkeypatch.setenv("COMSOL_MCP_HOST_CONTROL", "1")
     projects = tmp_path / "projects"
@@ -81,6 +81,7 @@ def dmn(tmp_path, monkeypatch):
     service = ExecutionService(SessionLedger("session-t37", "server-t37", permissions={
         "inspect", "project_write", "compute", "trusted_code", "host_control"}), worker, project_root=projects)
     daemon = ControlDaemon(tmp_path / "control", service=service, worker=worker, project_root=projects)
+    request.addfinalizer(daemon.close)
     daemon.backend.endpoint_key = endpoint
     daemon.backend.worker_identity = {
         "runtime_id": runtime_id_for_root(install_root), "worker_instance_id": "worker-1",

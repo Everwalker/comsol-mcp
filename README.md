@@ -6,11 +6,15 @@
 
 超出普通行内范围的持久化 `job.log` 事件恢复步骤见[中文指南](docs/job-log-oversize-recovery.md) / [English guide](docs/job-log-oversize-recovery.md#english)。
 
-## 当前状态与适用范围
+## 当前状态与适用范围（v0.2.0）
 
-通用核心仍在开发，尚未完成统一验收。目标平台包括 Windows x64 + COMSOL 6.3/6.4，以及 macOS ARM64 + COMSOL 6.4；现有证据不构成这些组合的完整产品验收。
+**通用核心限定范围已获独立验收（`UNIVERSAL_CORE_VERIFIED_SCOPED`）**，并在 `v0.2.0` 中修复了表达式/边界条件验证误判、`docs_examples` 过滤与 `code.*` 身份校验等缺陷，同时补齐全部 **275/275** 目录动作的回归测试关联（默认 `full` profile 暴露 **116** 个工具名）。
 
-[当前候选、最近审查与未通过项](docs/new_session_continuation_20261126/state/CURRENT.json)随开发分支维护。[主任务](docs/new_session_continuation_20261126/MASTER_GOAL.md)规定验收范围。当前没有获批的通用核心候选。多个开发包共用版本号，请按源码提交和 wheel SHA-256 配对。参见[工具发现、身份核对与作业示例](docs/host-workflow.md)。
+- **已覆盖实机目标**：Windows x64 + COMSOL `6.3.0.290` / `6.4.0.293`，以及 macOS ARM64 + COMSOL `6.4.0.293`。
+- **明确边界与未覆盖项**：物理验证与专项科学案例（W22/W23/W24）仍为 `UNVERIFIED`；Desktop 仅覆盖“明确另存、关闭及同版受管重开”，未认证自动接管活动窗口或系统级拒权；Windows SCM 常驻后台服务、跨版本迁移与 Intel Mac / Mac 6.3 均不在本次认证范围内。
+- **当前入口**：请查看 [交付验收索引](docs/new_session_continuation_20261126/evidence/20261216/ACCEPTANCE.md)、[离线安装与恢复指南](docs/new_session_continuation_20261126/evidence/20261216/START.md)、[工具发现、身份核对与作业示例](docs/host-workflow.md)、[当前任务账本](docs/new_session_continuation_20261126/state/CURRENT.json) 与 [独立审签记录](docs/universal_mcp_execution/state/REVIEW.json)。
+
+`0.2.0` 与早期 `0.1.16` 开发快照在构建指纹上有严格区分，请以源码提交与 wheel SHA-256 为准。
 
 ### 历史构件记录
 
@@ -116,7 +120,13 @@ See the [current candidate and review status](docs/new_session_continuation_2026
 
 `comsol-mcp` is a general MCP service connecting an AI host to COMSOL Multiphysics. It exposes managed project, session, model, job, result, and artifact workflows, while retaining a path for connecting to an existing COMSOL Server that Desktop can view. Work is driven by task inputs and project-level code, not a fixed set of scientific examples. Availability depends on COMSOL, its license, supported APIs, platform, and explicit authorization; returned values do not certify physical correctness.
 
-The universal core is still in development and has not passed unified acceptance. Target combinations include Windows x64 with COMSOL 6.3/6.4 and macOS ARM64 with COMSOL 6.4; the evidence does not establish full product acceptance for them.
+## Current Status & Scope (`v0.2.0`)
+
+The universal core has passed scoped independent review (**`UNIVERSAL_CORE_VERIFIED_SCOPED`**), and **`v0.2.0`** further resolves W20 `validate.expressions` / `validate.boundary_conditions` false-pass defects, `docs_examples` filtering parity, `code.*` envelope identity conflict checks, and completes **275/275** catalog-action regression mappings (exposing **116** tool names in the default `full` profile).
+
+- **Verified native targets**: Windows x64 with COMSOL `6.3.0.290` / `6.4.0.293`, and macOS ARM64 with COMSOL `6.4.0.293`.
+- **Scoped boundaries**: Physical validation and domain science cases (W22/W23/W24) remain `UNVERIFIED`. Desktop handoff covers explicit Save As, clean close, and same-version managed reopen only (not arbitrary active-window takeover or OS-level refusal). Windows SCM background service, cross-version migration, and Intel Mac / Mac 6.3 are outside this scoped approval.
+- **Entrypoints**: See [Acceptance Index](docs/new_session_continuation_20261126/evidence/20261216/ACCEPTANCE.md), [Offline Install & Recovery Guide](docs/new_session_continuation_20261216/evidence/20261216/START.md), [Host Workflow](docs/host-workflow.md), [Current Task Ledger](docs/new_session_continuation_20261126/state/CURRENT.json), and [Independent Review](docs/universal_mcp_execution/state/REVIEW.json). Historical `0.1.16` artifact records below remain dated snapshots only.
 
 The current work branch continues from the fixed `cd2c9cdc` baseline and includes later unfinished changes; use the development branch HEAD for the current source revision, and consult the [master goal](docs/new_session_continuation_20261126/MASTER_GOAL.md) and its sole writable [current ledger](docs/new_session_continuation_20261126/state/CURRENT.json). The [older progress record](PROGRESS.md) preserves dated conclusions for their respective candidates. The historical **0.1.16** artifacts correspond to the earlier `660eda98` source snapshot. The [artifact evidence](docs/universal_mcp_execution/evidence/coherent-016-distribution-bytes-20261029.json) verifies the bytes and metadata of the application wheel, offline bundles for three architectures, and a separately assembled source archive. The archives remain private; source and compact evidence are public. The [Mac ARM64 runtime evidence](docs/universal_mcp_execution/evidence/public-mcp-0.1.16-macos-arm64-20261029.json) records one actual 0.1.16 offline installation and scoped public stdio MCP interactions, including 112 tool schemas; it does not establish execution of every tool. That run did not verify native COMSOL, licensing, or uninstall. The Windows 0.1.16 second-stage [transfer outcome is unknown](docs/universal_mcp_execution/evidence/windows-normal-016-stage2-transfer-unknown-20261031.json); normal installation and public MCP have not been run.
 

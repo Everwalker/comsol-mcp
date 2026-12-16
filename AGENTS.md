@@ -1,8 +1,8 @@
 # AGENTS.md — comsol-server-mcp
 
-## Current continuation — 2026-11-07
+## Current continuation — 2026-12-16 (`v0.2.0`)
 
-The current user instruction and `docs/full_universal_continuation_20261107/MASTER_GOAL.md` supersede conflicting historical role assignments, W01–W26/science-case gates, phase stops, and automatic push-to-main instructions below. Use at most three concurrent sub-agents. Spawn each with `omlx/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S` at max reasoning; only if the local model is unavailable may the approved GPT-6 luna max fallback be used. Do not switch models for speed. Do not use `resume_agent` for these roles: this session observed it switch to an unapproved model; spawn a fresh explicitly configured agent instead. Main coordinates and integrates continuous U01–U12 work; independent implementation and testing are delegated to local Qwen within the current limits. Main may develop when necessary; a genuinely independent sub-Reviewer performs the final unified acceptance and rechecks fixes. Use `docs/universal_mcp_execution/state/FULL_COMPLETION.json` as the canonical current task progress. The older sections remain historical guidance where compatible; retain all resource, model, permission and data-protection fences.
+`docs/new_session_continuation_20261126/MASTER_GOAL.md`, `RELEASE_DOD.md`, `state/CURRENT.json`, and `docs/universal_mcp_execution/state/REVIEW.json` are the canonical continuation contract and task ledgers (superseding older `2026-11-07` / `FULL_COMPLETION.json` / `0.1.9` / 112-tool / `PROGRESS.md` notes below). Preserve all resource, model, permission, `T48 BLOCKED`, `UNKNOWN`, and `physical_validation_status=UNVERIFIED` fences.
 
 ## Codex 子 Agent 回报
 
@@ -11,7 +11,7 @@ The current user instruction and `docs/full_universal_continuation_20261107/MAST
 
 ## Project Overview
 
-COMSOL MCP Server (`comsol-mcp` v0.1.9). An attach-first MCP bridge that connects to a running COMSOL Multiphysics Server, loads a main .mph model, locks it, and drives the same server-side model that a COMSOL Desktop client visualizes in real time.
+COMSOL MCP Server (`comsol-mcp` `v0.2.0`). A managed general MCP service for COMSOL Multiphysics Server (`control_daemon` + `execution_service` + `operation_store` + persistent `JavaWorker`), while retaining attach-first visible-main workflows for COMSOL Desktop clients.
 
 ## Architecture
 
@@ -32,8 +32,7 @@ comsol_mcp/
   mcp_server.py            # Thin entrypoint: imports + register + main()
 ```
 
-The default full profile currently registers **112 MCP tool names**; registration is runtime-discovered, and the exact
-inventory assertion is maintained in `tests/test_registration.py::EXPECTED_TOOLS`. The 51 legacy names retain their
+The default `full` profile currently registers **116 MCP tool names** (`domain`: 54, `expert`: 23) plus **275** catalog operations via `operation_describe` / `operation_call`; registration is runtime-discovered, and the exact inventory assertion is maintained in `tests/test_registration.py::EXPECTED_TOOLS`. The 51 legacy names retain their
 existing arguments. Domain/expert profiles narrow publication while keeping the managed fallback available. The gateway retains legacy arguments and adds an optional `execution`
 object for model identity, expected revision, idempotency and timeout settings.
 All production calls route through the control daemon. Registration alone is
@@ -77,11 +76,9 @@ No circular imports.
 
 ## Key Constraints
 
-- **Target runtime matrix:** macOS Apple Silicon (Darwin aarch64), Commercial COMSOL Multiphysics 6.4 (Build 293), Java 11 (Amazon Corretto 11.0.28).
-  Other environments (Windows, Intel Mac, COMSOL 6.3) remain UNVERIFIED. Cloud Hermes delivery remains `HOST_DELIVERY_UNVERIFIED` until verified with live cloud vision model.
-- **Python 3.10+** (tested on Python 3.14.7)
-- **51 legacy tool names** retain existing arguments; the default full profile currently registers 112 MCP tool names
-  (exact inventory: `tests/test_registration.py::EXPECTED_TOOLS`).
+- **Verified target runtime matrix (scoped):** macOS Apple Silicon (Darwin arm64) COMSOL 6.4 (Build 293), and Windows x64 COMSOL 6.3 (Build 290) & 6.4 (Build 293), Java 11 (Amazon Corretto 11). Intel Mac and Mac 6.3 remain explicitly skipped (`USER_REQUESTED_SKIP`); Windows SCM service and physical science validation remain `UNVERIFIED`.
+- **Python 3.10+** (offline bundles locked for CPython 3.12; tested on Python 3.12 and 3.14)
+- **51 legacy tool names** retain existing arguments; the default `full` profile currently registers **116 MCP tool names** (exact inventory: `tests/test_registration.py::EXPECTED_TOOLS`).
 - **Entrypoint backward compat**: `python -m comsol_mcp.mcp_server`, `from comsol_mcp.mcp_server import main`
 - **Visible-main lock**: After `load_visible_main_model()`, tools are guarded by identity check (tag/label/path)
 - **State**: legacy globals in `_server.py` remain guarded by `_runtime_lock`;

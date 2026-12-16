@@ -1242,8 +1242,8 @@ def test_cleanup_uses_only_remaining_total_reserve_and_revalidates_before_kill(m
     process = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                start_new_session=True, close_fds=True)
-    _restrict_psutil_to_direct_fixture_roots(monkeypatch, process)
     try:
+        _restrict_psutil_to_direct_fixture_roots(monkeypatch, process)
         assert process.stdout is not None and process.stdout.readline().strip() == b"READY"
         rows = actor._snapshot_owned_processes(
             process, bundle_identifier="com.comsol.comsol", comsol_version="6.4.0",
@@ -1286,9 +1286,9 @@ def test_cleanup_preserves_thirty_second_term_then_revalidates_exact_popen_befor
     process = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                start_new_session=True, close_fds=True)
-    _restrict_psutil_to_direct_fixture_roots(monkeypatch, process)
     events = []
     try:
+        _restrict_psutil_to_direct_fixture_roots(monkeypatch, process)
         assert process.stdout is not None and process.stdout.readline().strip() == b"READY"
         rows = actor._snapshot_owned_processes(
             process, bundle_identifier="com.comsol.comsol", comsol_version="6.4.0",
