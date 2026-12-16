@@ -30,6 +30,7 @@ def test_owned_private_window_is_project_scoped_and_revalidated(monkeypatch, tmp
     )
     owner = types.SimpleNamespace(
         _owner_lock=threading.RLock(), _phase="ACTIVE", _owner_project_id="project-a",
+        policy=types.SimpleNamespace(window_needle="COMSOL"),
         _window_key=(321, 0xABC, birth),
         _handles={"desktop": 4, "job": 5},
         _launch_identity={"image_path": image, "owner_sid": sid}, _launch_unix=1.0,
@@ -85,9 +86,37 @@ def test_owned_private_window_is_project_scoped_and_revalidated(monkeypatch, tmp
     owner = types.SimpleNamespace(**{**vars(owner), "_phase": "ACTIVE"})
     adapter._gui_launch_owner = owner
     gateway.enumerate_desktop_windows = lambda *_: [
-        {"hwnd": hwnd, "pid": 321} for hwnd in (0xABC, 0xDEF)]
+        {"hwnd": hwnd, "pid": 321, "title": "COMSOL"} for hwnd in (0xABC, 0xDEF)]
     assert adapter.enumerate_windows_for_project("project-a") == []
     assert owner._phase == "HELD" and calls_normal == [True]
+
+    # Only the original matching window can survive both snapshots.
+    target = {"pid": 321, "hwnd": 0xABC, "title": "private COMSOL label"}
+    helper = {"pid": 321, "hwnd": 0xDEF, "title": "helper"}
+    third = dict(helper, hwnd=0x123)
+    stable = [helper, target, third]
+    moved = [dict(helper, title="COMSOL"), dict(target, title="other"), third]
+    owner._phase = "ACTIVE"
+    snapshots = iter([stable, stable[::-1]])
+    gateway.enumerate_desktop_windows = lambda *_: next(snapshots)
+    rows = adapter.enumerate_windows_for_project("project-a")
+    assert len(rows) == 1 and rows[0].identity == identity and rows[0].title == ""
+
+    for first, second, final_members in [
+        (moved, moved, {321}),
+        (stable, moved, {321}),
+        (stable, [helper, dict(target, title="other"), third], {321}),
+        (stable, [helper, target, dict(third, title="COMSOL")], {321}),
+        (stable, [helper, target, dict(third, hwnd=0x456)], {321}),
+        (stable, stable, {321, 322}),
+        (stable + [helper], stable + [helper], {321}),
+    ]:
+        owner._phase = "ACTIVE"
+        snapshots = iter([first, second])
+        membership = iter([{321}, final_members])
+        gateway.job_member_pids = lambda *_: next(membership)
+        assert adapter.enumerate_windows_for_project("project-a") == []
+        assert owner._phase == "HELD" and calls_normal == [True]
 
     # The unscoped API still revalidates ordinary observations only.
     rows = adapter.enumerate_windows_for_project("project-b")

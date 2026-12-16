@@ -368,7 +368,13 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
             return []
         allowed = wpf_desktop_tree_allowed_images(str(image))
         allowed_keys = {_normalize_path(value) for value in allowed}
-        members = {int(pid) for pid in owner.gateway.job_member_pids(job)}
+
+        def membership():
+            pids = [int(pid) for pid in owner.gateway.job_member_pids(job)]
+            unique = set(pids)
+            return unique if len(unique) == len(pids) else set()
+
+        members = membership()
         if not members or len(members) > 512 or any(pid <= 0 for pid in members):
             return []
         handles = []
@@ -387,14 +393,29 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
                 return []
 
             def candidates():
-                return [(int(row["pid"]), int(row["hwnd"]))
-                        for row in owner.gateway.enumerate_desktop_windows(desktop, members)
-                        if int(row["pid"]) in members]
+                needle = owner.policy.window_needle
+                if not isinstance(needle, str) or not needle:
+                    return None
+                visible = {}
+                matches = []
+                for row in owner.gateway.enumerate_desktop_windows(desktop, members):
+                    pid, hwnd = int(row["pid"]), int(row["hwnd"])
+                    if pid not in members:
+                        continue
+                    if hwnd <= 0 or hwnd in visible:
+                        return None
+                    visible[hwnd] = pid
+                    if needle in str(row.get("title", "")):
+                        matches.append((pid, hwnd))
+                if len(matches) != 1:
+                    return None
+                target, = matches
+                return visible, needle, target
 
             windows = candidates()
-            if len(windows) != 1:
+            if windows is None:
                 return []
-            pid, hwnd = windows[0]
+            _, _, (pid, hwnd) = windows
             birth = proofs[pid]["birth_utc"]
             if hwnd <= 0 or (pid, hwnd, birth) != owner._window_key:
                 return []
@@ -403,7 +424,8 @@ class WindowsDesktopAdapter(WindowsMetadataAdapter):
                     or identity.process_id != pid or identity.process_birth != birth
                     or identity.login_id != sid or identity.desktop_session_id != "WTS:1"
                     or candidates() != windows
-                    or {int(pid) for pid in owner.gateway.job_member_pids(job)} != members):
+                    or membership() != members
+                    or (pid, hwnd, birth) != owner._window_key):
                 return []
             return [WindowObservation(identity, "", UNSUPPORTED_CONTROL, owner._owner_project_id)]
         finally:
