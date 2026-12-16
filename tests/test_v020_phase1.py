@@ -139,6 +139,17 @@ def test_boundary_namespaces_and_scope():
     assert offline([first], scope="ht")["status"] == "PASS"
 
 
+@pytest.mark.parametrize("metadata", [
+    {"type": "", "feature_type": "HeatFluxBoundary"},
+    {"type": ""}, {"type": "   "}, {"type": None}, {"feature_type": 42},
+    {"type": "HeatFluxBoundary", "feature_type": "TemperatureBoundary"},
+])
+def test_offline_explicit_metadata_prevents_tag_fallback(metadata):
+    finding = offline([dict(metadata, tag="temp1", entities=[1])], "bc.temperature")
+    assert finding["status"] == "FAIL"
+    assert finding["features_checked"] == []
+
+
 def live_model():
     selection = SimpleNamespace(inputDimension=lambda: 2, entities=lambda: [1])
     feature = SimpleNamespace(selection=lambda: selection, getType=lambda: "Temperature")
@@ -147,6 +158,26 @@ def live_model():
     parent = SimpleNamespace(physics=lambda *args: physics if args else SimpleNamespace(tags=lambda: ["ht"]))
     model = SimpleNamespace(component=lambda *args: parent if args else SimpleNamespace(tags=lambda: ["c1", "c2"]))
     return SimpleNamespace(model=lambda tag: model), parent, physics, selection
+
+
+@pytest.mark.parametrize("raw_type", [None, "   ", 42])
+@pytest.mark.parametrize("with_valid", [False, True])
+def test_live_unavailable_type_blocks_pass(raw_type, with_valid):
+    worker, _, physics, selection = live_model()
+    features = {"temp_unknown" if with_valid else "temp1": physics.feature("temp1")}
+    next(iter(features.values())).getType = lambda: raw_type
+    if with_valid:
+        features["temp_ok"] = SimpleNamespace(selection=lambda: selection, getType=lambda: "TemperatureBoundary")
+    physics.feature = lambda *args: features[args[0]] if args else SimpleNamespace(tags=lambda: list(features))
+    result = validate_boundary_conditions(worker, "m", {
+        "scope": {"component": "c2"}, "rules": [CONFLICT, "bc.temperature"],
+    })
+    assert result["status"] == "UNVERIFIED"
+    assert len(result["findings"]) == 2
+    for finding in result["findings"]:
+        assert finding["status"] == "UNVERIFIED"
+        assert finding["reason"] == "unavailable_feature_type"
+        assert finding["features_checked"] == (["temp_ok"] if with_valid else [])
 
 
 def test_live_component_scope_and_missing_rule():

@@ -1,0 +1,16 @@
+# v0.2.0 independent review, Round 2 — BLOCKED
+
+2026-12-17. No approval issued. Reviewed code 47da27321ea6c4b05db0c414e77179653501df7b, tree 510fd67f2a34a9dfef06d160a2162c1330e9459b, with ledger-only HEAD 7b67e8072ab54f70f5698ef2d0eaecf503af88f9.
+
+## Blocking evidence
+
+1. The Round 1 delta from 42061e9ebc43030a19b472b277eeb6ad5b496742 fixes the exact misleading tag example. In tests.test_v020_phase1.live_model(), overriding physics.feature("temp1").getType to return "HeatFluxBoundary" produced UNVERIFIED for conflicting_temperature_boundaries and FAIL for bc.temperature, both with empty features_checked. However, comsol_mcp/_g3_w20_validation.py in _boundary_kind still lets a blank type mask feature_type and fall back to tag. Calling the same test module's offline([dict(type="", feature_type="HeatFluxBoundary", tag="temp1", entities=[1])], "bc.temperature") returned PASS with ["temp1"]. Returning whitespace or None from getType in the two-component fixture also produced two PASS findings with ["temp1", "temp1"]. Require usable explicit evidence when metadata is supplied, and fail closed on unavailable live type. Add both regressions.
+2. Fresh isolated Mac ARM64 COMSOL 6.4 public stdio verification stopped at geometry.feature_create. The reviewer supplied an untyped size array in the PropertySet. The response reported INVALID_REQUEST because definition[0].value requires a TypedValue object, wrapped in post_dispatch EXECUTION_STATE_UNKNOWN with safe_retry false. This input error prevents a native verdict on the physics fix. The original owner was left waiting. No retry, disconnect, stop, termination or cleanup. Preserve the private activity and reconcile its original job before further native work. Exit, child reaping, listener absence and zero residue remain unverified.
+
+## Evidence
+
+- Freeze5 comparison from f858ce6f71f191fa7346488b09ba2c2329428c52 included code identity checks, documentation search, expression and boundary evidence handling, selection readback, abstract hooks and fixture changes. In _g3_w15.py the interface and feature paths now resolve selection() before local getters. Independent structured UNKNOWN injections at selection() and named() raised immediately without a subsequent entities probe. Native confirmation remains open.
+- Ledger verifier reported 21,612 checks passed, zero failures and zero worktree hash mismatches. All 275 operations have regression references. This is software coverage only.
+- All 15 requested modules with loopback enabled passed on pytest 9.2.0 (624 passed in 3.97 s, peak RSS 160,284,672 bytes) and cached 9.1.1 (624 passed in 3.80 s, peak RSS 153,993,216 bytes). Zero failures or errors. The T30 fixture restores its previous model in finally. No teardown failure observed. Bounded RSS samples cannot prove long-term leak freedom.
+- Discovery, doctor PASS_STATIC, private project creation, start, connect, Model A creation, w0 assignment, component and 2D geometry sequence succeeded. Geometry build, physics, selection, expression checks and both models' boundary validations were NOT_RUN.
+- Preserve T48 BLOCKED and historical UNKNOWN records including 34bd851e. Physical validation remains UNVERIFIED. Desktop handoff scope unchanged. Intel Mac and Mac 6.3 skipped. Windows SCM, Wave 3 packages and scientific acceptance remain outside this verdict.

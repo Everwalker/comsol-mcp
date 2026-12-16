@@ -912,11 +912,15 @@ def _boundary_scope(values):
     return {field: values[key] for field, keys in _SCOPE_FIELDS.items() for key in keys if key in values}
 
 
-def _boundary_kind(feature):
-    explicit_type = feature.get("type") if feature.get("type") is not None else feature.get("feature_type")
-    if explicit_type is not None and not isinstance(explicit_type, str):
+def _boundary_kind(feature, *, allow_tag_fallback: bool = True):
+    explicit = [v for v in (feature.get("type"), feature.get("feature_type"))
+                if isinstance(v, str) and v.strip()]
+    if explicit:
+        value = explicit[0]
+    elif "type" in feature or "feature_type" in feature or not allow_tag_fallback:
         return None
-    value = explicit_type if explicit_type and explicit_type.strip() else feature.get("tag")
+    else:
+        value = feature.get("tag")
     token = re.sub(r"[^a-z]", "", str(value).lower())
     if token in {"thermalinsulation", "insulation", "tins", "ins", "bcthermalinsulation"}:
         return "bc.thermal_insulation"
@@ -942,6 +946,7 @@ def _live_boundaries(model, scope):
     tags = _actual_tags(components) if components is not None else []
     rows = []
     checked = False
+    untyped_in_scope = False
     for component in tags or [None]:
         if component and scope.get("component", component) != component:
             continue
@@ -962,7 +967,8 @@ def _live_boundaries(model, scope):
             container = _boundary_read(physics, "feature")
             for ftag in _actual_tags(container if container is not None else physics):
                 feature = _call(physics, "feature", ftag)
-                row = dict(base, tag=ftag, type=_boundary_read(feature, "getType"))
+                raw_type = _boundary_read(feature, "getType")
+                row = dict(base, tag=ftag, type=raw_type)
                 selection = _boundary_read(feature, "selection")
                 dim = _boundary_read(selection, "inputDimension")
                 if dim is None:
@@ -975,7 +981,10 @@ def _live_boundaries(model, scope):
                 if not all(row.get(k) == v for k, v in scope.items()):
                     continue
                 checked = True
-                if not _boundary_kind(row):
+                if not isinstance(raw_type, str) or not raw_type.strip():
+                    untyped_in_scope = True
+                    continue
+                if not _boundary_kind(row, allow_tag_fallback=False):
                     continue
                 entities = _boundary_read(selection, "entities")
                 if entities is None:
@@ -994,16 +1003,16 @@ def _live_boundaries(model, scope):
                     entities = _boundary_read(selection, "get")
                 row["entities"] = entities
                 rows.append(row)
-    return rows, checked
+    return rows, checked, untyped_in_scope
 
 
-def _check_boundaries(finding, rows, checked):
+def _check_boundaries(finding, rows, checked, *, untyped_in_scope=False):
     rule = finding["rule"]
     conflict_rule = rule == "conflicting_temperature_boundaries"
     kinds = {"bc.temperature", "bc.temperature_inflow"} if conflict_rule else {rule}
     matches = [row for row in rows if _boundary_kind(row) in kinds]
     finding["features_checked"] = [row.get("tag", "bc") for row in matches]
-    if not matches:
+    if not matches and not untyped_in_scope:
         finding["reason"] = "no_matching_features_in_scope"
         if checked and not conflict_rule:
             finding["status"] = STATUS_FAIL
@@ -1028,8 +1037,10 @@ def _check_boundaries(finding, rows, checked):
     conflicts = {str(key): tags for key, tags in owners.items() if len(tags) > 1}
     if conflicts:
         finding.update(status=STATUS_FAIL, reason="conflicting_selections", conflicts=conflicts)
+    elif untyped_in_scope:
+        finding.update(status=STATUS_UNVERIFIED, reason="unavailable_feature_type")
     elif unreadable:
-        finding["reason"] = "unreadable_selection"
+        finding.update(status=STATUS_UNVERIFIED, reason="unreadable_selection")
     else:
         finding["status"] = STATUS_PASS
 
@@ -1065,8 +1076,9 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
         scope = _boundary_scope(scope)
         if any(value is None or value == "" for value in scope.values()):
             raise ValueError("empty boundary scope target")
+        untyped_in_scope = False
         if model is not None:
-            rows, checked = _live_boundaries(model, scope)
+            rows, checked, untyped_in_scope = _live_boundaries(model, scope)
         elif isinstance(boundary_data, Mapping):
             rows = []
             for feature in boundary_data.get("boundaries", []):
@@ -1078,7 +1090,7 @@ def validate_boundary_conditions(worker: Any, model_tag: str, arguments: Mapping
             rows, checked = [], False
         for finding in findings:
             if finding["rule"] in _BOUNDARY_RULES:
-                _check_boundaries(finding, rows, checked)
+                _check_boundaries(finding, rows, checked, untyped_in_scope=untyped_in_scope)
                 if model is None and not boundary_data:
                     finding["unavailable_reason"] = unavailable
     except Exception as exc:
