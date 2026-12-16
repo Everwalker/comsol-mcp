@@ -35,12 +35,15 @@ def synthetic_comsol_help_roots(monkeypatch):
 
 
 @pytest.fixture
-def unbound_report_runtime(monkeypatch):
+def unbound_report_runtime():
     from comsol_mcp import _server
 
-    # This test uses a synthetic unbound session. Do not inherit a legacy
-    # process-global model left by an earlier test; monkeypatch restores it.
-    monkeypatch.setattr(_server.session_server, "_current_model", None)
+    previous = _server.runtime_value("_current_model")
+    try:
+        _server.set_runtime_value("_current_model", None)
+        yield
+    finally:
+        _server.set_runtime_value("_current_model", previous)
 
 
 def test_current_control_dispatch_separates_report_axes_and_project_write(
