@@ -13,6 +13,7 @@ Exit code 0 means every check passed.  A non-zero exit code lists the failures.
 from __future__ import annotations
 
 import argparse
+import re
 import ast
 import collections
 import json
@@ -28,11 +29,6 @@ from _coverage_route_index import (  # noqa: E402
     symbol_spans, nested_symbol_spans,
 )
 
-# Old-candidate default: 740bff92 is the commit the three committed ledgers pin
-# after the 26fbae2a rebind, so running with the default re-verifies that older
-# candidate and is never freeze evidence.  A freeze verification must pass the new
-# candidate commit as the positional candidate argument.
-CANDIDATE = "740bff92590f1489c975cf2be1667c5818bd427d"
 MAP_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json"
 PROVENANCE_PATH = "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json"
 GATES_PATH = "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json"
@@ -669,7 +665,8 @@ def verify_no_acceptance_inflation(ledgers: dict[str, dict], review: dict,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", default=".")
-    parser.add_argument("candidate", nargs="?", default=CANDIDATE)
+    parser.add_argument("candidate", nargs="?", help="candidate revision (default: coverage ledger pin)")
+    parser.add_argument("--code-commit", help="explicit candidate revision or ledger-check")
     parser.add_argument("--json", action="store_true", help="emit a machine-readable summary")
     parser.add_argument("--sha256-table", action="store_true",
                         help="include the input/output SHA-256 table")
@@ -677,10 +674,6 @@ def main() -> int:
 
     root = pathlib.Path(args.root).resolve()
     import subprocess
-    commit = subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(root), "rev-parse", args.candidate],
-        check=True, capture_output=True, text=True).stdout.strip()
-    source = CandidateSource(root, commit)
     check = Checker()
 
     # The three ledgers are the artifacts under test, so they are read from the
@@ -696,6 +689,22 @@ def main() -> int:
     ledger = ledgers[MAP_PATH]
     provenance = ledgers[PROVENANCE_PATH]
     gates = ledgers[GATES_PATH]
+
+    if args.candidate and args.code_commit:
+        parser.error("specify the candidate only once")
+    revision = args.code_commit or args.candidate
+    if revision is None or args.code_commit == "ledger-check":
+        revision = ledger["source_identity"]["source_candidate_commit"]
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            parser.error("coverage ledger must pin a full Git commit SHA")
+    resolved = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), "rev-parse", "--verify",
+         "--end-of-options", f"{revision}^{{commit}}"],
+        capture_output=True, text=True)
+    if resolved.returncode:
+        parser.error(f"cannot resolve candidate {revision!r} in local Git history")
+    commit = resolved.stdout.strip()
+    source = CandidateSource(root, commit)
 
     check.check(ledger["source_identity"]["source_candidate_commit"] == commit,
                 "ledger_pinned_to_requested_candidate",

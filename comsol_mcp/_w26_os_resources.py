@@ -1332,6 +1332,7 @@ class HostResourceProvider:
     """Startup-injected provider base; no provider implementation ships yet."""
 
     def read_snapshot(self, profile: HostResourceProfile) -> HostResourceSnapshot:
+        """Abstract hook for a startup-injected adapter to observe live host state."""
         raise NotImplementedError
 
 
@@ -1728,6 +1729,7 @@ class JobQuiescenceProvider:
 
     def prove_quiescence(self, *, store: Any, profile: HostResourceProfile,
                          job_binding: Mapping[str, Any], reservation_id: str) -> "JobQuiescenceWitness":
+        """Abstract hook for an adapter to prove process, write and ledger quiescence."""
         raise NotImplementedError
 
 

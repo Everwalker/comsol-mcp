@@ -1,0 +1,38 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The committed ledgers can reference an earlier candidate.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install locked development environment
+        run: |
+          python -m pip install uv build
+          uv sync --locked --extra dev --python 3.12
+      - name: Verify the common ledger pin
+        run: python tools/verify_coverage_and_gate_ledgers.py --code-commit ledger-check
+      - name: Run offline regressions
+        run: >-
+          .venv/bin/python -m pytest -q
+          tests/test_registration.py
+          tests/test_u01_u12_missing_five_actions.py
+          tests/test_g3_7_w20_validation.py
+          tests/test_t16_docs_route_parity.py
+          tests/test_t30_current_dispatch.py
+          tests/test_t30_daemon_report_20261123.py
+          tests/test_mcp_gateway.py
+          tests/test_control_client.py
+      - name: Build wheel
+        run: python -m build --wheel
