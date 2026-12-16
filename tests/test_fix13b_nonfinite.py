@@ -200,6 +200,10 @@ def test_worker_nonfinite_numeric_envelopes_and_setter_unknown(tmp_path: Path):
     classes.mkdir()
     harness.write_text(
         '''package comsol_mcp.worker_java;
+import com.comsol.model.ModelParam;
+import com.comsol.util.classes.FlStringList;
+import com.comsol.util.exceptions.FlException;
+import static comsol_mcp.worker_java.PersistentComsolWorker.isDeterministicParamExpressionEvaluationFailure;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -217,6 +221,39 @@ import java.util.concurrent.atomic.AtomicLong;
 import sun.misc.Unsafe;
 
 public final class Fix13bNonfiniteHarness {
+  // The public constructor initializes Eclipse localization outside the standalone harness.
+  private static FlException expressionError(String... ids) throws Exception {
+    Field unsafe = Unsafe.class.getDeclaredField("theUnsafe");
+    unsafe.setAccessible(true);
+    FlException error = (FlException) ((Unsafe) unsafe.get(null)).allocateInstance(FlException.class);
+    Field messages = FlException.class.getDeclaredField("messages");
+    messages.setAccessible(true);
+    messages.set(error, new FlStringList(ids));
+    return error;
+  }
+  private static void checkExpressions() throws Exception {
+    FlException missing = expressionError("#Unknown_model_parameter");
+    Object param = Proxy.newProxyInstance(ModelParam.class.getClassLoader(), new Class<?>[] { ModelParam.class },
+        (proxy, method, args) -> { throw missing; });
+    List<?> arg = List.of("missing_var_xyz");
+    for (String method : List.of("evaluate", "evaluateUnit")) {
+      for (String id : List.of("Unknown_model_parameter", "Unknown_variable", "Syntax_error_in_expression",
+          "Failed_to_evaluate_expression", "Unexpected_unit_of_input", "Inconsistent_unit",
+          "Undefined_value_found", "Division_by_zero", "Circular_dependency", "Invalid_expression"))
+        check(isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, expressionError(id)), id);
+      check(isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, missing), method);
+    }
+    for (Throwable error : List.of(expressionError("RPC_error"), expressionError("Invalid_expression", "Connection_error"),
+        expressionError("Unknown_variable extra"), new RuntimeException("wrapper", missing), new SecurityException(),
+        new OutOfMemoryError(), new java.io.IOException()))
+      check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, param, error), "unknown error");
+    for (String method : Arrays.asList(null, "set", "remove"))
+      check(!isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, missing), "wrong method");
+    for (List<?> args : Arrays.asList(null, List.of(), List.of(""), List.of(1), List.of("x", "m")))
+      check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", args, param, missing), "wrong args");
+    check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, new Object(), missing), "target");
+    check(!isDeterministicParamExpressionEvaluationFailure("other", "evaluate", arg, param, missing), "command");
+  }
   public interface MutatingNumber { double set(String name, double value); }
   private static void check(boolean condition, String message) {
     if (!condition) throw new AssertionError(message);
@@ -270,6 +307,7 @@ public final class Fix13bNonfiniteHarness {
         throw new AssertionError("strict JSON writer accepted a non-finite number");
       } catch (PersistentComsolWorker.Json.NonFiniteJsonValue expected) { }
     }
+    checkExpressions();
     Class<?> propFeature = Class.forName("com.comsol.model.PropFeature");
     check(propFeature.isInterface(), "PropFeature interface is available");
     Object node = Proxy.newProxyInstance(propFeature.getClassLoader(), new Class<?>[] { propFeature },

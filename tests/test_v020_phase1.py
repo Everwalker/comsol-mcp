@@ -7,6 +7,7 @@ from mcp.server.fastmcp import FastMCP
 
 from comsol_mcp._execution_contract import ExecutionContractError
 from comsol_mcp._g3_w20_validation import validate_boundary_conditions, validate_expressions
+from comsol_mcp._java_worker import JavaWorkerError
 from comsol_mcp._mcp_gateway import GatewayRegistry
 from comsol_mcp._tools_w20 import register
 from tests.test_t20_create_daemon_route_parent_20261109 import public_stack
@@ -209,6 +210,25 @@ def test_nonfinite_or_invalid_number(bad):
     worker = SimpleNamespace(model=lambda tag: SimpleNamespace(param=lambda: SimpleNamespace(evaluate=lambda expr: bad)))
     for expr in ({"value": bad}, "x"):
         assert validate_expressions(worker, "m", {"expressions": [expr]})["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("state_unknown", [False, True])
+def test_expression_worker_failure_state(state_unknown):
+    def evaluate(expr):
+        raise JavaWorkerError("Unknown_model_parameter", reply={"failure": {
+            "code": "ENGINE_CALL_FAILED", "execution_state_unknown": state_unknown,
+        }})
+
+    worker = SimpleNamespace(model=lambda tag: SimpleNamespace(param=lambda: SimpleNamespace(evaluate=evaluate)))
+    arguments = {"expressions": [{"name": "missing", "expr": "missing_var_xyz"}], "context": {}}
+    if state_unknown:
+        with pytest.raises(ExecutionContractError) as caught:
+            validate_expressions(worker, "m", arguments)
+        assert caught.value.code == "EXECUTION_STATE_UNKNOWN"
+    else:
+        result = validate_expressions(worker, "m", arguments)
+        assert result["status"] == result["findings"][0]["status"] == "FAIL"
+        assert result["findings"][0]["reason"].startswith("Engine evaluate failed")
 
 
 def test_expression_units_and_mixed_evidence():

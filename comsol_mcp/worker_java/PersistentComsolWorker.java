@@ -765,7 +765,13 @@ public final class PersistentComsolWorker {
     // from a typed COMSOL call is a plain throwable and still falls through to
     // the conservative UNKNOWN boundary below.
     catch (WorkerGateRejection gate) { state.fail(gateRefusal(gate)); }
-    catch (Throwable t) { state.fail(failure("ENGINE_CALL_FAILED", t, true)); }
+    catch (Throwable t) {
+      List<?> args = request.get("args") instanceof List<?> ? (List<?>) request.get("args") : null;
+      Object target = handles.get(string(request.get("handle")));
+      String commandType = string(request.get("type")), calledMethod = string(request.get("method"));
+      boolean unknown = !isDeterministicParamExpressionEvaluationFailure(commandType, calledMethod, args, target, t);
+      state.fail(failure("ENGINE_CALL_FAILED", t, unknown));
+    }
   }
 
   private Object connect(Map<String, Object> request) {
@@ -2989,6 +2995,30 @@ public final class PersistentComsolWorker {
     if (value.getClass().isArray()) { int n = Array.getLength(value); List<Object> out = new ArrayList<>(); for (int i=0;i<n;i++) out.add(encode(Array.get(value,i))); return out; }
     if (value instanceof Collection) { List<Object> out = new ArrayList<>(); for (Object v : (Collection<?>) value) out.add(encode(v)); return out; }
     return handle(value);
+  }
+  static boolean isDeterministicParamExpressionEvaluationFailure(String command, String method,
+                                                                  List<?> args, Object target, Throwable throwable) {
+    if (!"call".equals(command) || !("evaluate".equals(method) || "evaluateUnit".equals(method))
+        || args == null || args.size() != 1 || !(args.get(0) instanceof String)
+        || ((String) args.get(0)).isEmpty() || target == null
+        || !com.comsol.model.ParamBase.class.isInstance(target)) return false;
+    // invoke already unwraps InvocationTargetException. Never search arbitrary
+    // wrappers or localized text for a familiar ID.
+    if (!(throwable instanceof com.comsol.util.exceptions.FlException)
+        || throwable.getCause() != null || throwable.getSuppressed().length != 0) return false;
+    com.comsol.util.exceptions.FlException error = (com.comsol.util.exceptions.FlException) throwable;
+    if (error.isForceClose() || error.getMessages() == null || error.getMessages().size() == 0) return false;
+    for (String id : error.getMessages()) {
+      if (id == null) return false;
+      switch (id.startsWith("#") ? id.substring(1) : id) {
+        case "Unknown_model_parameter": case "Unknown_variable": case "Syntax_error_in_expression":
+        case "Failed_to_evaluate_expression": case "Unexpected_unit_of_input": case "Inconsistent_unit":
+        case "Undefined_value_found": case "Division_by_zero": case "Circular_dependency":
+        case "Invalid_expression": break;
+        default: return false;
+      }
+    }
+    return true;
   }
   static boolean isDeterministicNodePropertyNumericRead(String command, String method,
                                                         List<?> args, Object target) {
