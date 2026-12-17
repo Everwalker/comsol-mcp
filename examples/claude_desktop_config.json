@@ -1,14 +1,14 @@
 {
   "mcpServers": {
-    "comsol-mcp-server": {
-      "command": "python",
-      "args": [
-        "-m",
-        "comsol_mcp.mcp_server"
-      ],
+    "comsol-mcp": {
+      "command": "/absolute/path/to/comsol-mcp/.venv/bin/comsol-mcp",
+      "args": [],
       "env": {
-        "COMSOL_ROOT": "C:/Program Files/COMSOL/COMSOL63/Multiphysics",
-        "COMSOL_SERVER_MCP_HOME": "C:/path/to/comsol-server-home"
+        "COMSOL_ROOT": "/Applications/COMSOL64/Multiphysics",
+        "COMSOL_JAVA_HOME": "/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home",
+        "COMSOL_PROJECT_ROOT": "/absolute/path/to/comsol-mcp/projects",
+        "COMSOL_SERVER_MCP_HOME": "/absolute/path/to/comsol-mcp/runtime",
+        "COMSOL_MCP_HOST_CONTROL": "1"
       }
     }
   }

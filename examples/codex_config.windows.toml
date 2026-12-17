@@ -1,0 +1,17 @@
+# Copy this block into %USERPROFILE%\.codex\config.toml on Windows x64 (COMSOL 6.3 or 6.4)
+# Prefer a short install root (e.g. C:\comsol-mcp\v0.2.0) to avoid COMSOL recovery path length limits.
+
+[mcp_servers.comsol]
+command = 'C:\comsol-mcp\v0.2.0\.venv\Scripts\comsol-mcp.exe'
+args = []
+cwd = 'C:\comsol-mcp\v0.2.0'
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+enabled = true
+
+[mcp_servers.comsol.env]
+COMSOL_ROOT = 'C:\Program Files\COMSOL\COMSOL64\Multiphysics'
+COMSOL_JAVA_HOME = 'C:\Program Files\Amazon Corretto\jdk11'
+COMSOL_PROJECT_ROOT = 'C:\comsol-mcp\v0.2.0\projects'
+COMSOL_SERVER_MCP_HOME = 'C:\comsol-mcp\v0.2.0\runtime'
+COMSOL_MCP_HOST_CONTROL = "1"

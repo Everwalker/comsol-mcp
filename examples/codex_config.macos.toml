@@ -1,0 +1,17 @@
+# Copy this block into ~/.codex/config.toml on macOS Apple Silicon (COMSOL 6.4)
+# Replace <YOUR_USER> (or point to your chosen installation directory).
+
+[mcp_servers.comsol]
+command = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.0/.venv/bin/comsol-mcp"
+args = []
+cwd = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.0"
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+enabled = true
+
+[mcp_servers.comsol.env]
+COMSOL_ROOT = "/Applications/COMSOL64/Multiphysics"
+COMSOL_JAVA_HOME = "/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home"
+COMSOL_PROJECT_ROOT = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.0/projects"
+COMSOL_SERVER_MCP_HOME = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.0/runtime"
+COMSOL_MCP_HOST_CONTROL = "1"
