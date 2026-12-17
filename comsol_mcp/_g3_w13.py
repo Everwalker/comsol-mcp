@@ -2399,12 +2399,30 @@ def _selection_inspect_properties(node: Any, type_id: str) -> tuple[dict[str, An
         if row and row.get("type_id") != type_id:
             raise ExecutionContractError("ENGINE_CALL_FAILED", "selection type changed during inspection")
         metadata[name] = {k: row.get(k) for k in ("kind", "shape_rank", "value_type", "allowed_values")}
-        getter = row.get("getter")
-        if not getter or not callable(getattr(node, getter, None)):
-            code = "API_UNSUPPORTED" if present["value"] else "PROPERTY_NOT_FOUND"
-            properties[name] = {"value": None, "error": {"code": code, "message": "no readable property"}}
+        # Keep the guarded dispatch name out of intervening calls for the static scanner.
+        lookup_name = getter = row.get("getter")
+        code = "API_UNSUPPORTED" if present["value"] else "PROPERTY_NOT_FOUND"
+        unreadable = {"value": None, "error": {"code": code, "message": "no readable property"}}
+        if type(getter) is not str:
+            properties[name] = unreadable
             continue
-        probe = _selection_inspect_probe(node, getter, name)
+        if getter not in {
+            "getBoolean", "getBooleanArray", "getBooleanMatrix",
+            "getString", "getStringArray", "getStringMatrix",
+            "getInt", "getIntArray", "getIntMatrix",
+            "getDouble", "getDoubleArray", "getDoubleMatrix",
+        }:
+            properties[name] = unreadable
+            continue
+        if not callable(getattr(node, lookup_name, None)):
+            properties[name] = unreadable
+            continue
+        probe = call_probe(node, getter, name)
+        if probe_state_unknown(probe):
+            raise ExecutionContractError(
+                "EXECUTION_STATE_UNKNOWN", f"selection {getter}() probe returned an unknown execution state",
+                stage="post_dispatch", details={"execution_state_unknown": True, "probe": getter},
+            )
         if not probe["ok"] and probe["error"]["code"] not in {"METHOD_REJECTED", "API_UNSUPPORTED"}:
             raise ExecutionContractError(probe["error"]["code"], f"selection {getter}({name!r}) failed")
         if probe["ok"] and probe["value"] is None:

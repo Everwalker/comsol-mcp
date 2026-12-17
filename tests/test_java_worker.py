@@ -1878,8 +1878,8 @@ KNOWN_NON_API_PROBES = {
 KNOWN_NON_API_PROBE_SITES = {
     "identifier": {
         "_g2_engine.py:1230",
-        "_g3_w14.py:2732",
-        "_g3_w14.py:2780",
+        "_g3_w14.py:2752",
+        "_g3_w14.py:2800",
     },
 }
 
@@ -1896,13 +1896,13 @@ WITHHELD_PENDING_TABLE_REPAIR = {
 WITHHELD_PENDING_TABLE_REPAIR_SITES = {
     "objects": {
         "_g3_common.py:1335",
-        "_g3_results.py:8797",
+        "_g3_results.py:8860",
         "_g3_results.py:557",
         "_g3_model_domains.py:447",
     },
     "object": {
         "_g3_common.py:1338",
-        "_g3_results.py:8801",
+        "_g3_results.py:8864",
         "_g3_results.py:557",
     },
 }
@@ -1971,8 +1971,8 @@ KNOWN_UNIMPLEMENTED_WORKER_PROBES = {
 EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
     "geometry": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
     "plotGroup": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
-    "field": {"_g3_w15.py:2578"},
-    "prop": {"_g3_w15.py:2578"},
+    "field": {"_g3_w15.py:2595"},
+    "prop": {"_g3_w15.py:2595"},
     "errors": {"_g3_w16.py:808"},
     "isBuilt": {"_g3_w16.py:808"},
     "message": {"_g3_w16.py:808"},
@@ -2019,12 +2019,13 @@ _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_g2_public_api.py": (488,),
     "_g3_common.py": (782, 797, 1765),
     "_g3_model_domains.py": (594, 849, 471),
-    "_g3_results.py": (636, 12576, 597, 690, 701, 2663, 7177, 13234, 13528, 13928, 557, 3760),
-    "_g3_solver_ops.py": (265,),
-    "_g3_w13.py": (2365, 312, 316, 2581, 2291, 3075),
-    "_g3_w14.py": (2525, 1113, 2289, 2452, 3003, 3084, 3096, 3502, 3615, 3565),
-    "_g3_w15.py": (2578, 749),
+    "_g3_results.py": (636, 12639, 597, 690, 701, 2724, 7238, 13297, 13591, 13991, 557, 3821),
+    "_g3_solver_ops.py": (284,),
+    "_g3_w13.py": (2366, 313, 317, 2420, 2633, 2292, 3127),
+    "_g3_w14.py": (2525, 3080, 3120, 1113, 2289, 2452, 3023, 3133, 3145, 2601, 3562, 3675, 3625),
+    "_g3_w15.py": (2595, 766),
     "_g3_w16.py": (250, 3482, 808, 1456),
+    "_g3_w20_validation.py": (937,),
     "_java_worker.py": (3573,),
     "_model_ops.py": (1392, 286, 1405),
     "_probe_manage.py": (154,),
@@ -4351,12 +4352,12 @@ class _DispatchBindingScanner:
             if closed_lookup and stable and isinstance(table, _FiniteStrings):
                 return table
 
-        if path == "_g3_w13.py" and line in {2581, 3075}:
+        if path == "_g3_w13.py" and line in {2633, 3127}:
             metric_values = self._closed_mapping_values("_g3_common.py", "MEASURE_METRICS")
             metric_table = self._closed_global_table("_g3_common.py", "MEASURE_METRICS")
             if not isinstance(metric_table, dict) or not isinstance(metric_values, _FiniteStrings):
                 return None
-            if line == 2581:
+            if line == 2633:
                 if (function is None or function["name"] != "selection_measure"
                         or site["expression"] != "getter"):
                     return None
@@ -4562,7 +4563,7 @@ class _DispatchBindingScanner:
                     and spec_assignment.lineno < validated_spec_store.lineno < spec_retrieved.lineno < line):
                 return getters
 
-        if path == "_g3_results.py" and line == 13234:
+        if path == "_g3_results.py" and line == 13297:
             if (function is None or function["name"] != "_direct_binding_properties"
                     or site["expression"] != "method"):
                 return None
@@ -4612,7 +4613,7 @@ class _DispatchBindingScanner:
     def _private_worker_helper_exemption(self, site: dict[str, object]) -> str | None:
         """Exempt only the RemoteJava same-worker identity call after its type guard."""
         function = site["function"]
-        if (site["path"] != "_g3_results.py" or site["line"] != 13708
+        if (site["path"] != "_g3_results.py" or site["line"] != 13771
                 or site["helper"] != "_call" or site["expression"] != "'entity_identity'"
                 or function is None or function["name"] != "_require_direct_entity_reference"):
             return None
@@ -5441,12 +5442,12 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
         assert actual_sites == expected_sites, (
             f"dynamic dispatch inventory changed: expected {expected_sites}, found {actual_sites}"
         )
-        assert len(dynamic_sites) == 67 and len(set(actual_sites)) == 67
+        assert len(dynamic_sites) == 72 and len(set(actual_sites)) == 72
         private_helper_sites = {
             f"{site['path']}:{site['line']}": sorted(site["value"])
             for site in sites if site.get("classification") == "private_worker_helper"
         }
-        assert private_helper_sites == {"_g3_results.py:13708": ["entity_identity"]}, (
+        assert private_helper_sites == {"_g3_results.py:13771": ["entity_identity"]}, (
             f"private Worker helper exemptions changed: {private_helper_sites}"
         )
         for name, expected in KNOWN_NON_ENGINE_CALL_SITES.items():
