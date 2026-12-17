@@ -2,8 +2,8 @@
   "schema": "general-coverage-portable-current-provenance/2",
   "purpose": "Bind the frozen U01-U12 contracts and every tracked source file to one pinned candidate commit, and re-resolve the recorded handler pointers against that candidate's AST. Source view only.",
   "candidate": {
-    "commit": "a7a0a3033e7b5ae641dc33aa9f99e2d194519386",
-    "tree": "96ebcf6e1559847e666a19e0008eda289c816dc3",
+    "commit": "5b3646377159f17f6128d0fe1ec70eb17586f23a",
+    "tree": "cc1b29770d0ceda46152b7b5f6d10b5460f9e5ff",
     "branch_observed": "work/new-session-20261126",
     "candidate_binding_basis": "Each hash is computed from the Git blob of the candidate commit. The worktree copy of the same path is hashed separately and must be equal.",
     "worktree_hash_mismatch_count": 0,
@@ -1021,10 +1021,10 @@
     },
     {
       "path": "comsol_mcp/_g3_w13.py",
-      "candidate_sha256": "b27926807615b1a06b10e5c51ae0a77ed42cf6d79ade5fd0d5e008134d58f3f5",
-      "candidate_bytes": 166764,
-      "worktree_sha256": "b27926807615b1a06b10e5c51ae0a77ed42cf6d79ade5fd0d5e008134d58f3f5",
-      "worktree_bytes": 166764,
+      "candidate_sha256": "25e228b63ae9cd292de122e26742587fd0f07823b493abb1ff7745d9f67aeffd",
+      "candidate_bytes": 167619,
+      "worktree_sha256": "25e228b63ae9cd292de122e26742587fd0f07823b493abb1ff7745d9f67aeffd",
+      "worktree_bytes": 167619,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": "9556b74bf44e5b0b0849e732c34f407210fa60e7c6a95b486c2a5e1b40111928",
       "changed_since_historical_baseline": true
@@ -2471,9 +2471,9 @@
     },
     {
       "path": "comsol_mcp/_windows_worker_bootstrap.py",
-      "candidate_sha256": "894971f0ca706fb785a2df3ea421d2695d0444d6070b6d51b87d503096f59021",
+      "candidate_sha256": "01c87a47eab71eb487596c7232f22375dce3eef858d2ebae926dbecac404f9f3",
       "candidate_bytes": 49216,
-      "worktree_sha256": "894971f0ca706fb785a2df3ea421d2695d0444d6070b6d51b87d503096f59021",
+      "worktree_sha256": "01c87a47eab71eb487596c7232f22375dce3eef858d2ebae926dbecac404f9f3",
       "worktree_bytes": 49216,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
@@ -2593,14 +2593,14 @@
     },
     {
       "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-      "candidate_sha256": "59dc731e90ab52a7b9bdcb30f99cf01fd28f18242d79733434a871817df689c4",
-      "candidate_bytes": 216201,
-      "worktree_sha256": "59dc731e90ab52a7b9bdcb30f99cf01fd28f18242d79733434a871817df689c4",
-      "worktree_bytes": 216201,
+      "candidate_sha256": "6e00cb708e88b4e95f2befa5ddabc6e7b1abec2c522074d31f05d5935cd7a4d3",
+      "candidate_bytes": 218188,
+      "worktree_sha256": "6e00cb708e88b4e95f2befa5ddabc6e7b1abec2c522074d31f05d5935cd7a4d3",
+      "worktree_bytes": 218188,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false,
-      "expected_pinned_sha256": "59dc731e90ab52a7b9bdcb30f99cf01fd28f18242d79733434a871817df689c4",
+      "expected_pinned_sha256": "6e00cb708e88b4e95f2befa5ddabc6e7b1abec2c522074d31f05d5935cd7a4d3",
       "expected_match": true
     },
     {
@@ -2813,7 +2813,7 @@
     },
     {
       "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json",
-      "candidate_sha256": "838bf9a23c1ffbedfbc9671ae705d8df1fe3978eecc4f0732ac5d88d7a896d50",
+      "candidate_sha256": "63752727e76746d05738929f10855f2833ed033e7a231c74cf059d012bab01be",
       "candidate_bytes": 1747552,
       "worktree_sha256": null,
       "worktree_bytes": null,
@@ -3923,10 +3923,10 @@
     },
     {
       "path": "tests/test_fix13b_nonfinite.py",
-      "candidate_sha256": "16b870e1f2944373e893e2b06db140288a904be1a863a70be5b7e26d22c7447f",
-      "candidate_bytes": 24301,
-      "worktree_sha256": "16b870e1f2944373e893e2b06db140288a904be1a863a70be5b7e26d22c7447f",
-      "worktree_bytes": 24301,
+      "candidate_sha256": "bcda6f4814f0f72a7aa1eb4e8902ef1b4a49462896723b3df4092113fa35d75d",
+      "candidate_bytes": 27101,
+      "worktree_sha256": "bcda6f4814f0f72a7aa1eb4e8902ef1b4a49462896723b3df4092113fa35d75d",
+      "worktree_bytes": 27101,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -4753,10 +4753,10 @@
     },
     {
       "path": "tests/test_java_worker.py",
-      "candidate_sha256": "c50c57aa27f7ac5b6d5f17791dc219fefa66a1bf3aee9736f32d3ac208129f30",
-      "candidate_bytes": 459947,
-      "worktree_sha256": "c50c57aa27f7ac5b6d5f17791dc219fefa66a1bf3aee9736f32d3ac208129f30",
-      "worktree_bytes": 459947,
+      "candidate_sha256": "084c785fe633f4871eced531fb6a125ec8a456578fca50ca7d8ebfad33964259",
+      "candidate_bytes": 460008,
+      "worktree_sha256": "084c785fe633f4871eced531fb6a125ec8a456578fca50ca7d8ebfad33964259",
+      "worktree_bytes": 460008,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -8773,10 +8773,10 @@
     },
     {
       "path": "tests/test_v020_phase1.py",
-      "candidate_sha256": "0d12876fc4e7341c2c827b72c67858284d50dd380d198962ee7b04ccd45a2b9c",
-      "candidate_bytes": 12025,
-      "worktree_sha256": "0d12876fc4e7341c2c827b72c67858284d50dd380d198962ee7b04ccd45a2b9c",
-      "worktree_bytes": 12025,
+      "candidate_sha256": "350714a5a9091c980e80d29eb3e4bcc5f8e4441de4a8027026e8bbceb5423362",
+      "candidate_bytes": 13038,
+      "worktree_sha256": "350714a5a9091c980e80d29eb3e4bcc5f8e4441de4a8027026e8bbceb5423362",
+      "worktree_bytes": 13038,
       "worktree_status": "MATCHES_CANDIDATE_BLOB",
       "historical_pinned_sha256": null,
       "changed_since_historical_baseline": false
@@ -12929,10 +12929,11 @@
       "tests/windows_netsh_query_fake_sdk.py"
     ],
     "candidate_commit_changed_paths": [
-      "comsol_mcp/_g3_w20_validation.py",
-      "tests/test_v020_phase1.py"
+      "comsol_mcp/_g3_w13.py",
+      "comsol_mcp/_windows_worker_bootstrap.py",
+      "tests/test_java_worker.py"
     ],
-    "candidate_commit_changed_path_count": 2,
+    "candidate_commit_changed_path_count": 3,
     "all_candidate_commit_changes_tracked": true,
     "candidate_commit_delta_note": "These are the comsol_mcp/** and tests/** paths that the pinned candidate commit itself changed or added. Every one of them is carried in tracked_source_hashes, so a regeneration cannot lose a candidate edit.",
     "candidate_tree_comsol_tests_paths": 1114,
@@ -16222,8 +16223,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2796,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "parameter.list"
@@ -16234,8 +16235,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2797,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "parameter.get"
@@ -16246,8 +16247,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2798,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "parameter.set"
@@ -16258,8 +16259,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2799,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "parameter.remove"
@@ -16270,8 +16271,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2800,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "parameter.group_manage"
@@ -16282,8 +16283,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2801,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.list"
@@ -16294,8 +16295,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2802,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.get"
@@ -16306,8 +16307,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2803,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.set"
@@ -16318,8 +16319,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2804,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.remove"
@@ -16330,8 +16331,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2805,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.group_create"
@@ -16342,8 +16343,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2806,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "variable.selection_set"
@@ -16354,8 +16355,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2807,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.list"
@@ -16366,8 +16367,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2808,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.create"
@@ -16378,8 +16379,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2809,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.inspect"
@@ -16390,8 +16391,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2810,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.update"
@@ -16402,8 +16403,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2811,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.remove"
@@ -16414,8 +16415,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2812,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.data_import"
@@ -16426,8 +16427,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2813,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.data_reload"
@@ -16438,8 +16439,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2814,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "function.evaluate"
@@ -16450,8 +16451,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2815,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.list"
@@ -16462,8 +16463,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2816,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.create"
@@ -16474,8 +16475,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2817,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.inspect"
@@ -16486,8 +16487,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2818,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.update"
@@ -16498,8 +16499,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2819,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.remove"
@@ -16510,8 +16511,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2820,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.entities"
@@ -16522,8 +16523,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2821,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.measure"
@@ -16534,8 +16535,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2822,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.query_spatial"
@@ -16546,8 +16547,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2823,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.adjacency"
@@ -16558,8 +16559,8 @@
         "symbol": "_g3_w13.OPERATIONS",
         "historical_line": 2824,
         "historical_end_line": null,
-        "current_line": 3194,
-        "current_end_line": 3224,
+        "current_line": 3212,
+        "current_end_line": 3242,
         "resolution": "CURRENT_SPAN_DIFFERS",
         "operation_ids": [
           "selection.validate"

@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "a7a0a3033e7b5ae641dc33aa9f99e2d194519386",
-  "candidate_tree": "96ebcf6e1559847e666a19e0008eda289c816dc3",
+  "candidate_commit": "5b3646377159f17f6128d0fe1ec70eb17586f23a",
+  "candidate_tree": "cc1b29770d0ceda46152b7b5f6d10b5460f9e5ff",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -320,22 +320,22 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_conditional_entity_removal_dispatcher_contract",
-          "def_line": 8067,
-          "end_line": 8447,
+          "def_line": 8068,
+          "end_line": 8448,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_remove_if_same_entity_wrapper_payload_timeouts_and_structured_receipts",
-          "def_line": 8467,
-          "end_line": 8495,
+          "def_line": 8468,
+          "end_line": 8496,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_request_worker_handles_quarantines_both_conditional_removal_owners",
-          "def_line": 8747,
-          "end_line": 8775,
+          "def_line": 8748,
+          "end_line": 8776,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -907,50 +907,50 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5531,
+          "end_line": 5555,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_handle_release_command_enforces_generation_bounds_roots_and_active_requests",
-          "def_line": 7379,
-          "end_line": 7687,
+          "def_line": 7380,
+          "end_line": 7688,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_tracks_fresh_nonroot_handles_and_folds_nested_scopes",
-          "def_line": 7843,
-          "end_line": 7867,
+          "def_line": 7844,
+          "end_line": 7868,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_invalid_release_receipt_without_retry",
-          "def_line": 7871,
-          "end_line": 7884,
+          "def_line": 7872,
+          "end_line": 7885,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_release_rpc_timeout_or_unknown_without_retry",
-          "def_line": 7888,
-          "end_line": 7927,
+          "def_line": 7889,
+          "end_line": 7928,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7931,
+          "end_line": 7984,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_keeps_concurrent_thread_leases_separate",
-          "def_line": 7986,
-          "end_line": 8005,
+          "def_line": 7987,
+          "end_line": 8006,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -1093,22 +1093,22 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_conditional_entity_removal_dispatcher_contract",
-          "def_line": 8067,
-          "end_line": 8447,
+          "def_line": 8068,
+          "end_line": 8448,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_remove_if_same_entity_wrapper_payload_timeouts_and_structured_receipts",
-          "def_line": 8467,
-          "end_line": 8495,
+          "def_line": 8468,
+          "end_line": 8496,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_request_worker_handles_quarantines_both_conditional_removal_owners",
-          "def_line": 8747,
-          "end_line": 8775,
+          "def_line": 8748,
+          "end_line": 8776,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -1225,169 +1225,169 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5531,
+          "end_line": 5555,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_literal_call_forms",
-          "def_line": 5579,
-          "end_line": 5581,
+          "def_line": 5580,
+          "end_line": 5582,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_all_bound_attribute_helpers",
-          "def_line": 5604,
-          "end_line": 5606,
+          "def_line": 5605,
+          "end_line": 5607,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_uses_bound_helper_signature",
-          "def_line": 5609,
-          "end_line": 5618,
+          "def_line": 5610,
+          "end_line": 5619,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_ignores_dynamic_bound_operation_name",
-          "def_line": 5621,
-          "end_line": 5624,
+          "def_line": 5622,
+          "end_line": 5625,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_resolves_unallowlisted_dynamic_sources",
-          "def_line": 5653,
-          "end_line": 5659,
+          "def_line": 5654,
+          "end_line": 5660,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_tracks_helper_aliases_and_escapes",
-          "def_line": 5662,
-          "end_line": 5742,
+          "def_line": 5663,
+          "end_line": 5743,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_open_passthrough_and_getattr",
-          "def_line": 5755,
-          "end_line": 5758,
+          "def_line": 5756,
+          "end_line": 5759,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_keep_pre_rebinding_finite_value",
-          "def_line": 5784,
-          "end_line": 5787,
+          "def_line": 5785,
+          "end_line": 5788,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_mutated_dict_aliases",
-          "def_line": 5790,
-          "end_line": 5803,
+          "def_line": 5791,
+          "end_line": 5804,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_mutating_expressions",
-          "def_line": 5820,
-          "end_line": 5841,
+          "def_line": 5821,
+          "end_line": 5842,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_dict_update_aliases",
-          "def_line": 5849,
-          "end_line": 5862,
+          "def_line": 5850,
+          "end_line": 5863,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_known_keyword_update_finite",
-          "def_line": 5865,
-          "end_line": 5878,
+          "def_line": 5866,
+          "end_line": 5879,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_nested_dict_mutation_aliases",
-          "def_line": 5885,
-          "end_line": 5899,
+          "def_line": 5886,
+          "end_line": 5900,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_nested_mutable_aliases",
-          "def_line": 5946,
-          "end_line": 5968,
+          "def_line": 5947,
+          "end_line": 5969,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_read_only_shallow_copy_finite",
-          "def_line": 5971,
-          "end_line": 5983,
+          "def_line": 5972,
+          "end_line": 5984,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_open_mutable_global_tables",
-          "def_line": 6040,
-          "end_line": 6046,
+          "def_line": 6041,
+          "end_line": 6047,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_global_table_writes",
-          "def_line": 6067,
-          "end_line": 6084,
+          "def_line": 6068,
+          "end_line": 6085,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_closed_literal_global_mapping_finite",
-          "def_line": 6087,
-          "end_line": 6103,
+          "def_line": 6088,
+          "end_line": 6104,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_global_scalar_rebinding",
-          "def_line": 6128,
-          "end_line": 6134,
+          "def_line": 6129,
+          "end_line": 6135,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_scalar_rebinding",
-          "def_line": 6142,
-          "end_line": 6161,
+          "def_line": 6143,
+          "end_line": 6162,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_nonlocal_scalar_rebinding",
-          "def_line": 6165,
-          "end_line": 6182,
+          "def_line": 6166,
+          "end_line": 6183,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_treat_fake_get_closures_as_pure",
-          "def_line": 6185,
-          "end_line": 6201,
+          "def_line": 6186,
+          "end_line": 6202,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_proves_dominating_literal_reject_guard",
-          "def_line": 6205,
-          "end_line": 6219,
+          "def_line": 6206,
+          "end_line": 6220,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -3164,7 +3164,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 498,
+          "reference_count": 499,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3314,7 +3314,7 @@
           "path": "tests/test_fix13b_nonfinite.py",
           "test": "test_worker_nonfinite_numeric_envelopes_and_setter_unknown",
           "def_line": 159,
-          "end_line": 442,
+          "end_line": 480,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3635,7 +3635,7 @@
         {
           "token": "post_dispatch",
           "definition_sites": [],
-          "reference_count": 498,
+          "reference_count": 499,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3662,7 +3662,7 @@
         {
           "token": "execution_state_unknown",
           "definition_sites": [],
-          "reference_count": 887,
+          "reference_count": 888,
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_artifact_store.py",
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 597,
+      "test_binding_total": 598,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -4255,50 +4255,50 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5531,
+          "end_line": 5555,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_java_handle_release_command_enforces_generation_bounds_roots_and_active_requests",
-          "def_line": 7379,
-          "end_line": 7687,
+          "def_line": 7380,
+          "end_line": 7688,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_tracks_fresh_nonroot_handles_and_folds_nested_scopes",
-          "def_line": 7843,
-          "end_line": 7867,
+          "def_line": 7844,
+          "end_line": 7868,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_invalid_release_receipt_without_retry",
-          "def_line": 7871,
-          "end_line": 7884,
+          "def_line": 7872,
+          "end_line": 7885,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_release_rpc_timeout_or_unknown_without_retry",
-          "def_line": 7888,
-          "end_line": 7927,
+          "def_line": 7889,
+          "end_line": 7928,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7931,
+          "end_line": 7984,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_keeps_concurrent_thread_leases_separate",
-          "def_line": 7986,
-          "end_line": 8005,
+          "def_line": 7987,
+          "end_line": 8006,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -4605,77 +4605,77 @@
         "test_files": [
           {
             "path": "tests/test_java_worker.py",
-            "line": 2466,
+            "line": 2467,
             "excerpt": "it would hide a shadowed dispatch helper (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 2492,
+            "line": 2493,
             "excerpt": "tell a genuine helper definition from a class or coroutine rebind (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 3468,
+            "line": 3469,
             "excerpt": "# must not keep certifying the previous one (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4244,
+            "line": 4245,
             "excerpt": "# R42-7: no statement anywhere else in prepare may rebind the"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4847,
+            "line": 4848,
             "excerpt": "\"\"\"True only when an import really binds a dispatch helper to this name (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4879,
+            "line": 4880,
             "excerpt": "as closure variables for the functions defined inside them (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4896,
+            "line": 4897,
             "excerpt": "scope in the module, exactly like a module-level assignment (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4920,
+            "line": 4921,
             "excerpt": "all replace the name that way (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5022,
+            "line": 5023,
             "excerpt": "# name no longer refers to the module dispatch helper (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5033,
+            "line": 5034,
             "excerpt": "# that function scope, exactly like an assignment (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5036,
+            "line": 5037,
             "excerpt": "# introducing a local one, so it is not ordinary local shadowing (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5095,
+            "line": 5096,
             "excerpt": "# scope was shadowed by a parameter or local binding; keep it visible (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5116,
+            "line": 5117,
             "excerpt": "# stays shadowed here unless this scope imports the helper again itself (R42-7)."
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5304,
+            "line": 5305,
             "excerpt": "# R42-7: a lambda parameter or comprehension target shadows the helper"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 5331,
+            "line": 5332,
             "excerpt": "# R42-7: a parameter or local binding shadowed a dispatch helper or known"
           }
         ],
@@ -4693,170 +4693,170 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "<module-level>",
-          "def_line": 2466,
-          "end_line": 2466,
+          "def_line": 2467,
+          "end_line": 2467,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "# R42-7: a parameter or local binding shadowed a dispatch helper or known"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scan_exempts_only_known_worker_helpers",
-          "def_line": 5530,
-          "end_line": 5554,
+          "def_line": 5531,
+          "end_line": 5555,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_literal_call_forms",
-          "def_line": 5579,
-          "end_line": 5581,
+          "def_line": 5580,
+          "end_line": 5582,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_detects_all_bound_attribute_helpers",
-          "def_line": 5604,
-          "end_line": 5606,
+          "def_line": 5605,
+          "end_line": 5607,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_uses_bound_helper_signature",
-          "def_line": 5609,
-          "end_line": 5618,
+          "def_line": 5610,
+          "end_line": 5619,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_ignores_dynamic_bound_operation_name",
-          "def_line": 5621,
-          "end_line": 5624,
+          "def_line": 5622,
+          "end_line": 5625,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_resolves_unallowlisted_dynamic_sources",
-          "def_line": 5653,
-          "end_line": 5659,
+          "def_line": 5654,
+          "end_line": 5660,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_tracks_helper_aliases_and_escapes",
-          "def_line": 5662,
-          "end_line": 5742,
+          "def_line": 5663,
+          "end_line": 5743,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_open_passthrough_and_getattr",
-          "def_line": 5755,
-          "end_line": 5758,
+          "def_line": 5756,
+          "end_line": 5759,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_keep_pre_rebinding_finite_value",
-          "def_line": 5784,
-          "end_line": 5787,
+          "def_line": 5785,
+          "end_line": 5788,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_mutated_dict_aliases",
-          "def_line": 5790,
-          "end_line": 5803,
+          "def_line": 5791,
+          "end_line": 5804,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_mutating_expressions",
-          "def_line": 5820,
-          "end_line": 5841,
+          "def_line": 5821,
+          "end_line": 5842,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_dict_update_aliases",
-          "def_line": 5849,
-          "end_line": 5862,
+          "def_line": 5850,
+          "end_line": 5863,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_known_keyword_update_finite",
-          "def_line": 5865,
-          "end_line": 5878,
+          "def_line": 5866,
+          "end_line": 5879,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_invalidates_nested_dict_mutation_aliases",
-          "def_line": 5885,
-          "end_line": 5899,
+          "def_line": 5886,
+          "end_line": 5900,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_fails_closed_on_nested_mutable_aliases",
-          "def_line": 5946,
-          "end_line": 5968,
+          "def_line": 5947,
+          "end_line": 5969,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_read_only_shallow_copy_finite",
-          "def_line": 5971,
-          "end_line": 5983,
+          "def_line": 5972,
+          "end_line": 5984,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_open_mutable_global_tables",
-          "def_line": 6040,
-          "end_line": 6046,
+          "def_line": 6041,
+          "end_line": 6047,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_global_table_writes",
-          "def_line": 6067,
-          "end_line": 6084,
+          "def_line": 6068,
+          "end_line": 6085,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_keeps_closed_literal_global_mapping_finite",
-          "def_line": 6087,
-          "end_line": 6103,
+          "def_line": 6088,
+          "end_line": 6104,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_global_scalar_rebinding",
-          "def_line": 6128,
-          "end_line": 6134,
+          "def_line": 6129,
+          "end_line": 6135,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_cross_module_scalar_rebinding",
-          "def_line": 6142,
-          "end_line": 6161,
+          "def_line": 6143,
+          "end_line": 6162,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_rejects_nonlocal_scalar_rebinding",
-          "def_line": 6165,
-          "end_line": 6182,
+          "def_line": 6166,
+          "end_line": 6183,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_dispatched_engine_method_scanner_does_not_treat_fake_get_closures_as_pure",
-          "def_line": 6185,
-          "end_line": 6201,
+          "def_line": 6186,
+          "end_line": 6202,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
@@ -5305,7 +5305,7 @@
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 3233,
+            "line": 3263,
             "excerpt": "* Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05)."
           }
         ],
@@ -5322,27 +5322,27 @@
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 4663,
+            "line": 4664,
             "excerpt": "# R44-1: the gate now throws the Worker's private pre-invocation"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8779,
+            "line": 8780,
             "excerpt": "# R44-1 (2026-12-05): pre-invocation Worker gate refusals are determinate"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8799,
+            "line": 8800,
             "excerpt": "* R44-1: exercises the production execute() dispatcher and its pre-invocation"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8931,
+            "line": 8932,
             "excerpt": "pytest.skip(\"NOT_RUN: Corretto 11 and COMSOL API jars unavailable for the R44-1 gate harness\")"
           },
           {
             "path": "tests/test_java_worker.py",
-            "line": 8956,
+            "line": 8957,
             "excerpt": "\"\"\"R44-1 must not widen the allow-list to make the refusals disappear.\"\"\""
           }
         ],
@@ -5365,17 +5365,17 @@
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1169,
+              "line": 1175,
               "excerpt": "String method = string(request.get(\"method\")); if (!MODEL_UTIL.contains(method)) throw new WorkerGateRejection(\"MODEL_UTIL_METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1366,
+              "line": 1372,
               "excerpt": "if (!METHODS.contains(method)) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             },
             {
               "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-              "line": 1374,
+              "line": 1380,
               "excerpt": "if (!(target instanceof Physics) || !args.isEmpty()) throw new WorkerGateRejection(\"METHOD_REJECTED\");"
             }
           ]
@@ -5458,23 +5458,23 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "<module-level>",
-          "def_line": 4663,
-          "end_line": 4663,
+          "def_line": 4664,
+          "end_line": 4664,
           "binding_basis": "GATE_MARKER_AT_MODULE_LEVEL",
           "marker_text": "* R44-1: exercises the production execute() dispatcher and its pre-invocation"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_r44_1_pre_invocation_gate_refusals_are_determinate_and_post_invocation_stays_unknown",
-          "def_line": 8924,
-          "end_line": 8952,
+          "def_line": 8925,
+          "end_line": 8953,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_r44_1_methods_allowlist_stays_closed_and_exactly_252_names",
-          "def_line": 8955,
-          "end_line": 8965,
+          "def_line": 8956,
+          "end_line": 8966,
           "binding_basis": "GATE_MARKER_INSIDE_TEST_BODY"
         }
       ],
@@ -6098,15 +6098,15 @@
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_does_not_release_remote_replay_for_caller_supplied_request_id",
-          "def_line": 7930,
-          "end_line": 7983,
+          "def_line": 7931,
+          "end_line": 7984,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
           "path": "tests/test_java_worker.py",
           "test": "test_handle_lease_quarantines_handles_after_active_or_unresolved_reply",
-          "def_line": 8009,
-          "end_line": 8026,
+          "def_line": 8010,
+          "end_line": 8027,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
