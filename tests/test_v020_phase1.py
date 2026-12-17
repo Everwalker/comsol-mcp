@@ -66,9 +66,13 @@ def test_managed_validation(public_stack, case, expected):
         assert result["error"]["code"] == "EXECUTION_STATE_UNKNOWN", result
         assert daemon.store.list_jobs(status="UNKNOWN").total == 1
         return
-    assert result["success"] is (expected == "PASS"), result
+    assert result["success"] is (expected in {"PASS", "UNVERIFIED"}), result
     data = result["data"]
     assert data["status"] == expected, data
+    assert data["execution_state_unknown"] is False
+    if expected == "UNVERIFIED":
+        assert data["domain_outcome"]["status_token"] == expected
+        assert "unrecognised_status_token" not in data["domain_outcome"]["details"]
     assert data["physical_validation_status"] == "UNVERIFIED"
     if case == "empty":
         assert len(data["findings"]) == 4
@@ -229,6 +233,15 @@ def test_expression_worker_failure_state(state_unknown):
         result = validate_expressions(worker, "m", arguments)
         assert result["status"] == result["findings"][0]["status"] == "FAIL"
         assert result["findings"][0]["reason"].startswith("Engine evaluate failed")
+
+
+def test_u09_expression_evidence():
+    param = SimpleNamespace(evaluate=lambda expr: {"w0*2": 0.004}[expr])
+    worker = SimpleNamespace(model=lambda tag: SimpleNamespace(param=lambda: param))
+    for item, status in [({"name": "double", "expr": "w0*2"}, "PASS"),
+                         ({"name": "ext", "value": 7.5}, "UNVERIFIED")]:
+        result = validate_expressions(worker, "m", {"expressions": [item], "context": {}})
+        assert result["status"] == result["findings"][0]["status"] == status
 
 
 def test_expression_units_and_mixed_evidence():

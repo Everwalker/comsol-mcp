@@ -222,36 +222,70 @@ import sun.misc.Unsafe;
 
 public final class Fix13bNonfiniteHarness {
   // The public constructor initializes Eclipse localization outside the standalone harness.
-  private static FlException expressionError(String... ids) throws Exception {
-    Field unsafe = Unsafe.class.getDeclaredField("theUnsafe");
-    unsafe.setAccessible(true);
-    FlException error = (FlException) ((Unsafe) unsafe.get(null)).allocateInstance(FlException.class);
-    Field messages = FlException.class.getDeclaredField("messages");
-    messages.setAccessible(true);
-    messages.set(error, new FlStringList(ids));
-    return error;
+  private static class ClientError extends com.comsol.util.exceptions.CsParserException {
+    ClientError() { super(""); }
+    String key;
+    Throwable cause;
+    boolean force;
+    public String getMessage() { return key; }
+    public String getMessageNonStripped() { return key; }
+    public Throwable getCause() { return cause; }
+    public boolean isForceClose() { return force; }
+    public FlStringList getMessages() { return new FlStringList(getTranslatableMessageArray()[0]); }
+    public String[] getTranslatableMessageArray() {
+      if ("Syntax_error_in_expression".equals(key))
+        return new String[]{"表达式出现语法错误。", "#\\n", "#  - ", "表达式", "#: 1+\\n",
+            "#  - ", "子表达式", "#: +\\n", "#  - ", "位置", "#: 2"};
+      return new String[]{"未知模型参数。", "#\\n", "#  - ", "参数", "#: missing_var_xyz"};
+    }
+  }
+  private static ClientError expressionError(String key, Throwable cause) throws Exception {
+    Field field = Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    Unsafe unsafe = (Unsafe) field.get(null);
+    ClientError e = (ClientError) unsafe.allocateInstance(ClientError.class);
+    unsafe.putObject(e, unsafe.objectFieldOffset(Throwable.class.getDeclaredField("suppressedExceptions")),
+        Collections.emptyList());
+    e.key = key;
+    e.cause = cause;
+    return e;
   }
   private static void checkExpressions() throws Exception {
-    FlException missing = expressionError("#Unknown_model_parameter");
+    String key = "Unknown_model_parameter";
+    ClientError missing = expressionError(key, null);
     Object param = Proxy.newProxyInstance(ModelParam.class.getClassLoader(), new Class<?>[] { ModelParam.class },
         (proxy, method, args) -> { throw missing; });
     List<?> arg = List.of("missing_var_xyz");
     for (String method : List.of("evaluate", "evaluateUnit")) {
-      for (String id : List.of("Unknown_model_parameter", "Unknown_variable", "Syntax_error_in_expression",
-          "Failed_to_evaluate_expression", "Unexpected_unit_of_input", "Inconsistent_unit",
-          "Undefined_value_found", "Division_by_zero", "Circular_dependency", "Invalid_expression"))
-        check(isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, expressionError(id)), id);
-      check(isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, missing), method);
+      ClientError syntax = expressionError("Syntax_error_in_expression", null);
+      check(isDeterministicParamExpressionEvaluationFailure("call", method, List.of("1+"), param, syntax), method);
+      // Synthetic parser wrapper. The live client delivered a single FlException.
+      check(isDeterministicParamExpressionEvaluationFailure("call", method, List.of("1+"), param,
+          expressionError(syntax.key, syntax)), "parser chain");
     }
-    for (Throwable error : List.of(expressionError("RPC_error"), expressionError("Invalid_expression", "Connection_error"),
-        expressionError("Unknown_variable extra"), new RuntimeException("wrapper", missing), new SecurityException(),
+    check(isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, param, missing), key);
+    ClientError forced = expressionError(key, null), suppressed = expressionError(key, null);
+    forced.force = true;
+    suppressed.addSuppressed(new java.io.IOException());
+    ClientError cycle = expressionError(key, null);
+    cycle.cause = cycle;
+    Throwable deep = missing;
+    for (int i=0; i<4; i++) deep = expressionError(key, deep);
+    for (Throwable error : List.of(expressionError("RPC_error", null), expressionError(key + " extra", null),
+        expressionError(key, expressionError("RPC_error", null)), forced, suppressed, cycle, deep,
+        expressionError(key, forced), expressionError(key, suppressed), expressionError(key, new RuntimeException()),
+        expressionError(key, new java.io.IOException()), expressionError(key, new java.rmi.RemoteException()),
+        expressionError(key, new Error()), new RuntimeException("wrapper", missing), new SecurityException(),
         new OutOfMemoryError(), new java.io.IOException()))
       check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, param, error), "unknown error");
-    for (String method : Arrays.asList(null, "set", "remove"))
+    for (String method : Arrays.asList(null, "set", "remove", "clear"))
       check(!isDeterministicParamExpressionEvaluationFailure("call", method, arg, param, missing), "wrong method");
     for (List<?> args : Arrays.asList(null, List.of(), List.of(""), List.of(1), List.of("x", "m")))
       check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", args, param, missing), "wrong args");
     check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, new Object(), missing), "target");
+    Object result = Proxy.newProxyInstance(ModelParam.class.getClassLoader(),
+        new Class<?>[] { com.comsol.model.ResultParam.class }, (proxy, method, args) -> null);
+    check(!isDeterministicParamExpressionEvaluationFailure("call", "evaluate", arg, result, missing), "result");
     check(!isDeterministicParamExpressionEvaluationFailure("other", "evaluate", arg, param, missing), "command");
   }
   public interface MutatingNumber { double set(String name, double value); }

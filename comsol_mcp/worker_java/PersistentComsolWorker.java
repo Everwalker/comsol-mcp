@@ -3001,24 +3001,28 @@ public final class PersistentComsolWorker {
     if (!"call".equals(command) || !("evaluate".equals(method) || "evaluateUnit".equals(method))
         || args == null || args.size() != 1 || !(args.get(0) instanceof String)
         || ((String) args.get(0)).isEmpty() || target == null
-        || !com.comsol.model.ParamBase.class.isInstance(target)) return false;
-    // invoke already unwraps InvocationTargetException. Never search arbitrary
-    // wrappers or localized text for a familiar ID.
-    if (!(throwable instanceof com.comsol.util.exceptions.FlException)
-        || throwable.getCause() != null || throwable.getSuppressed().length != 0) return false;
-    com.comsol.util.exceptions.FlException error = (com.comsol.util.exceptions.FlException) throwable;
-    if (error.isForceClose() || error.getMessages() == null || error.getMessages().size() == 0) return false;
-    for (String id : error.getMessages()) {
-      if (id == null) return false;
-      switch (id.startsWith("#") ? id.substring(1) : id) {
-        case "Unknown_model_parameter": case "Unknown_variable": case "Syntax_error_in_expression":
-        case "Failed_to_evaluate_expression": case "Unexpected_unit_of_input": case "Inconsistent_unit":
-        case "Undefined_value_found": case "Division_by_zero": case "Circular_dependency":
-        case "Invalid_expression": break;
-        default: return false;
+        || !com.comsol.model.ParamBase.class.isInstance(target) || target instanceof ResultParam) return false;
+    // 6.4 client exceptions carry the key in getMessage(), while getMessages()
+    // contains localized summaries. Parameter details are separate from those summaries.
+    for (int depth = 0; depth < 4; depth++) {
+      if (!(throwable instanceof FlException) || throwable.getSuppressed().length != 0) return false;
+      FlException error = (FlException) throwable;
+      if (error.isForceClose() || error.getMessages() == null || error.getMessages().size() != 1) return false;
+      String key = error.getMessage();
+      if (key == null || !key.equals(error.getMessageNonStripped())) return false;
+      switch (key) {
+        case "Unknown_model_parameter": case "Syntax_error_in_expression":
+        case "Inconsistent_unit": case "Circular_variable_dependency_detected":
+        case "Function_cannot_be_called_without_arguments":
+        case "Unknown_function": case "Unknown_function_or_operator": break;
+        default:
+          if (!key.equals("There_are_cyclic_dependencies_in_the_definition_of_X#" + args.get(0))
+              || !((String) args.get(0)).matches("[A-Za-z_][A-Za-z0-9_]*")) return false;
       }
+      throwable = error.getCause();
+      if (throwable == null) return true;
     }
-    return true;
+    return false; // Cycles and longer chains never reach a terminal cause.
   }
   static boolean isDeterministicNodePropertyNumericRead(String command, String method,
                                                         List<?> args, Object target) {

@@ -199,11 +199,11 @@ EXPECTED_CONTRACT_HASHES = {
         "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
     CATALOG_PATH: "696a8f063c6603b08f3a90a19cb1e1a53f25f234b1f3255bc3abb462af39bb3d",
     COVERAGE_PATH: PINNED_CURRENT_COVERAGE_SHA256,
-    # Pin the v0.2.0 candidate Java worker source (6e00cb70...), superseding
+    # Pin the v0.2.0 candidate Java worker source (029197d8...), superseding
     # the v0.1.0 Freeze5 pin (59dc731e...). Historical provenance/1 remains
     # preserved verbatim under historical_baseline.
     "comsol_mcp/worker_java/PersistentComsolWorker.java":
-        "6e00cb708e88b4e95f2befa5ddabc6e7b1abec2c522074d31f05d5935cd7a4d3",
+        "029197d87642666180974431f19555867c3295f96077afb5f1ebac151c7e44dd",
 }
 
 

@@ -120,10 +120,17 @@ SUCCEEDED_STATUS_TOKENS = frozenset({
     "CREATED", "LOADED", "SAVED", "CLONED", "CLOSED", "REGISTERED", "EXECUTED",
 })
 
+_VALIDATION_UNVERIFIED_STATUS_OPERATIONS = frozenset({
+    "validate.preflight", "validate.structure", "validate.expressions",
+    "validate.boundary_conditions", "validate.solution", "validate.conservation",
+    "validate.convergence", "validate.report",
+})
+
 #: Verification tokens as the transaction/mesh/physics validators publish them.
 _VERIFICATION_ALIASES: dict[str, str] = {
     "PASS": VERIFICATION_PASSED, "PASSED": VERIFICATION_PASSED, "VERIFIED": VERIFICATION_PASSED,
     "FAIL": VERIFICATION_FAILED, "FAILED": VERIFICATION_FAILED,
+    "UNVERIFIED": VERIFICATION_NOT_RUN,
     "NOT_RUN": VERIFICATION_NOT_RUN, "NOT_EVALUATED": VERIFICATION_NOT_RUN,
     "INCOMPLETE": VERIFICATION_NOT_RUN, "UNKNOWN": VERIFICATION_UNKNOWN,
     "NOT_APPLICABLE": VERIFICATION_NOT_APPLICABLE,
@@ -594,7 +601,9 @@ class DomainOutcome:
 # ---------------------------------------------------------------------------
 
 
-def _classify_status(status: Any, details: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+def _classify_status(
+    status: Any, details: dict[str, Any], *, validation_executed: bool = False,
+) -> tuple[str | None, dict[str, Any]]:
     """Interpret the declared ``status`` key; returns (state hint, extra signals)."""
     signals: dict[str, Any] = {}
     if status is None:
@@ -610,7 +619,7 @@ def _classify_status(status: Any, details: dict[str, Any]) -> tuple[str | None, 
             return STATE_FAILED, signals
         if token in PARTIAL_STATUS_TOKENS:
             return STATE_PARTIAL, signals
-        if token in SUCCEEDED_STATUS_TOKENS:
+        if token in SUCCEEDED_STATUS_TOKENS or (validation_executed and token == "UNVERIFIED"):
             return STATE_SUCCEEDED, signals
         # An unrecognised token is never a success: report it and stay unknown.
         details["unrecognised_status_token"] = status
@@ -756,8 +765,14 @@ def classify(operation: str, data: Mapping[str, Any] | None, *,
     )
     witness_mutation = _witness_mutation_state(witness_payload)
 
+    execution_status = _execution_status(data)
     status_state, status_signals = (
-        _classify_status(data["status"], details) if "status" in data else (None, {})
+        _classify_status(
+            data["status"], details,
+            validation_executed=(
+                operation in _VALIDATION_UNVERIFIED_STATUS_OPERATIONS and execution_status == "PASS"
+            ),
+        ) if "status" in data else (None, {})
     )
     signals.update(status_signals)
 
@@ -879,7 +894,6 @@ def classify(operation: str, data: Mapping[str, Any] | None, *,
     # Execution and verification are two axes.  A run that executed but did not
     # verify its numbers is not a clean success, but the execution status stays
     # reported as it is (never folded into the failure).
-    execution_status = _execution_status(data)
     if state == STATE_SUCCEEDED and verification_status == VERIFICATION_FAILED:
         state = STATE_PARTIAL
     # A refusal whose proof was contradicted is an UNKNOWN reconciliation case,
@@ -1473,6 +1487,8 @@ def domain_envelope(operation: str, data: Mapping[str, Any], *,
     outcome = classify(operation, data, dispatch_stage=dispatch_stage, witness=witness,
                        engine_changed=engine_changed)
     envelope: dict[str, Any] = {"data": dict(data), **outcome.envelope_fields()}
+    if operation in _VALIDATION_UNVERIFIED_STATUS_OPERATIONS:
+        envelope["operation"] = operation
     envelope["error"] = outcome.error_envelope()
     envelope["domain_outcome"] = outcome.as_dict()
     return envelope

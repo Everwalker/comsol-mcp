@@ -1825,3 +1825,39 @@ def test_domain_outcome_star_exports_are_defined() -> None:
     exec("from comsol_mcp._domain_outcome import *", namespace)
     assert "MUTATION_METHOD_PREFIXES" in namespace
     assert "STAGE_POST_DISPATCH" in namespace
+
+
+@pytest.mark.parametrize("operation", ["validate.expressions", "validate.boundary_conditions"])
+def test_unverified_validation_executed(operation):
+    outcome = classify(operation, {"status": "UNVERIFIED", "execution_status": "PASS",
+                                   "verification_status": "UNVERIFIED"})
+    assert outcome.state == STATE_SUCCEEDED
+    assert outcome.execution_state_unknown is False
+    assert outcome.verification_status == VERIFICATION_NOT_RUN
+    assert outcome.status_token == "UNVERIFIED"
+    assert "unrecognised_status_token" not in outcome.details
+
+
+@pytest.mark.parametrize("operation, execution", [
+    ("validate.expressions", None), ("validate.expressions", "FAIL"),
+    ("validate.expressions", "UNKNOWN"), ("result.sample_grid", "PASS"),
+    ("validate.other", "PASS"), ("x", "PASS"),
+])
+def test_unverified_requires_validation_and_pass(operation, execution):
+    data = {"status": "UNVERIFIED"}
+    if execution:
+        data["execution_status"] = execution
+    outcome = classify(operation, data)
+    assert outcome.state == STATE_UNKNOWN
+    assert outcome.details["unrecognised_status_token"] == "UNVERIFIED"
+
+
+@pytest.mark.parametrize("extra, state", [
+    ({"execution_state_unknown": True}, STATE_UNKNOWN),
+    ({"engine_error": {"code": "ERROR"}}, STATE_FAILED),
+    ({"failed_count": 1, "applied_count": 1}, STATE_PARTIAL),
+])
+def test_unverified_validation_preserves_failure_precedence(extra, state):
+    assert classify("validate.solution", {
+        "status": " unverified ", "execution_status": "PASS", **extra,
+    }).state == state
