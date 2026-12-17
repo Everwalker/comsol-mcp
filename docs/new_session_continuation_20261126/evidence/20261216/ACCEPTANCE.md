@@ -1,14 +1,22 @@
-# Freeze5 通用核心交付 · 2026-12-16
+# COMSOL MCP v0.2.0 限定验收 · 2026-12-17
 
-独立终审已批准 U01–U12 的限定范围（`UNIVERSAL_CORE_VERIFIED_SCOPED`），未发现阻断项，无需返工。适用目标为 Windows x64 6.3.0.290、6.4.0.293 和 Mac ARM64 6.4.0.293。
+[独立终审](v020-review.md)批准 R5-A 软件检查和 R5-B Mac ARM64 6.4.0.293 的 U09 限定验证（`UNIVERSAL_CORE_VERIFIED_SCOPED`）。[审签记录](../../../universal_mcp_execution/state/REVIEW.json)绑定源码 `7e54879cf789a9c32a58ebb4b794dda30170326e` 和账本 `f98a5bda6512e1e9b9bde5fdb3ca7dd8f4146de5`。其中打包待办反映审签时点。
 
-## 从这里开始
+## Wave 3 本地交付
 
-1. 阅读[安装、使用与失败恢复指南](START.md)。按平台选一个本地离线 ZIP，先核对摘要。两份 ZIP 仅本地提供，未在此发布二进制文件。
-2. 查看[批准的源码树](https://github.com/Everwalker/comsol-mcp/tree/f858ce6f71f191fa7346488b09ba2c2329428c52)。[正式审签](../../../universal_mcp_execution/state/REVIEW.json)列出源码、三表、共用轮包、平台包及实装摘要。批准仅适用于所列冻结身份。
-3. [当前状态](../../state/CURRENT.json)记录交付进度。11 项目标检查全部完成，79 项中 78 项完成。唯一保留的 T48 历史失败按合同仅计尝试。
+按[安装与恢复指南](START.md)核对所选 ZIP 和共用 wheel 的 SHA-256。
 
-## 结论与证据
+|文件|SHA-256|
+|---|---|
+|comsol_mcp-0.2.0-py3-none-any.whl|`37e97a891421e3728d030a174d31c07bbeeb117b380ab817fb7d641426cfe02d`|
+|macos_arm64/offline.zip|`1fa021fb02afbae7e376a51ea1fc97d87dc154d6412c6c4f15dec1bee0c285d2`|
+|win_amd64/offline.zip|`7eb5e2bbdb343448c5b6f85bd36996f471b3c2b4bba9b4cc52a0fe3cab633b20`|
+
+Mac ARM64 离线安装、依赖检查和 stdio 静态检查通过，实装代码 SHA-256 为 `8e68d6d506dd42a8bfe96b2fd470bc0ca6086428866b8f31d73bc3818b07c831`。本次未求解。Windows x64 已核验归档，目标机安装待验证。
+
+[当前状态](../../state/CURRENT.json)保留 78 DONE / 1 BLOCKED。T48 BLOCKED 仅计尝试，275 个动作均保留 UNVERIFIED，`physical_validation_status=UNVERIFIED`。
+
+## 历史 Freeze5 证据与限制
 
 [逐组独审](T50a.md)和[总判](T50.md)先于正式签署。旧报告中的待签、拒绝和冻结时的 NOT_RUN 均按各自时点与候选解读。历史失败、UNKNOWN、UNVERIFIED 和未运行项保留。
 

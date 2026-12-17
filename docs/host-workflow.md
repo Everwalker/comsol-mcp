@@ -12,6 +12,8 @@
 
 ## 核对已安装服务
 
+按 [v0.2.0 安装指南](new_session_continuation_20261126/evidence/20261216/START.md)核对 ZIP。下方 WHEEL 指向 `comsol_mcp-0.2.0-py3-none-any.whl`，SHA256 使用 wheel 摘要 `37e97a891421e3728d030a174d31c07bbeeb117b380ab817fb7d641426cfe02d`。Mac ARM64 已验证安装，实装代码摘要为 `8e68d6d506dd42a8bfe96b2fd470bc0ca6086428866b8f31d73bc3818b07c831`。Windows x64 目标机安装待验证。
+
 在对应源码检出中，使用可信构建清单中的摘要和同一个 Host 的私有 JSON 回执。示例使用 macOS，Windows 回执请设 `--host-os windows`。目录和 SHA-256 用本次候选的实际值替换。
 
 ```sh

@@ -1,8 +1,8 @@
-# COMSOL MCP Freeze5 离线安装与使用
+# COMSOL MCP v0.2.0 离线安装与使用
 
 选本机对应的一个 ZIP 即可。Windows 两版共用一个包，每次只选一个 COMSOL 版本，分开配置项目和运行目录。受管 API 可独立使用，无需打开 Desktop。
 
-|平台|已有实测版本|离线包（仅本地交付）|
+|平台|历史实测版本|离线包（仅本地交付）|
 |---|---|---|
 |Mac Apple 芯片|6.4.0.293|`macos_arm64/offline.zip`|
 |Windows x64|6.3.0.290、6.4.0.293|`win_amd64/offline.zip`|
@@ -14,22 +14,22 @@
 **Mac**　`shasum -a 256 offline.zip`
 
 ```text
-b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b
+1fa021fb02afbae7e376a51ea1fc97d87dc154d6412c6c4f15dec1bee0c285d2
 ```
 
 **Windows PowerShell**　`(Get-FileHash -Algorithm SHA256 -LiteralPath .\offline.zip).Hash`
 
 ```text
-224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959
+7eb5e2bbdb343448c5b6f85bd36996f471b3c2b4bba9b4cc52a0fe3cab633b20
 ```
 
-将所选 ZIP 解压到全新空目录，进入含 README_OFFLINE_INSTALL.txt、wheelhouse 和 locks 的那层。Mac 用 `shasum -a 256 wheelhouse/comsol_mcp-0.1.16-py3-none-any.whl`，Windows 用 `Get-FileHash .\wheelhouse\comsol_mcp-0.1.16-py3-none-any.whl -Algorithm SHA256`。两包产品 wheel 均应为
+将所选 ZIP 解压到全新空目录，进入含 README_OFFLINE_INSTALL.txt、wheelhouse 和 locks 的那层。Mac 用 `shasum -a 256 wheelhouse/comsol_mcp-0.2.0-py3-none-any.whl`，Windows 用 `Get-FileHash .\wheelhouse\comsol_mcp-0.2.0-py3-none-any.whl -Algorithm SHA256`。两包产品 wheel 均应为
 
 ```text
-9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7
+37e97a891421e3728d030a174d31c07bbeeb117b380ab817fb7d641426cfe02d
 ```
 
-任一摘要不符即停。同版本号可能有不同构建，本包源码为 `f858ce6f71f191fa7346488b09ba2c2329428c52`。
+任一摘要不符即停。v0.2.0 获批源码提交为 `7e54879cf789a9c32a58ebb4b794dda30170326e`。Mac ARM64 已验证离线安装和 stdio 静态检查，Windows x64 安装待验证。
 
 ## 2　离线安装
 
@@ -51,10 +51,10 @@ py -3.12 -m venv .venv
 
 ## 3　新增客户端配置
 
-保留原配置，合并以下示例中的 freeze5 条目。路径全部替换成实际绝对路径。项目根和本人私有运行根分别用新的空目录，与安装目录分开。仅在已有授权覆盖的专属实例使用此启停开关，开关本身不授予权限。
+保留原配置，合并以下示例中的 comsol-v020 条目。路径全部替换成实际绝对路径。项目根和本人私有运行根分别用新的空目录，与安装目录分开。仅在已有授权覆盖的专属实例使用此启停开关，开关本身不授予权限。
 
 ```json
-{"mcpServers":{"freeze5":{"command":"/安装目录/.venv/bin/comsol-mcp","args":[],"env":{
+{"mcpServers":{"comsol-v020":{"command":"/安装目录/.venv/bin/comsol-mcp","args":[],"env":{
   "COMSOL_ROOT":"/目标版本/Multiphysics",
   "COMSOL_JAVA_HOME":"/完整JDK根",
   "COMSOL_PROJECT_ROOT":"/新项目根",
@@ -89,7 +89,7 @@ Windows 将 command 改为 `"C:\\安装目录\\.venv\\Scripts\\comsol-mcp.exe"`�
 - **拒绝、超时、断连或 UNKNOWN**　停止后续写入，保留原目录、身份和回执。若已收到作业标识，按原 job_id 查 `job.status`，按需用 `job.reconcile` 核对，仅在满足操作前提时以原会话做 `session.recover`，重新核实模型身份、版本与修订。结果不明时不重放、不覆盖、不强退、不另开替代会话。没有作业标识时不要编造。权限拒绝后先核实项目范围，勿自行扩大权限。若已断开但停止未确认，保留 UNKNOWN，先核实原实例状态和归属，勿重复启动或盲目重发停止请求。
 - **回退**　确认专属实例退出后停用新增客户端条目，恢复原配置。保留项目、运行目录和未决记录，勿覆盖旧环境。
 
-## 6　如何理解读回结果
+## 6　历史读回结果与适用边界
 
 表中三个目标都曾用同版旧 API 保存件的独立副本，完成受管登记、加载、另存新件及重开，核对版本、参数和结构后退出。
 
