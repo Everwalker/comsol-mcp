@@ -1,8 +1,8 @@
 {
   "schema": "comsol-mcp-revision-gate-mapping/1",
   "purpose": "Criterion-to-source-to-test mapping for Reviewer 38 through 47 gates, resolved against the pinned candidate. Not an acceptance record.",
-  "candidate_commit": "5b3646377159f17f6128d0fe1ec70eb17586f23a",
-  "candidate_tree": "cc1b29770d0ceda46152b7b5f6d10b5460f9e5ff",
+  "candidate_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+  "candidate_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
   "generated_from": "Git blobs of the candidate commit; tests are parsed by AST, never executed.",
   "criterion_count": 39,
   "criterion_identifier_provenance_note": "Reviewer 38-47 reports live outside this repository (isolated reviewer workspaces under /private/tmp, which are gone). The criterion texts quoted here come from shared session memory and from the v5.4 audit records; each carries its reference. Where no record states a criterion, the field is null and criterion_text_status is NOT_ATTESTED_LOCALLY.",
@@ -176,17 +176,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1027,
+              "line": 1041,
               "excerpt": "\"g2_nodegroup_read\", \"g2_nodegroup_ungroup\", \"g2_remove_if_same_entity\","
             },
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1070,
+              "line": 1084,
               "excerpt": "if command == \"g2_remove_if_same_entity\":"
             },
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1110,
+              "line": 1124,
               "excerpt": "and (row.get(\"command\") != \"g2_remove_if_same_entity\""
             },
             {
@@ -1025,17 +1025,17 @@
           "first_reference_sites": [
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1027,
+              "line": 1041,
               "excerpt": "\"g2_nodegroup_read\", \"g2_nodegroup_ungroup\", \"g2_remove_if_same_entity\","
             },
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1070,
+              "line": 1084,
               "excerpt": "if command == \"g2_remove_if_same_entity\":"
             },
             {
               "path": "comsol_mcp/_domain_outcome.py",
-              "line": 1110,
+              "line": 1124,
               "excerpt": "and (row.get(\"command\") != \"g2_remove_if_same_entity\""
             },
             {
@@ -3314,7 +3314,7 @@
           "path": "tests/test_fix13b_nonfinite.py",
           "test": "test_worker_nonfinite_numeric_envelopes_and_setter_unknown",
           "def_line": 159,
-          "end_line": 480,
+          "end_line": 514,
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         },
         {
@@ -3858,7 +3858,7 @@
           "binding_basis": "TOKEN_INSIDE_TEST_BODY"
         }
       ],
-      "test_binding_total": 598,
+      "test_binding_total": 600,
       "test_bindings_recorded": 24,
       "test_binding_limit": 24,
       "mapping_status": "MARKER_ATTESTED_IN_TESTS_ONLY",
@@ -5305,7 +5305,7 @@
           },
           {
             "path": "comsol_mcp/worker_java/PersistentComsolWorker.java",
-            "line": 3263,
+            "line": 3267,
             "excerpt": "* Deterministic pre-invocation Worker gate refusal (R44-1, 2026-12-05)."
           }
         ],

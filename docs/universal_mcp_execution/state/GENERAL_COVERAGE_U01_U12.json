@@ -8095,8 +8095,8 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 96,
-     "def_line": 84,
+     "def_end_line": 100,
+     "def_line": 88,
      "test_file": "tests/test_v020_phase1.py",
      "test_function": "test_code_identity_before_admission"
     }
@@ -23438,9 +23438,16 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "result.sample_grid",
-   "regression_test_count": 2,
+   "regression_test_count": 3,
    "regression_test_truncated_at": 10,
    "regression_tests": [
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1852,
+     "def_line": 1846,
+     "test_file": "tests/test_g3_domain_outcome.py",
+     "test_function": "test_unverified_requires_validation_and_pass"
+    },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 49,
@@ -26839,8 +26846,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 124,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 128,
       "path": "comsol_mcp/_g3_ops.py"
@@ -26935,8 +26946,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 124,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 129,
       "path": "comsol_mcp/_g3_ops.py"
@@ -27033,8 +27048,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 124,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 130,
       "path": "comsol_mcp/_g3_ops.py"
@@ -27070,7 +27089,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "validate.expressions",
-   "regression_test_count": 6,
+   "regression_test_count": 8,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -27086,6 +27105,20 @@
      "def_line": 356,
      "test_file": "tests/test_g3_7_w20_validation.py",
      "test_function": "test_dispatch_validate_expressions"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1838,
+     "def_line": 1831,
+     "test_file": "tests/test_g3_domain_outcome.py",
+     "test_function": "test_unverified_validation_executed"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1852,
+     "def_line": 1846,
+     "test_file": "tests/test_g3_domain_outcome.py",
+     "test_function": "test_unverified_requires_validation_and_pass"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -27110,7 +27143,7 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 80,
+     "def_end_line": 84,
      "def_line": 27,
      "test_file": "tests/test_v020_phase1.py",
      "test_function": "test_managed_validation"
@@ -27157,8 +27190,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 125,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 131,
       "path": "comsol_mcp/_g3_ops.py"
@@ -27194,7 +27231,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "validate.boundary_conditions",
-   "regression_test_count": 4,
+   "regression_test_count": 5,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -27213,6 +27250,13 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1838,
+     "def_line": 1831,
+     "test_file": "tests/test_g3_domain_outcome.py",
+     "test_function": "test_unverified_validation_executed"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
      "def_end_line": 138,
      "def_line": 122,
      "test_file": "tests/test_t30_current_provenance.py",
@@ -27220,7 +27264,7 @@
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
-     "def_end_line": 80,
+     "def_end_line": 84,
      "def_line": 27,
      "test_file": "tests/test_v020_phase1.py",
      "test_function": "test_managed_validation"
@@ -27269,8 +27313,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 4,
+    "implementation_site_count": 5,
     "implementation_sites": [
+     {
+      "line": 125,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 137,
       "path": "comsol_mcp/_g2_registry.py"
@@ -27282,10 +27330,6 @@
      {
       "line": 1739,
       "path": "comsol_mcp/_g3_w20_validation.py"
-     },
-     {
-      "line": 217,
-      "path": "comsol_mcp/_tools_w20.py"
      }
     ],
     "operations_entry_line": 1739,
@@ -27310,7 +27354,7 @@
    },
    "mapping_basis": "catalog domain; broad navigation mapping, not proof that a clause is satisfied",
    "operation_id": "validate.solution",
-   "regression_test_count": 9,
+   "regression_test_count": 10,
    "regression_test_truncated_at": 10,
    "regression_tests": [
     {
@@ -27347,6 +27391,13 @@
      "def_line": 671,
      "test_file": "tests/test_g3_common.py",
      "test_function": "test_effects_are_the_catalogue_effects"
+    },
+    {
+     "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
+     "def_end_line": 1863,
+     "def_line": 1860,
+     "test_file": "tests/test_g3_domain_outcome.py",
+     "test_function": "test_unverified_validation_preserves_failure_precedence"
     },
     {
      "binding_basis": "STRING_LITERAL_INSIDE_TEST_FUNCTION",
@@ -27418,8 +27469,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 125,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 133,
       "path": "comsol_mcp/_g3_ops.py"
@@ -27522,8 +27577,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 3,
+    "implementation_site_count": 4,
     "implementation_sites": [
+     {
+      "line": 126,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 134,
       "path": "comsol_mcp/_g3_ops.py"
@@ -27627,8 +27686,12 @@
     "handler_definition_count": 1,
     "handler_duplicate_lines": [],
     "handler_resolution": "LOCAL_DEF",
-    "implementation_site_count": 6,
+    "implementation_site_count": 7,
     "implementation_sites": [
+     {
+      "line": 126,
+      "path": "comsol_mcp/_domain_outcome.py"
+     },
      {
       "line": 571,
       "path": "comsol_mcp/_execution_service.py"
@@ -27640,10 +27703,6 @@
      {
       "line": 1742,
       "path": "comsol_mcp/_g3_w20_validation.py"
-     },
-     {
-      "line": 4063,
-      "path": "comsol_mcp/_managed_backend.py"
      }
     ],
     "operations_entry_line": 1742,
@@ -44708,11 +44767,11 @@
   "prior_map_universal_dod_note": "The prior map's universal_dod_sha256 is the hash of docs/universal_mcp_execution/config/UNIVERSAL_DOD.json, not of the frozen RELEASE_DOD.md markdown that the v5.4 review pinned. Both values are recorded so the substitution is visible.",
   "prior_map_universal_dod_sha256": "40258dd90f021b8f266afd1150b2f6479a27f1ba00fcc3e1efe021ea083f87ab",
   "provenance_artifact": {
-   "candidate_commit": "5b3646377159f17f6128d0fe1ec70eb17586f23a",
+   "candidate_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
    "path": "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "general-coverage-portable-current-provenance/2",
-   "sha256": "c0beaa026d5b77313c54606f0f4299e6aaddaf05b0151ec566b516889a8e941e"
+   "sha256": "3879ad85f590ffb501ec992e9d453ba754f08de103743f9e00c64abad43f0a7c"
   },
   "registration_test_sha256": "97cbfa4a4ba1ea1881ef2e1332129e02d7658de57941e9b4ccd640826deb9f34",
   "review_json_path": "docs/universal_mcp_execution/state/REVIEW.json",
@@ -44722,10 +44781,10 @@
    "path": "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json",
    "read_from": "WORKTREE_GENERATED_INPUT_NOT_YET_COMMITTED",
    "schema": "comsol-mcp-revision-gate-mapping/1",
-   "sha256": "3fea4575ac4bc8fa8d8b91e65eb747b3d924b8a625eb19ac773c433c0a11b848"
+   "sha256": "5c719367e7343752fe92884140afeb476072d2d3361bf679ad8e3cf77fb794a5"
   },
-  "source_candidate_commit": "5b3646377159f17f6128d0fe1ec70eb17586f23a",
-  "source_candidate_tree": "cc1b29770d0ceda46152b7b5f6d10b5460f9e5ff",
+  "source_candidate_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+  "source_candidate_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
   "targets_path": "docs/new_session_continuation_20261126/config/TARGETS.json",
   "targets_sha256": "d0ce39de90834c4cddb58b1238a8b68ca2aa2f39ead1d851a68a962651d4ad53",
   "universal_dod_path": "docs/new_session_continuation_20261126/RELEASE_DOD.md",
