@@ -1,87 +1,73 @@
 {
   "schema_version": 3,
   "global_status": "UNIVERSAL_CORE_VERIFIED_SCOPED",
-  "updated_local_date": "2026-12-16",
+  "updated_local_date": "2026-12-17",
   "timezone": "Asia/Shanghai",
   "planning_source_commit": "7cc3183d7c2640132038feba149ac5f7d2f62102",
   "actual_qualified_candidate": {
-    "code_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
-    "code_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
-    "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
-    "ledger_tree": "bb835fe77863eca659fcafde49f5ae88526785e9",
+    "code_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+    "code_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
+    "ledger_commit": "f98a5bda6512e1e9b9bde5fdb3ca7dd8f4146de5",
+    "ledger_tree": "ce42f152127a1de1916b7a1366c7b3340f4a17c7",
     "ledger_sha256": {
-      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
-      "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
-      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "3879ad85f590ffb501ec992e9d453ba754f08de103743f9e00c64abad43f0a7c",
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "f25232e482bb28d8497b46adaeead8b15e789a933dc2dd983316b95bcc34d237",
+      "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "5c719367e7343752fe92884140afeb476072d2d3361bf679ad8e3cf77fb794a5"
     },
-    "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
-    "packages": {
-      "macos_arm64": {
-        "offline_zip_sha256": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
-        "installed_code_sha256": "dc3d923157480967e274db984978649fed9d4c183f647e093d09331d698e2128"
-      },
-      "win_amd64": {
-        "offline_zip_sha256": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959",
-        "installed_code_sha256": "bcf18b0c143befe883fdf46dabc2ef65812df0ef5b1e6c2bd7443070408674bd"
-      }
-    }
+    "wheel_sha256": null,
+    "packages": null
   },
-  "candidate_status": "FREEZE5_APPROVED_UNIVERSAL_CORE_VERIFIED_SCOPED",
+  "candidate_status": "V0.2.0_APPROVED_UNIVERSAL_CORE_VERIFIED_SCOPED",
   "baseline_state_source": "references/CURRENT_20261123.json",
   "baseline_state_scope": "Task statuses and flags reproduced from the fixed latest public ledger. Most evidence references are scoped summaries; raw local evidence and runtime authority are not restored.",
-  "next_action": "本轮限定范围交付完成，无待执行步骤。使用者从 evidence/20261216/ACCEPTANCE.md 进入安装和恢复指南。",
+  "next_action": "Wave 3 packaging pending for v0.2.0.",
   "independent_review": {
     "status": "APPROVED",
-    "review_date": "2026-12-16",
+    "review_date": "2026-12-17",
     "approval_scope": "UNIVERSAL_CORE_VERIFIED_SCOPED",
+    "remediation": "NO_BLOCKING_FINDINGS",
+    "reviewer_session_id": "01a28187-39dc-7763-811f-b20286b42062+01a28187-9b30-7891-ae5c-134a3ca13f9e",
+    "candidate_identity": {
+      "code_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+      "code_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
+      "ledger_commit": "f98a5bda6512e1e9b9bde5fdb3ca7dd8f4146de5",
+      "ledger_tree": "ce42f152127a1de1916b7a1366c7b3340f4a17c7",
+      "ledger_sha256": {
+        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "3879ad85f590ffb501ec992e9d453ba754f08de103743f9e00c64abad43f0a7c",
+        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "f25232e482bb28d8497b46adaeead8b15e789a933dc2dd983316b95bcc34d237",
+        "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "5c719367e7343752fe92884140afeb476072d2d3361bf679ad8e3cf77fb794a5"
+      },
+      "wheel_sha256": null,
+      "packages": null
+    },
+    "evidence_sha256": {
+      "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r1-blocked.md": "feaf4e5e635e51abd06125527d975cbb0b0bc66c81f821fb81be666df7e81b2d",
+      "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r2-blocked.md": "25443403026277a58d42bcd6e5d75fc471720c93fcfb85b0f4b1de42b97afc55",
+      "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r3-blocked.md": "2dbe06e101db3575e11e9e66c5ae15932d240c80358820e57dd5a62334db2e89",
+      "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r4-blocked.md": "f757fc1d0bb331d5c20cd0fa62fe918625c4222239f0094bf1fdb1af1bc270a1",
+      "docs/new_session_continuation_20261126/evidence/20261216/v020-review.md": "4e440cee2532e0800bc5443ce9ea951a1af53e6e121234e1c381a263ae4087ad"
+    },
+    "limits": [
+      "T48 BLOCKED, attempts only",
+      "Historical UNKNOWN preserved for 34bd851e, 5da5b001, eeb092d2, 2701eb2a",
+      "physical_validation_status=UNVERIFIED",
+      "Desktop handoff limited to explicit Save As, close and same-version managed reopen. Windows Desktop modification flag UNKNOWN.",
+      "Intel Mac and Mac 6.3 USER_REQUESTED_SKIP",
+      "Windows SCM excluded",
+      "Wave 3 packaging pending",
+      "Historical 56 GiB cause UNKNOWN",
+      "All 275 action statuses remain UNVERIFIED."
+    ],
+    "decision": "v0.2.0 R5-A software and R5-B bounded Mac ARM64 U09 approved. Coordinator resolved the cleanup-only block.",
     "targets": [
-      "windows-x64-6.3.0.290",
-      "windows-x64-6.4.0.293",
       "macos-arm64-6.4.0.293"
     ],
-    "remediation": "NO_BLOCKING_FINDINGS",
-    "decision": "正式批准 U01–U12，逐组依据与限制见所列 T50a.md，总判见 T50.md。三端明确保存迁移及项目拒权后授权 API 可用的证据已补齐。复核无新增阻断，无需返工。",
-    "limits": [
-      "桌面限明确另存、关闭及同版受管重开。未认证自动接管或系统拒权。Windows 桌面内部修改标志仍为 UNKNOWN。",
-      "T48 保持 BLOCKED，仅计尝试。原求解前失败、其余未运行格、历史失败和全部 UNKNOWN 原样保留。继承修复版 44c49e32 两族四格题内数值，未在本候选重新求解。",
-      "275 动作、60 测试、427 条子断言仅核映射。保留 UNVERIFIED 和 NOT_RUN。软件负控不计原生。未授予物理或专项科学验证。",
-      "Intel Mac 全部工作及 Mac 6.3 按用户指示跳过，不计通过。Windows 服务及历史 56 GiB 条件非阻断。"
-    ],
-    "evidence_sha256": {
-      "docs/new_session_continuation_20261126/evidence/20261216/T50.md": "5a71a89c1fd429ad06870414441367256955220bb69d0038f9f775e4b5b24015",
-      "docs/new_session_continuation_20261126/evidence/20261216/T50a.md": "ac48cb991e3f1c9f26a05403614c984d65d1e49a31602e86c88cbb6e1fe303e8",
-      "docs/new_session_continuation_20261126/evidence/20261216/desktop.md": "667343d1bf3a944b07fcd25994ad2125c3363c77c18b781661babeed5018f432",
-      "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md": "5c95f6e3d722868ba3a6eed47c7de17beb83e36b1b85b58900c90593ba13e293",
-      "docs/new_session_continuation_20261126/evidence/20261216/windows-handoff.md": "bf20b67f0273136e5342cd0cdb0d3ba9cece814c132f13e1667ed1f5e372b70f"
-    },
-    "candidate_identity": {
-      "code_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
-      "code_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
-      "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
-      "ledger_tree": "bb835fe77863eca659fcafde49f5ae88526785e9",
-      "ledger_sha256": {
-        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
-        "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
-        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
-      },
-      "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
-      "packages": {
-        "macos_arm64": {
-          "offline_zip_sha256": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
-          "installed_code_sha256": "dc3d923157480967e274db984978649fed9d4c183f647e093d09331d698e2128"
-        },
-        "win_amd64": {
-          "offline_zip_sha256": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959",
-          "installed_code_sha256": "bcf18b0c143befe883fdf46dabc2ef65812df0ef5b1e6c2bd7443070408674bd"
-        }
-      }
-    },
     "review_document": "docs/universal_mcp_execution/state/REVIEW.json",
-    "review_document_sha256": "e555530cda07076bc180d2b72eb50b09f835d4b387824b32d35fad647771db5e",
+    "review_document_sha256": "a64a6f02b0d4416500d69ad33d8ddfb8830034a4f0d02abc990960f9f90e9bde",
     "verdict": "APPROVED",
-    "evaluated_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
-    "evaluated_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
-    "ledger_head_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a"
+    "evaluated_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+    "evaluated_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
+    "ledger_head_commit": "f98a5bda6512e1e9b9bde5fdb3ca7dd8f4146de5"
   },
   "baseline_parent_counts": {
     "DONE": 6,
@@ -5049,5 +5035,85 @@
     "targets_done": 11,
     "targets_total": 11,
     "scope": "正式签署与交付晚于逐组审查及总判。旧审查、拒绝、待签与计数仅对应各自时点。T48 原失败仅计尝试，T49 接受范围不变。ZIP 仅本地提供。"
+  },
+  "pre_v020_signoff_freeze5_20261216": {
+    "updated_local_date": "2026-12-16",
+    "actual_qualified_candidate": {
+      "code_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+      "code_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
+      "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
+      "ledger_tree": "bb835fe77863eca659fcafde49f5ae88526785e9",
+      "ledger_sha256": {
+        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
+        "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
+        "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
+      },
+      "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
+      "packages": {
+        "macos_arm64": {
+          "offline_zip_sha256": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
+          "installed_code_sha256": "dc3d923157480967e274db984978649fed9d4c183f647e093d09331d698e2128"
+        },
+        "win_amd64": {
+          "offline_zip_sha256": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959",
+          "installed_code_sha256": "bcf18b0c143befe883fdf46dabc2ef65812df0ef5b1e6c2bd7443070408674bd"
+        }
+      }
+    },
+    "candidate_status": "FREEZE5_APPROVED_UNIVERSAL_CORE_VERIFIED_SCOPED",
+    "next_action": "本轮限定范围交付完成，无待执行步骤。使用者从 evidence/20261216/ACCEPTANCE.md 进入安装和恢复指南。",
+    "independent_review": {
+      "status": "APPROVED",
+      "review_date": "2026-12-16",
+      "approval_scope": "UNIVERSAL_CORE_VERIFIED_SCOPED",
+      "targets": [
+        "windows-x64-6.3.0.290",
+        "windows-x64-6.4.0.293",
+        "macos-arm64-6.4.0.293"
+      ],
+      "remediation": "NO_BLOCKING_FINDINGS",
+      "decision": "正式批准 U01–U12，逐组依据与限制见所列 T50a.md，总判见 T50.md。三端明确保存迁移及项目拒权后授权 API 可用的证据已补齐。复核无新增阻断，无需返工。",
+      "limits": [
+        "桌面限明确另存、关闭及同版受管重开。未认证自动接管或系统拒权。Windows 桌面内部修改标志仍为 UNKNOWN。",
+        "T48 保持 BLOCKED，仅计尝试。原求解前失败、其余未运行格、历史失败和全部 UNKNOWN 原样保留。继承修复版 44c49e32 两族四格题内数值，未在本候选重新求解。",
+        "275 动作、60 测试、427 条子断言仅核映射。保留 UNVERIFIED 和 NOT_RUN。软件负控不计原生。未授予物理或专项科学验证。",
+        "Intel Mac 全部工作及 Mac 6.3 按用户指示跳过，不计通过。Windows 服务及历史 56 GiB 条件非阻断。"
+      ],
+      "evidence_sha256": {
+        "docs/new_session_continuation_20261126/evidence/20261216/T50.md": "5a71a89c1fd429ad06870414441367256955220bb69d0038f9f775e4b5b24015",
+        "docs/new_session_continuation_20261126/evidence/20261216/T50a.md": "ac48cb991e3f1c9f26a05403614c984d65d1e49a31602e86c88cbb6e1fe303e8",
+        "docs/new_session_continuation_20261126/evidence/20261216/desktop.md": "667343d1bf3a944b07fcd25994ad2125c3363c77c18b781661babeed5018f432",
+        "docs/new_session_continuation_20261126/evidence/20261216/mac-handoff.md": "5c95f6e3d722868ba3a6eed47c7de17beb83e36b1b85b58900c90593ba13e293",
+        "docs/new_session_continuation_20261126/evidence/20261216/windows-handoff.md": "bf20b67f0273136e5342cd0cdb0d3ba9cece814c132f13e1667ed1f5e372b70f"
+      },
+      "candidate_identity": {
+        "code_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+        "code_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
+        "ledger_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a",
+        "ledger_tree": "bb835fe77863eca659fcafde49f5ae88526785e9",
+        "ledger_sha256": {
+          "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "4420ebd45d120b0a80672551e639618c3821dddfe4bdf074bdc8547663ef04dc",
+          "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "de1120a2d58e349038a24239ac08913b0169f83c987adde3602d631e1ad47b0b",
+          "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "8fa1cb02e978c9379b6da10ee469b8d1d3660edd1d336eb04153ab23409bdc7f"
+        },
+        "wheel_sha256": "9cbdb22a96ec0c66ce307809d52c65aa7a2b0eb34e80edf024a05f6c4b9fbdb7",
+        "packages": {
+          "macos_arm64": {
+            "offline_zip_sha256": "b9d2ecc6918d5e7283a534ee592f6581178415d39504c730004c9663f35f6c6b",
+            "installed_code_sha256": "dc3d923157480967e274db984978649fed9d4c183f647e093d09331d698e2128"
+          },
+          "win_amd64": {
+            "offline_zip_sha256": "224cf6faa3e0c6e57a42a32c7ebaa1069fe161f449bb2e5a6ad2e92cd8944959",
+            "installed_code_sha256": "bcf18b0c143befe883fdf46dabc2ef65812df0ef5b1e6c2bd7443070408674bd"
+          }
+        }
+      },
+      "review_document": "docs/universal_mcp_execution/state/REVIEW.json",
+      "review_document_sha256": "e555530cda07076bc180d2b72eb50b09f835d4b387824b32d35fad647771db5e",
+      "verdict": "APPROVED",
+      "evaluated_commit": "f858ce6f71f191fa7346488b09ba2c2329428c52",
+      "evaluated_tree": "9b450a143c9a0df8ae5267daaf5187b1d1af98ba",
+      "ledger_head_commit": "45662195cef5228f2b1b8130526fbfaf6ea2552a"
+    }
   }
 }

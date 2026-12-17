@@ -1,9 +1,42 @@
 {
   "schema_version": 1,
-  "status": "NOT_RUN",
   "main_session_id": null,
-  "reviewer_session_id": null,
-  "candidate_identity": null,
-  "findings": [],
-  "note": "Manual factual record for v0.2.0 candidate prior to independent review; Freeze5 scoped approval (f858ce6f / 0378180d) is preserved in CURRENT.json and evidence/20261216/ACCEPTANCE.md."
+  "status": "APPROVED",
+  "review_date": "2026-12-17",
+  "approval_scope": "UNIVERSAL_CORE_VERIFIED_SCOPED",
+  "remediation": "NO_BLOCKING_FINDINGS",
+  "reviewer_session_id": "01a28187-39dc-7763-811f-b20286b42062+01a28187-9b30-7891-ae5c-134a3ca13f9e",
+  "candidate_identity": {
+    "code_commit": "7e54879cf789a9c32a58ebb4b794dda30170326e",
+    "code_tree": "d58611d6c0f4016ab523ececf50fb1e0c402ea35",
+    "ledger_commit": "f98a5bda6512e1e9b9bde5fdb3ca7dd8f4146de5",
+    "ledger_tree": "ce42f152127a1de1916b7a1366c7b3340f4a17c7",
+    "ledger_sha256": {
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_CURRENT_PROVENANCE.json": "3879ad85f590ffb501ec992e9d453ba754f08de103743f9e00c64abad43f0a7c",
+      "docs/universal_mcp_execution/state/GENERAL_COVERAGE_U01_U12.json": "f25232e482bb28d8497b46adaeead8b15e789a933dc2dd983316b95bcc34d237",
+      "docs/universal_mcp_execution/state/REVISION_GATES_R38_R47.json": "5c719367e7343752fe92884140afeb476072d2d3361bf679ad8e3cf77fb794a5"
+    },
+    "wheel_sha256": null,
+    "packages": null
+  },
+  "evidence_sha256": {
+    "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r1-blocked.md": "feaf4e5e635e51abd06125527d975cbb0b0bc66c81f821fb81be666df7e81b2d",
+    "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r2-blocked.md": "25443403026277a58d42bcd6e5d75fc471720c93fcfb85b0f4b1de42b97afc55",
+    "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r3-blocked.md": "2dbe06e101db3575e11e9e66c5ae15932d240c80358820e57dd5a62334db2e89",
+    "docs/new_session_continuation_20261126/evidence/20261216/v020-review-r4-blocked.md": "f757fc1d0bb331d5c20cd0fa62fe918625c4222239f0094bf1fdb1af1bc270a1",
+    "docs/new_session_continuation_20261126/evidence/20261216/v020-review.md": "4e440cee2532e0800bc5443ce9ea951a1af53e6e121234e1c381a263ae4087ad"
+  },
+  "limits": [
+    "T48 BLOCKED, attempts only",
+    "Historical UNKNOWN preserved for 34bd851e, 5da5b001, eeb092d2, 2701eb2a",
+    "physical_validation_status=UNVERIFIED",
+    "Desktop handoff limited to explicit Save As, close and same-version managed reopen. Windows Desktop modification flag UNKNOWN.",
+    "Intel Mac and Mac 6.3 USER_REQUESTED_SKIP",
+    "Windows SCM excluded",
+    "Wave 3 packaging pending",
+    "Historical 56 GiB cause UNKNOWN",
+    "All 275 action statuses remain UNVERIFIED."
+  ],
+  "decision": "v0.2.0 R5-A software and R5-B bounded Mac ARM64 U09 approved. Coordinator resolved the cleanup-only block.",
+  "findings": []
 }
