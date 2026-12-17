@@ -187,6 +187,27 @@ COMSOL_MCP_HOST_CONTROL = "1"
 
 ---
 
+### 安装配套 Agent Skill（推荐）
+
+仓库内置配套技能 [skills/comsol-mcp](skills/comsol-mcp/SKILL.md)，用于指导 Codex / Claude / Gemini / Hermes 等 Agent 正确调用 `comsol-mcp`（Schema 先行、`TypedValue` 格式、超时对账不盲重放、干净关停），并在日常使用出现 MCP 报错或能力缺失时，自动将脱敏诊断写入本地优化日志：
+
+```sh
+# 安装到 Codex / Agents / Gemini 等本地技能目录（按需选择）
+mkdir -p ~/.codex/skills ~/.agents/skills ~/.gemini/config/skills
+cp -R skills/comsol-mcp ~/.codex/skills/comsol-mcp
+cp -R skills/comsol-mcp ~/.agents/skills/comsol-mcp
+cp -R skills/comsol-mcp ~/.gemini/config/skills/comsol-mcp
+```
+
+日常报错与能力缺口默认记录在 `~/.local/share/comsol-mcp/issue-logs/`（含结构化 `issues.jsonl` 与可读版 `issues.md`，自动脱敏常见 token/密钥），可随时查看统计：
+
+```sh
+python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py stats
+python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py list --limit 20
+```
+
+---
+
 ### 常规建模与关停工作流
 
 1. **查看 Schema**：先调用 `operation_describe(operation_id)` 确认输入格式，再调用 `operation_call`（或直接使用对应的直连工具）。
@@ -357,6 +378,26 @@ Ready-to-edit templates live in [examples/](examples):
 | `COMSOL_MCP_HOST_CONTROL` | Set `"1"` | Enables managed `session.start` / `session.stop` host control |
 | `COMSOL_MCP_TOOL_PROFILE` | Optional | `full` (default, 116 tools), `domain` (54), or `expert` (23); all 275 ops remain callable via `operation_call` |
 | `COMSOL_SERVER_MCP_CONTROL_MODE` | Optional | `auto` (default) or `attach-only` |
+
+---
+
+### Companion Agent Skill (Recommended)
+
+A bundled skill at [skills/comsol-mcp](skills/comsol-mcp/SKILL.md) teaches AI agents the safe `comsol-mcp` workflow (`operation_describe` first, `TypedValue` payloads, `job.reconcile` recovery without blind replay, clean worker retirement/stop) and automatically records sanitized MCP errors or capability gaps during daily COMSOL usage for future optimization:
+
+```sh
+mkdir -p ~/.codex/skills ~/.agents/skills ~/.gemini/config/skills
+cp -R skills/comsol-mcp ~/.codex/skills/comsol-mcp
+cp -R skills/comsol-mcp ~/.agents/skills/comsol-mcp
+cp -R skills/comsol-mcp ~/.gemini/config/skills/comsol-mcp
+```
+
+Diagnostics are appended (with credential/token redaction) to `~/.local/share/comsol-mcp/issue-logs/` (`issues.jsonl` + `issues.md`):
+
+```sh
+python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py stats
+python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py list --limit 20
+```
 
 ---
 
