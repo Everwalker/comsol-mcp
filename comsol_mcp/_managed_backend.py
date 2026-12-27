@@ -1246,6 +1246,13 @@ class ManagedBackend:
                                         safe_retry=False, uncertain=False, dispatched=False)
         try:
             runtime_for_worker = runtime
+            lan_pin = None
+            if server_ownership == "shared" and os.environ.get("COMSOL_LAN_PROFILE"):
+                from ._lan_host import shared_binding
+                lan_pin = shared_binding(host, port)
+                runtime_for_worker = replace(runtime, preferences_dir=lan_pin[0])
+                if existing_worker is not None and existing_worker.paths.private_prefs != lan_pin[0]:
+                    raise ValueError("Shared Server preferences changed")
             session_home = session_state_directory(runtime.session_state_root, project_id, session_id)
             private_mkdir(session_home, parents=True, exist_ok=True)
             if session_home.is_symlink() or not session_home.resolve().is_relative_to(runtime.session_state_root.resolve()):
@@ -1264,7 +1271,7 @@ class ManagedBackend:
                 )
                 runtime_for_worker = replace(runtime, preferences_dir=preferences)
             else:
-                preferences = runtime.preferences_dir
+                preferences = runtime_for_worker.preferences_dir
             if preferences.is_symlink():
                 raise ValueError("COMSOL preferences directory cannot be a symlink")
             if server_ownership == "mcp_managed":
@@ -1349,6 +1356,8 @@ class ManagedBackend:
             operation_context = getattr(worker, "operation_context", None)
             scope = operation_context(operation_id, on_request_event=event_callback) if callable(operation_context) else nullcontext()
             with scope:
+                if lan_pin and shared_binding(host, port) != lan_pin:
+                    raise ValueError("Shared Server changed before attach")
                 dispatched = True
                 reply = worker.client().connect(
                     port, host, request_id=request_id, rpc_timeout_s=rpc_timeout_s,
@@ -1397,6 +1406,10 @@ class ManagedBackend:
                 peer = None
             if not isinstance(peer, CanonicalSocket) or peer.port != port:
                 raise SessionConnectFailure("EXECUTION_STATE_UNKNOWN", "connected remote peer could not be independently observed",
+                                            safe_retry=False, uncertain=True, dispatched=True, worker=worker,
+                                            reply=reply, runtime_metadata=runtime_metadata)
+            if lan_pin and (peer.address != host or shared_binding(host, port) != lan_pin):
+                raise SessionConnectFailure("SERVER_OWNERSHIP_UNKNOWN", "shared Server binding changed",
                                             safe_retry=False, uncertain=True, dispatched=True, worker=worker,
                                             reply=reply, runtime_metadata=runtime_metadata)
             if owned_process is not None and not owned_process.attests_peer(peer):
@@ -1510,6 +1523,8 @@ class ManagedBackend:
         from ._java_worker import PersistentJavaWorker, JavaWorkerPaths
         import comsol_mcp._server as srv
         host = str(arguments.get("host") or "localhost")
+        if os.environ.get("COMSOL_LAN_PROFILE") and host not in ("127.0.0.1", "localhost"):
+            raise ExecutionContractError("PERMISSION_DENIED", "A LAN profile only attaches to Windows loopback")
         port = arguments.get("port", srv.DEFAULT_PORT)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ExecutionContractError("INVALID_REQUEST", "server port must be an integer in range")

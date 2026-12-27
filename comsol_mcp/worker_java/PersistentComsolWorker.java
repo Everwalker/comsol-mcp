@@ -337,6 +337,29 @@ public final class PersistentComsolWorker {
   // capture or disconnect from inheriting an unknown client-global sink.
   private volatile boolean progressLogActive;
   private volatile String progressLogPath = "";
+  // The 6.3 client can retain the stdout object observed at initialization.
+  // Switch the target, not the identity of the stream, for each serial job.
+  private static final class ProgressOutput extends OutputStream {
+    private final PrintStream original = System.out;
+    private OutputStream job;
+    private OutputStream target() { return job == null ? original : job; }
+    synchronized void begin(Path path) throws IOException {
+      if (job != null) throw new IOException("progress stream occupied");
+      job = Files.newOutputStream(path, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+    }
+    synchronized void end() throws IOException {
+      if (job == null) return;
+      try { job.close(); } finally { job = null; }
+    }
+    @Override public synchronized void write(int b) throws IOException { target().write(b); }
+    @Override public synchronized void write(byte[] b, int off, int len) throws IOException {
+      target().write(b, off, len);
+    }
+    @Override public synchronized void flush() throws IOException { target().flush(); }
+  }
+  private final ProgressOutput output = new ProgressOutput();
+  private PrintStream progressConsole;
+  private boolean usingProgressConsole;
   private volatile String serverIdentity = "";
 
   private PersistentComsolWorker(String token, int port, long initialGeneration, Path serverLockRoot) throws IOException {
@@ -374,6 +397,10 @@ public final class PersistentComsolWorker {
     if (pipe != null && (pipe.isEmpty() || pipe.indexOf('\u0000') >= 0 || pipe.length() > 256))
       throw new IllegalArgumentException("--pipe requires one bounded pipe or channel path");
     PersistentComsolWorker worker = new PersistentComsolWorker(token, port, generation, Paths.get(lockRoot), pipe);
+    if (isWindows()) {
+      worker.progressConsole = new PrintStream(worker.output, true, StandardCharsets.UTF_8);
+      System.setOut(worker.progressConsole);
+    }
     worker.publishEndpoint(Paths.get(endpointFile));
     worker.serve();
   }
@@ -1217,8 +1244,13 @@ public final class PersistentComsolWorker {
         // The first overload redirects future progress output away from the
         // job file. Only then disable the client progress display and verify
         // COMSOL confirms the transition.
-        ModelUtil.showProgress((String) null);
-        boolean disabled = ModelUtil.showProgress(false);
+        boolean disabled;
+        try {
+          if (!usingProgressConsole) ModelUtil.showProgress((String) null);
+          disabled = ModelUtil.showProgress(false);
+        } finally {
+          closeProgressOutput();
+        }
         if (!disabled)
           throw new WorkerFailure("COMSOL_PROGRESS_DISABLE_UNCONFIRMED",
               "COMSOL did not confirm progress-display disable after sink redirection",
@@ -1259,13 +1291,36 @@ public final class PersistentComsolWorker {
     progressLogActive = true;
     progressLogPath = path.toString();
     try {
-      ModelUtil.showProgress(path.toString());
+      // Windows 6.3 keeps the filename sink open even after switching it
+      // off. Its documented null sink writes to stdout. This private Worker
+      // serializes engine calls and uses a separate protocol socket/pipe.
+      // Own and close the stream before acknowledging the disable request.
+      if (isWindows() && ModelUtil.getComsolVersion().contains("6.3")) {
+        if (System.out != progressConsole) throw new IOException("progress console is unavailable");
+        output.begin(path);
+        usingProgressConsole = true;
+        ModelUtil.showProgress((String) null);
+      } else {
+        ModelUtil.showProgress(path.toString());
+      }
       return map("active", true, "disabled", false);
     } catch (Throwable failure) {
+      try { closeProgressOutput(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
       throw new WorkerFailure("COMSOL_PROGRESS_ENABLE_FAILED",
           "COMSOL progress sink activation did not produce a verified receipt",
           map("execution_state_unknown", true, "post_dispatch", true, "safe_retry", false,
               "cause_chain", throwableChain(failure, progressLogPath)), failure);
+    }
+  }
+
+  private void closeProgressOutput() throws IOException {
+    if (!usingProgressConsole) return;
+    try {
+      if (System.out != progressConsole || progressConsole.checkError())
+        throw new IOException("progress output failed or changed");
+    } finally {
+      output.end();
+      usingProgressConsole = false;
     }
   }
 

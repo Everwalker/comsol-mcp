@@ -1271,6 +1271,7 @@ class ControlDaemon:
         # launcher Popen handle and the host-observed process birth/listener.
         # Durable lifecycle rows deliberately do not recreate this handle.
         self._session_server_handles: dict[tuple[str, str], ManagedServerHandle] = {}
+        self._lan_retired_children = {}
         # A scoped managed-stop origin is created before the original launch
         # call and retained for the daemon lifetime, including UNKNOWN and
         # public handle-map removal. Durable lifecycle rows never rebuild it.
@@ -8157,6 +8158,9 @@ class ControlDaemon:
             raise ExecutionContractError("PERMISSION_DENIED", "per-session preferences directory cannot be a symlink")
         private_mkdir(preferences, parents=True, exist_ok=True)
         installation_root = Path(installation["root"]).resolve(strict=True)
+        if (os.environ.get("COMSOL_LAN_PROFILE") and
+                installation_root != Path(os.environ["COMSOL_ROOT"]).resolve(strict=True)):
+            raise ExecutionContractError("RUNTIME_CONFIGURATION_REQUIRED", "Use the selected LAN installation")
         paths = JavaWorkerPaths(installation_root, valid_jdks[0], preferences, project_root=project_root)
         try:
             paths.validate()
@@ -9059,6 +9063,8 @@ class ControlDaemon:
             raise ExecutionContractError("INVALID_REQUEST", "session.connect session_id must be a non-empty string")
         endpoint = routed["endpoint"]
         host, port = endpoint.get("host"), endpoint.get("port")
+        if os.environ.get("COMSOL_LAN_PROFILE") and host not in ("127.0.0.1", "localhost"):
+            raise ExecutionContractError("PERMISSION_DENIED", "A LAN profile only attaches to Windows loopback")
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
             raise ExecutionContractError("INVALID_REQUEST", "session.connect endpoint is malformed")
         credentials_ref = routed.get("credentials_ref")
@@ -13782,6 +13788,19 @@ class ControlDaemon:
                         or before.get("generation") != lifecycle["worker_epoch"]):
                     raise RuntimeError("retained Worker metadata does not match the connected lifecycle epoch")
                 if before.get("connected") is True:
+                    if os.environ.get("COMSOL_LAN_PROFILE"):
+                        from ._lan_unsaved import disconnect_blocker
+                        blocker = disconnect_blocker(context, lifecycle)
+                        if blocker is not None:
+                            code, ref = blocker
+                            self.session_scheduler.release_session_binding(context)
+                            return self._finish(record, self._error(
+                                code, "Wait for active work, inspect uncertain state and use model.save "
+                                "for each unsaved model before retrying disconnect.",
+                                data={"session_id": session_id, "model_ref": ref,
+                                      "engine_dispatched": False, "worker_handle_preserved": True},
+                                safe_retry=code == "SESSION_BUSY",
+                            ), "FAILED")
                     preflight_confirmed = True
                     operation_context = getattr(worker, "operation_context", None)
                     scope = (operation_context(record["operation_id"], on_request_event=self._session_worker_event_callback(record))
@@ -16981,6 +17000,7 @@ class ControlDaemon:
             with self.lock:
                 active = list(self.running)
             return {"success": True, "data": {"status": "READY", "control_pid": os.getpid(),
+                **({"lan_profile": os.environ["COMSOL_LAN_PROFILE"]} if os.environ.get("COMSOL_LAN_PROFILE") else {}),
                 "code_identity": LOADED_CODE_IDENTITY,
                 "control_start_epoch_ms": getattr(self, "_control_start_epoch_ms", None),
                 "worker_connected": self.backend.cached.get("connected", False),
@@ -17754,6 +17774,12 @@ class ControlDaemon:
                 safe_retry=False, data={"job_id": job_id, "engine_stopped": True,
                                         "worker_retirement": worker_retirement},
             )
+        if (os.environ.get("COMSOL_LAN_PROFILE") and worker_retirement["status"] == "CLOSED"
+                and server_child_reap["status"] == "REAPED" and child is not None):
+            # Retain the exact pair for idle daemon shutdown. Never transform
+            # a quarantined lifecycle into a clean disconnect.
+            self._lan_retired_children[scoped_project_id, job_session_id] = (
+                server_handle, worker_obj, child)
         if worker_retirement["status"] == "UNKNOWN":
             return self._error(
                 "WORKER_RETIREMENT_UNCONFIRMED", "server stopped but Worker retirement is unconfirmed",
@@ -18841,7 +18867,15 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 8 * 1024 * 1024:
                     self.send_error(413); return
-                result = daemon.dispatch(json.loads(self.rfile.read(length)))
+                request = json.loads(self.rfile.read(length))
+                if (_scm_runtime is None and os.environ.get("COMSOL_LAN_PROFILE")
+                        and isinstance(request, dict) and request.get("operation") == "_lan_stop_idle_daemon"):
+                    from ._lan_host import shutdown_if_idle
+                    result = shutdown_if_idle(daemon, request)
+                    if result.get("success") is True:
+                        threading.Thread(target=self.server.shutdown, daemon=True).start()
+                else:
+                    result = daemon.dispatch(request)
                 body = json.dumps(result, allow_nan=False).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -18901,6 +18935,9 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
                 temporary.replace(home / "control.json")
         else:
             scm_publisher.publish(server)
+        if _scm_runtime is None and os.environ.get("COMSOL_LAN_PROFILE"):
+            from ._lan_host import notify_ready
+            notify_ready()
         stop_monitor = None
         monitor_done = threading.Event()
         bootstrap_failure = []
@@ -18953,6 +18990,9 @@ def _serve_control_listener(home, daemon, token, _scm_runtime, bootstrap_path, p
                                                 name="windows-scm-stop", daemon=True)
                 stop_monitor.start()
             server.serve_forever()
+            if _scm_runtime is None and os.environ.get("COMSOL_LAN_PROFILE"):
+                server.server_close()
+                daemon.close()
             if bootstrap_failure:
                 raise bootstrap_failure[0]
         except BaseException as exc:

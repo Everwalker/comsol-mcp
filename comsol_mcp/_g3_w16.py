@@ -785,6 +785,10 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
                     "allowlist_entry_required": None,
                 },
             }
+        elif method == "buildTime" and _mesh_time_unavailable():
+            # COMSOL 6.3 MeshSequence has no buildTime(). Do not send a
+            # nonexistent call and poison an otherwise verifiable mesh job.
+            continue
         elif method in ("getDefaultSolnum", "getSize") and values.get("isEmpty") is True:
             # An empty sequence has no stored solution to number or size.
             errors[method] = {"code": "NO_STORED_SOLUTION", "dispatched": False,
@@ -820,6 +824,12 @@ def _probe_snapshot(node: Any, methods: Sequence[str]) -> dict[str, Any]:
         "allowlist_entry_required": sorted(set(missing)),
         "readable": bool(values),
     }
+
+
+def _mesh_time_unavailable() -> bool:
+    from ._session_context import active_session_context
+    context = active_session_context()
+    return context is not None and context.runtime.comsol_version.split(".")[:2] == ["6", "3"]
 
 
 def _readback_block(node: Any, methods: Sequence[str]) -> dict[str, Any]:
@@ -2507,7 +2517,12 @@ def study_step_create(worker: Any, model_tag: str, arguments: Mapping[str, Any])
             execution_state_unknown = execution_state_unknown or write["execution_state_unknown"]
     else:
         property_source = "empty"
-    readback = _readback_block(node, ("type", "solveFor", "getString"))
+    # StudyFeature.solveFor and getString require arguments. Reuse the verified
+    # tag and getType() readbacks instead of dispatching zero-argument probes.
+    readback = {"state": {"tags": readback_tags}, "errors": {},
+                "allowlist_entry_required": [], "readable": True}
+    if type_readback is not None:
+        readback["state"]["type"] = type_readback
     result = {
         "path": path,
         "study": study_tag,

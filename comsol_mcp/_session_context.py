@@ -217,7 +217,13 @@ def session_state_directory(state_root: Path, project_id: str, session_id: str) 
     sessions_root = root / "sessions"
     if sessions_root.is_symlink():
         raise SessionContextError("session state root cannot use a symlink directory")
-    digest = hashlib.sha256(f"{project_id}\0{session_id}".encode("utf-8")).hexdigest()
+    identity = hashlib.sha256(f"{project_id}\0{session_id}".encode("utf-8"))
+    digest = identity.hexdigest()
+    if os.name == "nt" and os.environ.get("COMSOL_LAN_PROFILE"):
+        # Private LAN homes live below LocalAppData. Preserve all 256 bits
+        # and a single case on NTFS while reserving space for recovery files.
+        from base64 import b32encode
+        digest = b32encode(identity.digest()).decode("ascii").rstrip("=")
     candidate = sessions_root / digest
     if candidate.is_symlink():
         raise SessionContextError("session directory cannot be a symlink")

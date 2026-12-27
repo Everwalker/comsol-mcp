@@ -722,8 +722,22 @@ def _saved_baseline(context: Mapping[str, Any], model_ref: Mapping[str, Any], cu
     except Exception as exc:
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "saved baseline operation cannot be read",
                               details={"cause_type": type(exc).__name__}) from exc
+    producer = operation.get("operation") if isinstance(operation, Mapping) else None
+    if producer in ("operation_call", "registry_call"):
+        # The public MCP gateway persists the outer dispatcher name. Bind its
+        # canonical inner action and the exact authorized project/session.
+        meta = operation.get("metadata")
+        envelope = meta.get("arguments") if isinstance(meta, Mapping) else None
+        scope = meta.get("execution") if isinstance(meta, Mapping) else None
+        if (not isinstance(envelope, Mapping) or not isinstance(scope, Mapping)
+                or meta.get("operation") != producer
+                or scope.get("project_id") != context["project_id"]
+                or scope.get("session_id") != model_ref["session_id"]
+                or not isinstance(envelope.get("arguments"), Mapping)):
+            raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "saved baseline gateway scope is unverified")
+        producer = envelope.get("operation_id")
     if (not isinstance(operation, Mapping) or operation.get("operation_id") != record["operation_id"]
-            or operation.get("operation") != record["operation"] or operation.get("status") != "SUCCEEDED"):
+            or producer != record["operation"] or operation.get("status") != "SUCCEEDED"):
         raise PreWriteRefusal("SAVED_STATE_UNKNOWN", "saved baseline lacks a durable successful producer operation")
     result = operation.get("result")
     execution = result.get("execution") if isinstance(result, Mapping) else None

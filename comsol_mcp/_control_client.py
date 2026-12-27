@@ -357,7 +357,13 @@ def _ensure_control() -> dict:
     # The daemon acquires the singleton lock before publishing its endpoint.
     # Concurrent transport processes may launch contenders; only one may run.
     from ._control_privacy import with_log
-    with_log(home, lambda stream: _spawn_control_daemon(home, stream))
+    def launch():
+        return with_log(home, lambda stream: _spawn_control_daemon(home, stream))
+    if _is_windows() and os.environ.get("COMSOL_LAN_PROFILE"):
+        from ._lan_host import launch_and_wait
+        launch_and_wait(launch)
+    else:
+        launch()
     deadline = time.monotonic() + 15.0  # Control startup only, never an engine deadline.
     while time.monotonic() < deadline:
         endpoint = _read_endpoint(home)

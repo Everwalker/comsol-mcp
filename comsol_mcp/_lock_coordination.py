@@ -59,6 +59,10 @@ def check_legacy_lock(endpoint: str, *, worker: bool, explicit_root: bool = Fals
     Unknown tempfile roots and old processes started after this check still
     require operators to fence old installations before mixing versions.
     """
+    if os.name == "nt" and os.environ.get("COMSOL_LAN_PROFILE") and os.environ.get("COMSOL_LAN_ORIGINAL_LOCKS"):
+        import json
+        from ._lan_legacy import verify
+        verify(json.loads(os.environ["COMSOL_LAN_ORIGINAL_LOCKS"]))
     try:
         roots = _legacy_roots()
     except (OSError, RuntimeError) as exc:
