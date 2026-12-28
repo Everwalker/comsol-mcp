@@ -1973,11 +1973,11 @@ EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
     "plotGroup": {"_g2_engine.py:132", "_g2_engine.py:180", "_g2_engine.py:195"},
     "field": {"_g3_w15.py:2595"},
     "prop": {"_g3_w15.py:2595"},
-    "errors": {"_g3_w16.py:808"},
-    "isBuilt": {"_g3_w16.py:808"},
-    "message": {"_g3_w16.py:808"},
-    "status": {"_g3_w16.py:808"},
-    "warnings": {"_g3_w16.py:808"},
+    "errors": {"_g3_w16.py:812"},
+    "isBuilt": {"_g3_w16.py:812"},
+    "message": {"_g3_w16.py:812"},
+    "status": {"_g3_w16.py:812"},
+    "warnings": {"_g3_w16.py:812"},
     "getFrequencies": {"_probe_manage.py:154"},
     "getFrequency": {"_probe_manage.py:154"},
     "getFrequencyValues": {"_probe_manage.py:154"},
@@ -1988,7 +1988,7 @@ EXACT_LOCAL_ACCESSOR_PROBE_SITES = {
 # Unlike the probes above this is a mutating solver operation.  It can only
 # reach a local receiver: the production path explicitly refuses RemoteJava
 # before the call because the current Worker does not expose runFromTo.
-EXACT_LOCAL_ONLY_OPERATION_SITES = {"runFromTo": {"_g3_w16.py:3482"}}
+EXACT_LOCAL_ONLY_OPERATION_SITES = {"runFromTo": {"_g3_w16.py:3497"}}
 
 
 def _allowlist_block(name: str) -> set[str]:
@@ -2024,9 +2024,9 @@ _EXPECTED_DYNAMIC_DISPATCH_LINES = {
     "_g3_w13.py": (2366, 313, 317, 2420, 2633, 2292, 3127),
     "_g3_w14.py": (2525, 3080, 3120, 1113, 2289, 2452, 3023, 3133, 3145, 2601, 3562, 3675, 3625),
     "_g3_w15.py": (2595, 766),
-    "_g3_w16.py": (250, 3482, 808, 1456),
+    "_g3_w16.py": (250, 3497, 812, 1466),
     "_g3_w20_validation.py": (937,),
-    "_java_worker.py": (3573,),
+    "_java_worker.py": (3580,),
     "_model_ops.py": (1392, 286, 1405),
     "_probe_manage.py": (154,),
     "_w23_basis_v2_provenance.py": (45, 170, 184),
@@ -4510,7 +4510,7 @@ class _DispatchBindingScanner:
             if sorted(call_proofs) == [2198, 2246] and copied_metrics:
                 return metric_values
 
-        if path == "_g3_w16.py" and line == 1456:
+        if path == "_g3_w16.py" and line == 1466:
             getters = self._closed_engine_value_getters()
             if (function is None or function["name"] != "_probe_property_table"
                     or site["expression"] != "str(spec['getter'])"
@@ -4656,7 +4656,7 @@ class _DispatchBindingScanner:
         """Record exact open proxy sinks without claiming a local method guard."""
         function = site["function"]
         class_node = function["class"] if function else None
-        if (site["path"] == "_java_worker.py" and site["line"] == 3573
+        if (site["path"] == "_java_worker.py" and site["line"] == 3580
                 and function is not None and function["name"] == "__getattr__"
                 and class_node is not None and class_node.name == "RemoteJava"
                 and site["expression"] == "method"):
@@ -5431,7 +5431,7 @@ def _dispatched_engine_methods_from_sources(sources: dict[str, str]) -> dict[str
                 "DesktopCoordinator forwards a managed queue operation, not a Java Worker method",
         }, f"local helper exemptions changed: {local_exemptions}"
         assert open_proxy_sinks == {
-            "_java_worker.py:3573":
+            "_java_worker.py:3580":
                 "RemoteJava forwards method through PersistentJavaWorker.submit('call'); Worker METHODS gates that route",
         }, f"open proxy sink inventory changed: {open_proxy_sinks}"
         dynamic_sites = [site for site in sites
@@ -5522,8 +5522,9 @@ def _protected_excluded_package_sources() -> dict[str, str]:
         ) for part in path.relative_to(package).parts)
     }
     assert "_w21_state_transfer.py" in sources
-    assert len(sources) == 210, (
-        f"expected all 210 eligible comsol_mcp Python files, found {len(sources)}"
+    assert {"lan.py", "_lan_host.py", "_lan_legacy.py", "_lan_transfer.py", "_lan_unsaved.py"} <= sources.keys()
+    assert len(sources) == 215, (
+        f"expected all 215 eligible comsol_mcp Python files, found {len(sources)}"
     )
     return sources
 
@@ -7213,10 +7214,10 @@ class TestWorkerAllowlist:
                            and ast.unparse(child.exc.func) == "PreWriteRefusal"
                            for child in ast.walk(node))
                    for node in ast.walk(local_only_guard))
-        assert local_only_guard.end_lineno < 3482
+        assert local_only_guard.end_lineno < 3497
         assert not any(isinstance(node, ast.Name) and node.id in {"method", "node"}
                        and isinstance(node.ctx, (ast.Store, ast.Del))
-                       and local_only_guard.end_lineno < node.lineno < 3482
+                       and local_only_guard.end_lineno < node.lineno < 3497
                        for node in ast.walk(solver))
         assert 'if ("index".equals(method)) return readModelEntityListIndex(target, args);' in worker_source
         assert 'ModelEntityList.class.getMethod("index", String.class)' in worker_source
@@ -8964,3 +8965,35 @@ def test_r44_1_methods_allowlist_stays_closed_and_exactly_252_names():
     assert 'throw new WorkerGateRejection("METHOD_REJECTED")' in source
     assert 'throw new WorkerGateRejection("MODEL_UTIL_METHOD_REJECTED")' in source
     assert "throw new SecurityException(" not in source
+
+
+def test_worker_release_and_compilation_cache_identity(tmp_path):
+    root = tmp_path / "COMSOLv2027" / "Multiphysics_copy1"
+    sibling = root.with_name("Multiphysics")
+    jdk = tmp_path / "jdk"
+    other_jdk = tmp_path / "other-jdk"
+    for home in (jdk, other_jdk):
+        home.mkdir()
+        (home / "release").write_text('JAVA_VERSION="21.0.13.1"')
+    for install in (root, sibling):
+        install.mkdir(parents=True)
+        (install / "readme.txt").write_text("COMSOL 2027.0.0.305 README\n", encoding="utf-8-sig")
+
+    def fingerprint(install=root, home=jdk):
+        return JavaWorkerPaths(install, home).compilation_cache_fingerprint(b"source", "manifest", "jar")
+
+    key, receipt = fingerprint()
+    assert receipt["comsol_info"]["version_text"] == "2027.0.0.305"
+    assert fingerprint(sibling)[0] != key
+    assert fingerprint(home=other_jdk)[0] != key
+    (root / "readme.txt").write_text("COMSOL 2027.0.0.310 README")
+    assert fingerprint()[0] != key
+    (root / "version.txt").write_text("existing version")
+    assert JavaWorkerPaths(root, jdk).comsol_version_info() == {"version_text": "existing version"}
+    assert not java_worker._d2_observed_version_matches("2027.0.0.305")
+    assert java_worker._d2_observed_version_matches("6.4.0.293")
+
+
+def test_worker_release_preserves_legacy_path_fallback():
+    paths = JavaWorkerPaths(Path("COMSOL64/Multiphysics"), Path("jdk"))
+    assert paths.comsol_version_info()["version_text"] == "6.4"

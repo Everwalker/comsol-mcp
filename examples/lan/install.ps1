@@ -2,26 +2,44 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Root,
-    [Parameter(Mandatory=$true)][string]$Jdk,
+    [string]$Jdk,
     [string]$Comsol63 = "$env:ProgramFiles\COMSOL\COMSOL63\Multiphysics",
     [string]$Comsol64 = "$env:ProgramFiles\COMSOL\COMSOL64\Multiphysics",
-    [switch]$PrivateTemp
+    [switch]$PrivateTemp,
+    [string]$Comsol2027,
+    [string]$Jdk2027
 )
 $ErrorActionPreference = 'Stop'
 $bundle = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
 if ($Root -notmatch '^[a-zA-Z]:\\[a-zA-Z0-9_-]+(\\[a-zA-Z0-9_-]+)*$' -or (Test-Path -LiteralPath $Root)) {
     throw 'Choose a fresh short absolute path with simple components, under a private parent.'
 }
-$Jdk = (Get-Item -LiteralPath $Jdk).FullName
-if (!(Test-Path "$Jdk\bin\java.exe") -or !(Test-Path "$Jdk\bin\javac.exe") -or
-    !(Select-String -LiteralPath "$Jdk\release" -Pattern '^JAVA_VERSION="11\.' -Quiet)) {
-    throw 'A complete JDK 11 is required'
+function Resolve-LanJava([string]$HomePath, [int]$Major) {
+    if (!$HomePath -or !(Test-Path -LiteralPath "$HomePath\bin\java.exe" -PathType Leaf) -or
+        !(Test-Path -LiteralPath "$HomePath\bin\javac.exe" -PathType Leaf) -or
+        !(Select-String -LiteralPath "$HomePath\release" -Pattern "^JAVA_VERSION=""$Major\." -Quiet)) {
+        throw "A complete JDK $Major is required"
+    }
+    return (Get-Item -LiteralPath $HomePath).FullName
 }
 $installs = @{}
-foreach ($item in @{'63'=$Comsol63;'64'=$Comsol64}.GetEnumerator()) {
-    if ($item.Value -and (Test-Path -LiteralPath "$($item.Value)\bin\win64\comsolmphserver.exe")) {
-        $installs[$item.Key] = (Get-Item -LiteralPath $item.Value).FullName
+$jdks = @{}
+if ($Jdk2027 -and !$Comsol2027) { throw 'Specify -Comsol2027 with -Jdk2027' }
+foreach ($item in @{'63'=$Comsol63;'64'=$Comsol64;'2027'=$Comsol2027}.GetEnumerator()) {
+    if (!$item.Value) { continue }
+    $explicit = $PSBoundParameters.ContainsKey("Comsol$($item.Key)")
+    if (!(Test-Path -LiteralPath "$($item.Value)\bin\win64\comsolmphserver.exe" -PathType Leaf)) {
+        if ($explicit) { throw "Missing server for COMSOL $($item.Key)" }
+        continue
     }
+    if ($item.Key -eq '2027') {
+        if (!$Jdk2027) { $Jdk2027 = "$Comsol2027\java\win64\jre" }
+        $jdks['2027'] = Resolve-LanJava $Jdk2027 21
+    } else {
+        if (!$Jdk -and !$explicit -and $Comsol2027) { continue }
+        $jdks[$item.Key] = Resolve-LanJava $Jdk 11
+    }
+    $installs[$item.Key] = (Get-Item -LiteralPath $item.Value).FullName
 }
 if (!$installs.Count) { throw 'No COMSOL Multiphysics Server installation' }
 py.exe -3.12 -I -B -c "import sys;sys.exit(0 if sys.maxsize>2**32 else 1)"
@@ -43,7 +61,7 @@ foreach ($version in $installs.Keys) {
         $null = New-Item -ItemType Directory -Path "$Root\$prefix$version"
     }
 }
-$config = @{jdk=$Jdk;installations=$installs}
+$config = @{jdks=$jdks;installations=$installs}
 if ($PrivateTemp) {
     $inventory = & $py -I -B -c "import json; from comsol_mcp._lan_legacy import snapshot; print(json.dumps(snapshot()))"
     if ($LASTEXITCODE) { throw 'Original legacy locks are busy or unrecognized. No files have been moved.' }

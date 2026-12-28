@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
 
+RELEASES = {"63": "6.3", "64": "6.4", "2027": "2027.0"}
 _ACTIONS = ("stdio", "start", "status", "stop", "transfer")
 
 
@@ -17,7 +18,7 @@ def ssh_command(host: str, root: str, version: str, action: str) -> list[str]:
         raise ValueError("Use an SSH alias or user@hostname")
     if not re.fullmatch(r"[A-Za-z]:[\\/][A-Za-z0-9_-]+(?:[\\/][A-Za-z0-9_-]+)*", root):
         raise ValueError("Use an absolute deployment directory with simple path components")
-    if version not in ("63", "64") or action not in _ACTIONS:
+    if version not in RELEASES or action not in _ACTIONS:
         raise ValueError("Unexpected target or action")
     exe = PureWindowsPath(root) / "venv" / "Scripts" / "python.exe"
     return ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
@@ -31,7 +32,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
     parser.add_argument("--root", required=True, help=r"Windows installation, e.g. C:\Apps\cm21")
-    parser.add_argument("--version", choices=("63", "64"), required=True)
+    parser.add_argument("--version", choices=RELEASES, required=True)
     sub = parser.add_subparsers(dest="action", required=True)
     for name in ("stdio", "start", "status", "stop"):
         sub.add_parser(name, help="Open MCP stdio" if name == "stdio" else f"Control daemon: {name}")

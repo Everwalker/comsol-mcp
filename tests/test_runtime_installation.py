@@ -426,3 +426,28 @@ def test_doctor_keeps_not_configured_when_neither_variable_is_set(tmp_path: Path
         environ={},
     )
     assert install_only["status"] == "PASS_STATIC"
+
+
+def test_windows_default_discovery_keeps_valid_copies_and_skips_remnants(tmp_path: Path) -> None:
+    vendor = tmp_path / "COMSOL"
+    legacy = _make_windows_install(vendor / "COMSOL64" / "Multiphysics")
+    (legacy / "readme.txt").write_text("COMSOL 6.4.0.293 README")
+    parent = vendor / "COMSOLv2027"
+    copy = _make_windows_install(parent / "Multiphysics_copy1")
+    (copy / "readme.txt").write_text("COMSOL 2027.0.0.305 README")
+    regular = parent / "Multiphysics"
+    regular.mkdir()
+    (regular / "readme.txt").write_text("COMSOL 2027.0.0.305 README")
+    _make_windows_install(parent / "Multiphysics_copy1_backup")
+
+    result = runtime.discover_installations(system="Windows", environ={"ProgramFiles": str(tmp_path)})
+    rows = {Path(row["root"]): row for row in result["installations"]
+            if vendor in Path(row["root"]).parents}
+    assert set(rows) == {legacy, copy}
+    assert rows[copy]["version"]["value"] == "2027.0.0"
+    assert rows[copy]["build"]["value"] == 305
+    assert rows[legacy]["build"]["value"] == 293
+
+    _write_pe(regular / "bin" / "win64" / "comsolmphserver.exe", 0x8664)
+    result = runtime.discover_installations([str(vendor)], system="Windows")
+    assert {Path(row["root"]) for row in result["installations"]} == {legacy, regular, copy}

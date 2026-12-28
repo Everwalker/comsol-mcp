@@ -10,6 +10,7 @@ import time
 
 from ._code_identity import LOADED_CODE_IDENTITY
 from ._platform_process import process_identity
+from .lan import RELEASES
 
 _PROFILE = "COMSOL_LAN_PROFILE"
 _SHUTDOWN = "_lan_stop_idle_daemon"
@@ -49,10 +50,16 @@ def notify_ready():
 
 
 def configure(root: Path, version: str) -> tuple[Path, Path]:
-    if version not in ("63", "64"):
+    if version not in RELEASES:
         raise ValueError("Unsupported COMSOL version")
     config = json.loads((root / "lan.json").read_text(encoding="utf-8-sig"))
-    java = Path(config["jdk"])
+    jdks = config.get("jdks", {})
+    if not isinstance(jdks, dict):
+        raise ValueError("Expected a jdks mapping")
+    java_home = jdks.get(version, config.get("jdk") if version in ("63", "64") else None)
+    if not isinstance(java_home, str) or not java_home:
+        raise ValueError(f"Missing JDK for COMSOL {version}")
+    java = Path(java_home)
     engine = Path(config["installations"][version])
     runtime, projects = root / ("r" + version), root / ("p" + version)
     from ._control_privacy import prepare_home
@@ -64,6 +71,10 @@ def configure(root: Path, version: str) -> tuple[Path, Path]:
                    engine / "bin/win64/comsolmphserver.exe"):
         if not binary.is_file():
             raise ValueError(f"Missing runtime component: {binary.name}")
+    from ._runtime_installation import _readme_release
+    release = _readme_release(engine)
+    if not release["build"] or release["version"].split(".")[:2] != RELEASES[version].split("."):
+        raise ValueError(f"Missing or mismatched COMSOL {version} release in readme.txt")
     # Do not inherit an interactive client's service endpoint, root or trust grants.
     for key in list(os.environ):
         if key.startswith(("COMSOL_MCP_", "COMSOL_SERVER_", "COMSOL_LAN_")):
@@ -82,7 +93,9 @@ def configure(root: Path, version: str) -> tuple[Path, Path]:
                         COMSOL_LAN_ORIGINAL_LOCKS=json.dumps(inventory, sort_keys=True))
         tempfile.tempdir = None
     os.environ.update(settings)
-    os.environ[_PROFILE] = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    os.environ[_PROFILE] = hashlib.sha256(
+        json.dumps([settings, release["full_release"]], sort_keys=True).encode()
+    ).hexdigest()
     os.environ["COMSOL_SERVER_MCP_CONTROL_MODE"] = "attach-only"
     from ._session_context import runtime_state_root
     from ._session_server import windows_owned_server_path_budget

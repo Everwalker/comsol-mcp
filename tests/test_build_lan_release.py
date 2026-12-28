@@ -59,12 +59,18 @@ def test_rebuild(tmp_path, monkeypatch, include_docs):
                 assert set(archive.namelist()) == expected | (extras if include_docs else set())
                 assert archive.read("wheelhouse/" + release.WHEEL) == b"new"
                 lock = archive.read(release.LOCK).decode()
+                guide = archive.read("README_OFFLINE_INSTALL.txt").decode()
+                assert "docs/lan.md" in guide
+                if "win-amd64" in bundle.name:
+                    assert "install.ps1" in guide and "-Comsol2027" in guide
+                else:
+                    assert "pip install --no-index" in guide
                 assert "0.2.0" not in lock
-                assert f"comsol-mcp==0.2.1 --hash=sha256:{release.digest(b'new')}" in lock
+                assert f"comsol-mcp==0.3.0 --hash=sha256:{release.digest(b'new')}" in lock
     assert results[0] == results[1]
 
 
 def test_wrong_version(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.2.0"')
-    with pytest.raises(ValueError, match="0.2.1"):
+    with pytest.raises(ValueError, match="0.3.0"):
         release.build_wheel(tmp_path, tmp_path)

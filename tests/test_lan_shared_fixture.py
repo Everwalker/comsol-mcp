@@ -94,3 +94,16 @@ def test_replaced_pin_is_preserved(setup, capsys):
     child.terminate.assert_called_once()
     assert list(pin.parent.iterdir()) == [pin]
     assert pin.read_text() == "foreign"
+
+
+def test_2027_fixture_dispatch(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(fixture, "sys", SimpleNamespace(platform="win32", argv=["fixture", "2027"],
+                                                       prefix=str(tmp_path / "venv")))
+    configure = Mock(return_value=(tmp_path / "r2027", tmp_path / "p2027"))
+    monkeypatch.setattr(fixture.host, "configure", configure)
+    run = Mock()
+    monkeypatch.setattr(fixture, "run", run)
+    assert fixture.main() == 0
+    configure.assert_called_once_with(tmp_path, "2027")
+    assert run.call_args.args[0] == tmp_path / "r2027"

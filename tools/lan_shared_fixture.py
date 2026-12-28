@@ -110,8 +110,8 @@ def run(runtime, launcher, lines):
 
 def main():
     try:
-        if sys.platform != "win32" or len(sys.argv) != 2 or sys.argv[1] not in ("63", "64"):
-            raise ValueError("Expected Windows and 63 or 64")
+        if sys.platform != "win32" or len(sys.argv) != 2 or sys.argv[1] not in host.RELEASES:
+            raise ValueError("Expected Windows and 63, 64 or 2027")
         runtime, _ = host.configure(Path(sys.prefix).parent, sys.argv[1])
         run(runtime, server.OwnedServerLauncher(ready_timeout_s=120), commands())
     except Exception as exc:

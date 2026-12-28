@@ -2,7 +2,7 @@
 
 [中文说明](#中文说明) | [English](#english)
 
-![Candidate](https://img.shields.io/badge/candidate-v0.2.1-blue.svg)
+![Candidate](https://img.shields.io/badge/candidate-v0.3.0-blue.svg)
 [![Python](https://img.shields.io/badge/python-3.10%2B%20%7C%203.12%20offline-green.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey.svg)](LICENSE)
 
@@ -12,7 +12,7 @@
 
 ## 中文说明
 
-**v0.2.1 LAN 候选版** · Mac 通过 SSH stdio 使用独立的 `comsol_lan`，Windows 承载 COMSOL 和 JDK。见 [安装、传输、恢复与回滚](docs/lan.md) 和 [四种客户端示例](examples/lan/)。尚未确认发布或双机验收。下文为本机部署。
+**v0.3.0 LAN** · Mac 通过 SSH stdio 使用独立的 `comsol_lan`，Windows 承载 COMSOL 和 JDK。见 [安装、传输、恢复与回滚](docs/lan.md) 和 [四种客户端示例](examples/lan/)。支持显式选择 2027，保留 6.4 配置。双机验证范围见随包验收报告。下文为本机部署。
 
 ### 核心能力
 
@@ -44,12 +44,12 @@
 **macOS Apple Silicon 安装命令**：
 
 ```sh
-INSTALL_ROOT="$HOME/.local/share/comsol-mcp/v0.2.1"
+INSTALL_ROOT="$HOME/.local/share/comsol-mcp/v0.3.0"
 mkdir -p "$INSTALL_ROOT/bundle" "$INSTALL_ROOT/projects"
 mkdir -m 700 -p "$INSTALL_ROOT/runtime"
 
-shasum -a 256 comsol-mcp-v0.2.1-macos-arm64-offline.zip
-unzip -q comsol-mcp-v0.2.1-macos-arm64-offline.zip -d "$INSTALL_ROOT/bundle"
+shasum -a 256 comsol-mcp-v0.3.0-macos-arm64-offline.zip
+unzip -q comsol-mcp-v0.3.0-macos-arm64-offline.zip -d "$INSTALL_ROOT/bundle"
 
 python3.12 -m venv "$INSTALL_ROOT/.venv"
 "$INSTALL_ROOT/.venv/bin/python" -I -B -m pip install \
@@ -61,15 +61,15 @@ python3.12 -m venv "$INSTALL_ROOT/.venv"
 test -x "$INSTALL_ROOT/.venv/bin/comsol-mcp"
 ```
 
-**Windows x64 (PowerShell) 安装命令**（建议放在较短目录，如 `C:\comsol-mcp\v0.2.1`，避免 COMSOL 恢复文件触及 260 字符路径上限）：
+**Windows x64 (PowerShell) 安装命令**（建议放在较短目录，如 `C:\comsol-mcp\v0.3.0`，避免 COMSOL 恢复文件触及 260 字符路径上限）：
 
 ```powershell
-$InstallRoot = "C:\comsol-mcp\v0.2.1"
+$InstallRoot = "C:\comsol-mcp\v0.3.0"
 New-Item -ItemType Directory -Force "$InstallRoot\bundle", "$InstallRoot\projects", "$InstallRoot\runtime" | Out-Null
 
-(Get-FileHash -Algorithm SHA256 .\comsol-mcp-v0.2.1-win-amd64-offline.zip).Hash.ToLowerInvariant()
+(Get-FileHash -Algorithm SHA256 .\comsol-mcp-v0.3.0-win-amd64-offline.zip).Hash.ToLowerInvariant()
 
-Expand-Archive -Path .\comsol-mcp-v0.2.1-win-amd64-offline.zip -DestinationPath "$InstallRoot\bundle" -Force
+Expand-Archive -Path .\comsol-mcp-v0.3.0-win-amd64-offline.zip -DestinationPath "$InstallRoot\bundle" -Force
 py -3.12 -m venv "$InstallRoot\.venv"
 & "$InstallRoot\.venv\Scripts\python.exe" -I -B -m pip install `
   --no-index --only-binary=:all: --disable-pip-version-check --no-input `
@@ -84,15 +84,15 @@ Test-Path "$InstallRoot\.venv\Scripts\comsol-mcp.exe"
 
 ```sh
 python3.12 -m venv comsol-mcp-venv
-comsol-mcp-venv/bin/python -m pip install comsol_mcp-0.2.1-py3-none-any.whl
+comsol-mcp-venv/bin/python -m pip install comsol_mcp-0.3.0-py3-none-any.whl
 # 如需桌面交互/截图可选依赖：
-comsol-mcp-venv/bin/python -m pip install "comsol_mcp-0.2.1-py3-none-any.whl[desktop]"
+comsol-mcp-venv/bin/python -m pip install "comsol_mcp-0.3.0-py3-none-any.whl[desktop]"
 ```
 
 #### 方式 C：从源码克隆部署（适合二次开发与调试）
 
 ```sh
-# 在 v0.2.1 候选源码根目录执行
+# 在 v0.3.0 源码根目录执行
 uv sync                # 或 python3 -m venv .venv && .venv/bin/pip install -e .
 # 如需桌面辅助额外依赖：uv sync --extra desktop
 ```
@@ -111,9 +111,9 @@ uv sync                # 或 python3 -m venv .venv && .venv/bin/pip install -e .
 
 ```toml
 [mcp_servers.comsol]
-command = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.1/.venv/bin/comsol-mcp"
+command = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.3.0/.venv/bin/comsol-mcp"
 args = []
-cwd = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.1"
+cwd = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.3.0"
 startup_timeout_sec = 30
 tool_timeout_sec = 180
 enabled = true
@@ -121,12 +121,12 @@ enabled = true
 [mcp_servers.comsol.env]
 COMSOL_ROOT = "/Applications/COMSOL64/Multiphysics"
 COMSOL_JAVA_HOME = "/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home"
-COMSOL_PROJECT_ROOT = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.1/projects"
-COMSOL_SERVER_MCP_HOME = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.2.1/runtime"
+COMSOL_PROJECT_ROOT = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.3.0/projects"
+COMSOL_SERVER_MCP_HOME = "/Users/<YOUR_USER>/.local/share/comsol-mcp/v0.3.0/runtime"
 COMSOL_MCP_HOST_CONTROL = "1"
 ```
 
-- Windows 示例（完整文件见 [examples/codex_config.windows.toml](examples/codex_config.windows.toml)）：使用 `C:\comsol-mcp\v0.2.1\.venv\Scripts\comsol-mcp.exe` 与本机 `C:\Program Files\COMSOL\COMSOL64\Multiphysics` / JDK 11 路径。
+- Windows 示例（完整文件见 [examples/codex_config.windows.toml](examples/codex_config.windows.toml)）：使用 `C:\comsol-mcp\v0.3.0\.venv\Scripts\comsol-mcp.exe` 与本机 `C:\Program Files\COMSOL\COMSOL64\Multiphysics` / JDK 11 路径。
 
 #### 2. Claude Desktop / Cursor / 通用 MCP Host JSON（见 [examples/claude_desktop_config.json](examples/claude_desktop_config.json)）
 
@@ -166,7 +166,7 @@ COMSOL_MCP_HOST_CONTROL = "1"
 
 重启你的 MCP Host（Codex / Claude Desktop / Cursor）后，在对话或调试客户端中按以下顺序只读体检（**不启动 COMSOL、不占用许可证席位**）：
 
-1. 查看服务端信息：调用 `server_info`，确认版本为 `0.2.1` 且工具清单正常加载。
+1. 查看服务端信息：调用 `server_info`，确认版本为 `0.3.0` 且工具清单正常加载。
 2. 发现本机 COMSOL 安装：通过 `operation_call` 调用 `operation_id = "runtime.discover"`（参数 `{}`），确认返回 `status = "OBSERVED"` 与本机安装包路径。
 3. 静态体检：通过 `operation_call` 调用 `operation_id = "runtime.doctor"`（参数 `{}`），确认返回 `PASS_STATIC`（若环境变量缺 `javac` 或路径不对，`doctor` 会直接指出具体变量名与修法）。
 
@@ -258,7 +258,7 @@ python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py list --limit 20
 
 `comsol-mcp` is a managed Model Context Protocol (MCP) server connecting AI hosts (**Codex**, **Claude Desktop**, **Cursor**, etc.) to **COMSOL Multiphysics**. It exposes governed project, session, model, job, validation, result, and artifact workflows, while preserving a path to connect to an existing COMSOL Server that COMSOL Desktop can inspect concurrently.
 
-**v0.2.1 LAN candidate** · Use a separate `comsol_lan` over SSH stdio from Mac. COMSOL and the JDK run on Windows. See the [LAN guide](docs/lan.md) and [four client examples](examples/lan/). Publication and two-host acceptance remain unverified. Local setup follows.
+**v0.3.0 LAN** · Use a separate `comsol_lan` over SSH stdio from Mac. COMSOL and the JDK run on Windows. See the [LAN guide](docs/lan.md) and [four client examples](examples/lan/). Select 2027 explicitly or keep the 6.4 profile. See the accompanying acceptance report for tested scenarios. Local setup follows.
 
 ### Key Capabilities
 
@@ -290,12 +290,12 @@ Obtain the platform ZIP and trusted `SHA256SUMS.txt`. Compare the printed digest
 **Install on macOS Apple Silicon**:
 
 ```sh
-INSTALL_ROOT="$HOME/.local/share/comsol-mcp/v0.2.1"
+INSTALL_ROOT="$HOME/.local/share/comsol-mcp/v0.3.0"
 mkdir -p "$INSTALL_ROOT/bundle" "$INSTALL_ROOT/projects"
 mkdir -m 700 -p "$INSTALL_ROOT/runtime"
 
-shasum -a 256 comsol-mcp-v0.2.1-macos-arm64-offline.zip
-unzip -q comsol-mcp-v0.2.1-macos-arm64-offline.zip -d "$INSTALL_ROOT/bundle"
+shasum -a 256 comsol-mcp-v0.3.0-macos-arm64-offline.zip
+unzip -q comsol-mcp-v0.3.0-macos-arm64-offline.zip -d "$INSTALL_ROOT/bundle"
 
 python3.12 -m venv "$INSTALL_ROOT/.venv"
 "$INSTALL_ROOT/.venv/bin/python" -I -B -m pip install \
@@ -307,15 +307,15 @@ python3.12 -m venv "$INSTALL_ROOT/.venv"
 test -x "$INSTALL_ROOT/.venv/bin/comsol-mcp"
 ```
 
-**Install on Windows x64 (PowerShell)** (prefer a short install root such as `C:\comsol-mcp\v0.2.1` to stay well below COMSOL recovery's 260-char path ceiling):
+**Install on Windows x64 (PowerShell)** (prefer a short install root such as `C:\comsol-mcp\v0.3.0` to stay well below COMSOL recovery's 260-char path ceiling):
 
 ```powershell
-$InstallRoot = "C:\comsol-mcp\v0.2.1"
+$InstallRoot = "C:\comsol-mcp\v0.3.0"
 New-Item -ItemType Directory -Force "$InstallRoot\bundle", "$InstallRoot\projects", "$InstallRoot\runtime" | Out-Null
 
-(Get-FileHash -Algorithm SHA256 .\comsol-mcp-v0.2.1-win-amd64-offline.zip).Hash.ToLowerInvariant()
+(Get-FileHash -Algorithm SHA256 .\comsol-mcp-v0.3.0-win-amd64-offline.zip).Hash.ToLowerInvariant()
 
-Expand-Archive -Path .\comsol-mcp-v0.2.1-win-amd64-offline.zip -DestinationPath "$InstallRoot\bundle" -Force
+Expand-Archive -Path .\comsol-mcp-v0.3.0-win-amd64-offline.zip -DestinationPath "$InstallRoot\bundle" -Force
 py -3.12 -m venv "$InstallRoot\.venv"
 & "$InstallRoot\.venv\Scripts\python.exe" -I -B -m pip install `
   --no-index --only-binary=:all: --disable-pip-version-check --no-input `
@@ -330,15 +330,15 @@ Test-Path "$InstallRoot\.venv\Scripts\comsol-mcp.exe"
 
 ```sh
 python3.12 -m venv comsol-mcp-venv
-comsol-mcp-venv/bin/python -m pip install comsol_mcp-0.2.1-py3-none-any.whl
+comsol-mcp-venv/bin/python -m pip install comsol_mcp-0.3.0-py3-none-any.whl
 # Optional desktop extras:
-comsol-mcp-venv/bin/python -m pip install "comsol_mcp-0.2.1-py3-none-any.whl[desktop]"
+comsol-mcp-venv/bin/python -m pip install "comsol_mcp-0.3.0-py3-none-any.whl[desktop]"
 ```
 
 #### Option C: Source Install
 
 ```sh
-# Run in the v0.2.1 candidate source tree
+# Run in the v0.3.0 candidate source tree
 uv sync                # or: python3 -m venv .venv && .venv/bin/pip install -e .
 ```
 
@@ -388,7 +388,7 @@ python3 ~/.codex/skills/comsol-mcp/scripts/log_mcp_issue.py list --limit 20
 ### Verify Installation & Typical Workflow
 
 After restarting your MCP host, run these read-only checks (no COMSOL license consumed):
-1. Call `server_info` -> confirms `0.2.1` is active.
+1. Call `server_info` -> confirms `0.3.0` is active.
 2. Call `operation_call` with `operation_id = "runtime.discover"`, `arguments = {}` -> `status = "OBSERVED"`.
 3. Call `operation_call` with `operation_id = "runtime.doctor"`, `arguments = {}` -> `status = "PASS_STATIC"`.
 

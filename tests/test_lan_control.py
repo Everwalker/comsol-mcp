@@ -150,21 +150,49 @@ def test_version_profiles(tmp_path, monkeypatch):
     monkeypatch.setattr(host, "os", SimpleNamespace(environ=env))
     monkeypatch.setattr(_control_privacy, "prepare_home", lambda path, create: None)
     monkeypatch.setattr(_session_server, "windows_owned_server_path_budget", Mock())
-    engines = {v: str(tmp_path / v) for v in ("63", "64")}
-    (tmp_path / "lan.json").write_text(json.dumps({"jdk": str(tmp_path), "installations": engines}))
+    releases = {"63": "6.3.0.290", "64": "6.4.0.293", "2027": "2027.0.0.305"}
+    engines = {v: str(tmp_path / v) for v in releases}
+    config = {"jdk": str(tmp_path), "installations": engines}
+    manifest = tmp_path / "lan.json"
+    manifest.write_text(json.dumps(config))
     for binary in ("bin/java.exe", "bin/javac.exe", "63/bin/win64/comsolmphserver.exe",
-                   "64/bin/win64/comsolmphserver.exe"):
+                   "64/bin/win64/comsolmphserver.exe", "2027/bin/win64/comsolmphserver.exe",
+                   "jdk21/bin/java.exe", "jdk21/bin/javac.exe"):
         path = tmp_path / binary
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     profiles = set()
     for version in engines:
+        (tmp_path / version / "readme.txt").write_text(f"COMSOL {releases[version]} README")
+        if version == "2027":
+            with pytest.raises(ValueError, match="JDK"):
+                host.configure(tmp_path, version)
+            config["jdks"] = {version: str(tmp_path / "jdk21")}
+            manifest.write_text(json.dumps(config))
         assert host.configure(tmp_path, version) == (tmp_path / ("r" + version), tmp_path / ("p" + version))
+        assert env["COMSOL_JAVA_HOME"] == str(tmp_path / "jdk21" if version == "2027" else tmp_path)
         assert env["COMSOL_ROOT"] == engines[version]
         assert env["COMSOL_SERVER_MCP_CONTROL_MODE"] == "attach-only"
         assert "COMSOL_SERVER_MCP_SCM_ENDPOINT_CONFIG" not in env
         profiles.add(env[host._PROFILE])
-    assert len(profiles) == 2
+    assert len(profiles) == 3
+    assert "r2027" in _session_server.windows_owned_server_path_budget.call_args.args[0].parts
+    assert lan.ssh_command("lab", "C:/app", "2027", "stdio")[-1].endswith(" 2027 stdio")
+    readme = tmp_path / "2027/readme.txt"
+    readme.write_text("COMSOL 2027.0.0.310 README")
+    host.configure(tmp_path, "2027")
+    assert env[host._PROFILE] not in profiles
+    for wrong in ("6.4.0.293", "20270.0.0.305", "2027.0", "unknown"):
+        readme.write_text(f"COMSOL {wrong} README")
+        with pytest.raises(ValueError, match="readme"):
+            host.configure(tmp_path, "2027")
+    readme.unlink()
+    with pytest.raises(ValueError, match="readme"):
+        host.configure(tmp_path, "2027")
+    config["jdks"]["64"] = "relative"
+    manifest.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="absolute"):
+        host.configure(tmp_path, "64")
     with pytest.raises(ValueError, match="Unsupported"):
         host.configure(tmp_path, "65")
 

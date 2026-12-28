@@ -354,6 +354,9 @@ def _default_roots(target: str, environ: Mapping[str, str]) -> list[Path]:
             value = environ.get(key)
             if value:
                 roots.append(Path(value))
+                vendor = Path(value) / "COMSOL"
+                if not vendor.is_symlink() and vendor.is_dir():
+                    roots.append(vendor)
         roots.append(Path("C:/Program Files/COMSOL"))
     deduped: list[Path] = []
     seen: set[str] = set()
@@ -382,6 +385,11 @@ def _candidate_directories(scan_root: Path, target: str, *, explicit: bool) -> I
         multiphysics = child / "Multiphysics"
         if _is_installation_root(multiphysics, target):
             yield multiphysics
+        if target == "windows":
+            for copy in child.glob("Multiphysics_copy*"):
+                if (re.fullmatch(r"Multiphysics_copy[0-9]+", copy.name, re.IGNORECASE)
+                        and not copy.is_symlink() and _is_installation_root(copy, target)):
+                    yield copy
 
 
 def discover_installations(

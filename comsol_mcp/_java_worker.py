@@ -1608,6 +1608,11 @@ class JavaWorkerPaths:
         ]:
             if cand.is_file():
                 return {"version_text": cand.read_text(encoding="utf-8", errors="replace").strip()[:100]}
+        from ._runtime_installation import _readme_release
+
+        release = _readme_release(self.comsol_root)
+        if release.get("build") is not None:
+            return {"version_text": release["full_release"]}
         name = self.comsol_root.as_posix()
         detected = "6.4" if "64" in name or "6.4" in name else ("6.3" if "63" in name or "6.3" in name else "unknown")
         return {"version_text": detected, "root_name": self.comsol_root.name}
@@ -1624,6 +1629,8 @@ class JavaWorkerPaths:
             "source_sha256": source_hash,
             "classpath_manifest_sha256": classpath_hash,
             "jar_content_sha256": jar_content_hash,
+            "comsol_root": str(self.comsol_root.resolve()),
+            "jdk_home": str(self.jdk_home.resolve()),
             "comsol_info": comsol_info,
             "jdk_info": jdk_info,
             "javac_flags": javac_flags,
