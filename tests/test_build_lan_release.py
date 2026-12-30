@@ -66,11 +66,11 @@ def test_rebuild(tmp_path, monkeypatch, include_docs):
                 else:
                     assert "pip install --no-index" in guide
                 assert "0.2.0" not in lock
-                assert f"comsol-mcp==0.3.0 --hash=sha256:{release.digest(b'new')}" in lock
+                assert f"comsol-mcp==0.4.0 --hash=sha256:{release.digest(b'new')}" in lock
     assert results[0] == results[1]
 
 
 def test_wrong_version(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.2.0"')
-    with pytest.raises(ValueError, match="0.3.0"):
+    with pytest.raises(ValueError, match="0.4.0"):
         release.build_wheel(tmp_path, tmp_path)

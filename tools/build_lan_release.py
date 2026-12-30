@@ -1,4 +1,4 @@
-"""Offline 0.3.0 build. Use CPython 3.12 + setuptools 80.9.0 for repeatability.
+"""Offline 0.4.0 build. Use CPython 3.12 + setuptools 80.9.0 for repeatability.
 
 Place both original v0.2.0 offline archives in --base-dir. No network or
 COMSOL required. Use a new or empty output directory for each candidate.
@@ -21,7 +21,7 @@ BASES = {
     "macos-arm64": "1fa021fb02afbae7e376a51ea1fc97d87dc154d6412c6c4f15dec1bee0c285d2",
     "win-amd64": "7eb5e2bbdb343448c5b6f85bd36996f471b3c2b4bba9b4cc52a0fe3cab633b20",
 }
-WHEEL = "comsol_mcp-0.3.0-py3-none-any.whl"
+WHEEL = "comsol_mcp-0.4.0-py3-none-any.whl"
 LOCK = "locks/requirements.lock"
 
 
@@ -31,8 +31,8 @@ def digest(data):
 
 def build_wheel(root, stage):
     project = tomllib.loads((root / "pyproject.toml").read_text())
-    if project["project"]["version"] != "0.3.0":
-        raise ValueError("expected pyproject version 0.3.0")
+    if project["project"]["version"] != "0.4.0":
+        raise ValueError("expected pyproject version 0.4.0")
     patterns = project["tool"]["setuptools"]["package-data"]["comsol_mcp"]
     sources = {}
     for pattern in ["**/*.py", *patterns]:
@@ -97,7 +97,7 @@ def build(root, base_dir, output):
             base = base_dir / f"comsol-mcp-v0.2.0-{platform}-offline.zip"
             files, lock = dependencies(base.read_bytes(), expected)
             files.update(common)
-            files[LOCK] = f"{lock}\ncomsol-mcp==0.3.0 --hash=sha256:{sums[WHEEL]}\n".encode()
+            files[LOCK] = f"{lock}\ncomsol-mcp==0.4.0 --hash=sha256:{sums[WHEEL]}\n".encode()
             setup = (
                 "Windows LAN host: use examples/lan/install.ps1 from the extracted bundle.\n"
                 "It creates the venv, lan.json and per-version project/runtime directories.\n"
@@ -109,12 +109,12 @@ def build(root, base_dir, output):
                 "--require-hashes -r locks/requirements.lock\npython -m pip check\n"
             )
             files["README_OFFLINE_INSTALL.txt"] = (
-                f"COMSOL MCP 0.3.0 | {platform} | CPython 3.12\n"
+                f"COMSOL MCP 0.4.0 | {platform} | CPython 3.12\n"
                 "Verify the archive SHA256 before extracting. See docs/lan.md for setup and rollback.\n"
                 f"{setup}"
                 f"Dependency source: {base.name} SHA256 {expected}\n"
             ).encode()
-            name = f"comsol-mcp-v0.3.0-{platform}-offline.zip"
+            name = f"comsol-mcp-v0.4.0-{platform}-offline.zip"
             with ZipFile(stage / name, "w") as archive:
                 for member, data in sorted(files.items()):
                     archive.writestr(ZipInfo(member), data)

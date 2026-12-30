@@ -5523,8 +5523,8 @@ def _protected_excluded_package_sources() -> dict[str, str]:
     }
     assert "_w21_state_transfer.py" in sources
     assert {"lan.py", "_lan_host.py", "_lan_legacy.py", "_lan_transfer.py", "_lan_unsaved.py"} <= sources.keys()
-    assert len(sources) == 215, (
-        f"expected all 215 eligible comsol_mcp Python files, found {len(sources)}"
+    assert len(sources) == 222, (
+        f"expected all 222 eligible comsol_mcp Python files, found {len(sources)}"
     )
     return sources
 

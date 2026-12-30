@@ -79,7 +79,7 @@ def configure(root: Path, version: str) -> tuple[Path, Path]:
     for key in list(os.environ):
         if key.startswith(("COMSOL_MCP_", "COMSOL_SERVER_", "COMSOL_LAN_")):
             del os.environ[key]
-    settings = dict(COMSOL_ROOT=str(engine), COMSOL_JAVA_HOME=str(java),
+    settings = dict(COMSOL_LAN_TARGET="win" + version, COMSOL_ROOT=str(engine), COMSOL_JAVA_HOME=str(java),
                     COMSOL_PROJECT_ROOT=str(projects), COMSOL_SERVER_MCP_HOME=str(runtime),
                     COMSOL_MCP_HOST_CONTROL="1")
     if "private_temp" in config:

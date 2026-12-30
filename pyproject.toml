@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comsol-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Visible attach-first MCP server for COMSOL Multiphysics Server and Desktop clients."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,7 @@ desktop = [
 [project.scripts]
 comsol-mcp = "comsol_mcp.mcp_server:main"
 comsol-mcp-state = "comsol_mcp._state_backup:main"
+comsol-mcp-unified = "comsol_mcp.unified:main"
 comsol-mcp-lan = "comsol_mcp.lan:main"
 
 [tool.setuptools]

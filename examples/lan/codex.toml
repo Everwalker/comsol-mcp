@@ -1,3 +1,11 @@
-[mcp_servers.comsol_lan]
-command = "/Users/Demo/.local/share/comsol-mcp/v0.3.0/.venv/bin/comsol-mcp-lan"
-args = ["--host", "comsol-win", "--root", "C:\\Users\\Demo\\AppData\\Local\\cm30", "--version", "64", "stdio"]
+[mcp_servers.comsol]
+startup_timeout_sec = 90
+tool_timeout_sec = 360
+command = "/Users/Demo/.local/share/comsol-mcp/v0.4.0/.venv/bin/python"
+args = ["-I", "-B", "-X", "utf8", "-m", "comsol_mcp.unified", "--host", "comsol-win", "--win-root", "C:\\Users\\Demo\\AppData\\Local\\cm40", "--actor", "mac"]
+
+[mcp_servers.comsol.env]
+COMSOL_ROOT = "/Applications/COMSOL64/Multiphysics"
+COMSOL_JAVA_HOME = "/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home"
+COMSOL_PROJECT_ROOT = "/Users/Demo/.local/share/comsol-mcp/v0.4.0/projects"
+COMSOL_SERVER_MCP_HOME = "/Users/Demo/.local/share/comsol-mcp/v0.4.0/runtime"

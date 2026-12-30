@@ -17000,7 +17000,8 @@ class ControlDaemon:
             with self.lock:
                 active = list(self.running)
             return {"success": True, "data": {"status": "READY", "control_pid": os.getpid(),
-                **({"lan_profile": os.environ["COMSOL_LAN_PROFILE"]} if os.environ.get("COMSOL_LAN_PROFILE") else {}),
+                **({"lan_profile": os.environ["COMSOL_LAN_PROFILE"],
+                    "lan_target": os.environ.get("COMSOL_LAN_TARGET")} if os.environ.get("COMSOL_LAN_PROFILE") else {}),
                 "code_identity": LOADED_CODE_IDENTITY,
                 "control_start_epoch_ms": getattr(self, "_control_start_epoch_ms", None),
                 "worker_connected": self.backend.cached.get("connected", False),

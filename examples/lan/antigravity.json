@@ -1,16 +1,27 @@
 {
   "mcpServers": {
-    "comsol_lan": {
-      "command": "/Users/Demo/.local/share/comsol-mcp/v0.3.0/.venv/bin/comsol-mcp-lan",
+    "comsol": {
+      "command": "/Users/Demo/.local/share/comsol-mcp/v0.4.0/.venv/bin/python",
       "args": [
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "-m",
+        "comsol_mcp.unified",
         "--host",
         "comsol-win",
-        "--root",
-        "C:\\Users\\Demo\\AppData\\Local\\cm30",
-        "--version",
-        "64",
-        "stdio"
-      ]
+        "--win-root",
+        "C:\\Users\\Demo\\AppData\\Local\\cm40",
+        "--actor",
+        "mac"
+      ],
+      "env": {
+        "COMSOL_ROOT": "/Applications/COMSOL64/Multiphysics",
+        "COMSOL_JAVA_HOME": "/Library/Java/JavaVirtualMachines/amazon-corretto-11.jdk/Contents/Home",
+        "COMSOL_PROJECT_ROOT": "/Users/Demo/.local/share/comsol-mcp/v0.4.0/projects",
+        "COMSOL_SERVER_MCP_HOME": "/Users/Demo/.local/share/comsol-mcp/v0.4.0/runtime"
+      }
     }
   }
 }
