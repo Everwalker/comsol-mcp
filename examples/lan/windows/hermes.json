@@ -1,0 +1,19 @@
+{
+  "mcp_servers": {
+    "comsol": {
+      "connect_timeout": 90,
+      "timeout": 360,
+      "command": "C:\\Users\\Demo\\AppData\\Local\\cm40\\venv\\Scripts\\python.exe",
+      "args": [
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "-m",
+        "comsol_mcp.unified",
+        "--actor",
+        "hermes"
+      ]
+    }
+  }
+}

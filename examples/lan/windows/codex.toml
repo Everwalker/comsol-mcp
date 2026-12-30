@@ -1,0 +1,5 @@
+[mcp_servers.comsol]
+startup_timeout_sec = 90
+tool_timeout_sec = 360
+command = "C:\\Users\\Demo\\AppData\\Local\\cm40\\venv\\Scripts\\python.exe"
+args = ["-I", "-B", "-X", "utf8", "-m", "comsol_mcp.unified", "--actor", "codex"]

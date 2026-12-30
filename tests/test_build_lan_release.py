@@ -36,11 +36,13 @@ def test_rebuild(tmp_path, monkeypatch, include_docs):
         (tmp_path / f"comsol-mcp-v0.2.0-{platform}-offline.zip").write_bytes(base)
     monkeypatch.setattr(release, "build_wheel", lambda root, stage: b"new")
     (tmp_path / "LICENSE").write_bytes(b"license")
-    extras = {"docs/lan.md", "examples/lan/client.json.example"}
+    extras = {"docs/lan.md", "docs/lan.en.md", "docs/v0.4.0-validation.md",
+              "examples/codex_config.macos.toml", "examples/lan/client.json.example",
+              "examples/lan/windows/hermes.json", "examples/lan/windows/codex.toml"}
     if include_docs:
         for name in extras:
             path = tmp_path / name
-            path.parent.mkdir(parents=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"example")
     results = []
     for run in ("first", "second"):
@@ -60,7 +62,7 @@ def test_rebuild(tmp_path, monkeypatch, include_docs):
                 assert archive.read("wheelhouse/" + release.WHEEL) == b"new"
                 lock = archive.read(release.LOCK).decode()
                 guide = archive.read("README_OFFLINE_INSTALL.txt").decode()
-                assert "docs/lan.md" in guide
+                assert "docs/lan.md" in guide and "docs/lan.en.md" in guide
                 if "win-amd64" in bundle.name:
                     assert "install.ps1" in guide and "-Comsol2027" in guide
                 else:

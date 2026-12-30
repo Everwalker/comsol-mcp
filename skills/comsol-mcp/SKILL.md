@@ -7,7 +7,7 @@ description: Use when operating COMSOL Multiphysics through the comsol-mcp serve
 
 ## Overview & Core Principles
 
-`comsol-mcp` (`v0.2.0`) is a governed server-first MCP bridge to COMSOL Multiphysics (275 catalog operations / 116 default `full` direct tools).
+`comsol-mcp` (`v0.4.0`) is a governed server-first MCP bridge to COMSOL Multiphysics (275 catalog operations / 116 default `full` direct tools).
 
 **Core rules:**
 1. **Never guess schemas** — inspect unfamiliar operations with `operation_describe(operation_id)` first.
@@ -16,13 +16,19 @@ description: Use when operating COMSOL Multiphysics through the comsol-mcp serve
 
 ---
 
+## Select the session before acting
+
+If `compute_overview` is available, use it for the intended targets. Unified tools accept a top-level `compute_target` of `mac64`, `win64` or `win2027` where available. Check the configured default. Keep the target with every project, session, model and job. Set it explicitly on reconnect, cancel, disconnect and stop. Standalone tools omit this field.
+
+For interactive 2027 work, call `native_session` with `{"action":"start"}`, verify READY and keep the instance ID. Read `native_get_agent_instructions` before sending trusted code to `native_java_shell`. Native and managed sessions have separate models. Verify saved work before any explicit discard. Use managed jobs for durable execution. On a paired Mac, `project_transfer` copies a file, then the destination must register it before loading.
+
 ## Preflight & Discovery (Read-Only)
 
 Run these read-only checks before launching COMSOL (consumes no COMSOL license seat):
 
-1. Call `server_info` to verify server version and `code_identity`.
+1. Call `server_info` to verify the selected node and `code_identity`.
 2. Call `operation_call("runtime.discover", {})` to detect local COMSOL installations.
-3. Call `operation_call("runtime.doctor", {})` and confirm `PASS_STATIC` (checks `COMSOL_ROOT`, full JDK 11 `java`+`javac`, `COMSOL_PROJECT_ROOT`, `COMSOL_SERVER_MCP_HOME`).
+3. Call `operation_call("runtime.doctor", {"runtime_id": "<selected id>"})` and confirm `PASS_STATIC` (checks `COMSOL_ROOT`, full JDK 11 for 6.4 or 21 for 2027, `COMSOL_PROJECT_ROOT`, `COMSOL_SERVER_MCP_HOME`).
 
 > Note: `runtime.discover`, `runtime.inspect`, `runtime.doctor`, and `runtime.compatibility_report` are control-plane operation IDs invoked via `operation_call` (or `registry_call`), not standalone direct tools.
 
@@ -95,7 +101,7 @@ python3 "<SKILL_DIR>/scripts/log_mcp_issue.py" log \
   --operation "<operation_id or tool_name>" \
   --error-code "<error.code if any>" \
   --error-message "<sanitized error.message>" \
-  --mcp-version "<version from server_info>" \
+  --mcp-version "<installed package version>" \
   --comsol-version "<e.g. 6.4.0.293>" \
   --request-shape "<sanitized argument keys/types, NO secrets>" \
   --workaround "<what worked instead, or none>" \

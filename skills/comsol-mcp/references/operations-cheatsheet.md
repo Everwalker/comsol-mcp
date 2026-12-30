@@ -1,4 +1,4 @@
-# `comsol-mcp` Operations & Payload Cheatsheet (`v0.2.0`)
+# `comsol-mcp` Operations & Payload Cheatsheet (`v0.4.0`)
 
 Use `operation_describe(operation_id)` whenever unsure of optional fields. All control-plane and catalog operations can be invoked via `operation_call(operation_id, arguments)` (and many are exposed directly as tools under the default `full` profile).
 
@@ -6,9 +6,9 @@ Use `operation_describe(operation_id)` whenever unsure of optional fields. All c
 
 ## 1. Preflight & Diagnostics (Read-Only)
 
-- `server_info()` -> returns `version`, `code_identity`, exposed profile info.
+- `server_info()` -> check `code_identity` and connection state. Add `compute_target` at the top level on unified calls.
 - `operation_call("runtime.discover", {})` -> discovers COMSOL installations (`status = "OBSERVED"`).
-- `operation_call("runtime.doctor", {})` -> checks `COMSOL_ROOT`, JDK 11 (`java` + `javac`), `COMSOL_PROJECT_ROOT`, `COMSOL_SERVER_MCP_HOME` (`PASS_STATIC`).
+- `operation_call("runtime.doctor", {"runtime_id": "<id>"})` -> checks `COMSOL_ROOT`, JDK 11 for 6.4 or 21 for 2027 (`java` + `javac`), `COMSOL_PROJECT_ROOT`, `COMSOL_SERVER_MCP_HOME` (`PASS_STATIC`).
 - `operation_call("runtime.inspect", {"runtime_id": "<id>"})`
 - `operation_call("runtime.compatibility_report", {"runtime_ids": ["<id>"], "requirements": {...}})`
 

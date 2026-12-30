@@ -82,7 +82,8 @@ def build(root, base_dir, output):
         stage = Path(tmp).resolve()
         wheel = build_wheel(root, stage)
         common = {"wheelhouse/" + WHEEL: wheel, "LICENSE": (root / "LICENSE").read_bytes()}
-        for pattern in ("docs/lan.md", "examples/lan/**/*"):
+        for pattern in ("docs/lan.md", "docs/lan.en.md", "docs/v0.4.0-validation.md",
+                        "examples/codex_config.macos.toml", "examples/lan/**/*"):
             for path in root.glob(pattern):
                 rel = path.relative_to(root)
                 if not path.is_file() or any(p.startswith(".") or p == "__pycache__" for p in rel.parts):
@@ -99,18 +100,21 @@ def build(root, base_dir, output):
             files.update(common)
             files[LOCK] = f"{lock}\ncomsol-mcp==0.4.0 --hash=sha256:{sums[WHEEL]}\n".encode()
             setup = (
-                "Windows LAN host: use examples/lan/install.ps1 from the extracted bundle.\n"
+                "Windows workstation or LAN host: use examples/lan/install.ps1.\n"
+                "Configure Codex or Hermes from examples/lan/windows/.\n"
                 "It creates the venv, lan.json and per-version project/runtime directories.\n"
                 "Pass -Comsol2027 with the actual installation root for v2027.\n"
                 if platform == "win-amd64" else
-                "Mac LAN client: create a new virtual environment as in docs/lan.md.\n"
+                "Mac: use examples/lan/ for SSH or examples/codex_config.macos.toml for local 6.4.\n"
+                "Create a fresh Python 3.12 virtual environment.\n"
                 "From the extracted bundle root, with that environment active, run:\n"
                 "python -m pip install --no-index --only-binary=:all: --find-links wheelhouse "
                 "--require-hashes -r locks/requirements.lock\npython -m pip check\n"
             )
             files["README_OFFLINE_INSTALL.txt"] = (
                 f"COMSOL MCP 0.4.0 | {platform} | CPython 3.12\n"
-                "Verify the archive SHA256 before extracting. See docs/lan.md for setup and rollback.\n"
+                "Verify the archive SHA256 before extracting.\n"
+                "Setup, first run and rollback: docs/lan.en.md (English) or docs/lan.md (Chinese).\n"
                 f"{setup}"
                 f"Dependency source: {base.name} SHA256 {expected}\n"
             ).encode()
